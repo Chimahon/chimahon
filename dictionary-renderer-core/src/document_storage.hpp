@@ -81,19 +81,60 @@ struct Storage {
         }
         return found;
     }
-    void lower(uint32_t at, size_t depth = 0) {
+    uint32_t make_element_token(std::string_view tag_name, std::string_view class_name = {}) {
+        const auto obj = begin(Kind::object);
+        scalar(Kind::key, "tag", Field::tag);
+        scalar(Kind::string, tag_name);
+        if (!class_name.empty()) {
+            scalar(Kind::key, "htmlAttributes");
+            const auto attrs = begin(Kind::object);
+            scalar(Kind::key, "class");
+            scalar(Kind::string, class_name);
+            end(attrs);
+        }
+        end(obj);
+        return obj;
+    }
+
+    void lower(uint32_t at, size_t depth = 0, std::string_view parent_tag = {}) {
         if (depth > 512) throw std::length_error("Glossary nesting exceeds 512");
-        const auto& token = tokens[at];
-        if (token.kind == Kind::array) {
-            for (auto child = at + 1; child < token.end; child = tokens[child].end) lower(child, depth + 1);
+        const auto kind = tokens[at].kind;
+        const auto token_end = tokens[at].end;
+        const auto token_length = tokens[at].length;
+        if (kind == Kind::array) {
+            std::vector<uint32_t> children;
+            bool all_strings = true;
+            for (auto child = at + 1; child < token_end; child = tokens[child].end) {
+                children.push_back(child);
+                if (tokens[child].kind != Kind::string) all_strings = false;
+            }
+            const bool is_block_parent = parent_tag.empty() || parent_tag == "div" || parent_tag == "section" || parent_tag == "article";
+            if (all_strings && children.size() > 1 && is_block_parent) {
+                const auto ul_token = make_element_token("ul", "glossary-list");
+                ++counts.elements;
+                ++counts.lists;
+                operations.push_back({OpKind::open, {}, ul_token});
+                for (const uint32_t child : children) {
+                    const auto li_token = make_element_token("li");
+                    ++counts.elements;
+                    operations.push_back({OpKind::open, {}, li_token});
+                    operations.push_back({OpKind::text, {}, child});
+                    counts.text_bytes += tokens[child].length;
+                    operations.push_back({OpKind::close, {}, li_token});
+                }
+                operations.push_back({OpKind::close, {}, ul_token});
+                return;
+            }
+            const std::string next_parent(parent_tag);
+            for (const uint32_t child : children) lower(child, depth + 1, next_parent);
             return;
         }
-        if (token.kind == Kind::string || token.kind == Kind::number || token.kind == Kind::boolean) {
+        if (kind == Kind::string || kind == Kind::number || kind == Kind::boolean) {
             operations.push_back({OpKind::text, {}, at});
-            counts.text_bytes += token.length;
+            counts.text_bytes += token_length;
             return;
         }
-        if (token.kind != Kind::object) return;
+        if (kind != Kind::object) return;
         const auto members = fields(at);
         const auto data = members[static_cast<uint8_t>(Field::data)];
         if(data != UINT32_MAX && tokens[data].kind == Kind::object) {
@@ -108,30 +149,33 @@ struct Storage {
         const auto tag_name = tag == UINT32_MAX ? std::string_view{} : value(tag);
         const auto type_name = type == UINT32_MAX ? std::string_view{} : value(type);
         const bool wrapper = type_name == "structured-content";
+        const bool is_rt = tag_name == "rt";
+        const std::string child_parent = wrapper ? std::string(parent_tag)
+            : (tag_name.empty() ? std::string("span") : std::string(tag_name));
         if (!wrapper) {
             ++counts.elements;
             if (tag_name == "ruby" || ruby != UINT32_MAX) ++counts.ruby_groups;
-            if (tag_name == "rt") ++counts.ruby_readings;
+            if (is_rt) ++counts.ruby_readings;
             if (tag_name == "table") ++counts.tables;
             if (tag_name == "tr") ++counts.rows;
             if (tag_name == "td" || tag_name == "th") ++counts.cells;
             if (tag_name == "ol" || tag_name == "ul") ++counts.lists;
-            operations.push_back({tag_name == "rt" ? OpKind::reading_open : OpKind::open, {}, at});
+            operations.push_back({is_rt ? OpKind::reading_open : OpKind::open, {}, at});
         }
-        if (text != UINT32_MAX) lower(text, depth + 1);
+        if (text != UINT32_MAX) lower(text, depth + 1, child_parent);
         else if (ruby != UINT32_MAX && tokens[ruby].kind == Kind::object) {
             const auto ruby_members = fields(ruby);
             const auto base = ruby_members[static_cast<uint8_t>(Field::text)];
             const auto reading = ruby_members[static_cast<uint8_t>(Field::rt)];
-            if (base != UINT32_MAX) lower(base, depth + 1);
+            if (base != UINT32_MAX) lower(base, depth + 1, child_parent);
             if (reading != UINT32_MAX) {
                 ++counts.ruby_readings;
                 operations.push_back({OpKind::reading_open, {}, reading});
-                lower(reading, depth + 1);
+                lower(reading, depth + 1, "rt");
                 operations.push_back({OpKind::reading_close, {}, reading});
             }
-        } else if (content != UINT32_MAX) lower(content, depth + 1);
-        if (!wrapper) operations.push_back({tag_name == "rt" ? OpKind::reading_close : OpKind::close, {}, at});
+        } else if (content != UINT32_MAX) lower(content, depth + 1, child_parent);
+        if (!wrapper) operations.push_back({is_rt ? OpKind::reading_close : OpKind::close, {}, at});
     }
     void finish_source(uint32_t first, bool json) {
         const auto first_operation = checked_index(operations.size());

@@ -308,10 +308,23 @@ private fun compactGlossarySource(glosses: List<GlossaryEntry>, compactTags: Boo
             shown
         }
         if (shownTags.isNotEmpty()) content.put(shownTags.joinToString(" ") + " ")
-        items.forEach { item -> if (item != null && item != JSONObject.NULL) content.put(item) }
+        if (parsed is JSONArray && items.size > 1 && items.all { it is String }) {
+            items.forEachIndexed { itemIndex, item ->
+                if (itemIndex > 0) {
+                    content.put(JSONObject().put("tag", "span")
+                        .put("style", JSONObject().put("color", "var(--secondary)"))
+                        .put("content", " | "))
+                }
+                content.put(item)
+            }
+        } else {
+            items.forEach { item -> if (item != null && item != JSONObject.NULL) content.put(item) }
+        }
     }
     if (content.length() == 0) return null
-    return JSONObject().put("type", "structured-content").put("content", content).toString()
+    return JSONObject().put("type", "structured-content")
+        .put("content", JSONObject().put("tag", "span").put("content", content))
+        .toString()
 }
 
 private fun NativeCardBuilder.pitchImage(morae: List<String>, high: BooleanArray, color: String) {
