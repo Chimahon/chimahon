@@ -579,7 +579,8 @@ fun OcrLookupPopup(
                     val ordered = chimahon.diagnostics.LookupProfiler.section(result.profilingId, "results.order") {
                         orderLookupResultsForDisplay(result.results, activeProfile, context)
                     }
-                    preparation = if (nativeLookup && result.session != 0L && generation == lookupGeneration && visibleRef.value && requestInput === lookupInputRef.value) {
+                    val canPrepare = nativeLookup && generation == lookupGeneration && visibleRef.value && requestInput === lookupInputRef.value
+                    preparation = if (canPrepare && result.session != 0L) {
                         scope.prepareDictionaryCards(
                             results = ordered,
                             session = result.session,
@@ -590,11 +591,11 @@ fun OcrLookupPopup(
                             resolveSourceTitle = { getDictionarySourceTitle(context, it) },
                         )
                     } else null
-                    val slot = if (preparation != null) {
+                    val slot = if (canPrepare && ordered.isNotEmpty() && planBuilder != null) {
                         /* Started through a slot so its first card can be published to the popup
                            before the whole plan is ready. */
                         DictionaryPlanSlot(scope).also { created ->
-                            created.start(checkNotNull(planBuilder), ordered, result.styles,
+                            created.start(planBuilder, ordered, result.styles,
                                 result.profilingId, preparation, entryJsons)
                         }
                     } else null
