@@ -1,11 +1,26 @@
 package chimahon.novel.data.epub
 
 import java.io.File
+import java.security.MessageDigest
 
 private val nativeImageExtensions = listOf(".jpg", ".jpeg", ".png", ".webp")
+private val safeImageExtRegex = Regex("[a-z0-9]{1,8}")
 
 private fun isNativeImageHref(href: String?): Boolean {
     return href != null && nativeImageExtensions.any { href.endsWith(it, ignoreCase = true) }
+}
+
+private fun sha256Hex(input: String): String {
+    val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+    return digest.take(16).joinToString("") { "%02x".format(it) }
+}
+
+private fun buildImageCacheFile(epubFile: File, chapterHref: String): File {
+    val epubKey = sha256Hex("${epubFile.canonicalPath}|${epubFile.length()}|${epubFile.lastModified()}")
+    val cacheDir = File(File(System.getProperty("java.io.tmpdir"), "epub_img_cache"), epubKey)
+    val rawExt = chapterHref.substringAfterLast('.', "").lowercase()
+    val ext = if (rawExt.matches(safeImageExtRegex)) ".$rawExt" else ""
+    return File(cacheDir, "${sha256Hex(chapterHref)}$ext")
 }
 
 class EpubParser {
@@ -46,15 +61,23 @@ class EpubParser {
                 val chapterHref = if (href != null) "$contentDir$href" else null
                 val imageUrl = if (isImageOnly && chapterHref != null) {
                     if (isDirectory) {
-                        "file://${File(epubFile, chapterHref).absolutePath}"
+                        val base = epubFile.canonicalFile
+                        val target = File(base, chapterHref).canonicalFile
+                        if (target.path.startsWith(base.path + File.separator)) {
+                            "file://${target.absolutePath}"
+                        } else {
+                            null
+                        }
                     } else {
                         val stream = extractor.getFileStream(chapterHref)
                         if (stream != null) {
-                            val cacheDir = File(System.getProperty("java.io.tmpdir"), "epub_img_cache")
-                            cacheDir.mkdirs()
-                            val cached = File(cacheDir, chapterHref.substringAfterLast("/"))
+                            val cached = buildImageCacheFile(epubFile, chapterHref)
                             cached.parentFile?.mkdirs()
-                            stream.use { it.copyTo(cached.outputStream()) }
+                            stream.use { input ->
+                                cached.outputStream().use { out ->
+                                    input.copyTo(out)
+                                }
+                            }
                             "file://${cached.absolutePath}"
                         } else {
                             null

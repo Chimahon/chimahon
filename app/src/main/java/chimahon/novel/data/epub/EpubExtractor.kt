@@ -96,10 +96,15 @@ class EpubExtractor(private val epubFile: File) : EpubExtractorBase() {
 
 class DirectoryExtractor(private val directory: File) : EpubExtractorBase() {
 
+    private fun resolveContainedFile(path: String): File? {
+        val base = directory.canonicalFile
+        val target = File(base, path).canonicalFile
+        return target.takeIf { it.path.startsWith(base.path + File.separator) && it.isFile }
+    }
+
     override fun getFileContent(path: String): String? {
         return try {
-            val file = File(directory, path)
-            if (file.exists()) file.readText() else null
+            resolveContainedFile(path)?.readText()
         } catch (e: Exception) {
             null
         }
@@ -107,8 +112,7 @@ class DirectoryExtractor(private val directory: File) : EpubExtractorBase() {
 
     override fun getFileStream(path: String): InputStream? {
         return try {
-            val file = File(directory, path)
-            if (file.exists()) file.inputStream() else null
+            resolveContainedFile(path)?.inputStream()
         } catch (e: Exception) {
             null
         }
