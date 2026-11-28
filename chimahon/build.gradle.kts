@@ -35,9 +35,14 @@ android {
                     // Default is arm64-v8a. Local emulator runs can select another ABI with
                     // -Pchimahon.debugAbi=x86_64 without changing release ABI filters.
                     abiFilters(
-                        *(project.findProperty("chimahon.debugAbi") as String? ?: "arm64-v8a")
+                        *(providers.gradleProperty("chimahon.debugAbi").orNull ?: "arm64-v8a")
                             .split(",").map(String::trim).toTypedArray(),
                     )
+                    val keepNativeDebugSymbols = providers.gradleProperty("chimahon.nativeDebugSymbols").orNull.toBoolean()
+                    if (!keepNativeDebugSymbols) {
+                        cFlags("-g0")
+                        cppFlags("-g0")
+                    }
                 }
             }
         }
@@ -110,4 +115,10 @@ dependencies {
     testImplementation(libs.bundles.test)
     testImplementation(kotlinx.coroutines.test)
     testRuntimeOnly(libs.junit.platform.launcher)
+}
+
+val cleanNative = providers.gradleProperty("chimahon.cleanNative").orNull.toBoolean() ||
+    providers.environmentVariable("CI").isPresent
+tasks.matching { it.name.startsWith("externalNativeBuildClean") }.configureEach {
+    enabled = cleanNative
 }
