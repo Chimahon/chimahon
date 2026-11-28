@@ -47,6 +47,38 @@ internal class NativePortableDrawing(handle: Long) {
     }
 
     @Synchronized
+    fun nearestCharRange(source: Int, x: Float, y: Float): IntArray? {
+        val handle = allocation.handle.get()
+        check(handle != 0L) { "Portable document is closed" }
+        try { return DictionaryCore.nearestCharRange(handle, source, x, y) }
+        finally { fence() }
+    }
+
+    @Synchronized
+    fun sourceBounds(source: Int): IntArray? {
+        val handle = allocation.handle.get()
+        check(handle != 0L) { "Portable document is closed" }
+        try { return DictionaryCore.sourceBounds(handle, source) }
+        finally { fence() }
+    }
+
+    @Synchronized
+    fun rangeRects(source: Int, startOffset: Int, endOffset: Int): FloatArray {
+        val handle = allocation.handle.get()
+        check(handle != 0L) { "Portable document is closed" }
+        try { return DictionaryCore.rangeRects(handle, source, startOffset, endOffset) }
+        finally { fence() }
+    }
+
+    @Synchronized
+    fun rangeText(source: Int, startOffset: Int, endOffset: Int): String {
+        val handle = allocation.handle.get()
+        check(handle != 0L) { "Portable document is closed" }
+        try { return DictionaryCore.rangeText(handle, source, startOffset, endOffset) ?: "" }
+        finally { fence() }
+    }
+
+    @Synchronized
     fun close() = allocation.release()
 
     /* Reference.reachabilityFence is Java 9 / API 28. On 26-27 the synchronized

@@ -244,6 +244,12 @@ fun OcrLookupPopup(
         nativeRecursiveSelection.clear()
     }
     var contentReady by remember { mutableStateOf(false) }
+    var nativeTextSelectionActive by remember { mutableStateOf(false) }
+    LaunchedEffect(visible) {
+        if (!visible) {
+            nativeTextSelectionActive = false
+        }
+    }
     var readyNativeFrameId by remember(visible) { mutableStateOf<String?>(null) }
     // Tracks the lookupGeneration value at the time content was last painted.
     // Used to distinguish a fresh lookup (hide stale content) from a same-lookup
@@ -1699,6 +1705,7 @@ fun OcrLookupPopup(
                             onPlanReady = composePlanReady,
                             onNavigateReady = onNativeNavigateReady,
                             requestFocusOnMount = true,
+                            onTextSelectionActiveChange = { nativeTextSelectionActive = it },
                             modifier = Modifier.fillMaxSize(),
                         )
                         }
@@ -1764,7 +1771,7 @@ fun OcrLookupPopup(
                 offset = IntOffset(layoutResult.x.roundToInt(), layoutResult.y.roundToInt()),
                 onDismissRequest = { dismissPopup() },
                 properties = PopupProperties(
-                    focusable = dismissOnOutsideTap,
+                    focusable = dismissOnOutsideTap || nativeTextSelectionActive,
                     dismissOnClickOutside = dismissOnOutsideTap,
                 ),
             ) {

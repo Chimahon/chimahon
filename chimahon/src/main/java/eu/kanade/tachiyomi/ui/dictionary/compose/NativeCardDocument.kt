@@ -100,18 +100,18 @@ public fun NativeDocumentContent(document: NativeGlossaryDocument, dictionary: S
     onLookup: ((String) -> Unit)?, onAction: (StructuredNode.Element) -> Unit,
     modifier: Modifier = Modifier, onLongAction: ((StructuredNode.Element) -> Unit)? = null,
     onKanjiLookup: ((String) -> Unit)? = null, onRecursiveLookup: ((NativeGlossaryHit) -> Unit)? = null,
-    onDetails: ((NativeGlossaryDetails) -> Unit)? = null) {
+    onDetails: ((NativeGlossaryDetails) -> Unit)? = null, onTextSelectionChanged: ((String?) -> Unit)? = null) {
     val selection = LocalNativeRecursiveSelection.current
     if (document.images.isEmpty()) {
         AndroidView(modifier = modifier, factory = { createNativeGlossaryView(it, document) }, update = {
-            it.bind(document, dictionary, onLookup, onAction, onLongAction, onKanjiLookup, onRecursiveLookup, selection, onDetails)
+            it.bind(document, dictionary, onLookup, onAction, onLongAction, onKanjiLookup, onRecursiveLookup, selection, onDetails, onTextSelectionChanged)
         })
         return
     }
     val media = LocalMediaDataUris.current
     Layout(modifier = modifier, content = {
         AndroidView(factory = { createNativeGlossaryView(it, document) }, update = {
-            it.bind(document, dictionary, onLookup, onAction, onLongAction, onKanjiLookup, onRecursiveLookup, selection, onDetails)
+            it.bind(document, dictionary, onLookup, onAction, onLongAction, onKanjiLookup, onRecursiveLookup, selection, onDetails, onTextSelectionChanged)
         })
         document.images.forEach { image ->
             val props = image.source.attributes.properties
