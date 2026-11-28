@@ -581,35 +581,6 @@ class OcrCacheManager(
         },
         language = language,
     )
-
-    // Legacy methods for backward compatibility during migration
-    @Deprecated("Use new method with Manga, Chapter, Source parameters")
-    suspend fun saveOcrBlocks(
-        mangaId: Long,
-        chapterUrl: String,
-        pageIndex: Int,
-        blocks: List<OcrTextBlock>,
-        language: String,
-    ) {
-        // Legacy - no-op, will be removed
-    }
-
-    @Deprecated("Use new method with Manga, Chapter, Source parameters")
-    suspend fun loadOcrBlocks(
-        mangaId: Long,
-        chapterUrl: String,
-        pageIndex: Int,
-    ): List<OcrTextBlock>? = null
-
-    @Deprecated("Use new method with Manga, Chapter, Source parameters")
-    suspend fun deleteOcrForChapter(mangaId: Long, chapterUrl: String) {
-        // Legacy - no-op
-    }
-
-    @Deprecated("Use new method with Manga, Chapter, Source parameters")
-    suspend fun deleteOcrForManga(mangaId: Long) {
-        // Legacy - no-op
-    }
 }
 
 /**

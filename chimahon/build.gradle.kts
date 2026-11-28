@@ -98,7 +98,6 @@ dependencies {
     implementation(libs.compose.webview)
     implementation(libs.jsoup)
     implementation(libs.datastore.preferences)
-    implementation(libs.bundles.media3)
 
     // Zoomable image viewer for novel illustrations
     implementation(libs.subsamplingscaleimageview) {

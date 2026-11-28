@@ -317,7 +317,7 @@ private fun String.urlQueryDecoded(): String =
 private fun String.urlPathSegment(): String =
     split("/").joinToString("/") { it.urlQueryComponent() }
 
-internal fun String.driveQueryLiteral(): String =
+private fun String.driveQueryLiteral(): String =
     replace("\\", "\\\\").replace("'", "\\'")
 
 private fun ByteArrayOutputStream.writeUtf8(text: String) {

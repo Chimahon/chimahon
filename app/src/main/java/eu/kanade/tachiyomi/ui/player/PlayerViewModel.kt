@@ -1921,6 +1921,7 @@ class PlayerViewModel @JvmOverloads constructor(
         val secondaryKey: String?,
     )
 
+    private val addedTracksLock = Any()
     private val addedSubtitleTracksByEpisodeId = mutableMapOf<Long, MutableList<AddedSubtitleTrack>>()
     private val addedAudioTracksByEpisodeId = mutableMapOf<Long, MutableList<AddedAudioTrack>>()
     private val subtitleTrackSelectionsByEpisodeId = mutableMapOf<Long, SubtitleTrackSelection>()
@@ -2167,38 +2168,47 @@ class PlayerViewModel @JvmOverloads constructor(
 
     private fun rememberAddedSubtitleForCurrentEpisode(track: AddedSubtitleTrack) {
         val episodeId = currentSubtitleEpisodeId() ?: return
-        val tracks = addedSubtitleTracksByEpisodeId.getOrPut(episodeId) { mutableListOf() }
-        val sourceKey = if (track.isContentUri) track.uriString else track.path
-        if (tracks.none { existing ->
-                existing.isContentUri == track.isContentUri &&
-                    (if (existing.isContentUri) existing.uriString else existing.path) == sourceKey
+        synchronized(addedTracksLock) {
+            val tracks = addedSubtitleTracksByEpisodeId.getOrPut(episodeId) { mutableListOf() }
+            val sourceKey = if (track.isContentUri) track.uriString else track.path
+            if (tracks.none { existing ->
+                    existing.isContentUri == track.isContentUri &&
+                        (if (existing.isContentUri) existing.uriString else existing.path) == sourceKey
+                }
+            ) {
+                tracks += track
             }
-        ) {
-            tracks += track
+            pendingSubtitleSelectionKey = track.selectionKey()
         }
-        pendingSubtitleSelectionKey = track.selectionKey()
     }
 
     private fun rememberSubtitleSelectionForCurrentEpisode() {
         val episodeId = currentSubtitleEpisodeId() ?: return
         val (primarySid, secondarySid) = selectedSubtitles.value
         val tracks = subtitleTracks.value
-        subtitleTrackSelectionsByEpisodeId[episodeId] = SubtitleTrackSelection(
+        val selection = SubtitleTrackSelection(
             primaryKey = tracks.firstOrNull { it.id == primarySid }?.selectionKey(),
             secondaryKey = tracks.firstOrNull { it.id == secondarySid }?.selectionKey(),
         )
+        synchronized(addedTracksLock) {
+            subtitleTrackSelectionsByEpisodeId[episodeId] = selection
+        }
     }
 
     fun restoreAddedSubtitlesForCurrentEpisode(): Int {
         val episodeId = currentSubtitleEpisodeId() ?: return 0
-        val tracks = addedSubtitleTracksByEpisodeId.getOrPut(episodeId) { mutableListOf() }
-        for (file in savedJimakuSubtitles(episodeId)) {
-            if (tracks.none { !it.isContentUri && it.path == file.absolutePath }) {
-                tracks += AddedSubtitleTrack(file.toURI().toString(), file.absolutePath, file.name, false)
+        val jimakuFiles = savedJimakuSubtitles(episodeId)
+        val tracksSnapshot = synchronized(addedTracksLock) {
+            val tracks = addedSubtitleTracksByEpisodeId.getOrPut(episodeId) { mutableListOf() }
+            for (file in jimakuFiles) {
+                if (tracks.none { !it.isContentUri && it.path == file.absolutePath }) {
+                    tracks += AddedSubtitleTrack(file.toURI().toString(), file.absolutePath, file.name, false)
+                }
             }
+            tracks.toList()
         }
         var restored = 0
-        tracks.forEach { track ->
+        tracksSnapshot.forEach { track ->
             val path = if (track.isContentUri) {
                 Uri.parse(track.uriString).openContentFd(activity)
             } else {
@@ -2225,20 +2235,24 @@ class PlayerViewModel @JvmOverloads constructor(
 
     private fun rememberAddedAudioForCurrentEpisode(track: AddedAudioTrack) {
         val episodeId = currentEpisode.value?.id ?: return
-        val tracks = addedAudioTracksByEpisodeId.getOrPut(episodeId) { mutableListOf() }
-        val sourceKey = if (track.isContentUri) track.uriString else track.path
-        if (tracks.none { existing ->
-                existing.isContentUri == track.isContentUri &&
-                    (if (existing.isContentUri) existing.uriString else existing.path) == sourceKey
+        synchronized(addedTracksLock) {
+            val tracks = addedAudioTracksByEpisodeId.getOrPut(episodeId) { mutableListOf() }
+            val sourceKey = if (track.isContentUri) track.uriString else track.path
+            if (tracks.none { existing ->
+                    existing.isContentUri == track.isContentUri &&
+                        (if (existing.isContentUri) existing.uriString else existing.path) == sourceKey
+                }
+            ) {
+                tracks += track
             }
-        ) {
-            tracks += track
         }
     }
 
     fun restoreAddedAudioForCurrentEpisode(): Int {
         val episodeId = currentEpisode.value?.id ?: return 0
-        val tracks = addedAudioTracksByEpisodeId[episodeId].orEmpty()
+        val tracks = synchronized(addedTracksLock) {
+            addedAudioTracksByEpisodeId[episodeId]?.toList().orEmpty()
+        }
         var restored = 0
         tracks.forEach { track ->
             val path = if (track.isContentUri) {
@@ -2260,21 +2274,26 @@ class PlayerViewModel @JvmOverloads constructor(
     private fun restoreSubtitleSelectionForCurrentEpisode(): Boolean {
         val episodeId = currentSubtitleEpisodeId() ?: return false
         val tracks = subtitleTracks.value
-        val savedSelection = subtitleTrackSelectionsByEpisodeId[episodeId]
+        val (savedSelection, fallbackPrimaryKey) = synchronized(addedTracksLock) {
+            val saved = subtitleTrackSelectionsByEpisodeId[episodeId]
+            val fallback = saved?.primaryKey
+                ?: pendingSubtitleSelectionKey
+                ?: addedSubtitleTracksByEpisodeId[episodeId]?.lastOrNull()?.selectionKey()
+            saved to fallback
+        }
 
         if (savedSelection != null && savedSelection.primaryKey == null) {
             activity.player.secondarySid = -1
             activity.player.sid = -1
             _selectedSubtitles.update { Pair(-1, -1) }
             refreshSubtitleCues()
-            pendingSubtitleSelectionKey = null
+            synchronized(addedTracksLock) {
+                pendingSubtitleSelectionKey = null
+            }
             return true
         }
 
-        val primaryKey = savedSelection?.primaryKey
-            ?: pendingSubtitleSelectionKey
-            ?: addedSubtitleTracksByEpisodeId[episodeId]?.lastOrNull()?.selectionKey()
-            ?: return false
+        val primaryKey = fallbackPrimaryKey ?: return false
         val primaryTrack = tracks.firstOrNull { it.selectionKey() == primaryKey } ?: return false
         val secondaryTrack = savedSelection
             ?.secondaryKey
@@ -2286,7 +2305,9 @@ class PlayerViewModel @JvmOverloads constructor(
         activity.player.sid = primaryTrack.id
         _selectedSubtitles.update { Pair(primaryTrack.id, secondaryTrack?.id ?: -1) }
         refreshSubtitleCues()
-        pendingSubtitleSelectionKey = null
+        synchronized(addedTracksLock) {
+            pendingSubtitleSelectionKey = null
+        }
         return true
     }
 

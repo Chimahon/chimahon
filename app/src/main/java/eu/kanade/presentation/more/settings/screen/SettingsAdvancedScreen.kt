@@ -47,6 +47,7 @@ import eu.kanade.tachiyomi.core.security.SecurityPreferences
 import eu.kanade.tachiyomi.data.download.DownloadCache
 import eu.kanade.tachiyomi.data.download.DownloadManager
 import eu.kanade.tachiyomi.data.library.MetadataUpdateJob
+import eu.kanade.tachiyomi.data.library.NovelMetadataUpdateJob
 import eu.kanade.tachiyomi.data.library.anime.AnimeMetadataUpdateJob
 import eu.kanade.tachiyomi.data.updater.AppUpdateJob
 import eu.kanade.tachiyomi.network.NetworkHelper
@@ -408,6 +409,7 @@ object SettingsAdvancedScreen : SearchableSettings {
                     onClick = {
                         MetadataUpdateJob.startNow(context)
                         AnimeMetadataUpdateJob.startNow(context)
+                        NovelMetadataUpdateJob.startNow(context)
                     },
                 ),
                 // KMK -->
