@@ -50,6 +50,7 @@ import chimahon.MediaInfo
 import chimahon.ocr.CropPresets
 import chimahon.ocr.OcrLanguage
 import eu.kanade.tachiyomi.data.ocr.recognizePage
+import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import eu.kanade.tachiyomi.ui.reader.viewer.OcrLookupPopup
 import eu.kanade.tachiyomi.ui.reader.viewer.OcrTextBlock
 import eu.kanade.tachiyomi.ui.reader.viewer.extractOcrLookupString
@@ -256,6 +257,7 @@ internal fun ScreenLookupOverlay(
     val context = LocalContext.current
     val localDensity = LocalDensity.current
     val repository = remember { Injekt.get<DictionaryRepository>() }
+    val readerPreferences: ReaderPreferences = Injekt.get()
     val dictionaryPreferences = remember { Injekt.get<DictionaryPreferences>() }
     val overlayPreference = remember { dictionaryPreferences.showScreenLookupOverlay() }
     val showOverlay by overlayPreference.collectAsState()
@@ -269,6 +271,8 @@ internal fun ScreenLookupOverlay(
     var error by remember { mutableStateOf<String?>(null) }
     var selection by remember { mutableStateOf<OcrSelection?>(null) }
     var showTapHint by remember { mutableStateOf(false) }
+    val showInitialTapHint by readerPreferences.ocrDisplayHint().collectAsState()
+
     var lookupNonce by remember { mutableIntStateOf(0) }
 
     SideEffect {
@@ -301,7 +305,7 @@ internal fun ScreenLookupOverlay(
             if (it.isEmpty()) {
                 error = context.contextStringResource(MR.strings.screen_lookup_no_text)
             } else {
-                showTapHint = true
+                showTapHint = showInitialTapHint
             }
         }.onFailure {
             error = it.message ?: context.contextStringResource(MR.strings.screen_lookup_capture_failed)
