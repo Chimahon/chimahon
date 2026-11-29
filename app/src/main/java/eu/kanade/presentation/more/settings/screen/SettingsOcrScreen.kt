@@ -105,6 +105,9 @@ object SettingsOcrScreen : SearchableSettings {
         val overlayGesturePref = readerPreferences.ocrTwoFingerGestureEnabled()
         val overlayGesture by overlayGesturePref.collectAsState()
         val ocrOutlineVisiblePref = readerPreferences.ocrOutlineVisible()
+        val ocrOutlineVisible by ocrOutlineVisiblePref.collectAsState()
+        val ocrDisplayHintPref = readerPreferences.ocrDisplayHint()
+        val ocrDisplayHint by ocrDisplayHintPref.collectAsState()
 
         val ocrButtonSizePref = dictionaryPreferences.ocrButtonSize()
         val ocrButtonSize by ocrButtonSizePref.collectAsState()
@@ -390,6 +393,11 @@ object SettingsOcrScreen : SearchableSettings {
                         preference = readerPreferences.ocrAutoOnDownload(),
                         title = stringResource(MR.strings.pref_ocr_auto_on_download),
                         subtitle = stringResource(MR.strings.pref_ocr_auto_on_download_summary),
+                    ),
+                    Preference.PreferenceItem.SwitchPreference(
+                        preference = ocrDisplayHintPref,
+                        title = "Show hint",
+                        subtitle = "Display a hint on every OCR",
                     ),
                     Preference.PreferenceItem.SliderPreference(
                         value = videoOcrAudioPadding,
