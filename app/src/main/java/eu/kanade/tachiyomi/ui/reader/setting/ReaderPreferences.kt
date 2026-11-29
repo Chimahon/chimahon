@@ -128,8 +128,6 @@ class ReaderPreferences(
 
     fun ocrOutlineVisible() = preferenceStore.getBoolean("reader_ocr_outline_visible", false)
 
-    fun ocrDisplayHint() = preferenceStore.getBoolean("ocr_display_hint", true)
-
     fun ocrAutoOnDownload() = preferenceStore.getBoolean("ocr_auto_on_download", false)
 
     fun ocrTwoFingerGestureEnabled() = preferenceStore.getBoolean("reader_ocr_two_finger_gesture", false)

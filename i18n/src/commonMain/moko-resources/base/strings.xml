@@ -502,7 +502,6 @@
     <string name="screen_lookup_capture_failed">Could not capture the screen.</string>
     <string name="screen_lookup_finding_text">Finding text…</string>
     <string name="screen_lookup_no_text">No text found</string>
-    <string name="screen_lookup_tap_text">Tap highlighted text to look it up</string>
 
       <!-- General section -->
     <string name="pref_category_theme">Theme</string>
