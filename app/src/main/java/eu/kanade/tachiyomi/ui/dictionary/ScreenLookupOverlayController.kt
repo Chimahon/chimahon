@@ -11,25 +11,41 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
-import androidx.compose.material3.Icon
 import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -49,6 +65,9 @@ import chimahon.DictionaryRepository
 import chimahon.MediaInfo
 import chimahon.ocr.CropPresets
 import chimahon.ocr.OcrLanguage
+import chimahon.ocr.history.ScreenOcrHistoryEntry
+import chimahon.ocr.history.ScreenOcrHistoryPopup
+import chimahon.ocr.history.ScreenOcrHistorySwipe
 import eu.kanade.tachiyomi.data.ocr.recognizePage
 import eu.kanade.tachiyomi.ui.reader.viewer.OcrLookupPopup
 import eu.kanade.tachiyomi.ui.reader.viewer.OcrTextBlock
@@ -64,12 +83,37 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import tachiyomi.core.common.i18n.stringResource as contextStringResource
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.util.collectAsState
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
+import kotlin.math.abs
+import tachiyomi.core.common.i18n.stringResource as contextStringResource
+
+private const val HISTORY_SWIPE_THRESHOLD_DP = 48
+
+private class HistoryPage(
+    val image: Bitmap,
+    val blocks: List<OcrTextBlock>,
+    val label: String,
+    val onSwipe: (ScreenOcrHistorySwipe) -> Unit,
+)
+
+private sealed interface OverlayContent {
+    class Lookup(
+        val screenshot: Bitmap,
+        val onOcrCompleted: ((List<OcrTextBlock>) -> Unit)?,
+    ) : OverlayContent
+
+    class History(
+        val entries: List<ScreenOcrHistoryEntry>,
+        val lastOpenedId: Long?,
+        val onSelect: (ScreenOcrHistoryEntry) -> Unit,
+    ) : OverlayContent
+
+    class HistoryEntry(val page: HistoryPage) : OverlayContent
+}
 
 internal class ScreenLookupOverlayController(
     private val context: Context,
@@ -78,27 +122,54 @@ internal class ScreenLookupOverlayController(
 ) {
     private var overlayView: ComposeView? = null
     private var lifecycleOwner: OverlayLifecycleOwner? = null
-    private var screenshot: Bitmap? = null
     private var cachedProfile: chimahon.anki.AnkiProfile? = null
     private var overlayBackHandler: (() -> Boolean)? = null
     private var overlayBackCallback: Any? = null
+    private val content = mutableStateOf<OverlayContent?>(null)
+    private var historyGridState = LazyGridState()
     private val lookupWarmupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var lookupWarmupJob: Job? = null
 
     val isShowing: Boolean
         get() = overlayView != null
 
-    fun show(nextScreenshot: Bitmap) {
-        dismiss(recycleScreenshot = true, notify = false)
-        screenshot = nextScreenshot
+    val isHistoryGridShowing: Boolean
+        get() = content.value is OverlayContent.History
 
-        val profile = cachedProfile
-            ?: Injekt.get<DictionaryPreferences>().profileStore.getActiveProfile()
-                .also { cachedProfile = it }
-        lookupWarmupJob?.cancel()
-        lookupWarmupJob = lookupWarmupScope.launch {
-            Injekt.get<DictionaryRepository>().warmUp(getDictionaryPaths(context, profile), profile.id)
+    val isHistoryEntryShowing: Boolean
+        get() = content.value is OverlayContent.HistoryEntry
+
+    val isHistoryShowing: Boolean
+        get() = content.value is OverlayContent.History || content.value is OverlayContent.HistoryEntry
+
+    fun show(
+        nextScreenshot: Bitmap,
+        onOcrCompleted: ((List<OcrTextBlock>) -> Unit)? = null,
+    ): Boolean = showContent(OverlayContent.Lookup(nextScreenshot, onOcrCompleted))
+
+    fun showHistory(
+        entries: List<ScreenOcrHistoryEntry>,
+        lastOpenedId: Long?,
+        onSelect: (ScreenOcrHistoryEntry) -> Unit,
+    ): Boolean = showContent(OverlayContent.History(entries, lastOpenedId, onSelect))
+
+    fun showHistoryEntry(
+        image: Bitmap,
+        blocks: List<OcrTextBlock>,
+        label: String,
+        onSwipe: (ScreenOcrHistorySwipe) -> Unit,
+    ): Boolean = showContent(OverlayContent.HistoryEntry(HistoryPage(image, blocks, label, onSwipe)))
+
+    private fun showContent(next: OverlayContent): Boolean {
+        val existing = overlayView
+        if (existing != null) {
+            overlayBackHandler = null
+            content.value = next
+            return false
         }
+
+        val profile = activeProfile()
+        warmUp(profile)
 
         val owner = OverlayLifecycleOwner().also {
             it.performCreate()
@@ -124,11 +195,12 @@ internal class ScreenLookupOverlayController(
             setViewTreeSavedStateRegistryOwner(owner)
             setViewTreeViewModelStoreOwner(owner)
             setComposeContent {
-                ScreenLookupOverlay(
-                    screenshot = nextScreenshot,
+                OverlayContentHost(
+                    contentState = content,
                     activeProfile = profile,
                     onClose = { dismiss() },
                     onBack = { overlayBackHandler = it },
+                    gridState = historyGridState,
                 )
             }
         }
@@ -151,30 +223,49 @@ internal class ScreenLookupOverlayController(
                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
         }
 
+        content.value = next
         windowManager.addView(view, params)
         overlayView = view
         view.requestFocus()
         registerBackCallback(view)
+        return true
     }
 
-    fun dismiss(recycleScreenshot: Boolean = true, notify: Boolean = true) {
+    private fun activeProfile(): chimahon.anki.AnkiProfile {
+        return cachedProfile
+            ?: Injekt.get<DictionaryPreferences>().profileStore.getActiveProfile()
+                .also { cachedProfile = it }
+    }
+
+    private fun warmUp(profile: chimahon.anki.AnkiProfile) {
+        lookupWarmupJob?.cancel()
+        lookupWarmupJob = lookupWarmupScope.launch {
+            Injekt.get<DictionaryRepository>().warmUp(getDictionaryPaths(context, profile), profile.id)
+        }
+    }
+
+    fun dismiss() {
+        dismiss(notify = true)
+    }
+
+    private fun dismiss(notify: Boolean) {
         overlayView?.let { view ->
             unregisterBackCallback(view)
             runCatching { windowManager.removeView(view) }
         }
         overlayView = null
         overlayBackHandler = null
+        content.value = null
         lifecycleOwner?.performDestroy()
         lifecycleOwner = null
-        if (recycleScreenshot) {
-            screenshot?.takeUnless { it.isRecycled }?.recycle()
+        if (notify) {
+            historyGridState = LazyGridState()
+            onDismiss()
         }
-        screenshot = null
-        if (notify) onDismiss()
     }
 
     fun release() {
-        dismiss(recycleScreenshot = true, notify = false)
+        dismiss(notify = false)
         lookupWarmupJob?.cancel()
         lookupWarmupJob = null
         cachedProfile = null
@@ -240,11 +331,69 @@ private class OverlayLifecycleOwner :
 }
 
 @Composable
+private fun OverlayContentHost(
+    contentState: State<OverlayContent?>,
+    activeProfile: chimahon.anki.AnkiProfile,
+    onClose: () -> Unit,
+    onBack: ((() -> Boolean) -> Unit)?,
+    gridState: LazyGridState,
+) {
+    when (val content = contentState.value) {
+        is OverlayContent.Lookup -> {
+            DisposableEffect(content) {
+                onDispose { content.screenshot.recycleIfNeeded() }
+            }
+            ScreenLookupOverlay(
+                screenshot = content.screenshot,
+                activeProfile = activeProfile,
+                onClose = onClose,
+                onBack = onBack,
+                onOcrCompleted = content.onOcrCompleted,
+            )
+        }
+        is OverlayContent.History -> {
+            ScreenOcrHistoryPopup(
+                entries = content.entries,
+                lastOpenedId = content.lastOpenedId,
+                onSelect = content.onSelect,
+                onClose = onClose,
+                gridState = gridState,
+            )
+        }
+        is OverlayContent.HistoryEntry -> {
+            DisposableEffect(content) {
+                onDispose { content.page.image.recycleIfNeeded() }
+            }
+            ScreenLookupOverlay(
+                screenshot = content.page.image,
+                activeProfile = activeProfile,
+                onClose = onClose,
+                onBack = onBack,
+                initialBlocks = content.page.blocks,
+                displayImage = content.page.image,
+                historyLabel = content.page.label,
+                onHistorySwipe = content.page.onSwipe,
+            )
+        }
+        null -> Unit
+    }
+}
+
+private fun Bitmap.recycleIfNeeded() {
+    if (!isRecycled) recycle()
+}
+
+@Composable
 internal fun ScreenLookupOverlay(
     screenshot: Bitmap,
     activeProfile: chimahon.anki.AnkiProfile,
     onClose: () -> Unit,
     onBack: ((() -> Boolean) -> Unit)? = null,
+    initialBlocks: List<OcrTextBlock>? = null,
+    displayImage: Bitmap? = null,
+    historyLabel: String? = null,
+    onHistorySwipe: ((ScreenOcrHistorySwipe) -> Unit)? = null,
+    onOcrCompleted: ((List<OcrTextBlock>) -> Unit)? = null,
     type: String = "screen",
     mediaInfo: MediaInfo? = null,
     titleId: String? = null,
@@ -258,15 +407,19 @@ internal fun ScreenLookupOverlay(
     val showOverlay by overlayPreference.collectAsState()
     val boxScaleX = dictionaryPreferences.ocrBoxScaleX().get()
     val boxScaleY = dictionaryPreferences.ocrBoxScaleY().get()
+    val currentOnOcrCompleted by rememberUpdatedState(onOcrCompleted)
+    val currentOnHistorySwipe by rememberUpdatedState(onHistorySwipe)
 
-    var matchedCharCount by remember { mutableIntStateOf(0) }
-    var matchOffset by remember { mutableIntStateOf(0) }
-    var blocks by remember { mutableStateOf<List<OcrTextBlock>>(emptyList()) }
-    var isLoading by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var selection by remember { mutableStateOf<OcrSelection?>(null) }
+    var matchedCharCount by remember(screenshot) { mutableIntStateOf(0) }
+    var matchOffset by remember(screenshot) { mutableIntStateOf(0) }
+    var blocks by remember(screenshot) { mutableStateOf(initialBlocks ?: emptyList()) }
+    var isLoading by remember(screenshot) { mutableStateOf(initialBlocks == null) }
+    var error by remember(screenshot) { mutableStateOf<String?>(null) }
+    var selection by remember(screenshot) { mutableStateOf<OcrSelection?>(null) }
+    var lookupNonce by remember(screenshot) { mutableIntStateOf(0) }
 
-    var lookupNonce by remember { mutableIntStateOf(0) }
+    val canSwipeHistory = displayImage != null && selection == null && onHistorySwipe != null
+    val historySwipeThreshold = with(localDensity) { HISTORY_SWIPE_THRESHOLD_DP.dp.toPx() }
 
     SideEffect {
         onBack?.invoke {
@@ -279,7 +432,14 @@ internal fun ScreenLookupOverlay(
         }
     }
 
-    LaunchedEffect(screenshot, activeProfile.languageCode) {
+    LaunchedEffect(screenshot, activeProfile.languageCode, initialBlocks) {
+        if (initialBlocks != null) {
+            blocks = initialBlocks
+            isLoading = false
+            error = null
+            return@LaunchedEffect
+        }
+
         isLoading = true
         error = null
         blocks = emptyList()
@@ -294,6 +454,7 @@ internal fun ScreenLookupOverlay(
             }
         }.onSuccess {
             blocks = it
+            currentOnOcrCompleted?.invoke(it)
             if (it.isEmpty()) {
                 error = context.contextStringResource(MR.strings.screen_lookup_no_text)
             }
@@ -305,14 +466,79 @@ internal fun ScreenLookupOverlay(
 
     BoxWithConstraints(
         modifier = Modifier
-            .fillMaxSize(),
+            .fillMaxSize()
+            .pointerInput(canSwipeHistory, screenshot, historySwipeThreshold) {
+                if (!canSwipeHistory) return@pointerInput
+                val onSwipe = currentOnHistorySwipe ?: return@pointerInput
+                var distance = 0f
+                var triggered = false
+                detectHorizontalDragGestures(
+                    onDragStart = {
+                        distance = 0f
+                        triggered = false
+                    },
+                    onHorizontalDrag = { change, dragAmount ->
+                        if (triggered) return@detectHorizontalDragGestures
+                        distance += dragAmount
+                        if (abs(distance) >= historySwipeThreshold) {
+                            triggered = true
+                            change.consume()
+                            onSwipe(
+                                if (distance < 0f) {
+                                    ScreenOcrHistorySwipe.OLDER
+                                } else {
+                                    ScreenOcrHistorySwipe.NEWER
+                                },
+                            )
+                        }
+                    },
+                    onDragEnd = {
+                        distance = 0f
+                        triggered = false
+                    },
+                    onDragCancel = {
+                        distance = 0f
+                        triggered = false
+                    },
+                )
+            },
     ) {
         val widthPx = with(localDensity) { maxWidth.toPx() }
         val heightPx = with(localDensity) { maxHeight.toPx() }
+        val fittedRect = remember(displayImage, widthPx, heightPx) {
+            displayImage?.let { fitImageRect(it.width, it.height, widthPx, heightPx) }
+        }
+        val canvasBlocks = remember(blocks, fittedRect, widthPx, heightPx) {
+            if (fittedRect != null) {
+                remapBlocksToCanvas(blocks, fittedRect, widthPx, heightPx)
+            } else {
+                blocks
+            }
+        }
+
+        LaunchedEffect(widthPx, heightPx) {
+            selection = null
+            matchedCharCount = 0
+            matchOffset = 0
+        }
+
+        if (displayImage != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black),
+            )
+            Image(
+                bitmap = remember(displayImage) { displayImage.asImageBitmap() },
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
 
         OcrBlockCanvas(
-            blocks = blocks,
-            showBoxes = showOverlay,
+            blocks = canvasBlocks,
+            showBoxes = displayImage != null || showOverlay,
             boxScaleX = boxScaleX,
             boxScaleY = boxScaleY,
             activeBlock = selection?.block,
@@ -367,14 +593,30 @@ internal fun ScreenLookupOverlay(
             modifier = Modifier.align(Alignment.Center),
         )
 
-        FilledTonalIconButton(
-            onClick = { overlayPreference.set(!showOverlay) },
-            modifier = Modifier.align(Alignment.TopEnd).padding(top = 16.dp, end = 16.dp),
-        ) {
-            Icon(
-                imageVector = if (showOverlay) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                contentDescription = if (showOverlay) "Hide OCR overlay" else "Show OCR overlay",
-            )
+        if (displayImage == null) {
+            FilledTonalIconButton(
+                onClick = { overlayPreference.set(!showOverlay) },
+                modifier = Modifier.align(Alignment.TopEnd).padding(top = 16.dp, end = 16.dp),
+            ) {
+                Icon(
+                    imageVector = if (showOverlay) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                    contentDescription = if (showOverlay) "Hide OCR overlay" else "Show OCR overlay",
+                )
+            }
+        } else if (historyLabel != null) {
+            Surface(
+                modifier = Modifier.align(Alignment.TopStart).padding(top = 16.dp, start = 16.dp),
+                shape = RoundedCornerShape(50),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                tonalElevation = 3.dp,
+            ) {
+                Text(
+                    text = historyLabel,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
         }
 
         val selected = selection
@@ -383,15 +625,34 @@ internal fun ScreenLookupOverlay(
         val cropPreset = chimahon.ocr.CropPresets.aspectByKey(cropPresetKey)
 
         if (selected != null) {
+            val fitted = fittedRect
+            val cropAnchorX: Float
+            val cropAnchorY: Float
+            val cropAnchorWidth: Float
+            val cropAnchorHeight: Float
+            if (displayImage != null && fitted != null && fitted.width > 0f && fitted.height > 0f) {
+                val scaleX = screenshot.width / fitted.width
+                val scaleY = screenshot.height / fitted.height
+                cropAnchorX = (selected.anchorX - fitted.left) * scaleX
+                cropAnchorY = (selected.anchorY - fitted.top) * scaleY
+                cropAnchorWidth = selected.anchorWidth * scaleX
+                cropAnchorHeight = selected.anchorHeight * scaleY
+            } else {
+                cropAnchorX = selected.anchorX
+                cropAnchorY = selected.anchorY
+                cropAnchorWidth = selected.anchorWidth
+                cropAnchorHeight = selected.anchorHeight
+            }
+
             val (popupScreenshot, popupOnRequestScreenshot) = if (cropMode == "no_screenshot") {
                 null to null
             } else if (cropPreset != null) {
                 val cropped = cropAroundAnchor(
                     bitmap = screenshot,
-                    anchorX = selected.anchorX,
-                    anchorY = selected.anchorY,
-                    anchorWidth = selected.anchorWidth,
-                    anchorHeight = selected.anchorHeight,
+                    anchorX = cropAnchorX,
+                    anchorY = cropAnchorY,
+                    anchorWidth = cropAnchorWidth,
+                    anchorHeight = cropAnchorHeight,
                     aspectX = cropPreset.x,
                     aspectY = cropPreset.y,
                 )
