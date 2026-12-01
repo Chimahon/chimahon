@@ -60,6 +60,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import chimahon.player.SingleTapAction
+import chimahon.player.resolveSingleTapAction
 import eu.kanade.presentation.player.components.LeftSideOvalShape
 import eu.kanade.presentation.player.components.RightSideOvalShape
 import eu.kanade.presentation.theme.playerRippleConfiguration
@@ -133,6 +135,7 @@ fun GestureHandler(
     val controlsShown by viewModel.controlsShown.collectAsState()
     val areControlsLocked by viewModel.areControlsLocked.collectAsState()
     val disableLongPressScr by playerPreferences.disableLongPressScreenshot().collectAsState()
+    val toggleControlsOnLongTap by playerPreferences.toggleControlsOnLongTap().collectAsState()
     val tapTopAreaToPauseEnabled by playerPreferences.tapTopAreaToPause().collectAsState()
     val pauseAreaHeight by playerPreferences.pauseAreaHeight().collectAsState()
     val seekAmount by viewModel.doubleTapSeekAmount.collectAsState()
@@ -181,6 +184,9 @@ fun GestureHandler(
                     var dismissedPanelOnPress = false
                     val doubleTapWindowMillis = 220L
                     val doubleTapDistance = viewConfiguration.touchSlop * 4
+                    val controlsOnLongTapOnly = toggleControlsOnLongTap &&
+                        disableLongPressScr &&
+                        !areControlsLocked
 
                     detectTapGestures(
                         onTap = { position ->
@@ -245,10 +251,14 @@ fun GestureHandler(
                                     delay(doubleTapWindowMillis)
                                     if (lastTapAt == now) {
                                         lastTapAt = 0L
-                                        if (viewModel.controlsShown.value) {
-                                            viewModel.hideControls()
-                                        } else {
-                                            viewModel.showControls()
+                                        val action = resolveSingleTapAction(
+                                            controlsShown = viewModel.controlsShown.value,
+                                            controlsOnLongTapOnly = controlsOnLongTapOnly,
+                                        )
+                                        when (action) {
+                                            SingleTapAction.ShowControls -> viewModel.showControls()
+                                            SingleTapAction.HideControls -> viewModel.hideControls()
+                                            SingleTapAction.None -> Unit
                                         }
                                     }
                                 }
@@ -307,6 +317,14 @@ fun GestureHandler(
                                         subtitleViewport.height,
                                     )
                                 ) {
+                                    return@detectTapGestures
+                                }
+                                if (controlsOnLongTapOnly) {
+                                    if (viewModel.controlsShown.value) {
+                                        viewModel.hideControls()
+                                    } else {
+                                        viewModel.showControls()
+                                    }
                                     return@detectTapGestures
                                 }
                                 if (disableLongPressScr) return@detectTapGestures

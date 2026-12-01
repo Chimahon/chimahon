@@ -58,6 +58,8 @@ object PlayerSettingsGesturesScreen : SearchableSettings {
         val swapVol = gesturePreferences.swapVolumeBrightness()
         val subtitleSwipeControls by gesturePreferences.subtitleSwipeControls().collectAsState()
         val disableLongPressScr = playerPreferences.disableLongPressScreenshot()
+        val disableLongPressScrEnabled by disableLongPressScr.collectAsState()
+        val toggleControlsOnLongTap = playerPreferences.toggleControlsOnLongTap()
         val tapTopAreaToPause by playerPreferences.tapTopAreaToPause().collectAsState()
         val pauseAreaHeight by playerPreferences.pauseAreaHeight().collectAsState()
 
@@ -77,6 +79,11 @@ object PlayerSettingsGesturesScreen : SearchableSettings {
                 Preference.PreferenceItem.SwitchPreference(
                     preference = disableLongPressScr,
                     title = stringResource(MR.strings.pref_disable_long_press_screenshot),
+                ),
+                Preference.PreferenceItem.SwitchPreference(
+                    preference = toggleControlsOnLongTap,
+                    title = stringResource(KMR.strings.pref_long_press_to_toggle_controls),
+                    enabled = disableLongPressScrEnabled,
                 ),
                 Preference.PreferenceItem.SwitchPreference(
                     preference = playerPreferences.tapTopAreaToPause(),

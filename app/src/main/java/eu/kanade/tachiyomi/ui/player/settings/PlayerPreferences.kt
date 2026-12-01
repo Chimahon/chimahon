@@ -27,6 +27,7 @@ class PlayerPreferences(
 
     fun allowGestures() = preferenceStore.getBoolean("pref_allow_gestures_in_panels", false)
     fun disableLongPressScreenshot() = preferenceStore.getBoolean("pref_disable_long_press_screenshot", false)
+    fun toggleControlsOnLongTap() = preferenceStore.getBoolean("pref_toggle_controls_on_long_tap", false)
     fun tapTopAreaToPause() = preferenceStore.getBoolean("pref_tap_top_area_to_pause", false)
     fun pauseAreaHeight() = preferenceStore.getInt("pref_pause_area_height", 60)
     fun showLoadingCircle() = preferenceStore.getBoolean("pref_show_loading", true)
