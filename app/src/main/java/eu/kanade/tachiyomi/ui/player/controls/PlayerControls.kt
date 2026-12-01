@@ -857,12 +857,11 @@ fun PlayerControls(
     }
 }
 
-private fun SubtitleLookupRequest.matchesTap(selection: SubtitleLookupRequest): Boolean {
-    if (nativeCueKey != selection.nativeCueKey || fullText != selection.fullText || fullText.isEmpty()) return false
-    val start = (charOffset + matchOffset).coerceIn(0, fullText.lastIndex)
-    val end = (start + matchedCharCount.coerceAtLeast(1)).coerceAtMost(fullText.length)
-    return selection.tapCharOffset in start until end ||
-        (selection.lookupString == lookupString && selection.tapCharOffset == tapCharOffset)
+internal fun SubtitleLookupRequest.matchesTap(selection: SubtitleLookupRequest): Boolean {
+    return fullText.isNotEmpty() &&
+        nativeCueKey == selection.nativeCueKey &&
+        fullText == selection.fullText &&
+        tapCharOffset == selection.tapCharOffset
 }
 
 fun <T> playerControlsExitAnimationSpec(): FiniteAnimationSpec<T> = tween(
