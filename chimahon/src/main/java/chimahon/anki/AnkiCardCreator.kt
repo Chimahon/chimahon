@@ -1685,11 +1685,21 @@ object AnkiCardCreator {
             .toList()
     }
 
-    private fun sanitizeDictionaryCss(css: String): String = css
-        .replace(Regex("(?is)<\\s*/?\\s*style[^>]*>"), "")
-        .replace(Regex("(?is)@import\\s+[^;]+;"), "")
-        .replace(Regex("(?is)url\\s*\\(\\s*javascript:[^)]+\\)"), "")
-        .trim()
+    private fun sanitizeDictionaryCss(css: String): String =
+        // Strip comments and collapse newlines in one quote-aware pass so AnkiDroid newline-to-<br> never breaks <style>.
+        Regex("""("(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*')|/\*[\s\S]*?(?:\*/|$)|[\r\n]+""")
+            .replace(css) { match ->
+                val quoted = match.groupValues[1]
+                if (quoted.isNotEmpty()) {
+                    quoted.replace(Regex("""\\\r?\n"""), "").replace(Regex("""[\r\n]+"""), " ")
+                } else {
+                    " "
+                }
+            }
+            .replace(Regex("(?is)<\\s*/?\\s*style[^>]*>"), "")
+            .replace(Regex("(?is)@import\\s+[^;]+;"), "")
+            .replace(Regex("(?is)url\\s*\\(\\s*javascript:[^)]+\\)"), "")
+            .trim()
 
     private fun scopeDictionaryCss(
         css: String,
@@ -1732,16 +1742,16 @@ object AnkiCardCreator {
                     prelude.startsWith("@layer", ignoreCase = true) -> {
                     val scopedBody = scopeDictionaryCss(body, scopeSelector, parentSelectors)
                     if (scopedBody.isNotBlank()) {
-                        out.append(prelude).append(" {\n").append(scopedBody).append("\n}\n")
+                        out.append(prelude).append(" { ").append(scopedBody).append(" } ")
                     }
                 }
                 prelude.startsWith("@font-face", ignoreCase = true) ||
                     prelude.startsWith("@keyframes", ignoreCase = true) ||
                     prelude.startsWith("@-", ignoreCase = true) -> {
-                    out.append(prelude).append(" { ").append(body).append(" }\n")
+                    out.append(prelude).append(" { ").append(body).append(" } ")
                 }
                 prelude.startsWith("@", ignoreCase = true) -> {
-                    out.append(prelude).append(" { ").append(body).append(" }\n")
+                    out.append(prelude).append(" { ").append(body).append(" } ")
                 }
                 else -> {
                     val selectors = if (parentSelectors.isNotEmpty()) {
@@ -1758,12 +1768,12 @@ object AnkiCardCreator {
                             out.append(selectors.joinToString(", "))
                                 .append(" { ")
                                 .append(declarations)
-                                .append(" }\n")
+                                .append(" } ")
                         }
                         if (nestedRules.isNotBlank()) {
                             val scopedNestedRules = scopeDictionaryCss(nestedRules, scopeSelector, selectors)
                             if (scopedNestedRules.isNotBlank()) {
-                                out.append(scopedNestedRules).append("\n")
+                                out.append(scopedNestedRules).append(" ")
                             }
                         }
                     }
@@ -1887,13 +1897,13 @@ object AnkiCardCreator {
                     declarations.append(blockContent.substring(i))
                     break
                 }
-                nestedRules.append(blockContent.substring(i, closeBrace + 1)).append('\n')
+                nestedRules.append(blockContent.substring(i, closeBrace + 1)).append(' ')
                 i = closeBrace + 1
                 continue
             }
 
             if (nextSemi >= 0) {
-                declarations.append(blockContent.substring(i, nextSemi + 1)).append('\n')
+                declarations.append(blockContent.substring(i, nextSemi + 1)).append(' ')
                 i = nextSemi + 1
             } else {
                 declarations.append(blockContent.substring(i))
@@ -1978,13 +1988,13 @@ object AnkiCardCreator {
             else {
                 buildString {
                     if (!noDictTag && entry.dictName.isNotBlank()) {
-                        append("(${escapeHtml(entry.dictName)})<br>\n")
+                        append("(${escapeHtml(entry.dictName)})<br>")
                     }
-                    append(defs.joinToString("<br>\n"))
+                    append(defs.joinToString("<br>"))
                 }
             }
         }
-        return dictionaryBlocks.joinToString("<br>\n<br>\n")
+        return dictionaryBlocks.joinToString("<br><br>")
     }
 
     private val PLAIN_TEXT_BLOCK_TAGS = setOf(
