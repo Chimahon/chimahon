@@ -33,6 +33,7 @@ import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
@@ -344,6 +345,7 @@ fun DictionaryEntryCompose(
     onMineReady: ((() -> Unit)?) -> Unit = {},
     /** Mirrors DictionaryEntryWebView's `requestFocusOnMount` (the popup WebView hosts set it). */
     requestFocusOnMount: Boolean = false,
+    onTextSelectionActiveChange: ((Boolean) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val appearance = rememberDictionaryRenderAppearance(eInkMode)
@@ -353,6 +355,20 @@ fun DictionaryEntryCompose(
     val secondary = appearance.secondary
     val border = appearance.border
     val hoverBg = appearance.hover
+    var activeSelectionCards by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    LaunchedEffect(results, entryJsons) {
+        activeSelectionCards = emptySet()
+    }
+    val textSelectionActive = activeSelectionCards.isNotEmpty()
+    val textSelectionActiveCallback = rememberUpdatedState(onTextSelectionActiveChange)
+    DisposableEffect(textSelectionActive) {
+        textSelectionActiveCallback.value?.invoke(textSelectionActive)
+        onDispose {
+            if (textSelectionActive) {
+                textSelectionActiveCallback.value?.invoke(false)
+            }
+        }
+    }
     // The WebView's `window.innerHeight` is the whole renderer area, including its fixed tab bar,
     // while the native list viewport starts below RecursiveNavBar. Paging uses this outer height.
     var contentViewportHeightPx by remember { mutableIntStateOf(0) }
@@ -712,7 +728,14 @@ fun DictionaryEntryCompose(
                             contentType = { "native-card" }) { index ->
                             NativeTermCardContent(effectivePlan.nativeCards[index], activeProfile,
                                 onAnkiLookup, onRecursiveLookup, wordAudioEnabled, wordAudioAutoplayOverride == true,
-                                accent, onBg)
+                                accent, onBg,
+                                onTextSelectionActiveChange = { active ->
+                                    activeSelectionCards = if (active) {
+                                        activeSelectionCards + index
+                                    } else {
+                                        activeSelectionCards - index
+                                    }
+                                })
                         }
                     }
                 }
@@ -1017,11 +1040,12 @@ internal fun TermCardAnkiActions(
     dupAction: String,
     onAnkiLookup: (Int, Int?, String?, String?, Boolean) -> Unit,
     onBg: Color,
+    popupSelection: String? = null,
 ) {
     val alreadyAdded = expression in LocalExistingExpressions.current
     val showAdd = !alreadyAdded || dupAction != "prevent"
-    val addAction = rememberUpdatedState { onAnkiLookup(resultIndex, null, selectedDict, null, false) }
-    val openAction = rememberUpdatedState { onAnkiLookup(resultIndex, null, selectedDict, null, true) }
+    val addAction = rememberUpdatedState { onAnkiLookup(resultIndex, null, selectedDict, popupSelection, false) }
+    val openAction = rememberUpdatedState { onAnkiLookup(resultIndex, null, selectedDict, popupSelection, true) }
     val onAdd = remember { { addAction.value() } }
     val onOpen = remember { { openAction.value() } }
     if (showAdd) {
@@ -1239,32 +1263,33 @@ private fun KanjiEntryCard(
             KanjiSectionHeader("Meanings", secondary, baseFontSize = fontSize, fontFamily = textFontFamily)
             // WebView renders these as <ol class="kanji-gloss-list"> with padding-left:1.2em,
             // so keep the numbered markers instead of a plain text column.
-            Column(Modifier.padding(start = (fontSize * 1.2).dp)) {
-                kanji.definitions.forEachIndexed { i, def ->
-                    var textLayout by remember(def) { mutableStateOf<TextLayoutResult?>(null) }
-                    val defModifier = if (onRecursiveLookup != null && def.isNotBlank()) {
-                        Modifier
-                            .padding(vertical = 1.dp)
-                            .pointerInput(def, onRecursiveLookup) {
-                                detectTapGestures { position ->
-                                    val layout = textLayout ?: return@detectTapGestures
-                                    val offset = layout.getOffsetForPosition(position)
-                                    if (offset !in def.indices) return@detectTapGestures
-                                    val word = DictionaryCore.lookupWordAt(def, offset)
-                                    if (!word.isNullOrBlank()) {
-                                        onRecursiveLookup(word, null, null, null, null, "term")
+            SelectionContainer {
+                Column(Modifier.padding(start = (fontSize * 1.2).dp)) {
+                    kanji.definitions.forEachIndexed { i, def ->
+                        var textLayout by remember(def) { mutableStateOf<TextLayoutResult?>(null) }
+                        val defModifier = if (onRecursiveLookup != null && def.isNotBlank()) {
+                            Modifier
+                                .padding(vertical = 1.dp)
+                                .pointerInput(def, onRecursiveLookup) {
+                                    detectTapGestures { position ->
+                                        val layout = textLayout ?: return@detectTapGestures
+                                        val offset = layout.getOffsetForPosition(position)
+                                        if (offset !in def.indices) return@detectTapGestures
+                                        val word = DictionaryCore.lookupWordAt(def, offset)
+                                        if (!word.isNullOrBlank()) {
+                                            onRecursiveLookup(word, null, null, null, null, "term")
+                                        }
                                     }
                                 }
-                            }
-                    } else {
-                        Modifier
-                    }
-                    Row(Modifier.padding(bottom = 4.dp)) {
-                        Text(
-                            text = "${i + 1}.",
-                            color = onBg,
-                            fontSize = (fontSize - 1).sp,
-                            lineHeight = (fontSize + 3).sp,
+                        } else {
+                            Modifier
+                        }
+                        Row(Modifier.padding(bottom = 4.dp)) {
+                            Text(
+                                text = "${i + 1}.",
+                                color = onBg,
+                                fontSize = (fontSize - 1).sp,
+                                lineHeight = (fontSize + 3).sp,
                             fontFamily = textFontFamily,
                             // Wide enough for "2." in serif custom fonts; a narrower box
                             // wrapped the period onto its own line.
@@ -1284,6 +1309,7 @@ private fun KanjiEntryCard(
                         )
                     }
                 }
+            }
             }
         }
 

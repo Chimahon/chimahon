@@ -100,6 +100,18 @@ public class NativeGlossaryDocument(
         return null
     }
 
+    internal fun surfaceAt(x: Float, y: Float): NativeCommandSurface? {
+        for (item in items.asReversed()) {
+            if (item is NativeCommandSurface &&
+                x >= item.x && y >= item.y &&
+                x < item.x + item.width && y < item.y + item.height
+            ) {
+                return item
+            }
+        }
+        return null
+    }
+
     fun matches(nodes: List<StructuredNode>, css: ParsedCss, style: TextStyle, ancestors: List<CssAncestor>,
         density: Density, direction: LayoutDirection, resolver: FontFamily.Resolver, secondary: Color,
         border: Color, width: Int): Boolean =

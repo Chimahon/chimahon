@@ -95,6 +95,18 @@ DC_API int dc_selection_rects(dc_drawing_plan *plan, uint32_t source, uint32_t o
 DC_API void dc_selection_rects_destroy(float *rects);
 DC_API int dc_source_text(dc_drawing_plan *plan, uint32_t source, uint16_t **text, size_t *length);
 DC_API void dc_source_text_destroy(uint16_t *text);
+/* Nearest selectable character half-open UTF-16 range [start, end) at (x, y) in source-local CSS px. */
+DC_API int dc_nearest_char_range(dc_drawing_plan *plan, uint32_t source, float x, float y,
+                                 int32_t *out_start, int32_t *out_end);
+/* Min/max selectable UTF-16 offsets [start, end) across non-annotation contexts in source. */
+DC_API int dc_source_bounds(dc_drawing_plan *plan, uint32_t source,
+                            int32_t *out_start, int32_t *out_end);
+/* Merged line highlight rectangles [x, y, w, h, ...] for UTF-16 range [start, end). */
+DC_API int dc_range_rects(dc_drawing_plan *plan, uint32_t source, uint32_t start_offset,
+                          uint32_t end_offset, float **rects, size_t *count);
+/* Plain UTF-16 text across non-annotation contexts for UTF-16 range [start, end). */
+DC_API int dc_range_text(dc_drawing_plan *plan, uint32_t source, uint32_t start_offset,
+                         uint32_t end_offset, uint16_t **text, size_t *length);
 /* Japanese moras; a small kana extends the previous mora. */
 typedef struct dc_text_slice { uint32_t offset, length; } dc_text_slice;
 DC_API int dc_split_morae(const uint16_t *text, size_t length, dc_text_slice **morae, size_t *count);

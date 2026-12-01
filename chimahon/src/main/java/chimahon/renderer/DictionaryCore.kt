@@ -37,4 +37,8 @@ object DictionaryCore {
     external fun hitAt(handle: Long, source: Int, x: Float, y: Float): Array<String>?
     external fun selectionRects(handle: Long, source: Int, offset: Int, codePoints: Int): FloatArray
     external fun sourceText(handle: Long, source: Int): String?
+    external fun nearestCharRange(handle: Long, source: Int, x: Float, y: Float): IntArray?
+    external fun sourceBounds(handle: Long, source: Int): IntArray?
+    external fun rangeRects(handle: Long, source: Int, startOffset: Int, endOffset: Int): FloatArray
+    external fun rangeText(handle: Long, source: Int, startOffset: Int, endOffset: Int): String?
 }

@@ -1144,13 +1144,96 @@ object AnkiCardCreator {
     fun buildFuriganaPlain(expression: String, reading: String): String {
         if (expression.isBlank()) return ""
         if (reading.isBlank() || expression == reading) return expression
-        val segments = distributeFurigana(expression, reading)
         return buildString {
-            for ((text, furigana) in segments) {
-                if (furigana.isNotEmpty()) append(text).append('[').append(furigana).append(']')
-                else append(text).append(' ')
+            appendFuriganaPlainSegments(this, distributeFurigana(expression, reading))
+        }
+    }
+
+    private fun appendFuriganaPlainSegments(
+        sb: StringBuilder,
+        segments: List<Pair<String, String>>,
+    ) {
+        for ((text, furigana) in segments) {
+            if (furigana.isNotEmpty()) {
+                if (sb.isNotEmpty() && !sb.last().isWhitespace() && sb.last() != ']') {
+                    sb.append(' ')
+                }
+                sb.append(text).append('[').append(furigana).append(']')
+            } else {
+                sb.append(text)
             }
         }
+    }
+
+    internal fun resolveSentenceFuriganaSegments(
+        matched: String,
+        expression: String,
+        reading: String,
+    ): List<Pair<String, String>> {
+        if (matched.isEmpty()) return emptyList()
+        if (matched.none(::isKanji) || reading.isBlank() || matched == reading) {
+            return listOf(matched to "")
+        }
+        if (matched == expression) {
+            return distributeFurigana(matched, reading)
+        }
+        if (expression == "来る" && reading == "くる" && matched.startsWith("来")) {
+            val tail = matched.substring(1)
+            val stemReading = when {
+                tail.startsWith("る") || tail.startsWith("れば") -> "く"
+                tail.startsWith("た") || tail.startsWith("て") ||
+                    tail.startsWith("ます") || tail.startsWith("まし") || tail.startsWith("ませ") -> "き"
+                tail.startsWith("な") || tail.startsWith("ず") || tail.startsWith("ぬ") ||
+                    tail.startsWith("い") || tail.startsWith("よう") ||
+                    tail.startsWith("られ") || tail.startsWith("させ") ||
+                    tail.startsWith("れ") || tail.startsWith("せ") -> "こ"
+                else -> null
+            }
+            if (stemReading != null && tail.none(::isKanji)) {
+                return buildList {
+                    add("来" to stemReading)
+                    if (tail.isNotEmpty()) add(tail to "")
+                }
+            }
+            return listOf(matched to "")
+        }
+        val dictSegments = distributeFurigana(expression, reading)
+        var pos = 0
+        val aligned = mutableListOf<Pair<String, String>>()
+        for ((segText, segReading) in dictSegments) {
+            if (segText.isNotEmpty() && matched.startsWith(segText, pos)) {
+                aligned += segText to if (segText.any(::isKanji)) segReading else ""
+                pos += segText.length
+            } else {
+                break
+            }
+        }
+        val tail = matched.substring(pos)
+        if (pos > 0 && tail.none(::isKanji)) {
+            if (tail.isNotEmpty()) aligned += tail to ""
+            return aligned
+        }
+        return listOf(matched to "")
+    }
+
+    private fun selectSentenceFuriganaMatch(suffix: String, results: List<LookupResult>): LookupResult? {
+        return results
+            .asSequence()
+            .filter { it.matched.isNotEmpty() && suffix.startsWith(it.matched) }
+            .maxWithOrNull(
+                compareBy<LookupResult>(
+                    { it.matched.length },
+                    { it.term.reading.isNotBlank() },
+                    { it.term.expression == it.matched },
+                    {
+                        !it.matched.any(::isKanji) || resolveSentenceFuriganaSegments(
+                            it.matched,
+                            it.term.expression,
+                            it.term.reading,
+                        ).any { seg -> seg.second.isNotEmpty() }
+                    },
+                ),
+            )
     }
 
     private data class FuriganaGroup(val isKanji: Boolean, val text: String, val normalized: String?)
@@ -1241,18 +1324,25 @@ object AnkiCardCreator {
     // Sentence Furigana
     // =============================================================================
 
-    private fun buildSentenceFuriganaHtml(sentence: String, session: Long): String {
+    private fun buildSentenceFuriganaHtml(sentence: String, session: Long): String =
+        buildSentenceFuriganaHtml(sentence) { suffix -> HoshiDicts.lookup(session, suffix, 20, 25).toList() }
+
+    internal fun buildSentenceFuriganaHtml(sentence: String, lookup: (String) -> List<LookupResult>): String {
         if (sentence.isEmpty()) return ""
         val sb = StringBuilder()
         var i = 0
         while (i < sentence.length) {
             val suffix = sentence.substring(i)
-            val results = HoshiDicts.lookup(session, suffix, 20, 25).toList()
-            val best = results
-                .filter { suffix.startsWith(it.matched) }
-                .maxByOrNull { it.matched.length }
+            val best = selectSentenceFuriganaMatch(suffix, lookup(suffix))
             if (best != null) {
-                sb.append(buildFuriganaHtml(best.matched, best.term.reading))
+                val segments = resolveSentenceFuriganaSegments(best.matched, best.term.expression, best.term.reading)
+                for ((text, furigana) in segments) {
+                    if (furigana.isNotEmpty()) {
+                        sb.append("<ruby>").append(escapeHtml(text)).append("<rt>").append(escapeHtml(furigana)).append("</rt></ruby>")
+                    } else {
+                        sb.append(escapeHtml(text))
+                    }
+                }
                 i += best.matched.length
             } else {
                 sb.append(escapeHtml(sentence[i].toString()))
@@ -1262,18 +1352,19 @@ object AnkiCardCreator {
         return sb.toString()
     }
 
-    private fun buildSentenceFuriganaPlain(sentence: String, session: Long): String {
+    private fun buildSentenceFuriganaPlain(sentence: String, session: Long): String =
+        buildSentenceFuriganaPlain(sentence) { suffix -> HoshiDicts.lookup(session, suffix, 20, 25).toList() }
+
+    internal fun buildSentenceFuriganaPlain(sentence: String, lookup: (String) -> List<LookupResult>): String {
         if (sentence.isEmpty()) return ""
         val sb = StringBuilder()
         var i = 0
         while (i < sentence.length) {
             val suffix = sentence.substring(i)
-            val results = HoshiDicts.lookup(session, suffix, 20, 25).toList()
-            val best = results
-                .filter { suffix.startsWith(it.matched) }
-                .maxByOrNull { it.matched.length }
+            val best = selectSentenceFuriganaMatch(suffix, lookup(suffix))
             if (best != null) {
-                sb.append(buildFuriganaPlain(best.matched, best.term.reading))
+                val segments = resolveSentenceFuriganaSegments(best.matched, best.term.expression, best.term.reading)
+                appendFuriganaPlainSegments(sb, segments)
                 i += best.matched.length
             } else {
                 sb.append(sentence[i])

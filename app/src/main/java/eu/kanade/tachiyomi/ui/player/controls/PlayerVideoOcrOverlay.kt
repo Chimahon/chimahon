@@ -4,7 +4,6 @@ import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -18,7 +17,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.dp
 import chimahon.DictionaryRepository
 import chimahon.MediaInfo
 import chimahon.ocr.OcrLanguage
@@ -27,7 +25,6 @@ import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.dictionary.OcrBlockCanvas
 import eu.kanade.tachiyomi.ui.dictionary.OcrSelection
 import eu.kanade.tachiyomi.ui.dictionary.OcrStatusOverlay
-import eu.kanade.tachiyomi.ui.dictionary.OcrTapHint
 import eu.kanade.tachiyomi.ui.dictionary.getDictionaryPaths
 import eu.kanade.tachiyomi.ui.dictionary.screenLookupCharOffset
 import eu.kanade.tachiyomi.ui.dictionary.toScreenLookupBlocks
@@ -40,7 +37,6 @@ import eu.kanade.tachiyomi.ui.reader.viewer.isLookupStartChar
 import eu.kanade.tachiyomi.ui.reader.viewer.orderedFullText
 import eu.kanade.tachiyomi.ui.reader.viewer.toOrderedOffset
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import tachiyomi.core.common.i18n.stringResource as contextStringResource
 import tachiyomi.i18n.MR
@@ -49,8 +45,6 @@ import tachiyomi.presentation.core.util.collectAsState
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import kotlin.math.min
-
-private const val TAP_HINT_DURATION_MS = 1_200L
 
 @Composable
 internal fun PlayerVideoOcrOverlay(
@@ -92,7 +86,6 @@ internal fun PlayerVideoOcrOverlay(
     var isLoading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var selection by remember { mutableStateOf<OcrSelection?>(null) }
-    var showTapHint by remember { mutableStateOf(false) }
     var lookupNonce by remember { mutableIntStateOf(0) }
 
     BoxWithConstraints(
@@ -105,7 +98,6 @@ internal fun PlayerVideoOcrOverlay(
             isLoading = true
             error = null
             blocks = emptyList()
-            showTapHint = false
             val language = OcrLanguage.entries.find {
                 it.bcp47.equals(activeProfile.languageCode, ignoreCase = true)
             } ?: OcrLanguage.JAPANESE
@@ -125,18 +117,11 @@ internal fun PlayerVideoOcrOverlay(
                 )
                 if (blocks.isEmpty()) {
                     error = context.contextStringResource(MR.strings.screen_lookup_no_text)
-                } else {
-                    showTapHint = true
                 }
             }.onFailure {
                 error = it.message ?: context.contextStringResource(MR.strings.screen_lookup_capture_failed)
             }
             isLoading = false
-
-            if (showTapHint) {
-                delay(TAP_HINT_DURATION_MS)
-                showTapHint = false
-            }
         }
 
         OcrBlockCanvas(
@@ -153,14 +138,12 @@ internal fun PlayerVideoOcrOverlay(
                 val text = tapped.orderedFullText
                 if (selection?.block == tapped && selection?.sentenceOffset == orderedCharOffset) {
                     selection = null
-                    showTapHint = false
                     matchedCharCount = 0
                     matchOffset = 0
                 } else if (orderedCharOffset in text.indices && isLookupStartChar(text[orderedCharOffset])) {
                     val lookupString = extractOcrLookupString(text, orderedCharOffset)
                     if (lookupString.isNotBlank()) {
                         lookupNonce++
-                        showTapHint = false
                         matchedCharCount = 0
                         matchOffset = 0
                         selection = OcrSelection(
@@ -175,11 +158,9 @@ internal fun PlayerVideoOcrOverlay(
                         )
                     } else {
                         selection = null
-                        showTapHint = false
                     }
                 } else {
                     selection = null
-                    showTapHint = false
                 }
             },
             onEmptyTap = { onDismiss() },
@@ -190,14 +171,6 @@ internal fun PlayerVideoOcrOverlay(
             error = error,
             loadingText = stringResource(MR.strings.screen_lookup_finding_text),
             modifier = Modifier.align(Alignment.Center),
-        )
-
-        OcrTapHint(
-            visible = showTapHint && blocks.isNotEmpty() && selection == null,
-            hintText = stringResource(MR.strings.screen_lookup_tap_text),
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .padding(top = 84.dp),
         )
 
         val selected = selection

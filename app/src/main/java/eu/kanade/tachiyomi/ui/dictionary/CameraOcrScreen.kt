@@ -52,7 +52,6 @@ import eu.kanade.tachiyomi.ui.reader.viewer.orderedFullText
 import eu.kanade.tachiyomi.ui.reader.viewer.toOrderedOffset
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.kmk.KMR
@@ -62,8 +61,6 @@ import tachiyomi.presentation.core.util.collectAsState
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.File
-
-private const val TAP_HINT_DURATION_MS = 1_200L
 
 /**
  * Captures a still with the system camera app, OCRs it once using the global OCR engine and
@@ -86,7 +83,6 @@ class CameraOcrScreen : Screen() {
         val captureFailedText = stringResource(KMR.strings.camera_ocr_capture_failed)
         val findingText = stringResource(MR.strings.screen_lookup_finding_text)
         val noTextText = stringResource(MR.strings.screen_lookup_no_text)
-        val tapText = stringResource(MR.strings.screen_lookup_tap_text)
 
         val dictionaryPreferences = remember { Injekt.get<DictionaryPreferences>() }
         val repository = remember { Injekt.get<DictionaryRepository>() }
@@ -111,7 +107,6 @@ class CameraOcrScreen : Screen() {
         var isLoading by remember { mutableStateOf(false) }
         var blocks by remember { mutableStateOf<List<OcrTextBlock>>(emptyList()) }
         var selection by remember { mutableStateOf<OcrSelection?>(null) }
-        var showTapHint by remember { mutableStateOf(false) }
         var lookupNonce by remember { mutableIntStateOf(0) }
         var matchedCharCount by remember { mutableIntStateOf(0) }
         var matchOffset by remember { mutableIntStateOf(0) }
@@ -154,7 +149,6 @@ class CameraOcrScreen : Screen() {
         fun launchCapture() {
             selection = null
             blocks = emptyList()
-            showTapHint = false
             matchedCharCount = 0
             matchOffset = 0
             errorMessage = null
@@ -215,19 +209,12 @@ class CameraOcrScreen : Screen() {
                 blocks = recognized
                 if (recognized.isEmpty()) {
                     errorMessage = noTextText
-                } else {
-                    showTapHint = true
                 }
             }.onFailure {
                 blocks = emptyList()
                 errorMessage = it.message ?: captureFailedText
             }
             isLoading = false
-
-            if (showTapHint) {
-                delay(TAP_HINT_DURATION_MS)
-                showTapHint = false
-            }
         }
 
         val boxScaleX = dictionaryPreferences.ocrBoxScaleX().get()
@@ -318,14 +305,12 @@ class CameraOcrScreen : Screen() {
                             val text = tapped.orderedFullText
                             if (selection?.block == tapped && selection?.sentenceOffset == orderedCharOffset) {
                                 selection = null
-                                showTapHint = false
                                 matchedCharCount = 0
                                 matchOffset = 0
                             } else if (orderedCharOffset in text.indices && isLookupStartChar(text[orderedCharOffset])) {
                                 val lookupString = extractOcrLookupString(text, orderedCharOffset)
                                 if (lookupString.isNotBlank()) {
                                     lookupNonce++
-                                    showTapHint = false
                                     matchedCharCount = 0
                                     matchOffset = 0
                                     selection = OcrSelection(
@@ -340,11 +325,9 @@ class CameraOcrScreen : Screen() {
                                     )
                                 } else {
                                     selection = null
-                                    showTapHint = false
                                 }
                             } else {
                                 selection = null
-                                showTapHint = false
                             }
                         },
                         onEmptyTap = { selection = null },
@@ -355,14 +338,6 @@ class CameraOcrScreen : Screen() {
                         error = errorMessage.takeIf { isLoading.not() },
                         loadingText = findingText,
                         modifier = Modifier.align(Alignment.Center),
-                    )
-
-                    OcrTapHint(
-                        visible = showTapHint && canvasBlocks.isNotEmpty() && selection == null,
-                        hintText = tapText,
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(top = 24.dp),
                     )
 
                     val selected = selection

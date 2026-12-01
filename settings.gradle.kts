@@ -88,3 +88,30 @@ val hasLocalOcr = file("chimahon-local-ocr/build.gradle.kts").exists()
 if (hasLocalOcr) {
     include(":chimahon-local-ocr")
 }
+
+val localProperties = java.util.Properties().apply {
+    val f = file("local.properties")
+    if (f.isFile) {
+        f.inputStream().use(::load)
+    }
+}
+val appBuildDirOverride = providers.gradleProperty("chimahon.appBuildDir").orNull
+    ?: localProperties.getProperty("chimahon.appBuildDir")
+appBuildDirOverride?.trim()?.takeIf(String::isNotEmpty)?.let { customDir ->
+    gradle.beforeProject {
+        if (path == ":app") {
+            layout.buildDirectory.set(java.io.File(customDir))
+        }
+    }
+}
+val cachePush = (providers.gradleProperty("chimahon.cachePush").orNull
+    ?: localProperties.getProperty("chimahon.cachePush"))
+    ?.trim()
+    ?.takeIf(String::isNotEmpty)
+    ?.toBoolean()
+    ?: true
+buildCache {
+    local {
+        isPush = cachePush
+    }
+}

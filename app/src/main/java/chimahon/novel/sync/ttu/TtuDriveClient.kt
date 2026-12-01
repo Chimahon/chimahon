@@ -158,8 +158,9 @@ class TtuDriveClient(
     }
 
     private fun findFolder(parentId: String, name: String): String? {
-        val escapedName = name.replace("'", "\\'")
-        val query = "trashed=false and '$parentId' in parents and mimeType='$FOLDER_MIME_TYPE' and name='$escapedName'"
+        val escapedParentId = parentId.driveQueryLiteral()
+        val escapedName = name.driveQueryLiteral()
+        val query = "trashed=false and '$escapedParentId' in parents and mimeType='$FOLDER_MIME_TYPE' and name='$escapedName'"
         val files = listFiles(query)
         return files.firstOrNull()?.id
     }
@@ -317,7 +318,7 @@ private fun String.urlPathSegment(): String =
     split("/").joinToString("/") { it.urlQueryComponent() }
 
 private fun String.driveQueryLiteral(): String =
-    replace("'", "\\'")
+    replace("\\", "\\\\").replace("'", "\\'")
 
 private fun ByteArrayOutputStream.writeUtf8(text: String) {
     write(text.toByteArray(StandardCharsets.UTF_8))

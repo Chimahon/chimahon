@@ -308,10 +308,23 @@ private fun compactGlossarySource(glosses: List<GlossaryEntry>, compactTags: Boo
             shown
         }
         if (shownTags.isNotEmpty()) content.put(shownTags.joinToString(" ") + " ")
-        items.forEach { item -> if (item != null && item != JSONObject.NULL) content.put(item) }
+        if (parsed is JSONArray && items.size > 1 && items.all { it is String }) {
+            items.forEachIndexed { itemIndex, item ->
+                if (itemIndex > 0) {
+                    content.put(JSONObject().put("tag", "span")
+                        .put("style", JSONObject().put("color", "var(--secondary)"))
+                        .put("content", " | "))
+                }
+                content.put(item)
+            }
+        } else {
+            items.forEach { item -> if (item != null && item != JSONObject.NULL) content.put(item) }
+        }
     }
     if (content.length() == 0) return null
-    return JSONObject().put("type", "structured-content").put("content", content).toString()
+    return JSONObject().put("type", "structured-content")
+        .put("content", JSONObject().put("tag", "span").put("content", content))
+        .toString()
 }
 
 private fun NativeCardBuilder.pitchImage(morae: List<String>, high: BooleanArray, color: String) {
@@ -357,10 +370,12 @@ private fun NativeCardBuilder.pitchImage(morae: List<String>, high: BooleanArray
 internal fun NativeTermCardContent(model: NativeTermCard, profile: AnkiProfile,
     onAnkiLookup: ((Int, Int?, String?, String?, Boolean) -> Unit)?,
     onRecursiveLookup: ((String, String?, Int?, Float?, Float?, String?) -> Unit)?,
-    audioEnabled: Boolean, autoplay: Boolean, accent: Color, onBg: Color) {
+    audioEnabled: Boolean, autoplay: Boolean, accent: Color, onBg: Color,
+    onTextSelectionActiveChange: ((Boolean) -> Unit)? = null) {
     var open by remember(model) { mutableStateOf(model.initiallyOpen) }
     var processDetails by remember(model) { mutableStateOf(false) }
     var selected by remember(model) { mutableStateOf<String?>(null) }
+    var selectedText by remember(model) { mutableStateOf<String?>(null) }
     var detailsState by remember(model) { mutableStateOf<Map<Int, Set<Int>>>(emptyMap()) }
     val detailsCache = remember(model) {
         java.util.concurrent.ConcurrentHashMap<Pair<Int, Set<Int>>, NativeGlossaryDocument>()
@@ -444,6 +459,10 @@ internal fun NativeTermCardContent(model: NativeTermCard, profile: AnkiProfile,
                     val next = if (details.index in current) current - details.index else current + details.index
                     detailsState = if (next == baseline) detailsState - pieceIndex else detailsState + (pieceIndex to next)
                 }
+            },
+            onTextSelectionChanged = { text ->
+                selectedText = text
+                onTextSelectionActiveChange?.invoke(!text.isNullOrEmpty())
             })
         val headHeight = with(model.layout.density) { model.documents.getValue(model.pieces.first().nodes).height.toDp() }
         /* Chrome follows the drawing by one frame: the first composition of a card then only builds
@@ -454,7 +473,7 @@ internal fun NativeTermCardContent(model: NativeTermCard, profile: AnkiProfile,
         if (chrome) Row(Modifier.align(Alignment.TopEnd).offset(y = 10.dp + (headHeight - 28.dp) / 2)) {
             if (audioEnabled) WordAudioButton(model.card.expression, model.card.reading, accent, onBg, autoplay, Modifier.size(28.dp))
             if (onAnkiLookup != null) TermCardAnkiActions(model.card.resultIndex, model.card.expression,
-                selected, profile.ankiDupAction, onAnkiLookup, onBg)
+                selected, profile.ankiDupAction, onAnkiLookup, onBg, popupSelection = selectedText)
         }
     }
 }

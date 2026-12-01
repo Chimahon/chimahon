@@ -699,6 +699,80 @@ extern "C" JNIEXPORT jstring JNICALL Java_chimahon_renderer_DictionaryCore_sourc
     return nullptr;
 }
 
+extern "C" JNIEXPORT jintArray JNICALL Java_chimahon_renderer_DictionaryCore_nearestCharRange(
+    JNIEnv *env, jobject, jlong handle, jint source, jfloat x, jfloat y) {
+    try {
+        auto &d = object<Drawing>(handle);
+        if (!d.plan) throw std::invalid_argument("Missing drawing plan");
+        int32_t start = -1, end = -1;
+        const int status = dc_nearest_char_range(d.plan.get(), static_cast<uint32_t>(source), x, y, &start, &end);
+        if (status <= 0 || start < 0 || end <= start) return nullptr;
+        jint values[2] = {start, end};
+        auto result = env->NewIntArray(2);
+        if (result) env->SetIntArrayRegion(result, 0, 2, values);
+        return result;
+    } catch (const std::exception &e) { failure(env, e.what()); }
+    return nullptr;
+}
+
+extern "C" JNIEXPORT jintArray JNICALL Java_chimahon_renderer_DictionaryCore_sourceBounds(
+    JNIEnv *env, jobject, jlong handle, jint source) {
+    try {
+        auto &d = object<Drawing>(handle);
+        if (!d.plan) throw std::invalid_argument("Missing drawing plan");
+        int32_t start = -1, end = -1;
+        const int status = dc_source_bounds(d.plan.get(), static_cast<uint32_t>(source), &start, &end);
+        if (status <= 0 || start < 0 || end <= start) return nullptr;
+        jint values[2] = {start, end};
+        auto result = env->NewIntArray(2);
+        if (result) env->SetIntArrayRegion(result, 0, 2, values);
+        return result;
+    } catch (const std::exception &e) { failure(env, e.what()); }
+    return nullptr;
+}
+
+extern "C" JNIEXPORT jfloatArray JNICALL Java_chimahon_renderer_DictionaryCore_rangeRects(
+    JNIEnv *env, jobject, jlong handle, jint source, jint start_offset, jint end_offset) {
+    try {
+        auto &d = object<Drawing>(handle);
+        if (!d.plan) throw std::invalid_argument("Missing drawing plan");
+        if (start_offset < 0 || end_offset <= start_offset) return env->NewFloatArray(0);
+        float *rects = nullptr;
+        size_t count = 0;
+        const int status = dc_range_rects(d.plan.get(), static_cast<uint32_t>(source),
+                                          static_cast<uint32_t>(start_offset),
+                                          static_cast<uint32_t>(end_offset),
+                                          &rects, &count);
+        if (status < 0) throw std::runtime_error("Range rects failed");
+        auto result = env->NewFloatArray(static_cast<jsize>(count));
+        if (result && count > 0) env->SetFloatArrayRegion(result, 0, static_cast<jsize>(count), rects);
+        dc_selection_rects_destroy(rects);
+        return result;
+    } catch (const std::exception &e) { failure(env, e.what()); }
+    return nullptr;
+}
+
+extern "C" JNIEXPORT jstring JNICALL Java_chimahon_renderer_DictionaryCore_rangeText(
+    JNIEnv *env, jobject, jlong handle, jint source, jint start_offset, jint end_offset) {
+    try {
+        auto &d = object<Drawing>(handle);
+        if (!d.plan) throw std::invalid_argument("Missing drawing plan");
+        if (start_offset < 0 || end_offset <= start_offset) return nullptr;
+        uint16_t *text = nullptr;
+        size_t length = 0;
+        const int status = dc_range_text(d.plan.get(), static_cast<uint32_t>(source),
+                                         static_cast<uint32_t>(start_offset),
+                                         static_cast<uint32_t>(end_offset),
+                                         &text, &length);
+        if (status < 0) throw std::runtime_error("Range text failed");
+        jstring result = text ? env->NewString(reinterpret_cast<const jchar *>(text),
+                                               static_cast<jsize>(length)) : nullptr;
+        dc_source_text_destroy(text);
+        return result;
+    } catch (const std::exception &e) { failure(env, e.what()); }
+    return nullptr;
+}
+
 extern "C" JNIEXPORT jfloatArray JNICALL Java_chimahon_renderer_DictionaryCore_drawingTimings(JNIEnv *env, jobject,
                                                                                               jlong handle) {
     try {

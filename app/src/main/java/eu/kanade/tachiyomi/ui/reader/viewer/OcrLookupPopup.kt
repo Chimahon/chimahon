@@ -246,6 +246,12 @@ fun OcrLookupPopup(
         nativeRecursiveSelection.clear()
     }
     var contentReady by remember { mutableStateOf(false) }
+    var nativeTextSelectionActive by remember { mutableStateOf(false) }
+    LaunchedEffect(visible) {
+        if (!visible) {
+            nativeTextSelectionActive = false
+        }
+    }
     var readyNativeFrameId by remember(visible) { mutableStateOf<String?>(null) }
     // Tracks the lookupGeneration value at the time content was last painted.
     // Used to distinguish a fresh lookup (hide stale content) from a same-lookup
@@ -581,7 +587,8 @@ fun OcrLookupPopup(
                     val ordered = chimahon.diagnostics.LookupProfiler.section(result.profilingId, "results.order") {
                         orderLookupResultsForDisplay(result.results, activeProfile, context)
                     }
-                    preparation = if (nativeLookup && result.session != 0L && generation == lookupGeneration && visibleRef.value && requestInput === lookupInputRef.value) {
+                    val canPrepare = nativeLookup && generation == lookupGeneration && visibleRef.value && requestInput === lookupInputRef.value
+                    preparation = if (canPrepare && result.session != 0L) {
                         scope.prepareDictionaryCards(
                             results = ordered,
                             session = result.session,
@@ -592,11 +599,11 @@ fun OcrLookupPopup(
                             resolveSourceTitle = { getDictionarySourceTitle(context, it) },
                         )
                     } else null
-                    val slot = if (preparation != null) {
+                    val slot = if (canPrepare && ordered.isNotEmpty() && planBuilder != null) {
                         /* Started through a slot so its first card can be published to the popup
                            before the whole plan is ready. */
                         DictionaryPlanSlot(scope).also { created ->
-                            created.start(checkNotNull(planBuilder), ordered, result.styles,
+                            created.start(planBuilder, ordered, result.styles,
                                 result.profilingId, preparation, entryJsons)
                         }
                     } else null
@@ -1701,6 +1708,7 @@ fun OcrLookupPopup(
                             onNavigateReady = onNativeNavigateReady,
                             onMineReady = onNativeMineReady,
                             requestFocusOnMount = true,
+                            onTextSelectionActiveChange = { nativeTextSelectionActive = it },
                             modifier = Modifier.fillMaxSize(),
                         )
                         }
@@ -1766,7 +1774,7 @@ fun OcrLookupPopup(
                 offset = IntOffset(layoutResult.x.roundToInt(), layoutResult.y.roundToInt()),
                 onDismissRequest = { dismissPopup() },
                 properties = PopupProperties(
-                    focusable = dismissOnOutsideTap,
+                    focusable = dismissOnOutsideTap || nativeTextSelectionActive,
                     dismissOnClickOutside = dismissOnOutsideTap,
                 ),
             ) {

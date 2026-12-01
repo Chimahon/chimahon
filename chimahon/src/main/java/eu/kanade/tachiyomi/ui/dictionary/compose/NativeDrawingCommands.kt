@@ -66,6 +66,23 @@ internal class NativeCommandSurface(
         }
     }
 
+    fun nearestCharRange(px: Float, py: Float): IntArray? =
+        drawing.nearestCharRange(source, (px - x) / scale, (py - y) / scale)
+
+    fun sourceBounds(): IntArray? = drawing.sourceBounds(source)
+
+    fun rangeRects(startOffset: Int, endOffset: Int): List<RectF> {
+        val flat = drawing.rangeRects(source, startOffset, endOffset)
+        return List(flat.size / 4) { index ->
+            val left = x + flat[index * 4] * scale
+            val top = y + flat[index * 4 + 1] * scale
+            RectF(left, top, left + flat[index * 4 + 2] * scale, top + flat[index * 4 + 3] * scale)
+        }
+    }
+
+    fun rangeText(startOffset: Int, endOffset: Int): String =
+        drawing.rangeText(source, startOffset, endOffset)
+
     fun clearRaster() {
         raster = null
         rasterBounds.setEmpty()
