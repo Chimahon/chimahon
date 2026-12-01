@@ -34,10 +34,12 @@ import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.getSystemService
+import chimahon.ocr.ScreenLookupButtonLayout
 import chimahon.ocr.history.SCREEN_OCR_HISTORY_DEFAULT_LIMIT
 import chimahon.ocr.history.SCREEN_OCR_HISTORY_MAX_LIMIT
 import chimahon.ocr.history.SCREEN_OCR_HISTORY_MIN_LIMIT
@@ -50,7 +52,9 @@ import chimahon.ocr.history.targetIndex
 import chimahon.ocr.history.toScreenOcrHistoryImage
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.data.notification.Notifications
+import eu.kanade.tachiyomi.data.ocr.recognizePage
 import eu.kanade.tachiyomi.util.system.notificationBuilder
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -95,6 +99,8 @@ class ScreenLookupService : Service() {
     private var lastCaptureError: String? = null
     private var floatingButton: View? = null
     private var floatingButtonParams: WindowManager.LayoutParams? = null
+    private var silentButton: View? = null
+    private var buttonLayout: ScreenLookupButtonLayout? = null
     private var captureJob: Job? = null
     private var overlayController: ScreenLookupOverlayController? = null
     private val historyStore = ScreenOcrHistoryStore()
@@ -102,6 +108,10 @@ class ScreenLookupService : Service() {
     private var historyViewer: HistoryViewer? = null
     private var historyViewerJob: Job? = null
     @Volatile private var historyEnabled = false
+
+    /** Bumped when history is disabled, so captures already in flight are dropped. */
+    @Volatile private var historyGeneration = 0
+
     @Volatile private var historyLimit = SCREEN_OCR_HISTORY_DEFAULT_LIMIT
     private val closeSystemDialogsReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -147,10 +157,12 @@ class ScreenLookupService : Service() {
             ) { enabled, limit -> enabled to limit }
                 .collect { (enabled, limit) ->
                     historyEnabled = enabled
+                    setSilentButtonVisible(enabled)
                     historyLimit = limit.coerceIn(SCREEN_OCR_HISTORY_MIN_LIMIT, SCREEN_OCR_HISTORY_MAX_LIMIT)
                     if (enabled) {
                         historyStore.setLimit(historyLimit)
                     } else {
+                        historyGeneration++
                         historyViewerJob?.cancel()
                         historyViewer = null
                         historyStore.clear()
@@ -366,6 +378,58 @@ class ScreenLookupService : Service() {
         }
     }
 
+    private fun captureSilentlyFromButton() {
+        if (!historyEnabled || captureJob?.isActive == true) return
+        if (overlayController?.isShowing == true) {
+            overlayController?.dismiss()
+        }
+        val generation = historyGeneration
+
+        captureJob = scope.launch {
+            // Hide the buttons so they aren't burned into the screenshot.
+            setFloatingButtonVisible(false)
+            val bitmap = try {
+                captureWithProjection()
+            } finally {
+                setFloatingButtonVisible(true)
+            }
+            if (bitmap == null) {
+                logcat(LogPriority.WARN) {
+                    "Silent screen lookup capture failed: ${lastCaptureError ?: "unknown error"}"
+                }
+                return@launch
+            }
+            scope.launch { saveSilentCapture(bitmap, generation) }
+        }
+    }
+
+    private suspend fun saveSilentCapture(bitmap: Bitmap, generation: Int) {
+        try {
+            if (!historyEnabled || historyGeneration != generation) return
+            val language = resolveOcrLanguage(
+                Injekt.get<DictionaryPreferences>().profileStore.getActiveProfile().languageCode,
+            )
+            val image = withContext(Dispatchers.Default) {
+                bitmap.toScreenOcrHistoryImage()
+            }
+            if (image == null) {
+                logcat(LogPriority.WARN) { "Silent screen lookup history compression failed" }
+                return
+            }
+            val blocks = withContext(Dispatchers.Default) {
+                recognizePage(bitmap, language).toScreenLookupBlocks(language.bcp47)
+            }
+            if (!historyEnabled || historyGeneration != generation) return
+            historyStore.add(image, blocks)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logcat(LogPriority.ERROR, e) { "Silent screen lookup OCR failed" }
+        } finally {
+            if (!bitmap.isRecycled) bitmap.recycle()
+        }
+    }
+
     private suspend fun captureWithProjection(): Bitmap? {
         lastCaptureError = null
         if (projection == null) return null
@@ -508,15 +572,16 @@ class ScreenLookupService : Service() {
     private fun showFloatingButton() {
         if (floatingButton != null || !Settings.canDrawOverlays(this)) return
 
-        val size = buttonSizeDp().dp
+        val layout = ScreenLookupButtonLayout(
+            mainSize = buttonSizeDp().dp.coerceAtLeast(1),
+            gap = SILENT_BUTTON_GAP_DP.dp,
+            shadowInset = SHADOW_INSET_DP.dp,
+            silentVisible = historyEnabled,
+        )
         val buttonColor = buttonBackgroundColor()
-        val button = FrameLayout(this).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(buttonColor)
-            }
+        val mainButton = FrameLayout(this).apply {
+            background = buttonBackground(buttonColor)
             elevation = 8.dp.toFloat()
-            alpha = buttonAlpha()
             contentDescription = this@ScreenLookupService.stringResource(MR.strings.screen_lookup_capture_button)
             addView(
                 ImageView(this@ScreenLookupService).apply {
@@ -525,14 +590,37 @@ class ScreenLookupService : Service() {
                     scaleType = ImageView.ScaleType.CENTER_INSIDE
                     setPadding(14.dp, 14.dp, 14.dp, 14.dp)
                 },
-                FrameLayout.LayoutParams(size, size),
+                FrameLayout.LayoutParams(layout.mainSize, layout.mainSize),
+            )
+        }
+        val silent = View(this).apply {
+            background = buttonBackground(buttonColor)
+            elevation = 8.dp.toFloat()
+            contentDescription = this@ScreenLookupService.stringResource(
+                KMR.strings.screen_lookup_silent_capture_button,
+            )
+            visibility = if (layout.silentVisible) View.VISIBLE else View.GONE
+        }
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            alpha = buttonAlpha()
+            setPadding(layout.shadowInset, layout.shadowInset, layout.shadowInset, layout.shadowInset)
+            clipChildren = false
+            clipToPadding = false
+            addView(mainButton, LinearLayout.LayoutParams(layout.mainSize, layout.mainSize))
+            addView(
+                silent,
+                LinearLayout.LayoutParams(layout.silentSize, layout.silentSize).apply {
+                    topMargin = layout.gap
+                },
             )
         }
 
         val metrics = captureSize()
         val params = WindowManager.LayoutParams(
-            size,
-            size,
+            layout.windowWidth,
+            layout.windowHeight,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
@@ -540,14 +628,21 @@ class ScreenLookupService : Service() {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = metrics.width - size - 16.dp
-            y = (metrics.height * 0.42f).roundToInt()
+            x = metrics.width - layout.mainSize - 16.dp - layout.shadowInset
+            y = (metrics.height * 0.42f).roundToInt() - layout.shadowInset
         }
 
-        button.installDragHandler(params)
-        floatingButton = button
+        container.installDragHandler(params)
+        floatingButton = container
         floatingButtonParams = params
-        windowManager.addView(button, params)
+        silentButton = silent
+        buttonLayout = layout
+        windowManager.addView(container, params)
+    }
+
+    private fun buttonBackground(color: Int) = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        setColor(color)
     }
 
     private fun View.installDragHandler(params: WindowManager.LayoutParams) {
@@ -558,6 +653,8 @@ class ScreenLookupService : Service() {
         var startY = 0
         var moved = false
         var longPressHandled = false
+        var downOnMain = false
+        var downOnSilent = false
         val longPressRunnable = Runnable {
             if (!isAttachedToWindow || moved || !historyEnabled) return@Runnable
             longPressHandled = true
@@ -575,8 +672,10 @@ class ScreenLookupService : Service() {
                     startY = params.y
                     moved = false
                     longPressHandled = false
+                    downOnMain = buttonLayout?.isMain(event.y.toInt()) == true
+                    downOnSilent = buttonLayout?.isSilent(event.y.toInt()) == true
                     removeCallbacks(longPressRunnable)
-                    if (historyEnabled) {
+                    if (historyEnabled && downOnMain) {
                         postDelayed(longPressRunnable, ViewConfiguration.getLongPressTimeout().toLong())
                     }
                     true
@@ -587,14 +686,22 @@ class ScreenLookupService : Service() {
                     moved = moved || kotlin.math.abs(dx) > touchSlop || kotlin.math.abs(dy) > touchSlop
                     if (moved) removeCallbacks(longPressRunnable)
                     val bounds = captureSize()
-                    params.x = (startX + dx).coerceIn(0, (bounds.width - params.width).coerceAtLeast(0))
-                    params.y = (startY + dy).coerceIn(0, (bounds.height - params.height).coerceAtLeast(0))
+                    val layout = buttonLayout ?: return@setOnTouchListener true
+                    params.x = layout.clampX(startX + dx, bounds.width)
+                    params.y = layout.clampY(startY + dy, bounds.height)
                     runCatching { windowManager.updateViewLayout(this, params) }
                     true
                 }
                 MotionEvent.ACTION_UP -> {
                     removeCallbacks(longPressRunnable)
-                    if (!moved && !longPressHandled) captureFromButton()
+                    if (!moved && !longPressHandled) {
+                        when {
+                            downOnMain -> captureFromButton()
+                            downOnSilent && historyEnabled &&
+                                event.eventTime - event.downTime < ViewConfiguration.getLongPressTimeout() ->
+                                captureSilentlyFromButton()
+                        }
+                    }
                     longPressHandled = false
                     true
                 }
@@ -616,20 +723,38 @@ class ScreenLookupService : Service() {
         }
     }
 
+    private fun setSilentButtonVisible(visible: Boolean) {
+        val button = floatingButton ?: return
+        val params = floatingButtonParams ?: return
+        val silent = silentButton ?: return
+        val layout = buttonLayout ?: return
+        if (layout.silentVisible == visible) return
+
+        val next = layout.copy(silentVisible = visible)
+        buttonLayout = next
+        silent.visibility = if (visible) View.VISIBLE else View.GONE
+        params.height = next.windowHeight
+        runCatching { windowManager.updateViewLayout(button, params) }
+        clampFloatingButton()
+    }
+
     private fun removeFloatingButton() {
         floatingButton?.let { view ->
             runCatching { windowManager.removeView(view) }
         }
         floatingButton = null
         floatingButtonParams = null
+        silentButton = null
+        buttonLayout = null
     }
 
     private fun clampFloatingButton() {
         val params = floatingButtonParams ?: return
         val button = floatingButton ?: return
+        val layout = buttonLayout ?: return
         val bounds = captureSize()
-        params.x = params.x.coerceIn(0, (bounds.width - params.width).coerceAtLeast(0))
-        params.y = params.y.coerceIn(0, (bounds.height - params.height).coerceAtLeast(0))
+        params.x = layout.clampX(params.x, bounds.width)
+        params.y = layout.clampY(params.y, bounds.height)
         runCatching { windowManager.updateViewLayout(button, params) }
     }
 
@@ -743,6 +868,8 @@ class ScreenLookupService : Service() {
         private const val NOTIFICATION_ID = 320_420
         private const val BUTTON_SIZE_DP = 56
         private const val BUTTON_ALPHA = 0.92f
+        private const val SILENT_BUTTON_GAP_DP = 8
+        private const val SHADOW_INSET_DP = 16
         private const val IMAGE_TIMEOUT_MS = 1_500L
         private const val HIDE_BUTTON_DELAY_MS = 250L
 
