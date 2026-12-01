@@ -133,7 +133,8 @@ fun GestureHandler(
     val controlsShown by viewModel.controlsShown.collectAsState()
     val areControlsLocked by viewModel.areControlsLocked.collectAsState()
     val disableLongPressScr by playerPreferences.disableLongPressScreenshot().collectAsState()
-    val singleTapToPause by playerPreferences.singleTapToPause().collectAsState()
+    val tapTopAreaToPauseEnabled by playerPreferences.tapTopAreaToPause().collectAsState()
+    val pauseAreaHeight by playerPreferences.pauseAreaHeight().collectAsState()
     val seekAmount by viewModel.doubleTapSeekAmount.collectAsState()
     val isSeekingForwards by viewModel.isSeekingForwards.collectAsState()
     var isDoubleTapSeeking by remember { mutableStateOf(false) }
@@ -202,6 +203,18 @@ fun GestureHandler(
                             }
                             if (viewModel.suppressTap.value) return@detectTapGestures
 
+                            if (
+                                tapTopAreaToPauseEnabled &&
+                                !areControlsLocked &&
+                                position.y <= size.height * pauseAreaHeight / 100f
+                            ) {
+                                pendingSingleTap?.cancel()
+                                lastTapAt = 0L
+                                viewModel.pauseUnpause()
+                                viewModel.hideControls()
+                                return@detectTapGestures
+                            }
+
                             val now = SystemClock.uptimeMillis()
                             val isNearby = kotlin.math.abs(position.x - lastTapX) <= doubleTapDistance &&
                                 kotlin.math.abs(position.y - lastTapY) <= doubleTapDistance
@@ -232,20 +245,10 @@ fun GestureHandler(
                                     delay(doubleTapWindowMillis)
                                     if (lastTapAt == now) {
                                         lastTapAt = 0L
-                                        if (singleTapToPause) {
-                                            if (viewModel.paused.value) {
-                                                viewModel.unpause()
-                                                viewModel.hideControls()
-                                            } else {
-                                                viewModel.pause()
-                                                viewModel.showControls()
-                                            }
+                                        if (viewModel.controlsShown.value) {
+                                            viewModel.hideControls()
                                         } else {
-                                            if (viewModel.controlsShown.value) {
-                                                viewModel.hideControls()
-                                            } else {
-                                                viewModel.showControls()
-                                            }
+                                            viewModel.showControls()
                                         }
                                     }
                                 }
@@ -262,7 +265,10 @@ fun GestureHandler(
                             val press = PressInteraction.Press(
                                 it.copy(x = if (it.x > size.width * 3 / 5) it.x - size.width * 0.6f else it.x),
                             )
-                            if (!areControlsLocked && isDoubleTapSeeking && seekAmount != 0) {
+                            val isTapTopAreaPress = tapTopAreaToPauseEnabled &&
+                                !areControlsLocked &&
+                                it.y <= size.height * pauseAreaHeight / 100f
+                            if (!isTapTopAreaPress && !areControlsLocked && isDoubleTapSeeking && seekAmount != 0) {
                                 if (it.x > size.width * 3 / 5) {
                                     if (!isSeekingForwards) viewModel.updateSeekAmount(0)
                                     viewModel.handleRightDoubleTap()
