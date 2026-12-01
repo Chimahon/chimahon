@@ -98,6 +98,9 @@ class PreferenceModule(val app: Application) : InjektModule {
             DictionaryPreferences(get())
         }
         addSingletonFactory {
+            eu.kanade.tachiyomi.ui.controller.ControllerPreferences(get())
+        }
+        addSingletonFactory {
             NovelReaderSettings(app)
         }
         addSingletonFactory {

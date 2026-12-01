@@ -1223,6 +1223,17 @@ class PlayerActivity : BaseActivity() {
         }
     }
 
+    private val controllerDispatcher by lazy { eu.kanade.tachiyomi.ui.controller.ControllerKeyDispatcher() }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        // Bound controller/keyboard keys drive the subtitle lookup cursor when a subtitle is on
+        // screen; otherwise they keep their usual player meaning (seek, volume, mpv bindings).
+        val handled = controllerDispatcher.dispatch(event) { action ->
+            viewModel.controllerActionHandler?.invoke(action) == true
+        }
+        return handled || super.dispatchKeyEvent(event)
+    }
+
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         when (keyCode) {
             KeyEvent.KEYCODE_VOLUME_UP -> {

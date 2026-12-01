@@ -951,24 +951,41 @@ open class ReaderPageImageView @JvmOverloads constructor(
         // Immediately trigger dictionary popup at the tapped character position
         val ssiv = pageView as? SubsamplingScaleImageView ?: return true
         val charOffset = getCharOffset(block, viewX, viewY, ssiv) ?: 0
-        
+
         if (wasActive == block && activeOcrCharOffset == charOffset) {
             logcat { "OCR tap: same character tapped, dismissing popup" }
             dismissActiveOcrBlock()
             onDismissOcrPopup?.invoke()
             return true // Consume the tap so it doesn't trigger pagination/HUD
         }
-        
+
+        showOcrLookup(block, charOffset, ssiv, viewX, viewY)
+        return true
+    }
+
+    /**
+     * Opens the dictionary popup for the text of [block] starting at [charOffset] (an index into
+     * [OcrTextBlock.fullText]). Shared by taps and the controller lookup cursor.
+     *
+     * @return false when nothing could be looked up at that position.
+     */
+    private fun showOcrLookup(
+        block: OcrTextBlock,
+        charOffset: Int,
+        ssiv: SubsamplingScaleImageView,
+        viewX: Float,
+        viewY: Float,
+    ): Boolean {
         activeOcrCharOffset = charOffset
         activeOcrMatchedCount = 0 // Reset until dictionary matches
         if (charOffset !in block.fullText.indices) {
             logcat(LogPriority.WARN) { "OCR char offset out of bounds: offset=$charOffset len=${block.fullText.length}" }
-            return true
+            return false
         }
         val tappedChar = block.fullText[charOffset]
         if (!isLookupStartChar(tappedChar)) {
             logcat { "OCR tap ignored on punctuation/non-word char '$tappedChar' at offset=$charOffset" }
-            return true
+            return false
         }
         val lookupString = block.extractLookupString(charOffset, ocrWholeWordScan(block))
         logcat {
@@ -976,7 +993,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
         }
         if (lookupString.isBlank()) {
             logcat(LogPriority.WARN) { "OCR lookup string is blank" }
-            return true
+            return false
         }
         val sentenceText = block.orderedDisplayText
         val sentenceOffset = block.toOrderedOffset(charOffset)
@@ -991,6 +1008,130 @@ open class ReaderPageImageView @JvmOverloads constructor(
             block.vertical, null, block
         )
         return true
+    }
+
+    // ==================== Controller lookup cursor ====================
+
+    /** One visible OCR line, in reading order, with screen-space character boxes. */
+    class OcrCursorLine(
+        val blockIndex: Int,
+        val lineIndex: Int,
+        /** Offset of the line's first character in the block's [OcrTextBlock.fullText]. */
+        val lineStart: Int,
+        val vertical: Boolean,
+        val glyphs: List<eu.kanade.tachiyomi.ui.controller.CursorGlyph>,
+    )
+
+    /**
+     * OCR text of this page in reading order for the controller cursor: blocks are grouped into
+     * rows top to bottom and read right-to-left when most text is vertical (manga), left-to-right
+     * otherwise; lines inside a block follow their geometry. Off-screen lines are skipped.
+     */
+    fun ocrCursorLines(): List<OcrCursorLine> {
+        if (!ocrEnabled || ocrBlocks.isEmpty()) return emptyList()
+        val ssiv = pageView as? OcrSubsamplingImageView ?: return emptyList()
+        if (!ssiv.isReady) return emptyList()
+        val visible = android.graphics.Rect()
+        if (!ssiv.getGlobalVisibleRect(visible)) return emptyList()
+        val visibleF = RectF(visible)
+        val location = IntArray(2)
+        ssiv.getLocationOnScreen(location)
+
+        val result = mutableListOf<OcrCursorLine>()
+        for (blockIndex in ocrReadingOrder()) {
+            val block = ocrBlocks[blockIndex]
+            val geometries = block.lineGeometries?.takeIf { it.size == block.lines.size }
+            val lineStarts = block.lines.runningFold(0) { acc, line -> acc + line.length }
+            for (lineIndex in block.orderedLineIndices()) {
+                val text = block.lines[lineIndex]
+                if (text.isEmpty()) continue
+                val rect: RectF
+                val vertical: Boolean
+                if (geometries != null) {
+                    val geo = geometries[lineIndex]
+                    rect = ssiv.getLineRect(geo, ocrBoxScaleX, ocrBoxScaleY) ?: continue
+                    vertical = isOcrLineVertical(block.vertical, geo)
+                } else {
+                    rect = fallbackOcrLineRect(block, lineIndex, ssiv) ?: continue
+                    vertical = block.vertical
+                }
+                rect.sort()
+                rect.offset(location[0].toFloat(), location[1].toFloat())
+                if (!RectF.intersects(rect, visibleF)) continue
+                val glyphs = text.mapIndexed { i, ch ->
+                    val along = if (vertical) rect.height() else rect.width()
+                    val step = along / text.length
+                    val cell = if (vertical) {
+                        eu.kanade.tachiyomi.ui.controller.CursorRect(rect.left, rect.top + step * i, rect.right, rect.top + step * (i + 1))
+                    } else {
+                        eu.kanade.tachiyomi.ui.controller.CursorRect(rect.left + step * i, rect.top, rect.left + step * (i + 1), rect.bottom)
+                    }
+                    eu.kanade.tachiyomi.ui.controller.CursorGlyph(
+                        text = ch.toString(),
+                        rect = cell,
+                        lookupable = !ch.isWhitespace() && isLookupStartChar(ch),
+                    )
+                }
+                result += OcrCursorLine(blockIndex, lineIndex, lineStarts[lineIndex], vertical, glyphs)
+            }
+        }
+        return result
+    }
+
+    /** Looks up [block][blockIndex] at [charOffset] without the tap's toggle-off behaviour. */
+    fun lookupOcrCharacter(blockIndex: Int, charOffset: Int): Boolean {
+        val block = ocrBlocks.getOrNull(blockIndex) ?: return false
+        val ssiv = pageView as? SubsamplingScaleImageView ?: return false
+        if (activeOcrBlock != block) {
+            activeOcrBlock = block
+            ocrLayoutCache = null
+        }
+        activeOcrMatchedCount = 0
+        ocrPopupLookupString = null
+        ssiv.invalidate()
+        return showOcrLookup(block, charOffset, ssiv, 0f, 0f)
+    }
+
+    private fun ocrReadingOrder(): List<Int> {
+        val rightToLeft = ocrBlocks.count { it.vertical } * 2 >= ocrBlocks.size
+        val rows = mutableListOf<MutableList<Int>>()
+        var rowTop = 0f
+        var rowBottom = 0f
+        for (index in ocrBlocks.indices.sortedBy { ocrBlocks[it].ymin }) {
+            val block = ocrBlocks[index]
+            val height = (block.ymax - block.ymin).coerceAtLeast(1e-6f)
+            val overlap = minOf(block.ymax, rowBottom) - maxOf(block.ymin, rowTop)
+            if (rows.isNotEmpty() && overlap >= minOf(height, rowBottom - rowTop) * 0.5f) {
+                rows.last() += index
+                rowTop = minOf(rowTop, block.ymin)
+                rowBottom = maxOf(rowBottom, block.ymax)
+            } else {
+                rows += mutableListOf(index)
+                rowTop = block.ymin
+                rowBottom = block.ymax
+            }
+        }
+        return rows.flatMap { row ->
+            if (rightToLeft) row.sortedByDescending { ocrBlocks[it].xmax } else row.sortedBy { ocrBlocks[it].xmin }
+        }
+    }
+
+    /** Line box for blocks without per-line geometry: equal columns (vertical) or rows. */
+    private fun fallbackOcrLineRect(block: OcrTextBlock, lineIndex: Int, ssiv: SubsamplingScaleImageView): RectF? {
+        val centerX = (block.xmin + block.xmax) / 2f
+        val centerY = (block.ymin + block.ymax) / 2f
+        val width = (block.xmax - block.xmin) * ocrBoxScaleX
+        val height = (block.ymax - block.ymin) * ocrBoxScaleY
+        val tl = ssiv.sourceToViewCoord((centerX - width / 2f) * ssiv.sWidth, (centerY - height / 2f) * ssiv.sHeight) ?: return null
+        val br = ssiv.sourceToViewCoord((centerX + width / 2f) * ssiv.sWidth, (centerY + height / 2f) * ssiv.sHeight) ?: return null
+        val count = block.lines.size.coerceAtLeast(1)
+        return if (block.vertical) {
+            val column = (br.x - tl.x) / count
+            RectF(br.x - column * (lineIndex + 1), tl.y, br.x - column * lineIndex, br.y)
+        } else {
+            val row = (br.y - tl.y) / count
+            RectF(tl.x, tl.y + row * lineIndex, br.x, tl.y + row * (lineIndex + 1))
+        }
     }
 
     /**

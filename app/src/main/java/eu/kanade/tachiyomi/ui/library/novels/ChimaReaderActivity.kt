@@ -79,8 +79,18 @@ class ChimaReaderActivity : NovelReaderActivity() {
 
     private val readerPreferences: eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences by uy.kohesive.injekt.injectLazy()
     private var popupWebView: WebView? = null
-    /** Entry navigator published by the native dictionary popup, for volume-key parity. */
-    private var popupNativeNavigate: ((Int) -> Unit)? = null
+    /** Popup remote control (entry navigation, mining) for volume keys and controllers. */
+    private val popupHandle = eu.kanade.tachiyomi.ui.controller.DictionaryPopupHandle()
+    private val controllerDispatcher = eu.kanade.tachiyomi.ui.controller.ControllerKeyDispatcher()
+    private val controllerPreferences: eu.kanade.tachiyomi.ui.controller.ControllerPreferences by injectLazy()
+    private val lookupCursor by lazy {
+        eu.kanade.tachiyomi.ui.controller.LookupCursorController(lifecycleScope, NovelCursorHost())
+    }
+    /** When the current page became visible, for the reading-speed cursor estimate. */
+    private var pageShownAtMillis = SystemClock.elapsedRealtime()
+    /** Set while a lookup started by the controller cursor is resolving its match length. */
+    private var cursorLookupPending = false
+    private var cursorContentJob: Job? = null
     private val novelReaderSettings by lazy { chimahon.novel.data.NovelReaderSettings(this, getSettingsNamespace()) }
 
     private var cachedActiveProfile: chimahon.anki.AnkiProfile? = null
@@ -243,28 +253,22 @@ class ChimaReaderActivity : NovelReaderActivity() {
         return popupWebView ?: DictionaryPopupWebViewWarmup.acquire(
             this,
             getOrRefreshLookupPaths().first.languageCode,
-        ).also { popupWebView = it }
+        ).also {
+            popupWebView = it
+            popupHandle.webView = it
+        }
     }
 
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (controllerDispatcher.dispatch(event, lookupCursor::handle)) return true
         if (isPopupActive && event.action == android.view.KeyEvent.ACTION_DOWN) {
-            val webViewRenderer = Injekt.get<DictionaryPreferences>().renderer().get() ==
-                DictionaryPreferences.RENDERER_WEBVIEW
             when (event.keyCode) {
                 android.view.KeyEvent.KEYCODE_VOLUME_UP -> {
-                    if (webViewRenderer) {
-                        popupWebView?.evaluateJavascript("window.DictionaryRenderer?.navigate(-1);", null)
-                    } else {
-                        popupNativeNavigate?.invoke(-1)
-                    }
+                    popupHandle.navigate(-1)
                     return true
                 }
                 android.view.KeyEvent.KEYCODE_VOLUME_DOWN -> {
-                    if (webViewRenderer) {
-                        popupWebView?.evaluateJavascript("window.DictionaryRenderer?.navigate(1);", null)
-                    } else {
-                        popupNativeNavigate?.invoke(1)
-                    }
+                    popupHandle.navigate(1)
                     return true
                 }
             }
@@ -272,11 +276,124 @@ class ChimaReaderActivity : NovelReaderActivity() {
         return super.dispatchKeyEvent(event)
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) controllerDispatcher.reset()
+    }
+
+    private fun dismissLookupPopup() {
+        popupVisible = false
+        selectionRects.clear()
+        pendingLookupRects.clear()
+        cancelActiveLookup()
+        isPopupActive = false
+        readerViewModel?.bridge?.send(chimahon.novel.ui.reader.WebViewCommand.ClearSelection)
+    }
+
+    /** Characters per hour: this session, then today, then all time, then the configured fallback. */
+    private fun currentReadingSpeed(): Int {
+        val state = runCatching { readerViewModel?.statisticsTracker?.state }.getOrNull()
+        return state?.session?.takeIf { it.readingTime >= 120.0 }?.lastReadingSpeed?.takeIf { it > 0 }
+            ?: state?.today?.lastReadingSpeed?.takeIf { it > 0 }
+            ?: state?.allTime?.lastReadingSpeed?.takeIf { it > 0 }
+            ?: controllerPreferences.fallbackReadingSpeed()
+    }
+
+    /** Controller cursor over the WebView text; glyph snapshots come from `reader.js`. */
+    private inner class NovelCursorHost : eu.kanade.tachiyomi.ui.controller.LookupCursorController.Host<Int> {
+        override fun hasText(): Boolean = readerViewModel != null
+
+        override suspend fun loadModel(): eu.kanade.tachiyomi.ui.controller.LookupCursorModel<Int>? {
+            val bridge = readerViewModel?.bridge ?: return null
+            val payload = kotlinx.coroutines.withTimeoutOrNull(2_000) {
+                kotlinx.coroutines.suspendCancellableCoroutine<NovelGlyphPayload> { continuation ->
+                    bridge.send(
+                        chimahon.novel.ui.reader.WebViewCommand.CollectCursorGlyphs { json, scale, screenX, screenY ->
+                            if (continuation.isActive) {
+                                continuation.resumeWith(Result.success(NovelGlyphPayload(json, scale, screenX, screenY)))
+                            }
+                        },
+                    )
+                }
+            } ?: return null
+            return withContext(Dispatchers.Default) { payload.toModel() }
+        }
+
+        override fun lookupAt(
+            model: eu.kanade.tachiyomi.ui.controller.LookupCursorModel<Int>,
+            position: eu.kanade.tachiyomi.ui.controller.CursorPosition,
+        ) {
+            val index = model.lines.take(position.line).sumOf { it.glyphs.size } + position.index
+            cursorLookupPending = true
+            readerViewModel?.bridge?.send(chimahon.novel.ui.reader.WebViewCommand.CursorLookup(index))
+        }
+
+        override val isPopupVisible: Boolean get() = popupVisible
+
+        override fun dismissPopup() = dismissLookupPopup()
+
+        override fun navigatePopup(delta: Int) = popupHandle.navigate(delta)
+
+        override fun mineFromPopup() = popupHandle.mineCurrent()
+
+        override fun estimateCharsRead(model: eu.kanade.tachiyomi.ui.controller.LookupCursorModel<Int>): Int =
+            eu.kanade.tachiyomi.ui.controller.LookupCursorController.charsReadIn(
+                SystemClock.elapsedRealtime() - pageShownAtMillis,
+                currentReadingSpeed(),
+            )
+
+        override fun turnPage(forward: Boolean): Boolean {
+            val vm = readerViewModel ?: return false
+            if (popupVisible) dismissLookupPopup()
+            vm.bridge.paginate(forward)
+            return true
+        }
+
+        override fun toggleMenu(): Boolean {
+            toggleHud()
+            return true
+        }
+
+        override suspend fun matchLength(text: String): Int? {
+            val (profile, paths) = getOrRefreshLookupPaths()
+            return withContext(Dispatchers.Default) {
+                Injekt.get<DictionaryRepository>().lookupWithSearchResolution(text, paths, profile)
+                    .results.firstOrNull()?.matched?.let { it.codePointCount(0, it.length) }
+            }
+        }
+    }
+
+    private class NovelGlyphPayload(val json: String, val scale: Float, val screenX: Int, val screenY: Int) {
+        fun toModel(): eu.kanade.tachiyomi.ui.controller.LookupCursorModel<Int> {
+            val array = runCatching { JSONArray(json) }.getOrNull()
+                ?: return eu.kanade.tachiyomi.ui.controller.LookupCursorModel(emptyList())
+            val glyphs = (0 until array.length()).mapNotNull { i ->
+                val item = array.optJSONArray(i) ?: return@mapNotNull null
+                val x = item.optDouble(1).toFloat() * scale + screenX
+                val y = item.optDouble(2).toFloat() * scale + screenY
+                val w = item.optDouble(3).toFloat() * scale
+                val h = item.optDouble(4).toFloat() * scale
+                eu.kanade.tachiyomi.ui.controller.FlowGlyph(
+                    glyph = eu.kanade.tachiyomi.ui.controller.CursorGlyph(
+                        text = item.optString(0),
+                        rect = eu.kanade.tachiyomi.ui.controller.CursorRect(x, y, x + w, y + h),
+                        lookupable = item.optInt(6) == 1,
+                    ),
+                    vertical = item.optInt(5) == 1,
+                    group = item.optInt(7),
+                )
+            }
+            return eu.kanade.tachiyomi.ui.controller.LookupCursorModel(
+                eu.kanade.tachiyomi.ui.controller.buildFlowLines(glyphs),
+            )
+        }
+    }
+
     override fun handleVolumeKey(forward: Boolean): Boolean {
         if (!readerPreferences.readWithVolumeKeys().get()) {
             return false
         }
-        
+
         val inverted = readerPreferences.readWithVolumeKeysInverted().get()
         val finalForward = if (inverted) !forward else forward
         return super.handleVolumeKey(finalForward)
@@ -285,7 +402,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
     override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent): Boolean {
         if (isPopupActive) return super.onKeyDown(keyCode, event)
         if (!readerPreferences.readWithVolumeKeys().get()) return super.onKeyDown(keyCode, event)
-        
+
         when (keyCode) {
             android.view.KeyEvent.KEYCODE_VOLUME_UP -> return true
             android.view.KeyEvent.KEYCODE_VOLUME_DOWN -> return true
@@ -429,10 +546,16 @@ class ChimaReaderActivity : NovelReaderActivity() {
         // Set preliminary state with tap coordinates; refined to exact
         // character position when rects arrive from JS (match path).
         lookupState = LookupState(word, sentence, x, y, w, h, vertical, profile, screenshot, sentenceOffset)
+        val fromCursor = cursorLookupPending.also { cursorLookupPending = false }
 
         lifecycleScope.launch(Dispatchers.Default) {
             val result = try { lookupDeferred?.await() } catch (_: Exception) { null }
             val firstMatched = result?.results?.firstOrNull()?.matched
+            if (fromCursor && firstMatched != null) {
+                val matchOffset = word.indexOf(firstMatched).coerceAtLeast(0)
+                val length = word.codePointCount(0, matchOffset) + firstMatched.codePointCount(0, firstMatched.length)
+                withContext(Dispatchers.Main) { lookupCursor.onLookupMatched(length) }
+            }
             if (firstMatched != null && resolveAnchorFromWebView) {
                 val matchOffset = word.indexOf(firstMatched).coerceAtLeast(0)
                 val charCount = firstMatched.codePointCount(0, firstMatched.length)
@@ -511,6 +634,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
         }
         eu.kanade.presentation.theme.TachiyomiTheme {
             SelectionHighlightOverlay()
+            eu.kanade.tachiyomi.ui.controller.LookupCursorOverlay(lookupCursor.cursorRect)
             val state = lookupState
             if (state != null || popupVisible) {
                 val popupState = state ?: LookupState("", "", 0f, 0f, 0f, 0f, isVerticalWriting, chimahon.anki.AnkiProfile.EMPTY)
@@ -572,7 +696,8 @@ class ChimaReaderActivity : NovelReaderActivity() {
                     // The novel SSIV owns outside-tap routing so another OCR word can be
                     // selected while this popup is already visible.
                     dismissOnOutsideTap = false,
-                    onNativeNavigateReady = { popupNativeNavigate = it },
+                    onNativeNavigateReady = { popupHandle.nativeNavigate = it },
+                    onNativeMineReady = { popupHandle.nativeMine = it },
                     modifier = Modifier,
                     titleId = bookMetadata?.id,
                 )
@@ -588,6 +713,18 @@ class ChimaReaderActivity : NovelReaderActivity() {
             snapshotFlow { viewModel.index to viewModel.bridge.chapterTitle }
                 .distinctUntilChanged()
                 .collect { updateNovelDiscordRPC(viewModel) }
+        }
+        // Any page turn, scroll or chapter change moves the text: restart the reading-speed clock
+        // and let the controller cursor re-snapshot the glyphs.
+        pageShownAtMillis = SystemClock.elapsedRealtime()
+        cursorContentJob?.cancel()
+        cursorContentJob = lifecycleScope.launch {
+            snapshotFlow { Triple(viewModel.index, viewModel.bridge.chapterUrl, viewModel.bridge.progress) }
+                .distinctUntilChanged()
+                .collect {
+                    pageShownAtMillis = SystemClock.elapsedRealtime()
+                    lookupCursor.onContentChanged(settleMillis = 350)
+                }
         }
     }
 

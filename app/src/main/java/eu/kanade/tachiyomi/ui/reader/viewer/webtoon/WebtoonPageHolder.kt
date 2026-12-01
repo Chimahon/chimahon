@@ -517,6 +517,10 @@ class WebtoonPageHolder(
         return frame.isPointOnOcrBlock(x, y)
     }
 
+    /** The page image view, for the controller lookup cursor. */
+    val pageImageView: ReaderPageImageView
+        get() = frame
+
     /** True if this page currently has an active (highlighted) OCR block. */
     val hasActiveOcrBlock: Boolean
         get() = frame.activeOcrBlock != null

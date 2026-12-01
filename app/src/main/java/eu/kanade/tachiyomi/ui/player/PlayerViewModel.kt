@@ -338,6 +338,12 @@ class PlayerViewModel @JvmOverloads constructor(
     private val _pos = MutableStateFlow(0f)
     val pos = _pos.asStateFlow()
 
+    /**
+     * Controller/keyboard action handler published by the player controls (subtitle lookup
+     * cursor). Returns whether the action applied; unhandled keys keep their default behavior.
+     */
+    var controllerActionHandler: ((eu.kanade.tachiyomi.ui.controller.ControllerAction) -> Boolean)? = null
+
     private var castProgressJob: Job? = null
     private var youtubeLoadJob: Job? = null
 

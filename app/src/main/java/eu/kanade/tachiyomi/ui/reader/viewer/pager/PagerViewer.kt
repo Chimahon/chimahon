@@ -261,6 +261,9 @@ abstract class PagerViewer(
             .filterIsInstance<PagerPageHolder>()
             .firstOrNull { it.item.first == page || it.item.second == page }
 
+    /** Holder of the page on screen, for the controller lookup cursor. */
+    fun currentPageHolder(): PagerPageHolder? = (currentPage as? ReaderPage)?.let(::getPageHolder)
+
     /**
      * Called when a new page (either a [ReaderPage] or [ChapterTransition]) is marked as active
      */

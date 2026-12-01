@@ -48,7 +48,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
+import eu.kanade.tachiyomi.ui.controller.DictionaryPopupHandle
+import eu.kanade.tachiyomi.ui.controller.LookupCursorController
+import eu.kanade.tachiyomi.ui.controller.LookupCursorOverlay
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -231,13 +238,58 @@ fun PlayerControls(
             request != null
         }
     }
+    // Controller / keyboard lookup cursor over the rendered subtitle glyphs.
+    val context = LocalContext.current
+    val cursorScope = rememberCoroutineScope()
+    var subtitleViewport by remember { mutableStateOf(IntSize.Zero) }
+    var cursorLookupPending by remember { mutableStateOf(false) }
+    val popupHandle = remember { DictionaryPopupHandle() }
+    val lookupCursor = remember(viewModel) {
+        LookupCursorController(
+            scope = cursorScope,
+            host = PlayerCursorHost(
+                context = context,
+                viewModel = viewModel,
+                popupHandle = popupHandle,
+                viewport = { subtitleViewport },
+                canLookup = {
+                    viewModel.subtitlesVisible.value && !viewModel.areControlsLocked.value &&
+                        viewModel.panelShown.value == Panels.None &&
+                        viewModel.sheetShown.value == Sheets.None &&
+                        viewModel.dialogShown.value == Dialogs.None
+                },
+                isLookupOpen = { subtitleLookupRequest != null },
+                openLookup = { request ->
+                    if (subtitleLookupRequest == null) wasPlayerAlreadyPause = viewModel.paused.value
+                    viewModel.pause()
+                    subtitleLookupRequest = request
+                },
+                closeLookup = { resume ->
+                    subtitleLookupRequest = null
+                    if (resume && !wasPlayerAlreadyPause) viewModel.unpause()
+                },
+                onCursorLookup = { cursorLookupPending = true },
+            ),
+        )
+    }
+    DisposableEffect(lookupCursor) {
+        viewModel.controllerActionHandler = lookupCursor::handle
+        onDispose { viewModel.controllerActionHandler = null }
+    }
+    LaunchedEffect(lookupCursor.isCursorVisible) {
+        // Follow the subtitle: the cursor disappears when its line is no longer rendered.
+        while (lookupCursor.isCursorVisible) {
+            delay(300)
+            lookupCursor.revalidate()
+        }
+    }
     GestureHandler(
         viewModel = viewModel,
         interactionSource = interactionSource,
         onSubtitleTap = lookupNativeSubtitle,
         onSubtitleLongPress = lookupNativeSubtitle,
     )
-    Box(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize().onSizeChanged { subtitleViewport = it }) {
         if (subtitleLookupRequest != null && panel == Panels.None) {
             Box(Modifier.fillMaxSize().clickable {
                 subtitleLookupRequest = null
@@ -254,6 +306,7 @@ fun PlayerControls(
                 drawRect(highlightColor, it.topLeft, it.size)
             }
         }
+        LookupCursorOverlay(lookupCursor.cursorRect, screenSpace = false)
     }
     DoubleTapToSeekOvals(doubleTapSeekAmount, seekText, interactionSource)
     CompositionLocalProvider(
@@ -823,11 +876,16 @@ fun PlayerControls(
         PlayerSubtitleLookupPopup(
             viewModel = viewModel,
             request = subtitleLookupRequest,
+            popupHandle = popupHandle,
             onDismiss = {
                 subtitleLookupRequest = null
                 if (!wasPlayerAlreadyPause) viewModel.unpause()
             },
             onTermMatched = { count, offset ->
+                if (cursorLookupPending) {
+                    cursorLookupPending = false
+                    lookupCursor.onLookupMatched(offset + count)
+                }
                 subtitleLookupRequest = subtitleLookupRequest?.copy(
                     matchedCharCount = count,
                     matchOffset = offset,

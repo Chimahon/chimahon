@@ -255,6 +255,17 @@ class ReaderActivity : BaseActivity() {
     private var ocrPopupVisible by mutableStateOf(false)
     /** Entry navigator published by the native dictionary popup, for volume-key parity. */
     private var ocrNativeNavigate: ((Int) -> Unit)? = null
+    /** "Mine current entry" action published by the native dictionary popup, for controllers. */
+    private var ocrNativeMine: (() -> Unit)? = null
+    private val controllerDispatcher = eu.kanade.tachiyomi.ui.controller.ControllerKeyDispatcher()
+    private val controllerPreferences: eu.kanade.tachiyomi.ui.controller.ControllerPreferences by injectLazy()
+    private val lookupCursor by lazy {
+        eu.kanade.tachiyomi.ui.controller.LookupCursorController(lifecycleScope, MangaCursorHost())
+    }
+    /** When the current page became visible, for the reading-speed cursor estimate. */
+    private var pageShownAtMillis = android.os.SystemClock.elapsedRealtime()
+    /** Set while a lookup started by the controller cursor waits for its match length. */
+    private var cursorLookupPending = false
     private var ocrSelectionPanelState by mutableStateOf<OcrSelectionPanelState?>(null)
     private var ocrRegionSelecting by mutableStateOf(false)
     private var ocrRegionScanning by mutableStateOf(false)
@@ -548,6 +559,15 @@ class ReaderActivity : BaseActivity() {
             val state by viewModel.state.collectAsState()
             LaunchedEffect(state.viewer, state.currentChapter, state.currentPage) {
                 cancelOcrRegion()
+                pageShownAtMillis = android.os.SystemClock.elapsedRealtime()
+                lookupCursor.onContentChanged()
+            }
+            LaunchedEffect(lookupCursor.isCursorVisible) {
+                // Keep the cursor box on its character through zoom, pan and webtoon scrolling.
+                while (lookupCursor.isCursorVisible) {
+                    kotlinx.coroutines.delay(400)
+                    lookupCursor.revalidate()
+                }
             }
             val showPageNumber by readerPreferences.showPageNumber().collectAsState()
             val settingsScreenModel = remember {
@@ -570,6 +590,8 @@ class ReaderActivity : BaseActivity() {
                             .navigationBarsPadding(),
                     )
                 }
+
+                eu.kanade.tachiyomi.ui.controller.LookupCursorOverlay(lookupCursor.cursorRect)
 
                 ContentOverlay(state = state)
 
@@ -877,8 +899,13 @@ class ReaderActivity : BaseActivity() {
                 initialLookupDeferred = if (ocrPopupVisible) popupState?.deferredLookup else null,
                 usePopup = false,
                 onNativeNavigateReady = { ocrNativeNavigate = it },
+                onNativeMineReady = { ocrNativeMine = it },
                 activeProfile = popupState?.activeProfile ?: defaultProfile,
                 onTermMatched = { charCount, _ ->
+                    if (cursorLookupPending) {
+                        cursorLookupPending = false
+                        lookupCursor.onLookupMatched(charCount)
+                    }
                     val viewer = viewModel.state.value.viewer
                     val anchorRect: android.graphics.RectF? = if (viewer is WebtoonViewer) {
                         var rect: android.graphics.RectF? = null
@@ -1458,6 +1485,8 @@ class ReaderActivity : BaseActivity() {
         if (ocrSelectionPanelState != null || ocrRegionSelecting) {
             return super.dispatchKeyEvent(event)
         }
+
+        if (controllerDispatcher.dispatch(event, lookupCursor::handle)) return true
 
         // Chimahon: Redirect volume keys to the OCR popup if it's active
         if (ocrPopupVisible) {
@@ -2782,5 +2811,126 @@ class ReaderActivity : BaseActivity() {
     private fun createOcrWebView(ctx: Context): android.webkit.WebView {
         val profileLang = getOrRefreshLookupPaths().first.languageCode
         return DictionaryPopupWebViewWarmup.acquire(ctx, profileLang)
+    }
+
+    // ==================== Controller lookup cursor ====================
+
+    private data class MangaCursorKey(val page: Int, val block: Int, val line: Int)
+
+    /** Controller cursor over the OCR text of the visible page(s). */
+    private inner class MangaCursorHost :
+        eu.kanade.tachiyomi.ui.controller.LookupCursorController.Host<MangaCursorKey> {
+
+        private var pages: Map<Int, ReaderPageImageView> = emptyMap()
+        private val lineStarts = mutableMapOf<MangaCursorKey, Int>()
+        private val popupHandle = eu.kanade.tachiyomi.ui.controller.DictionaryPopupHandle()
+        /** Characters per hour from the manga statistics, loaded once in the background. */
+        private var readingSpeed: Int? = null
+
+        init {
+            lifecycleScope.launch(Dispatchers.IO) {
+                readingSpeed = runCatching { computeMangaReadingSpeed() }.getOrNull()
+            }
+        }
+
+        private fun visiblePages(): List<ReaderPageImageView> = when (val viewer = viewModel.state.value.viewer) {
+            is PagerViewer -> listOfNotNull(viewer.currentPageHolder())
+            is WebtoonViewer -> viewer.visiblePageImageViews()
+            else -> emptyList()
+        }
+
+        override fun hasText(): Boolean = viewModel.isOcrEnabled() &&
+            visiblePages().any { it.ocrEnabled && it.ocrBlocks.isNotEmpty() }
+
+        override val rebuildOnEveryAction: Boolean = true
+
+        override suspend fun loadModel(): eu.kanade.tachiyomi.ui.controller.LookupCursorModel<MangaCursorKey> {
+            val views = visiblePages()
+            pages = views.associateBy { System.identityHashCode(it) }
+            lineStarts.clear()
+            val lines = views.flatMap { view ->
+                val pageId = System.identityHashCode(view)
+                view.ocrCursorLines().map { line ->
+                    val key = MangaCursorKey(pageId, line.blockIndex, line.lineIndex)
+                    lineStarts[key] = line.lineStart
+                    eu.kanade.tachiyomi.ui.controller.CursorLine(
+                        key = key,
+                        glyphs = line.glyphs,
+                        vertical = line.vertical,
+                        group = pageId to line.blockIndex,
+                    )
+                }
+            }
+            return eu.kanade.tachiyomi.ui.controller.LookupCursorModel(lines)
+        }
+
+        override fun lookupAt(
+            model: eu.kanade.tachiyomi.ui.controller.LookupCursorModel<MangaCursorKey>,
+            position: eu.kanade.tachiyomi.ui.controller.CursorPosition,
+        ) {
+            val line = model.line(position) ?: return
+            val view = pages[line.key.page] ?: return
+            val offset = (lineStarts[line.key] ?: 0) + position.index
+            cursorLookupPending = view.lookupOcrCharacter(line.key.block, offset)
+        }
+
+        override val isPopupVisible: Boolean get() = ocrPopupVisible
+
+        override fun dismissPopup() {
+            ocrPopupVisible = false
+            visiblePages().forEach { it.dismissActiveOcrBlock() }
+        }
+
+        private fun handle() = popupHandle.apply {
+            webView = ocrWebView
+            nativeNavigate = ocrNativeNavigate
+            nativeMine = ocrNativeMine
+        }
+
+        override fun navigatePopup(delta: Int) = handle().navigate(delta)
+
+        override fun mineFromPopup() = handle().mineCurrent()
+
+        override fun estimateCharsRead(
+            model: eu.kanade.tachiyomi.ui.controller.LookupCursorModel<MangaCursorKey>,
+        ): Int = eu.kanade.tachiyomi.ui.controller.LookupCursorController.charsReadIn(
+            android.os.SystemClock.elapsedRealtime() - pageShownAtMillis,
+            readingSpeed ?: controllerPreferences.fallbackReadingSpeed(),
+        )
+
+        override fun turnPage(forward: Boolean): Boolean {
+            if (ocrPopupVisible) dismissPopup()
+            when (val viewer = viewModel.state.value.viewer) {
+                is PagerViewer -> if (forward) viewer.moveToNext() else viewer.moveToPrevious()
+                is WebtoonViewer -> if (forward) viewer.scrollDown() else viewer.scrollUp()
+                else -> return false
+            }
+            return true
+        }
+
+        override fun toggleMenu(): Boolean {
+            this@ReaderActivity.toggleMenu()
+            return true
+        }
+
+        override suspend fun matchLength(text: String): Int? {
+            val (profile, paths) = getOrRefreshLookupPaths()
+            return withContext(Dispatchers.Default) {
+                dictionaryRepository.lookupWithSearchResolution(text, paths, profile)
+                    .results.firstOrNull()?.matched?.let { it.codePointCount(0, it.length) }
+            }
+        }
+    }
+
+    /** Characters per hour read in this manga (or any manga), from at least 5 minutes of stats. */
+    private fun computeMangaReadingSpeed(): Int? {
+        val stats = com.canopus.chimareader.data.MangaStatsStorage.loadAll(this)
+        val mangaId = viewModel.manga?.id
+        fun speed(list: List<com.canopus.chimareader.data.MangaStats>): Int? {
+            val characters = list.sumOf { it.charactersRead.toLong() }
+            val millis = list.sumOf { it.readingTime }
+            return if (millis >= 5 * 60_000L && characters > 0) (characters * 3_600_000.0 / millis).toInt() else null
+        }
+        return speed(stats.filter { it.mangaId == mangaId }) ?: speed(stats)
     }
 }

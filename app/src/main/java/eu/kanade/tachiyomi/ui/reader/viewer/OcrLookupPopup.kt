@@ -181,6 +181,8 @@ fun OcrLookupPopup(
     isRecursiveChild: Boolean = false,
     /** Registers the native entry navigator so hosts can route volume keys like the WebView key listener. */
     onNativeNavigateReady: (((Int) -> Unit)?) -> Unit = {},
+    /** Registers the native "mine the current entry" action for controller/keyboard hosts. */
+    onNativeMineReady: ((() -> Unit)?) -> Unit = {},
     modifier: Modifier = Modifier,
     titleId: String? = null,
 ) {
@@ -1697,6 +1699,7 @@ fun OcrLookupPopup(
                             onContentReadyChange = composeContentReady,
                             onPlanReady = composePlanReady,
                             onNavigateReady = onNativeNavigateReady,
+                            onMineReady = onNativeMineReady,
                             requestFocusOnMount = true,
                             modifier = Modifier.fillMaxSize(),
                         )

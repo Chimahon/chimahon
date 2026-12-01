@@ -52,6 +52,8 @@ internal fun PlayerSubtitleLookupPopup(
     onDismiss: () -> Unit,
     onTermMatched: (Int, Int) -> Unit,
     modifier: Modifier = Modifier,
+    /** Receives the popup's navigation/mining hooks for controller and keyboard input. */
+    popupHandle: eu.kanade.tachiyomi.ui.controller.DictionaryPopupHandle? = null,
 ) {
     val context = LocalContext.current
     val dictionaryPreferences = remember { Injekt.get<DictionaryPreferences>() }
@@ -67,6 +69,7 @@ internal fun PlayerSubtitleLookupPopup(
         )
     }
     val webView = eu.kanade.tachiyomi.ui.dictionary.rememberDictionaryPopupWebView(activeProfile.languageCode)
+    androidx.compose.runtime.SideEffect { popupHandle?.webView = webView }
 
     LaunchedEffect(activeProfile) {
         withContext(Dispatchers.IO) {
@@ -116,6 +119,8 @@ internal fun PlayerSubtitleLookupPopup(
         onAnkiMediaWarnings = context::showPlayerAnkiMediaWarnings,
         usePopup = false,
         onTermMatched = onTermMatched,
+        onNativeNavigateReady = { popupHandle?.nativeNavigate = it },
+        onNativeMineReady = { popupHandle?.nativeMine = it },
         modifier = modifier,
         titleId = anime?.id?.toString(),
     )
