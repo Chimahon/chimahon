@@ -1,8 +1,10 @@
 package eu.kanade.tachiyomi.data.animedownload
 
 import android.content.Context
+import chimahon.player.DownloadedSubtitles
 import com.hippo.unifile.UniFile
 import eu.kanade.tachiyomi.animesource.AnimeSource
+import eu.kanade.tachiyomi.ui.player.settings.SubtitlePreferences
 import eu.kanade.tachiyomi.util.storage.DiskUtil
 import logcat.LogPriority
 import tachiyomi.core.common.i18n.stringResource
@@ -21,6 +23,7 @@ class AnimeDownloadProvider(
     private val context: Context,
     private val storageManager: StorageManager = Injekt.get(),
     private val libraryPreferences: LibraryPreferences = Injekt.get(),
+    private val subtitlePreferences: SubtitlePreferences = Injekt.get(),
 ) {
 
     private val downloadsDir: UniFile?
@@ -47,6 +50,12 @@ class AnimeDownloadProvider(
             val displayablePath = sourceDir.displayablePath + "/$animeDirName"
             logcat(LogPriority.ERROR) { "Failed to create anime download directory: $displayablePath" }
             throw IOException(context.stringResource(MR.strings.storage_failed_to_create_directory, displayablePath))
+        }
+
+        if (subtitlePreferences.downloadedSubtitlesEnabled().get()) {
+            if (animeDir.findFile(DownloadedSubtitles.DIRECTORY_NAME) == null) {
+                animeDir.createDirectory(DownloadedSubtitles.DIRECTORY_NAME)
+            }
         }
 
         return animeDir
