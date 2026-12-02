@@ -20,36 +20,58 @@ val releaseVersionName = providers.gradleProperty("releaseVersionName").orNull
 val releaseVersionCode = providers.gradleProperty("releaseVersionCode").orNull?.toIntOrNull()
 val includeLocalDictionaryHarness = providers.gradleProperty("includeLocalDictionaryHarness").orNull == "true"
 
+val nativeDiagnostics = providers.gradleProperty("chimahon.nativeDiagnostics").orNull.toBoolean()
+val enableComposeTracing = nativeDiagnostics || providers.gradleProperty("chimahon.composeTracing").orNull.toBoolean()
+
 // Keep diagnostic captures tied to the production renderer source set.
-val rendererDigest = MessageDigest.getInstance("SHA-256")
-val rendererSources = listOf(
-    "app/src/main/java/eu/kanade/tachiyomi/ui/dictionary",
-    "app/src/main/java/eu/kanade/presentation/theme",
-    "chimahon/src/main/java/eu/kanade/tachiyomi/ui/dictionary", "gradle",
-).flatMap { rootProject.fileTree(it).matching { include("**/*.kt", "**/*.toml") }.files } + listOf(
-    rootProject.file("app/build.gradle.kts"), rootProject.file("chimahon/build.gradle.kts"),
-    rootProject.file("chimahon/src/main/java/chimahon/HoshiDicts.kt"),
-    rootProject.file("chimahon/src/main/java/chimahon/anki/AnkiProfile.kt"),
-    rootProject.file("chimahon/src/main/java/chimahon/diagnostics/LookupProfiler.kt"),
-    rootProject.file("chimahon/src/main/java/chimahon/audio/WordAudioDatabase.kt"),
-    rootProject.file("app/src/main/java/eu/kanade/tachiyomi/ui/reader/ReaderActivity.kt"),
-    rootProject.file("app/src/main/java/eu/kanade/tachiyomi/ui/reader/ReaderViewModel.kt"),
-    rootProject.file("app/src/main/java/eu/kanade/tachiyomi/ui/reader/viewer/OcrLookupPopup.kt"),
-    rootProject.file("app/src/main/java/eu/kanade/tachiyomi/ui/reader/loader/DirectoryPageLoader.kt"),
-    rootProject.file("app/src/main/java/eu/kanade/tachiyomi/ui/reader/loader/DownloadPageLoader.kt"),
-    rootProject.file("app/src/main/java/eu/kanade/tachiyomi/data/download/DownloadProvider.kt"),
-    rootProject.file("app/src/main/java/eu/kanade/tachiyomi/data/download/DownloadCache.kt"),
-    rootProject.file("app/src/main/java/eu/kanade/tachiyomi/data/ocr/OcrCacheManager.kt"),
-)
-rendererSources.distinct().sortedBy { it.relativeTo(rootDir).invariantSeparatorsPath }.forEach {
-    rendererDigest.update(it.relativeTo(rootDir).invariantSeparatorsPath.toByteArray())
-    rendererDigest.update(0.toByte())
-    rendererDigest.update(it.readBytes())
+val rendererSourceHash = if (nativeDiagnostics || includeLocalDictionaryHarness) {
+    val rendererDigest = MessageDigest.getInstance("SHA-256")
+    val rendererSources = listOf(
+        "app/src/main/java/eu/kanade/tachiyomi/ui/dictionary",
+        "app/src/main/java/eu/kanade/presentation/theme",
+        "chimahon/src/main/java/eu/kanade/tachiyomi/ui/dictionary",
+        "gradle",
+    ).flatMap { rootProject.fileTree(it).matching { include("**/*.kt", "**/*.toml") }.files } + listOf(
+        rootProject.file("app/build.gradle.kts"),
+        rootProject.file("chimahon/build.gradle.kts"),
+        rootProject.file("chimahon/src/main/java/chimahon/HoshiDicts.kt"),
+        rootProject.file("chimahon/src/main/java/chimahon/anki/AnkiProfile.kt"),
+        rootProject.file("chimahon/src/main/java/chimahon/diagnostics/LookupProfiler.kt"),
+        rootProject.file("chimahon/src/main/java/chimahon/audio/WordAudioDatabase.kt"),
+        rootProject.file("app/src/main/java/eu/kanade/tachiyomi/ui/reader/ReaderActivity.kt"),
+        rootProject.file("app/src/main/java/eu/kanade/tachiyomi/ui/reader/ReaderViewModel.kt"),
+        rootProject.file("app/src/main/java/eu/kanade/tachiyomi/ui/reader/viewer/OcrLookupPopup.kt"),
+        rootProject.file("app/src/main/java/eu/kanade/tachiyomi/ui/reader/loader/DirectoryPageLoader.kt"),
+        rootProject.file("app/src/main/java/eu/kanade/tachiyomi/ui/reader/loader/DownloadPageLoader.kt"),
+        rootProject.file("app/src/main/java/eu/kanade/tachiyomi/data/download/DownloadProvider.kt"),
+        rootProject.file("app/src/main/java/eu/kanade/tachiyomi/data/download/DownloadCache.kt"),
+        rootProject.file("app/src/main/java/eu/kanade/tachiyomi/data/ocr/OcrCacheManager.kt"),
+    )
+    rendererSources.distinct().sortedBy { it.relativeTo(rootDir).invariantSeparatorsPath }.forEach {
+        rendererDigest.update(it.relativeTo(rootDir).invariantSeparatorsPath.toByteArray())
+        rendererDigest.update(0.toByte())
+        rendererDigest.update(it.readBytes())
+    }
+    rendererDigest.digest().joinToString("") { "%02x".format(it) }
+} else {
+    "disabled"
 }
-val rendererSourceHash = rendererDigest.digest().joinToString("") { "%02x".format(it) }
+
+val isCi = providers.environmentVariable("CI").isPresent
+val forceGitMetadata = providers.gradleProperty("chimahon.gitMetadata").orNull.toBoolean()
+val requestedNonDebugVariant = gradle.startParameter.taskNames.any { task ->
+    val t = task.lowercase()
+    listOf("release", "preview", "foss", "benchmark").any { t.contains(it) }
+}
+val useRealGitMetadata = isCi || forceGitMetadata || requestedNonDebugVariant
+val commitCount = if (useRealGitMetadata) getCommitCount() else "0"
+val gitSha = if (useRealGitMetadata) getGitSha() else "dev"
+val lastCommitBuildTime = if (useRealGitMetadata) getBuildTime(useLastCommitTime = true) else "1970-01-01T00:00:00Z"
+val currentBuildTime = if (useRealGitMetadata) getBuildTime(useLastCommitTime = false) else "1970-01-01T00:00:00Z"
 
 android {
     namespace = "eu.kanade.tachiyomi"
+    ndkVersion = "29.0.14206865"
 
     defaultConfig {
         applicationId = "app.chimahon"
@@ -57,9 +79,9 @@ android {
         versionCode = releaseVersionCode ?: 3
         versionName = releaseVersionName ?: "1.1.0"
 
-        buildConfigField("String", "COMMIT_COUNT", "\"${getCommitCount()}\"")
-        buildConfigField("String", "COMMIT_SHA", "\"${getGitSha()}\"")
-        buildConfigField("String", "BUILD_TIME", "\"${getBuildTime(useLastCommitTime = false)}\"")
+        buildConfigField("String", "COMMIT_COUNT", "\"$commitCount\"")
+        buildConfigField("String", "COMMIT_SHA", "\"$gitSha\"")
+        buildConfigField("String", "BUILD_TIME", "\"$lastCommitBuildTime\"")
         buildConfigField("boolean", "UPDATER_ENABLED", enableUpdater.toString())
         buildConfigField("boolean", "HAS_LOCAL_OCR", hasLocalOcr.toString())
         buildConfigField("boolean", "NATIVE_RENDERER_DIAGNOSTICS", "false")
@@ -71,13 +93,12 @@ android {
     buildTypes {
         val debug by getting {
             applicationIdSuffix = ".dev"
-            versionNameSuffix = "-${getCommitCount()}"
-            isPseudoLocalesEnabled = true
+            versionNameSuffix = if (useRealGitMetadata) "-$commitCount" else "-dev"
+            isPseudoLocalesEnabled = providers.gradleProperty("chimahon.pseudoLocales").orNull.toBoolean()
             // Keep debug BuildConfig stable between builds of the same commit.
-            buildConfigField("String", "BUILD_TIME", "\"${getBuildTime(useLastCommitTime = true)}\"")
+            buildConfigField("String", "BUILD_TIME", "\"$lastCommitBuildTime\"")
             buildConfigField("boolean", "UPDATER_ENABLED", "false")
-            buildConfigField("boolean", "NATIVE_RENDERER_DIAGNOSTICS",
-                providers.gradleProperty("chimahon.nativeDiagnostics").orNull.toBoolean().toString())
+            buildConfigField("boolean", "NATIVE_RENDERER_DIAGNOSTICS", nativeDiagnostics.toString())
         }
         val release by getting {
             isMinifyEnabled = Config.enableCodeShrink
@@ -85,7 +106,7 @@ android {
 
             proguardFiles("proguard-android-optimize.txt", "proguard-rules.pro")
 
-            buildConfigField("String", "BUILD_TIME", "\"${getBuildTime(useLastCommitTime = true)}\"")
+            buildConfigField("String", "BUILD_TIME", "\"$lastCommitBuildTime\"")
             buildConfigField("boolean", "UPDATER_ENABLED", enableUpdater.toString())
         }
 
@@ -114,12 +135,12 @@ android {
 
             applicationIdSuffix = ".beta"
 
-            versionNameSuffix = debug.versionNameSuffix
+            versionNameSuffix = "-$commitCount"
             signingConfig = debug.signingConfig
 
             matchingFallbacks.addAll(commonMatchingFallbacks)
 
-            buildConfigField("String", "BUILD_TIME", "\"${getBuildTime(useLastCommitTime = false)}\"")
+            buildConfigField("String", "BUILD_TIME", "\"$currentBuildTime\"")
             buildConfigField("boolean", "UPDATER_ENABLED", enableUpdater.toString())
         }
         create("benchmark") {
@@ -127,7 +148,7 @@ android {
 
             isDebuggable = false
             isProfileable = true
-            versionNameSuffix = "${debug.versionNameSuffix}-benchmark"
+            versionNameSuffix = "-$commitCount-benchmark"
             applicationIdSuffix = ".benchmark"
 
             signingConfig = debug.signingConfig
@@ -232,13 +253,11 @@ android {
     }
 }
 
-// Packing the app's many class files costs more than recompiling a local debug edit.
-// Keep incremental compilation; enable output caching in CI or with -PcacheDebugKotlin=true.
-val cacheDebugKotlin = providers.gradleProperty("cacheDebugKotlin")
-    .map { it.toBoolean() }
-    .getOrElse(providers.environmentVariable("CI").isPresent)
-tasks.matching { it.name == "compileDebugKotlin" }.configureEach {
-    outputs.doNotCacheIf("Avoid expensive local debug Kotlin output caching") { !cacheDebugKotlin }
+aboutLibraries {
+    offlineMode.set(true)
+    collect {
+        includeTestVariants.set(false)
+    }
 }
 
 kotlin {
@@ -306,9 +325,11 @@ dependencies {
     // unobfuscated tracing strings in the APK, so it is deliberately absent from release-facing
     // variants. tracing-perfetto is the SDK that lets a capture be enabled from adb rather than
     // only from Android Studio; -binary is the packaged Perfetto it falls back to.
-    debugImplementation(compose.runtime.tracing)
-    debugImplementation(androidx.tracing.perfetto)
-    debugImplementation(androidx.tracing.perfetto.binary)
+    if (enableComposeTracing) {
+        debugImplementation(compose.runtime.tracing)
+        debugImplementation(androidx.tracing.perfetto)
+        debugImplementation(androidx.tracing.perfetto.binary)
+    }
     // "benchmark" is a custom build type, so Gradle generates no typed accessor for it. Invoke the
     // configuration by name instead of relying on a benchmarkImplementation shorthand.
     "benchmarkImplementation"(compose.runtime.tracing)
@@ -469,8 +490,28 @@ dependencies {
 androidComponents {
     // Debug outputs are limited to the ABIs named by -Pchimahon.debugAbi (default arm64-v8a).
     // A universal APK has no ABI filter at all, so it is only enabled when the property asks for it.
-    val debugAbis = (findProperty("chimahon.debugAbi") as String? ?: "arm64-v8a")
+    val debugAbis = (providers.gradleProperty("chimahon.debugAbi").orNull ?: "arm64-v8a")
         .split(",").map(String::trim).toSet()
+    val debugLocalesProp = providers.gradleProperty("chimahon.debugLocales").orNull ?: "en,ja"
+    val debugLocales = if (!isCi && !debugLocalesProp.equals("all", ignoreCase = true)) {
+        debugLocalesProp.split(",").map(String::trim).filter(String::isNotEmpty)
+    } else {
+        emptyList()
+    }
+    val allAbis = setOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
+    val localPropsText = providers.fileContents(rootProject.layout.projectDirectory.file("local.properties")).asText.orNull
+    val localDebugMinSdk = localPropsText
+        ?.lineSequence()
+        ?.firstOrNull { it.trimStart().startsWith("chimahon.debugMinSdk=") }
+        ?.substringAfter("=")
+        ?.trim()
+        ?.toIntOrNull()
+    val debugMinSdk = providers.gradleProperty("chimahon.debugMinSdk").orNull?.toIntOrNull() ?: localDebugMinSdk
+    if (!isCi && debugMinSdk != null && debugMinSdk > 26) {
+        beforeVariants(selector().withBuildType("debug")) { variantBuilder ->
+            variantBuilder.minSdk = debugMinSdk
+        }
+    }
     onVariants(selector().withBuildType("debug")) { variant ->
         variant.outputs.forEach { output ->
             output.enabled.set(
@@ -478,6 +519,17 @@ androidComponents {
                     it.filterType == FilterConfiguration.FilterType.ABI && it.identifier in debugAbis
                 } || (output.filters.isEmpty() && debugAbis.contains("universal")),
             )
+        }
+        if (debugLocales.isNotEmpty()) {
+            variant.androidResources.localeFilters.addAll(debugLocales)
+        }
+        if (!debugAbis.contains("universal")) {
+            (allAbis - debugAbis).forEach { abi ->
+                variant.packaging.jniLibs.excludes.add("lib/$abi/**")
+            }
+        }
+        if (!isCi && debugMinSdk != null && debugMinSdk >= 28) {
+            variant.packaging.dex.useLegacyPackaging.set(false)
         }
     }
     onVariants(selector().withFlavor("default" to "standard")) {

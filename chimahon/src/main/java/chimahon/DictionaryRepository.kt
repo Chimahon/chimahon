@@ -151,20 +151,23 @@ class DictionaryRepository(
             chimahon.dictionary.DeinflectorRegistry.get(effectiveLang)
         } }
 
+        val usedNativeLookup = effectiveLang == "ja" || genericDeinflector == null
+
         fun nativeLookup() = LookupProfiler.section(requestId, "jni.lookup") {
             if (requestId != 0L) HoshiDicts.lookupProfiled(activeSession, query, 20, 25, requestId).toList()
             else HoshiDicts.lookup(activeSession, query, 20, 25).toList()
         }
 
-        val results = if (effectiveLang == "ja") {
+        val results = if (usedNativeLookup) {
             nativeLookup()
-        } else if (genericDeinflector != null) {
+        } else {
+            val deinflector = checkNotNull(genericDeinflector)
             val finalResults = mutableListOf<chimahon.LookupResult>()
             for (i in query.length downTo 1) {
                 val substring = query.substring(0, i)
                 val candidates = mutableMapOf<String, chimahon.dictionary.DeinflectionResult>()
-                for (preprocessed in genericDeinflector.preProcess(substring).distinct()) {
-                    for (deinflected in genericDeinflector.deinflect(preprocessed, effectiveLang)) {
+                for (preprocessed in deinflector.preProcess(substring).distinct()) {
+                    for (deinflected in deinflector.deinflect(preprocessed, effectiveLang)) {
                         if (deinflected.text !in candidates) {
                             candidates[deinflected.text] = deinflected
                         }
@@ -186,8 +189,6 @@ class DictionaryRepository(
                 }
             }
             finalResults.distinctBy { it.term.expression to it.term.reading }.take(20)
-        } else {
-            nativeLookup()
         }
 
         // Media loading is now deferred — don't block on I/O here
@@ -199,7 +200,7 @@ class DictionaryRepository(
             mediaDataUris = emptyMap(),  // Empty on critical path
             error = null,
             profilingId = requestId,
-            session = activeSession,
+            session = if (usedNativeLookup) activeSession else 0L,
         )
         } }
     }

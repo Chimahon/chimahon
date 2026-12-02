@@ -6,7 +6,3 @@ plugins {
 android {
     namespace = "com.murgupluoglu.flagkit"
 }
-
-dependencies {
-    implementation(projects.core.common)
-}

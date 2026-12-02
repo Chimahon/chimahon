@@ -1,17 +1,33 @@
 package eu.kanade.tachiyomi.ui.dictionary.compose
 
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.Rect
+import android.graphics.RectF
+import android.net.Uri
+import android.os.Build
+import android.view.ActionMode
+import android.view.HapticFeedbackConstants
+import android.view.Menu
+import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.Toast
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.graphics.toArgb
 import chimahon.diagnostics.LookupProfiler
+import java.net.URLDecoder
 import kotlin.math.abs
+import kotlin.math.hypot
 
 public val LocalNativeGlossaryDocuments = compositionLocalOf<Map<List<StructuredNode>, NativeGlossaryDocument>> { emptyMap() }
 public val LocalLookupProfilingId = compositionLocalOf { 0L }
@@ -29,15 +45,51 @@ public class NativeGlossaryView(context: Context) : View(context) {
     private var dictionary = ""
     private var lookup: ((String) -> Unit)? = null
     private var toggle: ((StructuredNode.Element) -> Unit)? = null
+    private var detailsAction: ((NativeGlossaryDetails) -> Unit)? = null
     private var longAction: ((StructuredNode.Element) -> Unit)? = null
+    private var textSelectionChanged: ((String?) -> Unit)? = null
     private var kanjiLookup: ((String) -> Unit)? = null
     private var recursiveLookup: ((NativeGlossaryHit) -> Unit)? = null
     private var recursiveSelection: NativeRecursiveSelection? = null
-    private var selectionRects: List<android.graphics.RectF> = emptyList()
+    private var selectionRects: List<RectF> = emptyList()
+    private var textSelectionSurface: NativeCommandSurface? = null
+    private var textSelectionStart = -1
+    private var textSelectionEnd = -1
+    private var textSelectionRects: List<RectF> = emptyList()
+    private var textSelectionString = ""
+    private var activeDragHandle = 0
+    private var actionMode: ActionMode? = null
+    private val handlePath = Path()
     private var longPressed = false
     private val longPress = Runnable {
-        document?.hit(downX, downY)?.disclosure?.let { action ->
-            longAction?.let { longPressed = true; it(action) }
+        val hit = document?.hit(downX, downY)
+        val disclosure = hit?.disclosure
+        if (disclosure != null && longAction != null) {
+            longPressed = true
+            longAction?.invoke(disclosure)
+            return@Runnable
+        }
+        val surface = hit?.surface ?: document?.surfaceAt(downX, downY) ?: return@Runnable
+        val wordStart = hit?.takeIf { !it.lookup.isNullOrBlank() && it.textOffset >= 0 }?.textOffset ?: -1
+        val wordEnd = if (wordStart >= 0) wordStart + (hit?.lookup?.length ?: 0) else -1
+        val started = if (wordStart in 0 until wordEnd) {
+            setTextSelection(surface, wordStart, wordEnd, showToolbar = true)
+        } else {
+            false
+        }
+        val resolved = if (started) {
+            true
+        } else {
+            val charRange = surface.nearestCharRange(downX, downY)
+            if (charRange != null && charRange.size == 2 && charRange[1] > charRange[0]) {
+                setTextSelection(surface, charRange[0], charRange[1], showToolbar = true)
+            } else {
+                false
+            }
+        }
+        if (resolved) {
+            longPressed = true
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
         }
     }
     private val chromePaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -59,6 +111,8 @@ public class NativeGlossaryView(context: Context) : View(context) {
 
     init {
         isClickable = true
+        isFocusable = true
+        isFocusableInTouchMode = true
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
     }
 
@@ -69,16 +123,20 @@ public class NativeGlossaryView(context: Context) : View(context) {
 
     fun bind(value: NativeGlossaryDocument, name: String, onLookup: ((String) -> Unit)?, onToggle: (StructuredNode.Element) -> Unit,
         onLongAction: ((StructuredNode.Element) -> Unit)? = null, onKanjiLookup: ((String) -> Unit)? = null,
-        onRecursiveLookup: ((NativeGlossaryHit) -> Unit)? = null, selection: NativeRecursiveSelection? = null) {
+        onRecursiveLookup: ((NativeGlossaryHit) -> Unit)? = null, selection: NativeRecursiveSelection? = null,
+        onDetails: ((NativeGlossaryDetails) -> Unit)? = null, onTextSelectionChanged: ((String?) -> Unit)? = null) {
         lookup = onLookup
         toggle = onToggle
+        detailsAction = onDetails
         longAction = onLongAction
+        textSelectionChanged = onTextSelectionChanged
         kanjiLookup = onKanjiLookup
         recursiveLookup = onRecursiveLookup
         recursiveSelection = selection
         dictionary = name
         if (document !== value) {
             clearRecursiveSelection()
+            clearTextSelection()
             val resized = document?.width != value.width || document?.height != value.height
             document = value
             mark(value, "document.bind", "$name width=${value.width} height=${value.height} items=${value.items.size} resized=$resized attached=$isAttachedToWindow")
@@ -155,6 +213,23 @@ public class NativeGlossaryView(context: Context) : View(context) {
                 if (item.y >= viewport.bottom || item.y + item.height <= viewport.top || item.x >= viewport.right || item.x + item.width <= viewport.left) continue
                 item.draw(canvas, chromePaint)
             }
+            if (textSelectionRects.isNotEmpty()) {
+                val previousColor = chromePaint.color
+                val previousStyle = chromePaint.style
+                val handleColor = recursiveSelection?.color ?: value.secondary.toArgb()
+                val highlightColor = (handleColor and 0x00FFFFFF) or 0x55000000
+                val cornerRadius = 2f * resources.displayMetrics.density
+                chromePaint.color = highlightColor
+                chromePaint.style = Paint.Style.FILL
+                for (rect in textSelectionRects) {
+                    canvas.drawRoundRect(rect, cornerRadius, cornerRadius, chromePaint)
+                }
+                chromePaint.color = handleColor
+                drawSelectionHandle(canvas, textSelectionRects.first(), isStart = true, chromePaint)
+                drawSelectionHandle(canvas, textSelectionRects.last(), isStart = false, chromePaint)
+                chromePaint.color = previousColor
+                chromePaint.style = previousStyle
+            }
             if (selectionRects.isNotEmpty()) {
                 val previousColor = chromePaint.color
                 val previousStyle = chromePaint.style
@@ -188,10 +263,23 @@ public class NativeGlossaryView(context: Context) : View(context) {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 downX = event.x; downY = event.y; dragged = false; longPressed = false
-                if (longAction != null) postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
+                val dragHandle = hitSelectionHandle(event.x, event.y)
+                if (dragHandle != 0) {
+                    activeDragHandle = dragHandle
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        actionMode?.hide(3000L)
+                    }
+                    return true
+                }
+                postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
+                if (activeDragHandle != 0) {
+                    updateHandleDrag(event.x, event.y)
+                    return true
+                }
                 if (abs(event.x - downX) > touchSlop || abs(event.y - downY) > touchSlop) {
                     dragged = true
                     removeCallbacks(longPress)
@@ -200,14 +288,27 @@ public class NativeGlossaryView(context: Context) : View(context) {
             }
             MotionEvent.ACTION_UP -> {
                 removeCallbacks(longPress)
+                if (activeDragHandle != 0) {
+                    activeDragHandle = 0
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    showSelectionActionMode()
+                    return true
+                }
                 if (!dragged && !longPressed) {
+                    if (textSelectionSurface != null) {
+                        clearTextSelection()
+                        performClick()
+                        return true
+                    }
                     val hit = document?.hit(event.x, event.y)
-                    hit?.disclosure?.let { toggle?.invoke(it) } ?: hit?.lookup?.let {
+                    hit?.details?.let { detailsAction?.invoke(it) } ?: hit?.disclosure?.let { toggle?.invoke(it) } ?: hit?.href?.let { href ->
+                        recursiveSelection?.clear()
+                        val (tapX, tapY) = windowTapDp(event.x, event.y)
+                        openStructuredLink(href, tapX, tapY)
+                    } ?: hit?.lookup?.let {
                         if (recursiveLookup != null) {
-                            val position = IntArray(2)
-                            getLocationInWindow(position)
-                            val tapped = hit.copy(tapX = (position[0] + event.x) / resources.displayMetrics.density,
-                                tapY = (position[1] + event.y) / resources.displayMetrics.density)
+                            val (tapX, tapY) = windowTapDp(event.x, event.y)
+                            val tapped = hit.copy(tapX = tapX, tapY = tapY)
                             tapped.surface = hit.surface
                             tapped.textOffset = hit.textOffset
                             recursiveSelection?.select(this, tapped)
@@ -218,15 +319,284 @@ public class NativeGlossaryView(context: Context) : View(context) {
                 }
                 return true
             }
-            MotionEvent.ACTION_CANCEL -> { removeCallbacks(longPress); dragged = true; return true }
+            MotionEvent.ACTION_CANCEL -> {
+                removeCallbacks(longPress)
+                if (activeDragHandle != 0) {
+                    activeDragHandle = 0
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                }
+                dragged = true
+                return true
+            }
         }
         return super.onTouchEvent(event)
+    }
+
+    private fun setTextSelection(
+        surface: NativeCommandSurface,
+        startOffset: Int,
+        endOffset: Int,
+        showToolbar: Boolean,
+    ): Boolean {
+        if (endOffset <= startOffset) return false
+        val rects = surface.rangeRects(startOffset, endOffset)
+        val text = surface.rangeText(startOffset, endOffset)
+        if (rects.isEmpty() || text.isEmpty()) return false
+        textSelectionSurface = surface
+        textSelectionStart = startOffset
+        textSelectionEnd = endOffset
+        textSelectionRects = rects
+        textSelectionString = text
+        invalidate()
+        textSelectionChanged?.invoke(text)
+        if (showToolbar) {
+            post { showSelectionActionMode() }
+        }
+        return true
+    }
+
+    internal fun clearTextSelection(finishActionMode: Boolean = true) {
+        val hadSelection = textSelectionSurface != null || textSelectionRects.isNotEmpty()
+        textSelectionSurface = null
+        textSelectionStart = -1
+        textSelectionEnd = -1
+        textSelectionRects = emptyList()
+        textSelectionString = ""
+        activeDragHandle = 0
+        if (finishActionMode) {
+            val existing = actionMode
+            actionMode = null
+            existing?.finish()
+        }
+        if (hadSelection) {
+            invalidate()
+            textSelectionChanged?.invoke(null)
+        }
+    }
+
+    private fun handleRadiusPx(): Float = 8f * resources.displayMetrics.density
+
+    private fun handleCenter(rect: RectF, isStart: Boolean): Pair<Float, Float> {
+        val r = handleRadiusPx()
+        val rawX = if (isStart) rect.left - r else rect.right + r
+        val rawY = rect.bottom + r
+        val maxX = maxOf(r, width.toFloat() - r)
+        val maxY = maxOf(r, height.toFloat() - r)
+        return rawX.coerceIn(r, maxX) to rawY.coerceIn(r, maxY)
+    }
+
+    private fun drawSelectionHandle(canvas: Canvas, rect: RectF, isStart: Boolean, paint: Paint) {
+        val r = handleRadiusPx()
+        val (cx, cy) = handleCenter(rect, isStart)
+        val tipX = (if (isStart) rect.left else rect.right).coerceIn(0f, maxOf(1f, width.toFloat()))
+        val tipY = rect.bottom.coerceIn(0f, maxOf(1f, height.toFloat()))
+        canvas.drawCircle(cx, cy, r, paint)
+        handlePath.reset()
+        handlePath.moveTo(cx, cy)
+        if (isStart) {
+            handlePath.lineTo(cx, cy - r)
+            handlePath.lineTo(tipX, tipY)
+            handlePath.lineTo(cx + r, cy)
+        } else {
+            handlePath.lineTo(cx - r, cy)
+            handlePath.lineTo(tipX, tipY)
+            handlePath.lineTo(cx, cy - r)
+        }
+        handlePath.close()
+        canvas.drawPath(handlePath, paint)
+    }
+
+    private fun hitSelectionHandle(x: Float, y: Float): Int {
+        if (textSelectionRects.isEmpty()) return 0
+        val hitRadius = 28f * resources.displayMetrics.density
+        val (sx, sy) = handleCenter(textSelectionRects.first(), isStart = true)
+        val (ex, ey) = handleCenter(textSelectionRects.last(), isStart = false)
+        val sd = hypot(x - sx, y - sy)
+        val ed = hypot(x - ex, y - ey)
+        return when {
+            sd <= hitRadius && ed <= hitRadius -> if (sd <= ed) 1 else 2
+            sd <= hitRadius -> 1
+            ed <= hitRadius -> 2
+            else -> 0
+        }
+    }
+
+    private fun updateHandleDrag(x: Float, y: Float) {
+        val surface = textSelectionSurface ?: return
+        val yOffset = handleRadiusPx() * 1.8f
+        val range = surface.nearestCharRange(x, y - yOffset) ?: return
+        if (range.size < 2) return
+        val sampledStart = range[0]
+        val sampledEnd = range[1]
+        var newStart = textSelectionStart
+        var newEnd = textSelectionEnd
+        if (activeDragHandle == 1) {
+            if (sampledStart < textSelectionEnd) {
+                newStart = sampledStart
+            } else if (sampledEnd > textSelectionEnd) {
+                newStart = textSelectionEnd
+                newEnd = sampledEnd
+                activeDragHandle = 2
+            }
+        } else if (activeDragHandle == 2) {
+            if (sampledEnd > textSelectionStart) {
+                newEnd = sampledEnd
+            } else if (sampledStart < textSelectionStart) {
+                newEnd = textSelectionStart
+                newStart = sampledStart
+                activeDragHandle = 1
+            }
+        }
+        if (newStart != textSelectionStart || newEnd != textSelectionEnd) {
+            setTextSelection(surface, newStart, newEnd, showToolbar = false)
+        }
+    }
+
+    private fun showSelectionActionMode() {
+        if (textSelectionRects.isEmpty() || !isAttachedToWindow) return
+        if (!hasFocus()) requestFocus()
+        val existing = actionMode
+        if (existing != null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                existing.hide(0L)
+                existing.invalidateContentRect()
+            } else {
+                existing.invalidate()
+            }
+            return
+        }
+        actionMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val callback = object : ActionMode.Callback2() {
+                override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
+                    menu.add(Menu.NONE, MENU_COPY, 0, android.R.string.copy)
+                        .setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+                    menu.add(Menu.NONE, MENU_SELECT_ALL, 1, android.R.string.selectAll)
+                        .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+                    if (recursiveLookup != null || lookup != null) {
+                        menu.add(Menu.NONE, MENU_LOOKUP, 2, "Lookup")
+                            .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+                    }
+                    return true
+                }
+
+                override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean = false
+
+                override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
+                    return handleSelectionAction(item.itemId, mode)
+                }
+
+                override fun onDestroyActionMode(mode: ActionMode) {
+                    if (mode === actionMode) {
+                        actionMode = null
+                        clearTextSelection(finishActionMode = false)
+                    }
+                }
+
+                override fun onGetContentRect(mode: ActionMode, view: View, outRect: Rect) {
+                    computeSelectionBounds(outRect)
+                }
+            }
+            runCatching { startActionMode(callback, ActionMode.TYPE_FLOATING) }.getOrNull()
+        } else {
+            val callback = object : ActionMode.Callback {
+                override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
+                    menu.add(Menu.NONE, MENU_COPY, 0, android.R.string.copy)
+                    menu.add(Menu.NONE, MENU_SELECT_ALL, 1, android.R.string.selectAll)
+                    if (recursiveLookup != null || lookup != null) {
+                        menu.add(Menu.NONE, MENU_LOOKUP, 2, "Lookup")
+                    }
+                    return true
+                }
+
+                override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean = false
+
+                override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
+                    return handleSelectionAction(item.itemId, mode)
+                }
+
+                override fun onDestroyActionMode(mode: ActionMode) {
+                    if (mode === actionMode) {
+                        actionMode = null
+                        clearTextSelection(finishActionMode = false)
+                    }
+                }
+            }
+            runCatching { startActionMode(callback) }.getOrNull()
+        }
+    }
+
+    private fun computeSelectionBounds(outRect: Rect) {
+        if (textSelectionRects.isEmpty()) {
+            outRect.setEmpty()
+            return
+        }
+        val bounds = RectF(textSelectionRects.first())
+        for (i in 1 until textSelectionRects.size) {
+            bounds.union(textSelectionRects[i])
+        }
+        val handlePad = (handleRadiusPx() * 2.5f).toInt()
+        outRect.set(
+            bounds.left.toInt().coerceAtLeast(0),
+            bounds.top.toInt().coerceAtLeast(0),
+            bounds.right.toInt().coerceAtMost(width),
+            (bounds.bottom.toInt() + handlePad).coerceAtMost(height),
+        )
+    }
+
+    private fun handleSelectionAction(itemId: Int, mode: ActionMode): Boolean {
+        when (itemId) {
+            MENU_COPY -> {
+                val chosen = textSelectionString
+                if (chosen.isNotEmpty()) {
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    clipboard?.setPrimaryClip(ClipData.newPlainText("Chimahon", chosen))
+                    Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
+                }
+                clearTextSelection()
+                return true
+            }
+            MENU_SELECT_ALL -> {
+                val surface = textSelectionSurface ?: return false
+                val bounds = surface.sourceBounds() ?: return false
+                if (bounds.size == 2 && bounds[1] > bounds[0]) {
+                    setTextSelection(surface, bounds[0], bounds[1], showToolbar = false)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        mode.invalidateContentRect()
+                    }
+                }
+                return true
+            }
+            MENU_LOOKUP -> {
+                val chosen = textSelectionString.trim()
+                val rect = Rect()
+                computeSelectionBounds(rect)
+                val (tapX, tapY) = windowTapDp(rect.exactCenterX(), rect.exactCenterY())
+                clearTextSelection()
+                if (chosen.isNotEmpty()) {
+                    if (recursiveLookup != null) {
+                        recursiveLookup?.invoke(NativeGlossaryHit(lookup = chosen, tapX = tapX, tapY = tapY))
+                    } else {
+                        lookup?.invoke(chosen)
+                    }
+                }
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun windowTapDp(x: Float, y: Float): Pair<Float, Float> {
+        val position = IntArray(2)
+        getLocationInWindow(position)
+        val density = resources.displayMetrics.density
+        return (position[0] + x) / density to (position[1] + y) / density
     }
 
     override fun performClick(): Boolean { super.performClick(); return true }
 
     override fun onDetachedFromWindow() {
         removeCallbacks(longPress)
+        clearTextSelection()
         if (viewTreeObserver.isAlive) viewTreeObserver.removeOnPreDrawListener(viewportListener)
         document?.items?.filterIsInstance<NativeCommandSurface>()?.forEach { it.clearRaster() }
         previousRasterBounds.setEmpty()
@@ -249,8 +619,51 @@ public class NativeGlossaryView(context: Context) : View(context) {
         return super.performAccessibilityAction(action, arguments)
     }
 
+    private fun openStructuredLink(href: String, tapX: Float, tapY: Float) {
+        val clean = href.trim()
+        if (clean.isEmpty() || clean.startsWith("javascript:", ignoreCase = true)) return
+        if (clean.startsWith("http://", ignoreCase = true) || clean.startsWith("https://", ignoreCase = true)) {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(clean)).apply {
+                if (generateSequence(context) { (it as? ContextWrapper)?.baseContext }.none { it is Activity }) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            runCatching { context.startActivity(intent) }
+            return
+        }
+        val query = parseInternalLookupQuery(clean) ?: return
+        if (recursiveLookup != null) recursiveLookup?.invoke(NativeGlossaryHit(lookup = query, tapX = tapX, tapY = tapY))
+        else lookup?.invoke(query)
+    }
+
     companion object {
         private const val DISCLOSURE_ACTION = 0x01020000
-        private const val LINK_ACTION = 0x01030000
+        private const val MENU_COPY = 1
+        private const val MENU_SELECT_ALL = 2
+        private const val MENU_LOOKUP = 3
     }
+}
+
+internal fun parseInternalLookupQuery(href: String): String? {
+    val clean = href.trim()
+    if (clean.isEmpty() || clean.startsWith("javascript:", ignoreCase = true) ||
+        clean.startsWith("http://", ignoreCase = true) || clean.startsWith("https://", ignoreCase = true)
+    ) return null
+    val queryString = clean.substringAfter('?', "").substringBefore('#')
+    if (queryString.isEmpty()) return null
+    var q: String? = null
+    var term: String? = null
+    for (pair in queryString.split('&')) {
+        val sep = pair.indexOf('=')
+        if (sep <= 0) continue
+        val key = runCatching { URLDecoder.decode(pair.substring(0, sep), "UTF-8") }.getOrDefault(pair.substring(0, sep))
+        val value = runCatching { URLDecoder.decode(pair.substring(sep + 1), "UTF-8") }.getOrDefault(pair.substring(sep + 1))
+        if (value.isBlank()) continue
+        when (key) {
+            "query" -> return value
+            "q" -> if (q == null) q = value
+            "term" -> if (term == null) term = value
+        }
+    }
+    return q ?: term
 }

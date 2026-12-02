@@ -5,6 +5,7 @@ plugins {
 
 android {
     namespace = "chimahon.local.ocr"
+    ndkVersion = "29.0.14206865"
 
     defaultConfig {
         externalNativeBuild {
@@ -25,7 +26,15 @@ android {
         getByName("debug") {
             externalNativeBuild {
                 cmake {
-                    abiFilters("arm64-v8a")
+                    abiFilters(
+                        *(providers.gradleProperty("chimahon.debugAbi").orNull ?: "arm64-v8a")
+                            .split(",").map(String::trim).toTypedArray(),
+                    )
+                    val keepNativeDebugSymbols = providers.gradleProperty("chimahon.nativeDebugSymbols").orNull.toBoolean()
+                    if (!keepNativeDebugSymbols) {
+                        cFlags("-g0")
+                        cppFlags("-g0")
+                    }
                 }
             }
         }
@@ -42,4 +51,10 @@ dependencies {
 
     implementation(compose.foundation)
     implementation(compose.material3.core)
+}
+
+val cleanNative = providers.gradleProperty("chimahon.cleanNative").orNull.toBoolean() ||
+    providers.environmentVariable("CI").isPresent
+tasks.matching { it.name.startsWith("externalNativeBuildClean") }.configureEach {
+    enabled = cleanNative
 }

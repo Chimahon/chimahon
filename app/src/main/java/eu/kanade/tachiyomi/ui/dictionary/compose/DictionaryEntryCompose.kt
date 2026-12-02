@@ -2,14 +2,25 @@ package eu.kanade.tachiyomi.ui.dictionary.compose
 
 import android.content.Context
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -20,8 +31,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.MenuBook
@@ -34,9 +49,11 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -47,17 +64,33 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import chimahon.novel.data.FontManager
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.ui.platform.LocalFontFamilyResolver
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalDensity
 import java.util.IdentityHashMap
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import chimahon.DictionaryStyle
@@ -67,6 +100,8 @@ import chimahon.LookupResult
 import chimahon.PitchEntry
 import chimahon.anki.AnkiProfile
 import chimahon.diagnostics.LookupProfiler
+import chimahon.renderer.DictionaryCore
+import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.dictionary.getDictionaryColorScheme
 import eu.kanade.tachiyomi.ui.dictionary.getDictionaryTitle
 import eu.kanade.tachiyomi.ui.dictionary.orderLookupResultsForDisplay
@@ -78,6 +113,9 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import kotlinx.collections.immutable.ImmutableMap
 import kotlinx.collections.immutable.toImmutableMap
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.get
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private val WHITESPACE_REGEX = Regex("\\s+")
@@ -94,6 +132,12 @@ internal data class TermCard(
     val dictGroups: List<DictionaryGroup>,
     val frequencies: List<FrequencyEntry>,
     val pitches: List<PitchEntry>,
+    /**
+     * Index of the lookup result this card was built from. Cards group matching results, so the
+     * card position is not the result position; Anki export must use the same result the WebView
+     * entry would have used.
+     */
+    val resultIndex: Int = -1,
 )
 
 @Immutable
@@ -209,7 +253,8 @@ internal suspend fun prepareGlossaryBatch(profilingId: Long, nextWork: () -> Glo
         val stats = layout.createResources()
         val out = IdentityHashMap<List<StructuredNode>, NativeGlossaryDocument>()
         NativeCoreCompiler(layout.density, layout.direction, layout.resolver, layout.secondary, layout.border, stats,
-            profilingId, planId, workerId, layout.fontFiles).use { core ->
+            profilingId, planId, workerId, layout.fontFiles, layout.language, layout.compactGlossary,
+            defaultFontFamily = layout.defaultFontFamily).use { core ->
             val documents = core.prepareBatch(pending.map { item ->
                 NativeDrawingInput(nativeCoreRaw(item.nodes), item.css.nativeSourceCss, item.width, item.nodes, item.css)
             }, layout.style, dark = layout.style.color.luminance() > 0.5f, checkCancellation = { caller.ensureActive() })
@@ -283,6 +328,22 @@ fun DictionaryEntryCompose(
     cardPreparation: DictionaryCardPreparation? = null,
     renderPreparation: DictionaryPlanPreparation? = null,
     planSlot: DictionaryPlanSlot? = null,
+    compactGlossary: Boolean = false,
+    /** Show repeated grammar and usage tags once per dictionary, like Yomitan's compact tags. */
+    compactTags: Boolean = false,
+    /** Mirrors the WebView's `data-chima-paginated-scrolling` gate. */
+    paginatedScrolling: Boolean = false,
+    /** Page step as a percentage of the viewport height, clamped to 50..100 like the WebView. */
+    paginatedScrollStep: Int = 90,
+    /** `smooth` or `instant`, matching the WebView's `data-chima-scroll-behavior`. */
+    scrollBehavior: String = DictionaryPreferences.SCROLL_SMOOTH,
+    /** Mirrors the WebView's `showNavigationButtons` payload gate. */
+    showNavigationButtons: Boolean = true,
+    /** Receives the entry navigator so hosts can route volume keys like the WebView key listener. */
+    onNavigateReady: (((Int) -> Unit)?) -> Unit = {},
+    /** Mirrors DictionaryEntryWebView's `requestFocusOnMount` (the popup WebView hosts set it). */
+    requestFocusOnMount: Boolean = false,
+    onTextSelectionActiveChange: ((Boolean) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val appearance = rememberDictionaryRenderAppearance(eInkMode)
@@ -292,6 +353,24 @@ fun DictionaryEntryCompose(
     val secondary = appearance.secondary
     val border = appearance.border
     val hoverBg = appearance.hover
+    var activeSelectionCards by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    LaunchedEffect(results, entryJsons) {
+        activeSelectionCards = emptySet()
+    }
+    val textSelectionActive = activeSelectionCards.isNotEmpty()
+    val textSelectionActiveCallback = rememberUpdatedState(onTextSelectionActiveChange)
+    DisposableEffect(textSelectionActive) {
+        textSelectionActiveCallback.value?.invoke(textSelectionActive)
+        onDispose {
+            if (textSelectionActive) {
+                textSelectionActiveCallback.value?.invoke(false)
+            }
+        }
+    }
+    // The WebView's `window.innerHeight` is the whole renderer area, including its fixed tab bar,
+    // while the native list viewport starts below RecursiveNavBar. Paging uses this outer height.
+    var contentViewportHeightPx by remember { mutableIntStateOf(0) }
+    val dictionaryPreferences = remember { Injekt.get<DictionaryPreferences>() }
 
     LaunchedEffect(results, isLoading) {
         onContentReadyChange?.invoke(!isLoading)
@@ -307,7 +386,8 @@ fun DictionaryEntryCompose(
     val layoutDirection = LocalLayoutDirection.current
     val fontResolver = LocalFontFamilyResolver.current
     val builder = rememberDictionaryPlanBuilder(popupWidthPx, fontSize, eInkMode, customCss, activeProfile, groupTerms,
-        NativeCardOptions(showFrequencyHarmonic, showFrequencyAverage, showPitchDiagram, showPitchNumber, showPitchText, groupPitches), appearance)
+        NativeCardOptions(showFrequencyHarmonic, showFrequencyAverage, showPitchDiagram, showPitchNumber, showPitchText, groupPitches), appearance,
+        compactGlossary, compactTags)
     val providedPlan = planSlot?.matching(builder, results, styles, entryJsons) ?: renderPreparation
     val suppliedPlan = providedPlan?.takeIf { resultsAreOrdered && it.matches(builder, results, styles, entryJsons) }
     // produceState retains its outgoing value when its keys change. A fresh state
@@ -375,6 +455,11 @@ fun DictionaryEntryCompose(
         }
     }
     val effectivePlan = plan ?: RenderPlan.Empty
+    val listFocusRequester = remember { FocusRequester() }
+    val hasEntryList = effectivePlan.kanjiCards.isNotEmpty() || effectivePlan.nativeCards.isNotEmpty()
+    LaunchedEffect(requestFocusOnMount, hasEntryList, effectivePlan.kanjiCards.isNotEmpty()) {
+        if (requestFocusOnMount && hasEntryList) listFocusRequester.requestFocus()
+    }
     val diagnostics = remember { DictionaryPlanDiagnostics() }
     if (LookupProfiler.sink?.enabled == true) {
         remember(plan, profilingId) {
@@ -429,7 +514,7 @@ fun DictionaryEntryCompose(
         // of TermCardView's parameters changed.
         LocalExistingExpressions provides existingExpressions,
     ) {
-    Column(modifier = Modifier.background(bgColor)) {
+    Column(modifier = Modifier.background(bgColor).onSizeChanged { contentViewportHeightPx = it.height }) {
         if (showTabStrip || showBackChip) {
             RecursiveNavBar(
                 tabs = tabs,
@@ -440,6 +525,7 @@ fun DictionaryEntryCompose(
                 hoverBg = hoverBg,
                 accent = accent,
                 fontSize = fontSize,
+                fontFamily = builder.layout.fontFamily,
                 onTabSelect = onTabSelect,
                 onBack = onBack,
             )
@@ -457,6 +543,119 @@ fun DictionaryEntryCompose(
                 }
             }
         }
+
+        /* Mirrors renderer.js `_scrollByPopupHeight`: step = viewport - round(viewport * (1 - pct)),
+           clamped to the scrollable range by the list itself. */
+        val scrollScope = rememberCoroutineScope()
+        val pageStepPercent = paginatedScrollStep.coerceIn(50, 100)
+        val outerViewportHeight = rememberUpdatedState(contentViewportHeightPx)
+        val scrollByPage: (Int) -> Unit = remember(popupListState, scrollScope, pageStepPercent, outerViewportHeight) {
+            { direction ->
+                val viewportHeight = outerViewportHeight.value
+                    .takeIf { it > 0 }
+                    ?: popupListState.layoutInfo.viewportSize.height
+                if (viewportHeight > 0) {
+                    val overlap = (viewportHeight * (1f - pageStepPercent / 100f)).roundToInt()
+                    val step = viewportHeight - overlap
+                    if (step > 0) scrollScope.launch { popupListState.scrollBy(step * direction.toFloat()) }
+                }
+            }
+        }
+        /* Mirrors `DictionaryRenderer.navigate`: the entry closest to the viewport top is current,
+           then the target entry is aligned to the viewport start with the configured behavior. */
+        val entryNavigator: (Int) -> Unit = remember(popupListState, scrollScope, scrollBehavior) {
+            { delta ->
+                scrollScope.launch {
+                    val info = popupListState.layoutInfo
+                    if (info.visibleItemsInfo.isNotEmpty() && info.totalItemsCount > 0) {
+                        var current = info.visibleItemsInfo.first().index
+                        var closest = Int.MAX_VALUE
+                        for (item in info.visibleItemsInfo) {
+                            val distance = abs(item.offset)
+                            if (distance < closest) {
+                                closest = distance
+                                current = item.index
+                            }
+                        }
+                        val target = (current + delta).coerceIn(0, info.totalItemsCount - 1)
+                        if (scrollBehavior == DictionaryPreferences.SCROLL_INSTANT) {
+                            popupListState.scrollToItem(target)
+                        } else {
+                            popupListState.animateScrollToItem(target)
+                        }
+                    }
+                }
+            }
+        }
+        DisposableEffect(entryNavigator, onNavigateReady) {
+            onNavigateReady(entryNavigator)
+            onDispose { onNavigateReady(null) }
+        }
+        /* renderer.js: while paginated, touchmove is cancelled (no free drag) and wheel events
+           turn one page each; a swipe shorter than 15px is a tap and does nothing. */
+        val pagingModifier = if (!paginatedScrolling) {
+            Modifier
+        } else {
+            Modifier
+                .pointerInput(scrollByPage) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            if (event.type == PointerEventType.Scroll) {
+                                val delta = event.changes.firstOrNull()?.scrollDelta?.y ?: 0f
+                                event.changes.forEach { it.consume() }
+                                scrollByPage(if (delta > 0f) 1 else -1)
+                            }
+                        }
+                    }
+                }
+                .pointerInput(scrollByPage) {
+                    val pageTurnThreshold = 15.dp.toPx()
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val startY = down.position.y
+                        var endY = startY
+                        var multiTouch = false
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            if (event.changes.count { it.pressed } > 1) multiTouch = true
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            endY = change.position.y
+                            if (!change.pressed) break
+                            if (abs(endY - startY) >= pageTurnThreshold) {
+                                event.changes.forEach { it.consume() }
+                            }
+                        }
+                        if (multiTouch) return@awaitEachGesture
+                        val delta = startY - endY
+                        if (abs(delta) >= pageTurnThreshold) scrollByPage(if (delta > 0f) 1 else -1)
+                    }
+                }
+        }
+        /* Mirrors DictionaryEntryWebView's setOnKeyListener: volume keys navigate when enabled. */
+        val volumeKeyModifier = Modifier
+            .onPreviewKeyEvent { event ->
+                if (event.type == KeyEventType.KeyDown &&
+                    (event.key == Key.VolumeUp || event.key == Key.VolumeDown) &&
+                    dictionaryPreferences.volumeKeyNavigation().get()
+                ) {
+                    entryNavigator(if (event.key == Key.VolumeUp) -1 else 1)
+                    true
+                } else {
+                    false
+                }
+            }
+            .focusRequester(listFocusRequester)
+            .focusable()
+        val listInputModifier = volumeKeyModifier.then(pagingModifier)
+        // renderer.js shows the buttons when `results.length > 1`; kanji lookups carry their
+        // entries in `entryJsons`, where each kanji card is one WebView entry.
+        val navTargetCount = when {
+            effectivePlan.kanjiCards.isNotEmpty() -> effectivePlan.kanjiCards.size
+            effectivePlan.nativeCards.isNotEmpty() -> results.size
+            else -> 0
+        }
+        val showNavButtons = showNavigationButtons && !isLoading && navTargetCount > 1
         Box(Modifier.fillMaxSize()) {
             when {
                 isLoading || effectivePlan == RenderPlan.Empty -> {
@@ -466,8 +665,9 @@ fun DictionaryEntryCompose(
                 }
                 effectivePlan.kanjiCards.isNotEmpty() -> {
                     LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier.fillMaxSize().then(listInputModifier),
                         state = popupListState,
+                        userScrollEnabled = !paginatedScrolling,
                         contentPadding = PaddingValues(start = 4.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
                     ) {
                         itemsIndexed(effectivePlan.kanjiCards, key = { i, kanji -> "kanji-${kanji.character}-$i" }, contentType = { _, _ -> "kanji" }) { i, kanji ->
@@ -479,6 +679,7 @@ fun DictionaryEntryCompose(
                                 border = border,
                                 onBg = onBg,
                                 eInkMode = eInkMode,
+                                textFontFamily = builder.layout.fontFamily,
                                 onRecursiveLookup = onRecursiveLookup,
                                 modifier = Modifier.fillMaxWidth(),
                             )
@@ -496,19 +697,43 @@ fun DictionaryEntryCompose(
                 }
                 else -> {
                     LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier.fillMaxSize().then(listInputModifier),
                         state = popupListState,
+                        userScrollEnabled = !paginatedScrolling,
                         contentPadding = PaddingValues(start = 4.dp, end = 12.dp, top = 4.dp, bottom = 12.dp),
                     ) {
                         items(count = effectivePlan.nativeCards.size, key = { "native-card-$it" },
                             contentType = { "native-card" }) { index ->
-                            NativeTermCardContent(effectivePlan.nativeCards[index], index, activeProfile,
+                            NativeTermCardContent(effectivePlan.nativeCards[index], activeProfile,
                                 onAnkiLookup, onRecursiveLookup, wordAudioEnabled, wordAudioAutoplayOverride == true,
-                                accent, onBg)
+                                accent, onBg,
+                                onTextSelectionActiveChange = { active ->
+                                    activeSelectionCards = if (active) {
+                                        activeSelectionCards + index
+                                    } else {
+                                        activeSelectionCards - index
+                                    }
+                                })
                         }
                     }
                 }
         }
+            // renderer.js `renderFloatingNav`: fixed bottom-right, 40dp circles 12dp apart.
+            if (showNavButtons) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 16.dp, bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    FloatingNavButton(up = true, bgColor = bgColor, contentColor = onBg, eInkMode = eInkMode) {
+                        entryNavigator(-1)
+                    }
+                    FloatingNavButton(up = false, bgColor = bgColor, contentColor = onBg, eInkMode = eInkMode) {
+                        entryNavigator(1)
+                    }
+                }
+            }
         }
     }
     }
@@ -522,6 +747,62 @@ private fun DictionaryViewport(modifier: Modifier, widthPx: Int?, content: @Comp
         Box(modifier) { content(widthPx) }
     } else {
         BoxWithConstraints(modifier) { content(constraints.maxWidth) }
+    }
+}
+
+/** One WebView floating navigation button: 40dp, opacity .4, 24dp arrow, no ripple. */
+@Composable
+private fun FloatingNavButton(
+    up: Boolean,
+    bgColor: Color,
+    contentColor: Color,
+    eInkMode: Boolean,
+    onClick: () -> Unit,
+) {
+    val shape = if (eInkMode) RectangleShape else CircleShape
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val hovered by interactionSource.collectIsHoveredAsState()
+    val animatedScale by animateFloatAsState(if (pressed) 0.95f else 1f, tween(durationMillis = 100), label = "floatingNavScale")
+    val animatedAlpha by animateFloatAsState(if (hovered) 0.9f else 0.4f, tween(durationMillis = 200), label = "floatingNavAlpha")
+    // base.css disables all transitions and :active transforms in E-Ink mode.
+    val scale = if (eInkMode) 1f else animatedScale
+    val alpha = if (eInkMode) { if (hovered) 0.9f else 0.4f } else animatedAlpha
+    Box(
+        modifier = Modifier
+            .size(40.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                this.alpha = alpha
+            }
+            .then(
+                if (eInkMode) {
+                    Modifier
+                } else {
+                    Modifier.shadow(
+                        elevation = 4.dp,
+                        shape = shape,
+                        ambientColor = Color.Black.copy(alpha = 0.15f),
+                        spotColor = Color.Black.copy(alpha = 0.15f),
+                    )
+                },
+            )
+            .clip(shape)
+            .background(bgColor)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = if (up) Icons.Filled.ArrowUpward else Icons.Filled.ArrowDownward,
+            contentDescription = null,
+            tint = contentColor,
+            modifier = Modifier.size(24.dp),
+        )
     }
 }
 
@@ -625,11 +906,12 @@ internal suspend fun buildCards(
 ): List<TermCard> {
     if (results.isEmpty()) return emptyList()
 
-    fun rank(title: String): Int = priority[title] ?: Int.MAX_VALUE
+    fun rank(dictName: String): Int = priority[dictName] ?: Int.MAX_VALUE
     val titles = HashMap<String, String>()
     val parsed = HashMap<Triple<String, String, Boolean>, List<StructuredNode>>()
 
     class Acc {
+        var resultIndex = -1
         var expression = ""
         var reading = ""
         var matched = ""
@@ -643,7 +925,7 @@ internal suspend fun buildCards(
         val pitches = LinkedHashMap<String, PitchEntry>()
 
         fun finish(): TermCard {
-            val groups = glosses.values.sortedBy { rank(it.title) }.map { group ->
+            val groups = glosses.values.sortedBy { rank(it.dictName) }.map { group ->
                 group.copy(parsedGlosses = group.glosses.map { gloss ->
                     checkCancellation()
                     parsed.getOrPut(Triple(group.dictName, gloss.glossary, group.glosses.size == 1)) {
@@ -662,12 +944,13 @@ internal suspend fun buildCards(
                 dictGroups = groups,
                 frequencies = frequencies.values.toList(),
                 pitches = pitches.values.toList(),
+                resultIndex = resultIndex,
             )
         }
     }
 
     val out = mutableListOf<Acc>()
-    for (result in results) {
+    for ((resultIndex, result) in results.withIndex()) {
         checkCancellation()
         val acc: Acc
         val last = out.lastOrNull()
@@ -678,6 +961,7 @@ internal suspend fun buildCards(
             acc = last
         } else {
             acc = Acc().apply {
+                this.resultIndex = resultIndex
                 expression = result.term.expression
                 reading = result.term.reading
                 matched = result.matched
@@ -723,23 +1007,23 @@ private val LocalExistingExpressions = compositionLocalOf { emptySet<String>() }
  * `alreadyAdded` is read here, not by the native document host, so when an Anki add swaps the
  * `existingExpressions` set, only these two IconButtons recompose. The card body (gloss, ruby,
  * tables) keeps identical parameters and is skipped. [selectedDict] stays owned by the card (the
- * group headers write it on long-press); it is only *passed* here.
+ * group headers write it on long-press); it is only *passed* here. It is the raw dictionary name
+ * from [DictionaryGroup.dictName], not the display title, matching the WebView's export key.
  */
 @Composable
 internal fun TermCardAnkiActions(
-    index: Int,
+    resultIndex: Int,
     expression: String,
-    firstDictTitle: String?,
     selectedDict: String?,
     dupAction: String,
     onAnkiLookup: (Int, Int?, String?, String?, Boolean) -> Unit,
     onBg: Color,
+    popupSelection: String? = null,
 ) {
     val alreadyAdded = expression in LocalExistingExpressions.current
     val showAdd = !alreadyAdded || dupAction != "prevent"
-    val targetDict = selectedDict ?: firstDictTitle
-    val addAction = rememberUpdatedState { onAnkiLookup(index, null, targetDict, null, false) }
-    val openAction = rememberUpdatedState { onAnkiLookup(index, null, targetDict, null, true) }
+    val addAction = rememberUpdatedState { onAnkiLookup(resultIndex, null, selectedDict, popupSelection, false) }
+    val openAction = rememberUpdatedState { onAnkiLookup(resultIndex, null, selectedDict, popupSelection, true) }
     val onAdd = remember { { addAction.value() } }
     val onOpen = remember { { openAction.value() } }
     if (showAdd) {
@@ -799,6 +1083,7 @@ internal fun buildFrequencyChips(
     frequencies: List<FrequencyEntry>,
     showHarmonic: Boolean,
     showAverage: Boolean,
+    resolveTitle: (String) -> String = { it },
 ): List<FrequencyChip> {
     if (frequencies.isEmpty()) return emptyList()
 
@@ -807,12 +1092,7 @@ internal fun buildFrequencyChips(
         val seen = mutableSetOf<String>()
         for (group in frequencies) {
             if (!seen.add(group.dictName)) continue
-            group.frequencies.forEach { freq ->
-                if (freq.value > 0) {
-                    out.add(freq.value)
-                    return@forEach
-                }
-            }
+            group.frequencies.firstOrNull { it.value > 0 }?.value?.let(out::add)
         }
         return out
     }
@@ -853,7 +1133,7 @@ internal fun buildFrequencyChips(
 
     // Default: compact per-dictionary chips like Yomitan frequency groups.
     for (group in frequencies) {
-        val dictName = group.dictName.trim()
+        val dictName = resolveTitle(group.dictName).trim()
         val values = group.frequencies
             .mapNotNull { freq ->
                 freq.displayValue.takeIf { it.isNotBlank() } ?: freq.value.takeIf { it > 0 }?.toString()
@@ -922,9 +1202,16 @@ private fun KanjiEntryCard(
     border: Color,
     onBg: Color,
     eInkMode: Boolean,
+    /** Imported dictionary font; entry text follows it like the WebView's HoshiCustomFont. */
+    textFontFamily: FontFamily? = null,
     onRecursiveLookup: ((String, String?, Int?, Float?, Float?, String?) -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
+    val strokeFont = remember(context) { FontManager.getKanjiStrokeFontFile(context) }
+    val glyphFamily = remember(strokeFont) {
+        strokeFont?.let { runCatching { FontFamily(Font(it)) }.getOrNull() }
+    }
     Column(modifier = modifier.padding(start = 10.dp, end = 0.dp, top = 12.dp, bottom = 6.dp)) {
         // Glyph
         Text(
@@ -932,6 +1219,7 @@ private fun KanjiEntryCard(
             color = onBg,
             fontSize = (fontSize * 7).sp,
             fontWeight = FontWeight.Normal,
+            fontFamily = glyphFamily,
             modifier = Modifier.padding(bottom = 6.dp),
         )
 
@@ -943,54 +1231,92 @@ private fun KanjiEntryCard(
                 eInk = eInkMode,
                 category = "dictionary",
                 fontSize = fontSize,
+                fontFamily = textFontFamily,
                 modifier = Modifier.padding(top = 2.dp),
             )
         }
 
         // Meanings
         if (kanji.definitions.isNotEmpty()) {
-            KanjiSectionHeader("Meanings", secondary, baseFontSize = fontSize)
-            Column(Modifier.padding(start = (fontSize * 1.2).dp)) {
-                kanji.definitions.forEachIndexed { i, def ->
-                    val defModifier = if (onRecursiveLookup != null && def.isNotBlank()) {
-                        Modifier
-                            .clickable { onRecursiveLookup(def, null, null, null, null, "term") }
-                            .padding(vertical = 1.dp)
-                    } else {
-                        Modifier
+            KanjiSectionHeader("Meanings", secondary, baseFontSize = fontSize, fontFamily = textFontFamily)
+            // WebView renders these as <ol class="kanji-gloss-list"> with padding-left:1.2em,
+            // so keep the numbered markers instead of a plain text column.
+            SelectionContainer {
+                Column(Modifier.padding(start = (fontSize * 1.2).dp)) {
+                    kanji.definitions.forEachIndexed { i, def ->
+                        var textLayout by remember(def) { mutableStateOf<TextLayoutResult?>(null) }
+                        val defModifier = if (onRecursiveLookup != null && def.isNotBlank()) {
+                            Modifier
+                                .padding(vertical = 1.dp)
+                                .pointerInput(def, onRecursiveLookup) {
+                                    detectTapGestures { position ->
+                                        val layout = textLayout ?: return@detectTapGestures
+                                        val offset = layout.getOffsetForPosition(position)
+                                        if (offset !in def.indices) return@detectTapGestures
+                                        val word = DictionaryCore.lookupWordAt(def, offset)
+                                        if (!word.isNullOrBlank()) {
+                                            onRecursiveLookup(word, null, null, null, null, "term")
+                                        }
+                                    }
+                                }
+                        } else {
+                            Modifier
+                        }
+                        Row(Modifier.padding(bottom = 4.dp)) {
+                            Text(
+                                text = "${i + 1}.",
+                                color = onBg,
+                                fontSize = (fontSize - 1).sp,
+                                lineHeight = (fontSize + 3).sp,
+                            fontFamily = textFontFamily,
+                            // Wide enough for "2." in serif custom fonts; a narrower box
+                            // wrapped the period onto its own line.
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.width((fontSize * 1.2).dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = def,
+                            color = onBg,
+                            fontSize = (fontSize - 1).sp,
+                            lineHeight = (fontSize + 3).sp,
+                            fontFamily = textFontFamily,
+                            onTextLayout = { textLayout = it },
+                            modifier = defModifier.weight(1f),
+                        )
                     }
-                    Text(
-                        text = def,
-                        color = onBg,
-                        fontSize = (fontSize - 1).sp,
-                        lineHeight = (fontSize + 3).sp,
-                        modifier = defModifier.padding(bottom = 4.dp),
-                    )
                 }
+            }
             }
         }
 
         // Readings
         if (kanji.onyomi.isNotEmpty() || kanji.kunyomi.isNotEmpty()) {
-            KanjiSectionHeader("Readings", secondary, modifier = Modifier.padding(top = 8.dp), baseFontSize = fontSize)
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            KanjiSectionHeader("Readings", secondary, baseFontSize = fontSize, fontFamily = textFontFamily,
+                modifier = Modifier.padding(top = 8.dp))
+            // base.css: .kanji-readings is a wrapping flex list with gap 8px and 1em readings,
+            // so the on'yomi and kun'yomi blocks sit on their own lines.
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.padding(top = 2.dp),
             ) {
                 if (kanji.onyomi.isNotEmpty()) {
                     Text(
                         text = kanji.onyomi.joinToString(", "),
                         color = accent,
-                        fontSize = (fontSize - 1).sp,
+                        fontSize = fontSize.sp,
                         fontWeight = FontWeight.SemiBold,
+                        fontFamily = textFontFamily,
                     )
                 }
                 if (kanji.kunyomi.isNotEmpty()) {
                     Text(
                         text = kanji.kunyomi.joinToString(", "),
                         color = onBg,
-                        fontSize = (fontSize - 1).sp,
+                        fontSize = fontSize.sp,
                         fontWeight = FontWeight.SemiBold,
+                        fontFamily = textFontFamily,
                     )
                 }
             }
@@ -998,7 +1324,8 @@ private fun KanjiEntryCard(
 
         // Statistics
         if (kanji.stats.isNotEmpty()) {
-            KanjiSectionHeader("Statistics", secondary, modifier = Modifier.padding(top = 8.dp), baseFontSize = fontSize)
+            KanjiSectionHeader("Statistics", secondary, baseFontSize = fontSize, fontFamily = textFontFamily,
+                modifier = Modifier.padding(top = 8.dp))
             Column(Modifier.padding(top = 2.dp)) {
                 kanji.stats.forEach { (label, value) ->
                     Row(
@@ -1013,16 +1340,20 @@ private fun KanjiEntryCard(
                             color = secondary,
                             fontSize = (fontSize * 0.9).sp,
                             fontWeight = FontWeight.SemiBold,
+                            fontFamily = textFontFamily,
                             modifier = Modifier
-                                .width(96.dp)
+                                // base.css: .kanji-info-table-item-header { width: 40% }
+                                .weight(0.4f)
                                 .padding(horizontal = 8.dp, vertical = 3.dp),
+                            maxLines = 1,
                         )
                         Text(
                             text = value,
                             color = onBg,
                             fontSize = (fontSize * 0.9).sp,
+                            fontFamily = textFontFamily,
                             modifier = Modifier
-                                .weight(1f)
+                                .weight(0.6f)
                                 .padding(horizontal = 8.dp, vertical = 3.dp),
                         )
                     }
@@ -1038,6 +1369,7 @@ private fun KanjiSectionHeader(
     accent: Color,
     fontScale: Float = 0.85f,
     baseFontSize: Int = 14,
+    fontFamily: FontFamily? = null,
     modifier: Modifier = Modifier,
 ) {
     Text(
@@ -1046,6 +1378,7 @@ private fun KanjiSectionHeader(
         fontSize = (baseFontSize * fontScale).sp,
         fontWeight = FontWeight.SemiBold,
         letterSpacing = (baseFontSize * 0.05f).sp,
+        fontFamily = fontFamily,
         modifier = modifier,
     )
 }
@@ -1064,6 +1397,7 @@ private fun RecursiveNavBar(
     hoverBg: Color,
     accent: Color,
     fontSize: Int,
+    fontFamily: FontFamily? = null,
     onTabSelect: ((Int) -> Unit)?,
     onBack: (() -> Unit)?,
 ) {
@@ -1085,6 +1419,7 @@ private fun RecursiveNavBar(
                         color = if (selected) accent else secondary,
                         fontSize = (fontSize - 3).sp,
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        fontFamily = fontFamily,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
@@ -1100,6 +1435,7 @@ private fun RecursiveNavBar(
                     text = "← " + previous.label,
                     color = accent,
                     fontSize = (fontSize - 3).sp,
+                    fontFamily = fontFamily,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier

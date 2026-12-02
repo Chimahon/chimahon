@@ -1,7 +1,9 @@
 #include "styled_document.h"
 #include "profile.hpp"
+#include "prepared_links.hpp"
 #include "resolved_style.hpp"
 #include "document_storage.hpp"
+#include "css_color.hpp"
 #include "css_numeric.hpp"
 #include "css_nesting.hpp"
 #include <lexbor/style/style.h>
@@ -174,10 +176,21 @@ void copy_attributes(const Storage& s, uint32_t object, lxb_dom_element_t* targe
             for (size_t i = 0; i + 1 < name.size(); ++i)
                 if (name[i] == '-' && name[i+1] >= 'a' && name[i+1] <= 'z') valid = false;
             if (valid && s.tokens[at].kind != Kind::null_value) {
+                const auto raw = scalar(s, at);
+                // renderer.js applyDataAttributes() adds data.class values to the element's class
+                // list as well as data-sc-class; base.css styles these (.tag, .tag-label, ...).
+                if (name == "class") {
+                    size_t existing = 0;
+                    const auto* current = lxb_dom_element_get_attribute(target, bytes("class"), 5, &existing);
+                    std::string merged = current ? std::string(reinterpret_cast<const char*>(current), existing) : std::string();
+                    if (!merged.empty() && !raw.empty()) merged += ' ';
+                    merged += raw;
+                    if (!merged.empty()) attribute(target, "class", merged);
+                }
                 std::string mapped = "data-sc";
                 if (!name.empty() && name.front() >= 'a' && name.front() <= 'z') mapped += '-';
                 mapped += kebab(name);
-                attribute(target, mapped, scalar(s, at));
+                attribute(target, mapped, raw);
             }
             at = s.tokens[at].end;
         }
@@ -394,6 +407,75 @@ std::string default_display(std::string_view tag) {
     if (tag == "div" || tag == "p" || tag == "ul" || tag == "ol" || tag == "details" || tag == "summary" || tag == "section") return "block";
     if (tag == "rp") return "none";
     return "inline";
+}
+/* CSS text-transform. ASCII and Latin-1 are mapped one-to-one except U+00DF, whose uppercase is
+   the two-character "SS" in Chromium; other scripts pass through unchanged. capitalize() follows
+   CSS word boundaries over ASCII/Latin-1 letters and digits. */
+std::string transform_text(std::string_view text, std::string_view transform) {
+    if (text.empty() || transform.empty() || transform == "none") return std::string(text);
+    auto decode = [&](size_t& at) -> uint32_t {
+        const auto lead = static_cast<unsigned char>(text[at]);
+        if (lead < 0x80) { ++at; return lead; }
+        unsigned extra = lead < 0xE0 ? 1 : lead < 0xF0 ? 2 : 3;
+        uint32_t cp = lead & (0x3F >> extra);
+        for (unsigned i = 0; i < extra && at + 1 < text.size(); ++i)
+            cp = (cp << 6) | (static_cast<unsigned char>(text[++at]) & 0x3F);
+        ++at;
+        return cp;
+    };
+    auto append = [](std::string& out, uint32_t cp) {
+        if (cp < 0x80) out.push_back(static_cast<char>(cp));
+        else if (cp < 0x800) {
+            out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        } else if (cp < 0x10000) {
+            out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        } else {
+            out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        }
+    };
+    auto upper = [](uint32_t cp) -> uint32_t {
+        if (cp >= 'a' && cp <= 'z') return cp - 32;
+        if (cp >= 0xE0 && cp <= 0xFE && cp != 0xF7) return cp - 32;
+        return cp;
+    };
+    auto lower_cp = [](uint32_t cp) -> uint32_t {
+        if (cp >= 'A' && cp <= 'Z') return cp + 32;
+        if (cp >= 0xC0 && cp <= 0xDE && cp != 0xD7) return cp + 32;
+        return cp;
+    };
+    std::string out;
+    out.reserve(text.size() + 8);
+    const bool capitalize = transform == "capitalize";
+    bool word_start = true;
+    for (size_t at = 0; at < text.size();) {
+        uint32_t cp = decode(at);
+        if (capitalize) {
+            const bool word = (cp >= 'a' && cp <= 'z') || (cp >= 'A' && cp <= 'Z') ||
+                (cp >= '0' && cp <= '9') || (cp >= 0xC0 && cp <= 0xFF && cp != 0xD7 && cp != 0xF7);
+            if (word) {
+                append(out, word_start ? upper(cp) : cp);
+                word_start = false;
+            } else {
+                append(out, cp);
+                // Apostrophes stay inside the word ("don't" -> "Don't"); other punctuation
+                // starts a new one, which matches Chromium for the common cases.
+                word_start = cp != '\'' && cp != 0x2019;
+            }
+            continue;
+        }
+        if (transform == "uppercase") {
+            if (cp == 0xDF) { out += "SS"; continue; }
+            append(out, upper(cp));
+        } else if (transform == "lowercase") append(out, lower_cp(cp));
+        else append(out, cp);
+    }
+    return out;
 }
 }
 
@@ -684,7 +766,7 @@ ParsedSheet* parse_sheet(const dc_css_source& source) {
     return parsed.release();
 }
 struct StyleInfo {
-    std::string_view display, white_space, list_style_type;
+    std::string_view display, white_space, list_style_type, text_transform;
     int8_t box_extra = -1; /* -1 unknown, 0 none, 1 non-zero box property */
 };
 struct dc_prepared_document {
@@ -700,6 +782,7 @@ struct dc_prepared_document {
     std::vector<dc_flow_input> flow;
     std::vector<dc_image_input> images;
     std::vector<dc_inline_box> inline_boxes;
+    dictionary_core::PreparedLinks links;
     std::vector<Properties> computed;
     std::unique_ptr<dictionary_core::ResolvedStyles> resolved;
     std::vector<StyleInfo> info;
@@ -756,7 +839,8 @@ struct dc_prepared_document {
         styles.push_back({first,checked_index(this->properties.size())-first,size});
         font_sizes.push_back(computed_size);
         computed.push_back(std::move(properties));
-        info.push_back({property(computed.back(),"display"),property(computed.back(),"white-space"),property(computed.back(),"list-style-type"),-1});
+        info.push_back({property(computed.back(),"display"),property(computed.back(),"white-space"),property(computed.back(),"list-style-type"),
+            property(computed.back(),"text-transform"),-1});
         interned.emplace(key, index);
         return index;
     }
@@ -775,6 +859,7 @@ struct Element {
     bool sizing_only = false;
     float computed_font_size = 16;
     uint32_t before = none, after = none;
+    uint32_t disclosure = none;
 };
 struct SourceCompiler {
     const Storage& input;
@@ -1051,9 +1136,23 @@ struct SourceCompiler {
     uint32_t paragraph = none, cell = none, row = none, table = none, ruby = none;
     uint32_t block_style = 0;
     uint32_t marker_owner = none;
+    uint32_t disclosure_owner = none;
+    uint32_t disclosure_open = 0;
     bool pending_space = false;
     bool merge_barrier = false;
     bool structured_line_breaks = false;
+
+    static std::string_view sanitize_href(std::string_view raw) {
+        while (!raw.empty() && static_cast<unsigned char>(raw.front()) <= ' ') raw.remove_prefix(1);
+        while (!raw.empty() && static_cast<unsigned char>(raw.back()) <= ' ') raw.remove_suffix(1);
+        if (raw.size() >= 11) {
+            bool is_js = raw[10] == ':';
+            for (size_t i = 0; is_js && i < 10; ++i)
+                if ((raw[i] | 32) != "javascript"[i]) is_js = false;
+            if (is_js) return {};
+        }
+        return raw;
+    }
 
     void flush() { paragraph = none; pending_space = false; }
     void add_text(std::string_view text, uint32_t style, uint32_t role, bool forced_break=false) {
@@ -1089,6 +1188,9 @@ struct SourceCompiler {
             }
         }
         if (normalized.empty()) return;
+        if (!output.info[style].text_transform.empty())
+            normalized = transform_text(normalized, output.info[style].text_transform);
+        if (normalized.empty()) return;
         if (paragraph == none) {
             paragraph = checked_index(output.paragraphs.size());
             uint32_t marker_offset=0,marker_bytes=0,marker_style=block_style;
@@ -1098,7 +1200,8 @@ struct SourceCompiler {
                     marker_offset=output.save(owner.marker);marker_bytes=checked_index(owner.marker.size());marker_style=owner.style;owner.marker_used=true;
                 }
             }
-            output.paragraphs.push_back({checked_index(output.runs.size()),0,source,cell,block_style,marker_offset,marker_bytes,marker_style});
+            output.paragraphs.push_back({checked_index(output.runs.size()),0,source,cell,block_style,marker_offset,marker_bytes,marker_style,
+                disclosure_owner,disclosure_open});
             output.flow.push_back({0,paragraph,source,cell});
         }
         const auto offset = output.save(normalized);
@@ -1210,6 +1313,7 @@ struct SourceCompiler {
             if(!collector.contains("text-decoration") && node.tag=="u")computed["text-decoration"]="underline";
             if(!computed.contains("display"))computed["display"]=default_display(node.tag);
             if(!collector.contains("list-style-type") && (node.tag=="ul" || node.tag=="ol"))computed["list-style-type"]=node.tag=="ol"?"decimal":"disc";
+            if(node.tag=="summary" && !collector.contains("list-style-type"))computed["list-style-type"]="disclosure-closed";
             if(node.tag=="summary" && !collector.contains("list-style-position"))computed["list-style-position"]="inside";
             for (auto& [name,value] : computed) if (!name.starts_with("--") && value.find("var(") != value.npos)
                 value = resolve_vars(value, computed, 0, output.unresolved);
@@ -1266,21 +1370,71 @@ struct SourceCompiler {
         dc_profile::close(doc_create);
         dc_profile::add("doc.create", doc_create.total);
         auto* body = lxb_dom_interface_element(lxb_html_document_body_element(doc.value));
-        attribute(body,"id","entries");
+        // DictionaryWebViewState.injectFontSize writes this inline style before results flush, so an
+        // author rule on body loses to it in the WebView. Mirror it here for the same cascade.
+        // font-family:inherit keeps native face selection host-driven: base.css's stack is a list of
+        // desktop families, while the portable renderer receives the configured face list instead.
+        // #entries and any rule naming an element still select a family normally.
+        attribute(body,"style","font-size:"+std::to_string(options.font_size_px)+"px;font-family:inherit !important");
+        // Mirror the WebView ancestry of one glossary so custom CSS written against
+        // .gloss-content / .definition-item and their inherited properties resolves the same way.
+        // These wrappers exist for selector matching and inheritance only; the native flow starts at
+        // the structured-content root, so they add no layout box of their own.
+        auto* entries = element(doc, "main");
+        attribute(entries,"id","entries");
+        attribute(entries,"class","entries");
+        auto* article = element(doc, "article");
+        attribute(article,"class","entry");
+        auto* entry_body = element(doc, "div");
+        attribute(entry_body,"class","entry-body");
+        auto* dictionary_group = element(doc, "div");
+        attribute(dictionary_group,"class","dictionary-group");
+        auto* definition_list = element(doc, "ol");
+        attribute(definition_list,"class","definition-list");
+        attribute(definition_list,"data-count","1");
+        auto* definition_item = element(doc, "li");
+        attribute(definition_item,"class","definition-item");
+        auto* definition_content = element(doc, "div");
+        attribute(definition_content,"class","definition-item-content");
+        auto* gloss_content = element(doc, "div");
+        attribute(gloss_content,"class","gloss-content");
         auto* root = element(doc, "span");
-        attribute(root, "class", "structured-content");
+        // buildGlossaryNode() emits span.gloss-plain-text for a JSON-less glossary and
+        // span.structured-content for structured content; selectors on either name must match.
+        attribute(root, "class", range.json ? "structured-content" : "gloss-plain-text");
         if(!range.json)attribute(root,"style","white-space:pre-wrap");
-        append(lxb_dom_interface_node(body), lxb_dom_interface_node(root));
+        append(lxb_dom_interface_node(body), lxb_dom_interface_node(entries));
+        append(lxb_dom_interface_node(entries), lxb_dom_interface_node(article));
+        append(lxb_dom_interface_node(article), lxb_dom_interface_node(entry_body));
+        append(lxb_dom_interface_node(entry_body), lxb_dom_interface_node(dictionary_group));
+        append(lxb_dom_interface_node(dictionary_group), lxb_dom_interface_node(definition_list));
+        append(lxb_dom_interface_node(definition_list), lxb_dom_interface_node(definition_item));
+        append(lxb_dom_interface_node(definition_item), lxb_dom_interface_node(definition_content));
+        append(lxb_dom_interface_node(definition_content), lxb_dom_interface_node(gloss_content));
+        append(lxb_dom_interface_node(gloss_content), lxb_dom_interface_node(root));
         auto* html = lxb_dom_document_element(lxb_dom_interface_document(doc.value));
         if(options.dark_mode) attribute(html,"data-theme","dark");
+        else attribute(html,"data-theme","light");
+        attribute(html,"data-compact-glossary",options.compact_glossary?"true":"false");
+        attribute(html,"data-glossary-layout-mode",options.compact_glossary?"compact":"default");
         attribute(html,"style","--font-size-no-units:"+std::to_string(options.font_size_px));
         elements.push_back({html,none,none,0,"html"});
         elements.push_back({body,0,none,0,"body"});
-        elements.push_back({root,1,none,0,"span"});
-        std::vector<uint32_t> stack{2};
+        elements.push_back({entries,1,none,0,"main"});
+        elements.push_back({article,2,none,0,"article"});
+        elements.push_back({entry_body,3,none,0,"div"});
+        elements.push_back({dictionary_group,4,none,0,"div"});
+        elements.push_back({definition_list,5,none,0,"ol"});
+        elements.push_back({definition_item,6,none,0,"li"});
+        elements.push_back({definition_content,7,none,0,"div"});
+        elements.push_back({gloss_content,8,none,0,"div"});
+        elements.push_back({root,9,none,0,"span"});
+        static constexpr uint32_t kRootElement = 10;
+        std::vector<uint32_t> stack{kRootElement};
         const size_t first = range.first_operation, last = range.end_operation;
         operation_elements.reserve(last - first);
         elements.reserve(last - first + 8);
+        uint32_t next_disclosure = 0;
         dc_profile::open(styled_dom);
         for (size_t at = first; at < last; ++at) {
             const auto& op = input.operations[at];
@@ -1359,14 +1513,31 @@ struct SourceCompiler {
             auto* node = element(doc, link?"span":tag);
             attribute(node, "class", link?"gloss-link gloss-sc-a":"gloss-sc-" + tag);
             copy_attributes(input,op.token,node);
-            if(tag=="details" && options.expand_details)attribute(node,"open","");
+            const auto& parent = elements[stack.back()];
+            uint32_t disclosure = none;
+            if (tag == "details") {
+                disclosure = next_disclosure++;
+                if (options.expand_details) {
+                    attribute(node, "open", "");
+                } else if (options.open_details_set) {
+                    bool open = false;
+                    for (size_t i = 0; i < options.open_details_count; ++i) {
+                        if (options.open_details[i] == disclosure) { open = true; break; }
+                    }
+                    if (open) attribute(node, "open", "");
+                    else lxb_dom_element_remove_attribute(node, bytes("open"), 4);
+                }
+            } else if (tag == "summary" && parent.tag == "details") {
+                disclosure = parent.disclosure;
+            }
             append(lxb_dom_interface_node(elements[stack.back()].dom),lxb_dom_interface_node(node));
             const auto id = checked_index(elements.size());
-            const auto& parent = elements[stack.back()];
             size_t attribute_length = 0;
             const bool closed = parent.tag == "details" && !lxb_dom_element_get_attribute(parent.dom,bytes("open"),4,&attribute_length);
             const bool disclosure_hidden = parent.disclosure_hidden || (closed && tag != "summary");
-            elements.push_back({node,stack.back(),op.token,0,tag,false,disclosure_hidden}); stack.push_back(id); operation_elements.push_back(id);
+            elements.push_back({node,stack.back(),op.token,0,tag,false,disclosure_hidden});
+            elements.back().disclosure = disclosure;
+            stack.push_back(id); operation_elements.push_back(id);
         }
         dc_profile::close(styled_dom);
         dc_profile::add("styled.dom", styled_dom.total);
@@ -1559,10 +1730,10 @@ struct SourceCompiler {
         }
         dc_profile::close(styled_hidden);
         dc_profile::add("styled.hidden", styled_hidden.total);
-        block_style = elements[2].style;
+        block_style = elements[kRootElement].style;
         output.flow.push_back({2,block_style,source,none});
         dc_profile::open(styled_flow);
-        struct Owners { uint32_t cell,row,table,ruby,block_style,marker_owner,first_run; bool block,inline_box; };
+        struct Owners { uint32_t cell,row,table,ruby,block_style,marker_owner,first_run,disclosure,disclosure_open,href_offset,href_bytes; bool block,inline_box; };
         std::vector<Owners> owners;
         std::unordered_map<uint32_t,uint32_t> list_counters;
         uint32_t reading_start = none;
@@ -1600,8 +1771,26 @@ struct SourceCompiler {
                 if (display == "flex" || display == "grid") ++output.unsupported;
                 const bool inline_box=!block && (display=="inline" || display=="inline-block" || display=="inline-flex" || inline_flex) &&
                     (display=="inline-block" || display=="inline-flex" || output.has_box_extra(node.style,output.base_font_size_px));
-                owners.push_back({cell,row,table,ruby,block_style,marker_owner,checked_index(output.runs.size()),block,inline_box});
+                uint32_t href_offset = 0, href_bytes = 0;
+                if(node.tag=="a") {
+                    size_t href_size=0;
+                    const auto* href_raw=lxb_dom_element_get_attribute(node.dom,bytes("href"),4,&href_size);
+                    const auto clean=href_raw?sanitize_href({reinterpret_cast<const char*>(href_raw),href_size}):std::string_view{};
+                    if(!clean.empty()) {
+                        href_offset=checked_index(output.links.text.size());
+                        href_bytes=checked_index(clean.size());
+                        output.links.text.append(clean);
+                        merge_barrier=true;
+                    }
+                }
+                owners.push_back({cell,row,table,ruby,block_style,marker_owner,checked_index(output.runs.size()),disclosure_owner,disclosure_open,href_offset,href_bytes,block,inline_box});
                 if(inline_box)merge_barrier=true;
+                if (node.tag == "summary" && node.disclosure != none) {
+                    disclosure_owner = node.disclosure;
+                    size_t open_size = 0;
+                    disclosure_open = node.parent != none &&
+                        lxb_dom_element_get_attribute(elements[node.parent].dom, bytes("open"), 4, &open_size) ? 1 : 0;
+                }
                 if (block) flush();
                 const bool structural = node.tag == "table" || node.tag == "tr" || node.tag == "td" || node.tag == "th" || node.tag == "tbody" || node.tag == "thead" || node.tag == "tfoot";
                 if (block && !structural) output.flow.push_back({2,node.style,source,cell});
@@ -1659,6 +1848,15 @@ struct SourceCompiler {
                         const std::string name="container-style",value=std::to_string(elements[node.image_container].style);
                         output.properties.push_back({output.save(name),checked_index(name.size()),output.save(value),checked_index(value.size())});
                     }
+                    // The WebView paints monochrome images with `currentColor`; native needs the
+                    // image's inherited colour because it has no CSS cascade at draw time.
+                    uint32_t current = dictionary_core::css_color(property(output.computed[node.style], "color"), none);
+                    if (current == none && elements.size() > 1)
+                        current = dictionary_core::css_color(property(output.computed[1], "color"), none);
+                    if (current != none) {
+                        const std::string name="dc-current-color", value=dictionary_core::css_color_text(current);
+                        output.properties.push_back({output.save(name),checked_index(name.size()),output.save(value),checked_index(value.size())});
+                    }
                     output.images.push_back({checked_index(output.runs.size()-1),first_property,checked_index(output.properties.size())-first_property});
                 }
                 generated(node.before);
@@ -1678,13 +1876,20 @@ struct SourceCompiler {
                     if(count)output.inline_boxes.push_back({restore.first_run,count,node.style});
                     merge_barrier=true;
                 }
+                if(restore.href_bytes) {
+                    const auto count=checked_index(output.runs.size())-restore.first_run;
+                    if(count)output.links.spans.push_back({restore.first_run,count,restore.href_offset,restore.href_bytes});
+                    merge_barrier=true;
+                }
                 cell=restore.cell; row=restore.row; table=restore.table; ruby=restore.ruby;
                 block_style=restore.block_style;
                 marker_owner=restore.marker_owner;
+                disclosure_owner=restore.disclosure;
+                disclosure_open=restore.disclosure_open;
             }
         }
         flush();
-        output.flow.push_back({3,elements[2].style,source,none});
+        output.flow.push_back({3,elements[kRootElement].style,source,none});
         dc_profile::close(styled_flow);
         dc_profile::add("styled.flow", styled_flow.total);
     }
@@ -1794,4 +1999,7 @@ uint64_t dc_prepared_document_digest(const dc_prepared_document* d) {
 void dc_prepared_document_destroy(dc_prepared_document* document) { delete document; }
 const dictionary_core::ResolvedStyles &dictionary_core::resolved_styles(const dc_prepared_document *document) {
     return *document->resolved;
+}
+const dictionary_core::PreparedLinks &dictionary_core::prepared_links(const dc_prepared_document *document) {
+    return document->links;
 }

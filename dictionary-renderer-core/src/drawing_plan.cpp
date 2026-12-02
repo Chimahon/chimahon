@@ -1,5 +1,7 @@
 ﻿#include "drawing_plan.h"
 #include "profile.hpp"
+#include "prepared_links.hpp"
+#include "css_color.hpp"
 #include "css_numeric.hpp"
 #include "resolved_style.hpp"
 #include <algorithm>
@@ -20,7 +22,7 @@
 namespace {
 constexpr uint32_t none = UINT32_MAX;
 static_assert(sizeof(dc_drawing_font) == 68 && sizeof(dc_draw_command) == 64);
-static_assert(sizeof(dc_measure_request) == 20 && sizeof(dc_drawing_hit) == 28);
+static_assert(sizeof(dc_measure_request) == 20 && sizeof(dc_drawing_hit) == 28 && sizeof(dc_drawing_disclosure) == 28);
 uint32_t index(size_t n) {
     if (n > INT32_MAX)
         throw std::length_error("Drawing buffer limit");
@@ -35,114 +37,7 @@ float number(std::string_view value, float fallback = 0) {
     return end != s.c_str() && std::isfinite(n) ? n : fallback;
 }
 uint32_t color(std::string_view value, uint32_t fallback,unsigned depth=0) {
-    if(depth>32)return fallback;
-    if (value.empty() || value == "currentcolor" || value == "currentColor")
-        return fallback;
-    if (value == "transparent")
-        return 0;
-    if (value[0] == '#') {
-        auto hex = [](char c) -> int {
-            if (c >= '0' && c <= '9')
-                return c - '0';
-            if (c >= 'a' && c <= 'f')
-                return c - 'a' + 10;
-            if (c >= 'A' && c <= 'F')
-                return c - 'A' + 10;
-            return -1;
-        };
-        uint32_t n = 0;
-        for (char c : value.substr(1)) {
-            int d = hex(c);
-            if (d < 0)
-                return fallback;
-            n = (n << 4) | d;
-        }
-        if (value.size() == 4 || value.size() == 5) {
-            uint32_t r = (n >> (value.size() == 5 ? 12 : 8)) & 15, g = (n >> (value.size() == 5 ? 8 : 4)) & 15,
-                     b = (n >> (value.size() == 5 ? 4 : 0)) & 15, a = value.size() == 5 ? n & 15 : 15;
-            return (a * 17 << 24) | (r * 17 << 16) | (g * 17 << 8) | b * 17;
-        }
-        if (value.size() == 7)
-            return 0xff000000 | n;
-        if (value.size() == 9)
-            return (n >> 8) | (n << 24);
-    }
-    struct Name {
-        std::string_view name;
-        uint32_t value;
-    };
-    static constexpr Name names[] = {
-        {"black", 0xff000000},  {"white", 0xffffffff},   {"red", 0xffff0000},    {"green", 0xff008000},
-        {"blue", 0xff0000ff},   {"gray", 0xff808080},    {"grey", 0xff808080},   {"silver", 0xffc0c0c0},
-        {"yellow", 0xffffff00}, {"orange", 0xffffa500},  {"purple", 0xff800080}, {"pink", 0xffffc0cb},
-        {"navy", 0xff000080},   {"teal", 0xff008080},    {"lime", 0xff00ff00},   {"maroon", 0xff800000},
-        {"aqua", 0xff00ffff},   {"fuchsia", 0xffff00ff}, {"olive", 0xff808000},
-        {"brown",0xffa52a2a}, {"crimson",0xffdc143c}, {"goldenrod",0xffdaa520}};
-    for (auto n : names)
-        if (value == n.name)
-            return n.value;
-    if(value.starts_with("color-mix(") && value.ends_with(')')) {
-        auto trim=[](std::string_view s) {
-            const auto first=s.find_first_not_of(" \r\n\t");
-            return first==s.npos?std::string_view{}:s.substr(first,s.find_last_not_of(" \r\n\t")-first+1);
-        };
-        std::array<std::string_view,3> parts{};size_t begin=10,count=0;unsigned nesting=0;
-        for(size_t i=begin;i<value.size()-1;++i) {
-            if(value[i]=='(')++nesting;
-            if(value[i]==')' && nesting)--nesting;
-            if(value[i]==',' && nesting==0) {
-                if(count>=2)return fallback;
-                parts[count++]=trim(value.substr(begin,i-begin));begin=i+1;
-            }
-        }
-        if(count!=2 || parts[0]!="in srgb")return fallback;
-        parts[2]=trim(value.substr(begin,value.size()-1-begin));
-        float weights[]{-1,-1};uint32_t colors[2]{};
-        for(int i=0;i<2;++i) {
-            auto part=parts[i+1];
-            if(part.ends_with('%')) {
-                auto split=part.find_last_of(" \t\n");
-                if(split==part.npos)return fallback;
-                weights[i]=number(part.substr(split+1),-100)/100;
-                if(weights[i]<0)return fallback;
-                part=trim(part.substr(0,split));
-            }
-            colors[i]=color(part,fallback,depth+1);
-        }
-        if(weights[0]<0 && weights[1]<0)weights[0]=weights[1]=.5f;
-        else if(weights[0]<0)weights[0]=std::max(0.f,1-weights[1]);
-        else if(weights[1]<0)weights[1]=std::max(0.f,1-weights[0]);
-        const float sum=weights[0]+weights[1];if(sum<=0)return 0;
-        const float a=(colors[0]>>24)/255.f*weights[0]/sum,b=(colors[1]>>24)/255.f*weights[1]/sum;
-        if(a+b<=0)return 0;
-        uint32_t result=static_cast<uint32_t>(std::lround((a+b)*std::min(1.f,sum)*255))<<24;
-        for(int shift:{16,8,0})result|=static_cast<uint32_t>(std::lround((((colors[0]>>shift)&255)*a+((colors[1]>>shift)&255)*b)/(a+b)))<<shift;
-        return result;
-    }
-    if (value.starts_with("rgb(") || value.starts_with("rgba(")) {
-        std::string s(value.substr(value.find('(') + 1));
-        float channels[4]{0, 0, 0, 1};
-        char *p = s.data();
-        for (int i = 0; i < 4; ++i) {
-            while (*p == ' ' || *p == ',' || *p == '/')
-                ++p;
-            if (*p == ')' || !*p)
-                break;
-            char *end;
-            float n = std::strtof(p, &end);
-            if (end == p)
-                return fallback;
-            p = end;
-            bool percent = *p == '%';
-            if (percent)
-                ++p;
-            channels[i] = i < 3 ? (percent ? n * 2.55f : n) : (percent ? n / 100.f : n);
-        }
-        auto byte = [](float n) { return static_cast<uint32_t>(std::clamp(std::lround(n), 0l, 255l)); };
-        return (byte(channels[3] * 255) << 24) | (byte(channels[0]) << 16) | (byte(channels[1]) << 8) |
-               byte(channels[2]);
-    }
-    return fallback;
+    return dictionary_core::css_color(value, fallback, depth);
 }
 void append_utf16(std::vector<uint16_t> &out, std::string_view input) {
     for (size_t i = 0; i < input.size();) {
@@ -181,9 +76,10 @@ struct Piece {
 struct Atom {
     uint32_t first = 0, count = 0, reading_first = 0, reading_count = 0, image = none;
     float width = 0, above = 0, below = 0, base_above = 0, unshifted_above = 0, left = 0, right = 0, reading_height = 0, reading_shift = 0;
+    float base_font_ascent = 0, base_font_descent = 0, reading_size = 0, reading_ascent = 0, compact_above = 0;
     float overhang_start=0,overhang_end=0;
     uint8_t level = 0;
-    bool legal = false, forced = false, space = false;
+    bool legal = false, forced = false, space = false, compact_ruby = false;
 };
 struct Paragraph {
     std::vector<Piece> pieces;
@@ -198,8 +94,12 @@ struct dc_drawing_plan {
     const dc_prepared_document *input;
     dc_prepared_view v;
     const dictionary_core::ResolvedStyles &resolved;
+    const dictionary_core::PreparedLinks &links;
     std::vector<float> widths;
     std::vector<dc_drawing_font> fonts;
+    /* Underline/strike color per style. Text commands carry it in `border`, which text commands
+       otherwise leave zero, so the public font/command layout stays unchanged. */
+    std::vector<uint32_t> decorations;
     struct TextSpacing { bool space_all = false, custom_features = false; };
     std::vector<TextSpacing> text_spacing;
     struct Border {std::array<float,4> widths{};std::array<uint32_t,4> colors{};};
@@ -224,9 +124,11 @@ struct dc_drawing_plan {
     std::vector<float> run_left, run_right, request_shift;
     std::vector<std::vector<uint32_t>> paragraph_boxes;
     std::vector<Paragraph> paragraphs;
+    std::vector<float> block_padding;
     std::vector<dc_draw_command> commands;
     std::vector<dc_drawing_hit> hits;
     std::vector<dc_drawing_source> sources;
+    std::vector<dc_drawing_disclosure> disclosures;
     uint64_t lines = 0, rubies = 0;
     bool finished = false;
     std::string_view property(const dc_prepared_view &, uint32_t style, std::string_view name) const {
@@ -239,11 +141,13 @@ struct dc_drawing_plan {
         return resolved.length(style, s, basis).value_or(fallback);
     }
     explicit dc_drawing_plan(const dc_prepared_document *d, const float *w, size_t n, uint32_t fg, uint32_t border)
-        : input(d), v(dc_prepared_document_view(d)), resolved(dictionary_core::resolved_styles(d)), widths(w, w + n), run_requests(v.run_count, none),
-          image_by_run(v.run_count, none), paragraphs(v.paragraph_count) {
+        : input(d), v(dc_prepared_document_view(d)), resolved(dictionary_core::resolved_styles(d)),
+          links(dictionary_core::prepared_links(d)), widths(w, w + n), run_requests(v.run_count, none),
+          image_by_run(v.run_count, none), paragraphs(v.paragraph_count), block_padding(v.paragraph_count) {
         if (n != v.source_count)
             throw std::invalid_argument("Drawing source widths mismatch");
         fonts.resize(v.style_count);
+        decorations.resize(v.style_count);
         text_spacing.resize(v.style_count);
         borders.resize(v.style_count);
         gradients.resize(v.style_count);
@@ -290,16 +194,45 @@ struct dc_drawing_plan {
             const auto align = prop("text-align"), white = prop("white-space"),
                        decoration = prop("text-decoration-line").empty() ? prop("text-decoration")
                                                                          : prop("text-decoration-line");
+            // start/end resolve against this element's direction; left/right stay physical.
+            const bool rtl = prop("direction") == "rtl";
             f.flags = ((prop("font-style") == "italic" || prop("font-style") == "oblique") ? 1 : 0) |
                       (decoration.find("underline") != decoration.npos ? 2 : 0) |
                       (decoration.find("line-through") != decoration.npos ? 4 : 0) |
-                      (prop("direction") == "rtl" ? 8 : 0) | ((white == "nowrap" || white == "pre") ? 16 : 0) |
+                      (rtl ? 8 : 0) | ((white == "nowrap" || white == "pre") ? 16 : 0) |
                       (align == "center"                      ? 32
-                       : (align == "right" || align == "end") ? 64
+                       : (align == "right" || (rtl ? align == "start" : align == "end")) ? 64
                        : align == "justify"                   ? 128
                                                               : 0) |
                       ((white == "pre" || white == "pre-wrap" || white == "break-spaces") ? 256 : 0) |
                       ((prop("display") == "inline" || prop("display") == "inline-block" || prop("display")=="inline-flex" || prop("display")=="flex") ? 512 : 0);
+            /* CSS text-decoration-color defaults to currentColor. The color may also arrive in the
+               text-decoration shorthand; only that one token is used, since the native line is solid. */
+            auto decoration_color = prop("text-decoration-color");
+            if (decoration_color.empty() && !decoration.empty()) {
+                std::string_view value = decoration;
+                size_t at = 0;
+                while (at < value.size()) {
+                    while (at < value.size() && (value[at] == ' ' || value[at] == '\t')) ++at;
+                    const auto first = at;
+                    unsigned depth = 0;
+                    while (at < value.size()) {
+                        if (value[at] == '(') ++depth;
+                        if (value[at] == ')' && depth) --depth;
+                        if (value[at] == ' ' && !depth) break;
+                        ++at;
+                    }
+                    auto token = value.substr(first, at - first);
+                    static constexpr std::string_view keywords[] = {
+                        "none", "underline", "overline", "line-through", "blink", "solid", "double",
+                        "dotted", "dashed", "wavy", "auto", "from-font"};
+                    bool keyword = false;
+                    for (auto k : keywords) if (token == k) keyword = true;
+                    if (!keyword && !token.empty() && color(token, 0)) { decoration_color = token; break; }
+                    ++at;
+                }
+            }
+            decorations[i] = fade(color(decoration_color, f.color));
             auto line = prop("line-height");
             f.line_height = length(line, i, 0);
             if (!line.empty() && line.find_first_not_of("0123456789.+-") == line.npos)
@@ -566,7 +499,8 @@ struct dc_drawing_plan {
     }
     void dimensions(Paragraph &p, Atom &a) {
         float base_width = 0, reading_width = 0, above = 0, below = 0, reading_height = 0;
-        float base_em_ascent=0,reading_em_descent=0;
+        float base_em_ascent=0,reading_em_descent=0,reading_size=0,reading_ascent=0;
+        float base_font_ascent=0,base_font_descent=0;
         for (uint32_t k = a.first; k < a.first + a.count; ++k) {
             const auto &piece = p.pieces[k];
             const auto &f = fonts[requests[piece.request].style];
@@ -577,18 +511,33 @@ struct dc_drawing_plan {
             a.unshifted_above=std::max(a.unshifted_above,-m.ascent+half+std::min(0.f,request_shift[piece.request]));
             below = std::max(below, m.descent + half - request_shift[piece.request]);
             base_em_ascent=std::max(base_em_ascent,m.em_ascent+request_shift[piece.request]);
+            base_font_ascent=std::max(base_font_ascent,-m.ascent);
+            base_font_descent=std::max(base_font_descent,m.descent);
         }
         for (uint32_t k = a.reading_first; k < a.reading_first + a.reading_count; ++k) {
             const auto &piece = p.pieces[k];
             const auto &f = fonts[requests[piece.request].style];
             const auto &m = metrics[piece.request];
             reading_width += piece.width;
+            reading_size = std::max(reading_size, f.size);
+            reading_ascent = std::max(reading_ascent, -m.ascent);
             reading_height = std::max(reading_height, m.em_ascent+m.em_descent);
             reading_em_descent=std::max(reading_em_descent,m.em_descent);
         }
         a.width = std::max(base_width, reading_width) + a.left + a.right;
-        a.above = a.reading_count ? std::max(above,base_em_ascent+reading_height) : above;
+        // WebView grows a 16px/1.4 ruby line in a padded block by a quarter of
+        // the reading size; the rest of the annotation borrows the space above.
+        const auto &base_font = fonts[requests[p.pieces[a.first].request].style];
+        const bool compact_ruby = a.reading_count && a.count && base_font.size >= 16.f &&
+            base_font.size < 17.f && base_font.line_height >= base_font.size * 1.35f;
+        a.above = a.reading_count ? std::max(above, base_em_ascent + reading_height) : above;
+        a.compact_ruby = compact_ruby;
+        a.compact_above = compact_ruby ? above + reading_size * .25f : a.above;
         a.base_above = above;
+        a.base_font_ascent=base_font_ascent;
+        a.base_font_descent=base_font_descent;
+        a.reading_size=reading_size;
+        a.reading_ascent=reading_ascent;
         a.below = below;
         a.reading_height = reading_height;
         a.reading_shift=base_em_ascent+reading_em_descent;
@@ -642,11 +591,17 @@ struct dc_drawing_plan {
                                                      : fonts[run.style].size / std::max(.01f, v.base_font_size_px);
                 const auto container=prop("container-style");
                 const auto sizing_style=container.empty()?run.style:static_cast<uint32_t>(number(container));
-                a.width = std::min(widths[paragraph.source], length(property(v, sizing_style, "width"), sizing_style,
+                const float image_width = std::min(widths[paragraph.source], length(property(v, sizing_style, "width"), sizing_style,
                                                                     widths[paragraph.source], natural_w * em));
+                // An inline image can sit inside a padded span (dictionary icons). Include that
+                // box spacing in the atom advance; otherwise the following text starts under the
+                // padding and its first glyph is clipped.
+                a.left = run_left[r];
+                a.right = run_right[r];
+                a.width = image_width + a.left + a.right;
                 a.above = container.empty()?length(property(v, run.style, "height"), run.style, 0,
-                                 a.width * natural_h / std::max(1.f, natural_w)):
-                    a.width * natural_h / std::max(1.f,natural_w);
+                                 image_width * natural_h / std::max(1.f, natural_w)):
+                    image_width * natural_h / std::max(1.f,natural_w);
                 a.legal = true;
                 p.atoms.push_back(a);
                 ++r;
@@ -684,7 +639,12 @@ struct dc_drawing_plan {
             }
             uint32_t first = index(p.pieces.size());
             pieces_for(p, r);
-            for (uint32_t k = first; k < p.pieces.size(); ++k) {
+            const uint32_t run_end = index(p.pieces.size());
+            // Physical left/right padding and margins belong to the run's visual
+            // edges. An RTL run starts at the right edge, so its physical left
+            // side is the logical end of the run.
+            const bool rtl_run = first < run_end && (levels[p.pieces[first].start] & 1) != 0;
+            for (uint32_t k = first; k < run_end; ++k) {
                 const auto &piece = p.pieces[k];
                 Atom a;
                 a.first = k;
@@ -693,10 +653,17 @@ struct dc_drawing_plan {
                 a.forced = text[piece.start] == '\n' || text[piece.start] == '\r';
                 a.space = text[piece.start] == ' ' || text[piece.start] == '\t';
                 const auto &f = fonts[run.style];
-                if (k == first)
-                    a.left = run_left[r];
-                if (k + 1 == p.pieces.size())
-                    a.right = run_right[r];
+                if (rtl_run) {
+                    if (k + 1 == run_end)
+                        a.left = run_left[r];
+                    if (k == first)
+                        a.right = run_right[r];
+                } else {
+                    if (k == first)
+                        a.left = run_left[r];
+                    if (k + 1 == p.pieces.size())
+                        a.right = run_right[r];
+                }
                 dimensions(p, a);
                 p.atoms.push_back(a);
             }
@@ -764,7 +731,7 @@ struct dc_drawing_plan {
                                 m.descent - m.ascent,
                                 baseline,
                                 font.color,
-                                0,
+                                decorations[request.style],
                                 0,
                                 0,
                                 static_cast<uint32_t>(levels[piece.start] & 1) | category | (interactive ? 0u : 4u) | (piece.trimmed?16u:0u)};
@@ -772,7 +739,7 @@ struct dc_drawing_plan {
             auto &previous = p.commands.back();
             if (previous.kind == 0 && previous.resource == command.resource &&
                 previous.start + previous.count == command.start && std::abs(previous.x + previous.width - x) < .01f &&
-                previous.baseline == baseline && previous.flags == command.flags) {
+                previous.baseline == baseline && previous.flags == command.flags && previous.border == command.border) {
                 previous.count += piece.count;
                 previous.width += piece.width;
             } else
@@ -801,7 +768,8 @@ struct dc_drawing_plan {
         p.hits.clear();
         const auto &input = v.paragraphs[id];
         const auto &f = fonts[input.style];
-        float y = 0;
+        float y = 0, pending_extra = 0, previous_height = 0;
+        bool previous_ruby = false;
         uint32_t line_count = 0;
         size_t from = 0;
         float indent = length(property(v, input.style, "text-indent"), input.style, width);
@@ -837,7 +805,25 @@ struct dc_drawing_plan {
                 while (visible > from && p.atoms[visible - 1].space)
                     --visible;
             used = 0;
-            float above = f.size * .8f, below = f.size * .2f;
+            // The line box starts from the block's strut. Its ascent and descent
+            // are the font's, distributed around the resolved line-height by
+            // half-leading (CSS 2.1 10.8), so a line-height below the font's
+            // natural height shrinks both sides instead of pinning the descent to
+            // a 0.2em floor, which added ~0.5px to every 1.2-line-height table
+            // cell line. The em box stands in only when no line-height resolved.
+            float above = f.size * .8f, above_without_ruby = f.size * .8f, below = f.size * .2f;
+            if (f.line_height > 0 && input.style < style_fonts.size()) {
+                const auto &strut = font_metrics[style_fonts[input.style]];
+                if (std::isfinite(strut.ascent) && std::isfinite(strut.descent) &&
+                    strut.descent > strut.ascent) {
+                    const float half = (f.line_height - (strut.descent - strut.ascent)) / 2;
+                    above = above_without_ruby = -strut.ascent + half;
+                    below = strut.descent + half;
+                }
+            }
+            float ruby_advance = 0, ruby_overflow_line = 0;
+            bool line_ruby = false;
+            const bool compact_ruby_line = block_padding[id] > 0;
             for (size_t i = from; i < visible; ++i) {
                 used += p.atoms[i].width;
                 if(i>from)used-=overhang(p,p.atoms[i],p.atoms[i-1],true)+overhang(p,p.atoms[i-1],p.atoms[i],false);
@@ -851,14 +837,35 @@ struct dc_drawing_plan {
                 // may overhang that edge instead of translating the entire document.
                 const bool first_source_shift=input.cell==none && !line_count && !atom.reading_count && atom.image==none &&
                     first_source;
-                above = std::max(above, first_cell_ruby?atom.base_above:first_source_shift?atom.unshifted_above:atom.above);
+                const bool compact_atom = compact_ruby_line && atom.compact_ruby;
+                const float atom_above=first_cell_ruby?atom.base_above:first_source_shift?atom.unshifted_above:
+                    compact_atom?atom.compact_above:atom.above;
+                above = std::max(above, atom_above);
+                above_without_ruby = std::max(above_without_ruby,
+                    compact_atom ? std::min(atom_above, atom.base_above) : atom_above);
                 below = std::max(below, p.atoms[i].below);
+                line_ruby = line_ruby || compact_atom;
+                if (compact_atom) {
+                    ruby_advance = std::max(ruby_advance, std::ceil(atom.base_font_ascent) +
+                        std::ceil(atom.base_font_descent) + atom.reading_size * .25f);
+                    ruby_overflow_line = std::max(ruby_overflow_line,
+                        atom.reading_shift + atom.reading_ascent - atom.base_font_ascent);
+                }
             }
+            // A ruby annotation borrows block-start space from the line above.
+            const bool suppress_ruby = line_ruby && line_count > 0 && !previous_ruby;
+            if (suppress_ruby)
+                above = above_without_ruby;
+            if (line_count > 0 && line_ruby)
+                pending_extra = previous_ruby ? std::max(0.f, ruby_advance - previous_height) : ruby_overflow_line;
+            y += pending_extra;
+            pending_extra = 0;
             float leading = std::max(0.f, f.line_height - above - below) / 2;
             float baseline = y + leading + above;
             float x = line_indent + ((f.flags & 32)   ? (width - line_indent - used) / 2
                                      : (f.flags & 64) ? width - line_indent - used
                                                       : 0);
+            const float line_start = x;
             std::vector<size_t> visual;
             visual.reserve(visible - from);
             uint8_t highest = 0, lowest_odd = 255;
@@ -886,8 +893,9 @@ struct dc_drawing_plan {
                 const auto start_over=i>from?overhang(p,a,p.atoms[i-1],true):0;
                 const auto end_over=i+1<visible?overhang(p,a,p.atoms[i+1],false):0;
                 if (a.image != none)
-                    p.commands.push_back({2, input.source, a.image, 0, 0, v.runs[v.images[a.image].run].style, x,
-                                          baseline - a.above, a.width, a.above + a.below, baseline, 0, 0, 0, 0, 0});
+                    p.commands.push_back({2, input.source, a.image, 0, 0, v.runs[v.images[a.image].run].style,
+                                          x + a.left, baseline - a.above,
+                                          a.width - a.left - a.right, a.above + a.below, baseline, 0, 0, 0, 0, 0});
                 else {
                     float content = a.width - a.left - a.right;
                     emit_group(p, a.first, a.count, x-start_over + a.left, content, baseline, input.source, input.cell == none,
@@ -904,9 +912,13 @@ struct dc_drawing_plan {
                 float w = 0;
                 for (uint32_t j = r.start; j < r.start + r.count; ++j)
                     w += advances[j];
-                emit_text(p, {p.marker, r.start, r.count, w}, inside_marker?0:-w - 4, baseline, input.source, false);
+                emit_text(p, {p.marker, r.start, r.count, w}, line_start - w - (inside_marker ? 0 : 4),
+                          baseline, input.source, false);
             }
-            y += above + below + leading * 2;
+            float line_height = above + below + leading * 2;
+            y += line_height;
+            previous_height = line_height;
+            previous_ruby = line_ruby;
             ++line_count;
             if (end < p.atoms.size() && p.atoms[end].forced)
                 ++end;
@@ -937,6 +949,11 @@ int wrap(void *ptr, uint64_t id, float width, dc_text_geometry *out, dc_error *e
     }
 }
 void release(void *, uint64_t) {}
+void block_padding(void *ptr, uint32_t id, float padding) {
+    auto &d = *static_cast<dc_drawing_plan *>(ptr);
+    if (id < d.block_padding.size())
+        d.block_padding[id] = padding;
+}
 } // namespace
 int dc_drawing_begin(const dc_prepared_document *input, const float *widths, size_t count, uint32_t fg, uint32_t border,
                      dc_drawing_plan **output, dc_error *error) {
@@ -964,7 +981,8 @@ dc_drawing_view dc_drawing_plan_view(dc_drawing_plan *d) {
             d->text.size(),     d->requests.data(), d->requests.size(), d->contexts.data(), d->contexts.size(),
             d->metrics.data(),  d->advances.data(), d->breaks.data(),   d->levels.data(),   d->commands.data(),
             d->commands.size(), d->hits.data(),     d->hits.size(),     d->sources.data(),  d->sources.size(),
-            d->lines,           d->rubies, d->shaping_runs.data(), d->shaping_runs.size()};
+            d->lines,           d->rubies, d->shaping_runs.data(), d->shaping_runs.size(),
+            d->disclosures.data(), d->disclosures.size()};
 }
 dc_font_facts_view dc_drawing_font_facts(dc_drawing_plan *d) {
     if (!d) return {};
@@ -1005,7 +1023,7 @@ int dc_drawing_finish(dc_drawing_plan *d, dc_error *error) {
                 throw std::invalid_argument("Missing/invalid bulk text advances");
         for (uint32_t i = 0; i < d->paragraphs.size(); ++i)
             d->build_atoms(i);
-        dc_text_engine engine{d, prepare, wrap, release};
+        dc_text_engine engine{d, prepare, wrap, release, block_padding};
         dc_layout_document *raw = nullptr;
         if (dc_layout(d->input, &engine, d->widths.data(), d->widths.size(), &raw, error))
             return 1;
@@ -1080,6 +1098,13 @@ int dc_drawing_finish(dc_drawing_plan *d, dc_error *error) {
                 if (position.source != s)
                     continue;
                 const auto &paragraph = d->paragraphs[position.paragraph];
+                const auto &paragraphInput = d->v.paragraphs[position.paragraph];
+                if (paragraphInput.disclosure != none) {
+                    const float left = std::min(position.x, position.marker_x);
+                    const float right = std::max(position.x + position.width, position.marker_x);
+                    d->disclosures.push_back({s, paragraphInput.disclosure, paragraphInput.disclosure_open,
+                        left, position.y, std::max(right - left, 1.f), position.height});
+                }
                 // Paint ancestor fragments behind descendants, retaining independent padding/borders.
                 const auto& boxes=d->paragraph_boxes[position.paragraph];
                 for(auto it=boxes.rbegin();it!=boxes.rend();++it) {
@@ -1149,4 +1174,23 @@ float dc_card_place(const float *parts, size_t count, float *rectangles) {
         y += p[0] + p[4];
     }
     return y;
+}
+
+std::string_view dictionary_core::lookup_link_at(const dc_drawing_plan *plan, uint32_t source, float x, float y) {
+    if (!plan || plan->links.spans.empty() || source >= plan->sources.size()) return {};
+    const auto &src = plan->sources[source];
+    for (uint32_t i = src.first_command + src.command_count; i-- > src.first_command;) {
+        const auto &cmd = plan->commands[i];
+        if ((cmd.kind != 0 && cmd.kind != 2) ||
+            x < cmd.x || y < cmd.y || x >= cmd.x + cmd.width || y >= cmd.y + cmd.height) continue;
+        const uint32_t run = cmd.kind == 2
+            ? (cmd.resource < plan->v.image_count ? plan->v.images[cmd.resource].run : none)
+            : (cmd.resource < plan->request_runs.size() ? plan->request_runs[cmd.resource] : none);
+        if (run == none) continue;
+        for (const auto &span : plan->links.spans) {
+            if (run >= span.first_run && run < span.first_run + span.run_count)
+                return std::string_view(plan->links.text).substr(span.href_offset, span.href_bytes);
+        }
+    }
+    return {};
 }

@@ -51,14 +51,14 @@ DC_API void dc_profile_end(void);
  * strings and the drawing plan's text buffer. Natives own the algorithms so the
  * host keeps no word-breaking, furigana or character-class logic. */
 typedef struct dc_headword_unit {
-    uint32_t kind; /* 0 = text, 1 = kanji, 2 = ruby */
+    uint32_t kind; /* 0 = text, 1 = kanji ruby, 2 = kana ruby */
     size_t text_offset, text_length;
     size_t reading_offset, reading_length;
 } dc_headword_unit;
 /* 1 when the offset lands on a lookup word; the word is a slice of text. */
 DC_API int dc_lookup_word_at(const uint16_t *text, size_t length, int32_t offset,
                              const uint16_t **word, size_t *word_length);
-/* Splits a term into per-kanji/plain/ruby units. Slices point into the inputs. */
+/* Splits a term into plain and ruby runs. Slices point into the inputs. */
 DC_API int dc_split_headword(const uint16_t *expression, size_t expression_length,
                              const uint16_t *reading, size_t reading_length,
                              dc_headword_unit **units, size_t *count, dc_error *error);
@@ -84,6 +84,8 @@ typedef struct dc_hit_lookup_result {
     size_t word_length;
     uint16_t *sentence;
     size_t sentence_length;
+    uint16_t *href;
+    size_t href_length;
 } dc_hit_lookup_result;
 DC_API int dc_hit_lookup(dc_drawing_plan *plan, uint32_t source, float x, float y,
                          dc_hit_lookup_result *result, dc_error *error);
@@ -93,6 +95,18 @@ DC_API int dc_selection_rects(dc_drawing_plan *plan, uint32_t source, uint32_t o
 DC_API void dc_selection_rects_destroy(float *rects);
 DC_API int dc_source_text(dc_drawing_plan *plan, uint32_t source, uint16_t **text, size_t *length);
 DC_API void dc_source_text_destroy(uint16_t *text);
+/* Nearest selectable character half-open UTF-16 range [start, end) at (x, y) in source-local CSS px. */
+DC_API int dc_nearest_char_range(dc_drawing_plan *plan, uint32_t source, float x, float y,
+                                 int32_t *out_start, int32_t *out_end);
+/* Min/max selectable UTF-16 offsets [start, end) across non-annotation contexts in source. */
+DC_API int dc_source_bounds(dc_drawing_plan *plan, uint32_t source,
+                            int32_t *out_start, int32_t *out_end);
+/* Merged line highlight rectangles [x, y, w, h, ...] for UTF-16 range [start, end). */
+DC_API int dc_range_rects(dc_drawing_plan *plan, uint32_t source, uint32_t start_offset,
+                          uint32_t end_offset, float **rects, size_t *count);
+/* Plain UTF-16 text across non-annotation contexts for UTF-16 range [start, end). */
+DC_API int dc_range_text(dc_drawing_plan *plan, uint32_t source, uint32_t start_offset,
+                         uint32_t end_offset, uint16_t **text, size_t *length);
 /* Japanese moras; a small kana extends the previous mora. */
 typedef struct dc_text_slice { uint32_t offset, length; } dc_text_slice;
 DC_API int dc_split_morae(const uint16_t *text, size_t length, dc_text_slice **morae, size_t *count);

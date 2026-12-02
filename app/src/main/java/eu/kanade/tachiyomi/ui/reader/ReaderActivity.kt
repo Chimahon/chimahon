@@ -96,6 +96,7 @@ import eu.kanade.domain.manga.model.readingMode
 import eu.kanade.domain.ui.UiPreferences
 import eu.kanade.presentation.reader.ChapterListDialog
 import eu.kanade.presentation.reader.DisplayRefreshHost
+import eu.kanade.presentation.reader.OcrSearchDialog
 import eu.kanade.presentation.reader.OrientationSelectDialog
 import eu.kanade.presentation.reader.OcrRegionSelector
 import eu.kanade.presentation.reader.ReaderContentOverlay
@@ -107,6 +108,7 @@ import eu.kanade.presentation.reader.appbars.ReaderAppBars
 import eu.kanade.presentation.reader.settings.ReaderSettingsDialog
 import eu.kanade.presentation.theme.TachiyomiTheme
 import eu.kanade.tachiyomi.R
+import eu.kanade.tachiyomi.data.cache.CoverCache
 import eu.kanade.tachiyomi.data.coil.TachiyomiImageDecoder
 import eu.kanade.tachiyomi.data.connections.discord.DiscordRPCService
 import eu.kanade.tachiyomi.data.connections.discord.ReaderData
@@ -195,6 +197,7 @@ import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import uy.kohesive.injekt.injectLazy
 import java.io.ByteArrayOutputStream
+import java.io.File
 import kotlin.time.Duration.Companion.seconds
 import androidx.compose.ui.graphics.Color as ComposeColor
 
@@ -250,6 +253,8 @@ class ReaderActivity : BaseActivity() {
 
     private var ocrPopupState by mutableStateOf<OcrPopupState?>(null)
     private var ocrPopupVisible by mutableStateOf(false)
+    /** Entry navigator published by the native dictionary popup, for volume-key parity. */
+    private var ocrNativeNavigate: ((Int) -> Unit)? = null
     private var ocrSelectionPanelState by mutableStateOf<OcrSelectionPanelState?>(null)
     private var ocrRegionSelecting by mutableStateOf(false)
     private var ocrRegionScanning by mutableStateOf(false)
@@ -291,6 +296,45 @@ class ReaderActivity : BaseActivity() {
                 logcat(LogPriority.ERROR, error) { "Image crop failed" }
             } else {
                 logcat(LogPriority.DEBUG) { "Image crop cancelled" }
+            }
+        }
+    }
+
+    private var pendingMokuroExport: Pair<String, String>? = null
+    private val createMokuroDocumentLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream"),
+    ) { uri ->
+        val payload = pendingMokuroExport
+        pendingMokuroExport = null
+        if (uri == null || payload == null) return@registerForActivityResult
+        val (fileName, content) = payload
+        lifecycleScope.launchIO {
+            val ok = runCatching {
+                contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(content.toByteArray(Charsets.UTF_8))
+                    out.flush()
+                } ?: error("Cannot open destination")
+            }.isSuccess
+            withUIContext {
+                if (ok) {
+                    toast(stringResource(MR.strings.export_mokuro_success, fileName))
+                } else {
+                    toast(MR.strings.unknown_error)
+                }
+            }
+        }
+    }
+
+    private fun exportCurrentChapterMokuro() {
+        lifecycleScope.launchIO {
+            val exported = viewModel.exportCurrentChapterMokuro()
+            withUIContext {
+                if (exported == null) {
+                    toast(MR.strings.export_mokuro_empty)
+                } else {
+                    pendingMokuroExport = exported
+                    createMokuroDocumentLauncher.launch(exported.first)
+                }
             }
         }
     }
@@ -692,6 +736,19 @@ class ReaderActivity : BaseActivity() {
                     )
                 }
 
+                ReaderViewModel.Dialog.OcrSearch -> {
+                    OcrSearchDialog(
+                        onDismissRequest = onDismissRequest,
+                        totalPages = state.totalPages.coerceAtLeast(0),
+                        loadPages = viewModel::loadCurrentChapterOcrSearchPages,
+                        onSelectPage = { pageIndex ->
+                            onDismissRequest()
+                            viewModel.showMenus(false)
+                            moveToPageIndex(pageIndex)
+                        },
+                    )
+                }
+
                 ReaderViewModel.Dialog.AutoScrollHelp -> AlertDialog(
                     onDismissRequest = onDismissRequest,
                     confirmButton = {
@@ -799,6 +856,19 @@ class ReaderActivity : BaseActivity() {
                         bitmap
                     }
                 },
+                onRequestCover = {
+                    withContext(Dispatchers.IO) {
+                        val m = viewModel.state.value.manga ?: return@withContext null
+                        val coverCache = Injekt.get<CoverCache>()
+                        val customFile = coverCache.getCustomCoverFile(m.id).takeIf { it.isFile }
+                        val cacheFile = customFile
+                            ?: coverCache.getCoverFile(m.thumbnailUrl)?.takeIf { it.isFile }
+                        cacheFile?.let { runCatching { it.readBytes() }.getOrNull() }
+                            ?: m.thumbnailUrl?.removePrefix("file://")?.let { path ->
+                                File(path).takeIf { it.isFile }?.let { f -> runCatching { f.readBytes() }.getOrNull() }
+                            }
+                    }
+                },
                 onCropTriggered = { noteId, glossaryIndex ->
                     pendingNoteId = noteId
                     pendingGlossaryIndex = glossaryIndex
@@ -806,6 +876,7 @@ class ReaderActivity : BaseActivity() {
                 },
                 initialLookupDeferred = if (ocrPopupVisible) popupState?.deferredLookup else null,
                 usePopup = false,
+                onNativeNavigateReady = { ocrNativeNavigate = it },
                 activeProfile = popupState?.activeProfile ?: defaultProfile,
                 onTermMatched = { charCount, _ ->
                     val viewer = viewModel.state.value.viewer
@@ -1392,16 +1463,25 @@ class ReaderActivity : BaseActivity() {
         if (ocrPopupVisible) {
             ocrPopupState?.let {
                 if (event.action == KeyEvent.ACTION_DOWN &&
-                    Injekt.get<DictionaryPreferences>().volumeKeyNavigation().get() &&
-                    Injekt.get<DictionaryPreferences>().renderer().get() == DictionaryPreferences.RENDERER_WEBVIEW
+                    Injekt.get<DictionaryPreferences>().volumeKeyNavigation().get()
                 ) {
+                    val webViewRenderer = Injekt.get<DictionaryPreferences>().renderer().get() ==
+                        DictionaryPreferences.RENDERER_WEBVIEW
                     when (event.keyCode) {
                         KeyEvent.KEYCODE_VOLUME_UP -> {
-                            ocrWebView?.evaluateJavascript("window.DictionaryRenderer?.navigate(-1);", null)
+                            if (webViewRenderer) {
+                                ocrWebView?.evaluateJavascript("window.DictionaryRenderer?.navigate(-1);", null)
+                            } else {
+                                ocrNativeNavigate?.invoke(-1)
+                            }
                             return true
                         }
                         KeyEvent.KEYCODE_VOLUME_DOWN -> {
-                            ocrWebView?.evaluateJavascript("window.DictionaryRenderer?.navigate(1);", null)
+                            if (webViewRenderer) {
+                                ocrWebView?.evaluateJavascript("window.DictionaryRenderer?.navigate(1);", null)
+                            } else {
+                                ocrNativeNavigate?.invoke(1)
+                            }
                             return true
                         }
                     }
@@ -1604,6 +1684,8 @@ class ReaderActivity : BaseActivity() {
             mokuroAvailable = viewModel.isMokuroAvailable(),
             onToggleOcr = ::toggleOcrFromReader,
             onSelectOcrSource = ::selectOcrSourceFromReader,
+            onSearchOcr = viewModel::openOcrSearchDialog,
+            onExportMokuro = ::exportCurrentChapterMokuro.takeIf { state.currentChapter != null },
             onClickSettings = viewModel::openSettingsDialog,
             onClickMangaStats = viewModel::openMangaStatsSheet,
             // SY -->

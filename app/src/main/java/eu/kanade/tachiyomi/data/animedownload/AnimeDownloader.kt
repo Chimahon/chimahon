@@ -428,7 +428,7 @@ class AnimeDownloader(
                     try {
                         downloadVideoFile(resolvedVideo, tmpDir, download)
                     } catch (_: HlsStreamRequiresFFmpegException) {
-                        ffmpegDownloadVideo(resolvedVideo, tmpDir, download)
+                        ffmpegDownloadVideo(resolvedVideo, tmpDir, download, forceHls = true)
                     }
                 }
                 resolvedVideo.videoUrl.startsWith("http") -> {
@@ -468,45 +468,24 @@ class AnimeDownloader(
     }
 
     /**
-     * Fires the intent that hands [video] to an external downloader. 1DM and ADM get their
-     * package-specific extras (including the request headers, which most sources need), anything
-     * else gets a plain `ACTION_VIEW`.
+     * Fires the intent that hands [video] to an external downloader. Known packages get their
+     * expected extras (including the request headers, which most sources need), anything else
+     * gets a plain `ACTION_VIEW`.
      */
     private suspend fun startExternalDownload(download: AnimeDownload, video: Video) {
         val filename = DiskUtil.buildValidFilename(download.episode.name)
-        val pkgName = downloadPreferences.externalDownloaderSelection().get()
+        // A typed package wins over the list, so a downloader the list does not know can be used.
+        val pkgName = downloadPreferences.externalDownloaderCustomPackage().get().trim()
+            .ifEmpty { downloadPreferences.externalDownloaderSelection().get() }
         val headers = video.headers ?: download.source.headers
 
-        val intent = if (pkgName.isNotEmpty()) {
-            when {
-                pkgName.startsWith(ONE_DOWNLOAD_MANAGER) -> Intent(Intent.ACTION_VIEW).apply {
-                    component = ComponentName(pkgName, "$ONE_DOWNLOAD_MANAGER.Downloader")
-                    data = video.videoUrl.toUri()
-                    putExtra("extra_filename", "$filename.mkv")
-                    putExtra("extra_headers", headers.toBundle())
-                }
-
-                pkgName.startsWith(ADM_DOWNLOAD_MANAGER) -> Intent().apply {
-                    component = ComponentName(pkgName, "$pkgName.AEditor")
-                    putExtra(
-                        ADM_ACTION_LIST_ADD,
-                        "${video.videoUrl.toUri()}<info>$filename.mkv",
-                    )
-                    putExtra("android.media.intent.extra.HTTP_HEADERS", headers.toAdmBundle())
-                }
-
-                else -> Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(video.videoUrl.toUri(), "video/*")
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-            }
-        } else {
-            Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(video.videoUrl.toUri(), "video/*")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                putExtra("extra_filename", filename)
-            }
-        }
+        val intent = buildExternalDownloadIntent(
+            pkgName = pkgName,
+            videoUrl = video.videoUrl,
+            filename = filename,
+            headers = headers,
+            canHandleView = { viewIntent -> viewIntent.resolveActivity(context.packageManager) != null },
+        )
 
         withUIContext {
             try {
@@ -521,11 +500,58 @@ class AnimeDownloader(
         }
     }
 
-    private fun Headers.toBundle(): Bundle = Bundle().apply {
-        forEach { (name, value) -> putString(name, value) }
+    private fun buildExternalDownloadIntent(
+        pkgName: String,
+        videoUrl: String,
+        filename: String,
+        headers: Headers?,
+        canHandleView: (Intent) -> Boolean,
+    ): Intent = when (val spec = resolveExternalDownloadSpec(pkgName, videoUrl, filename)) {
+        is ExternalDownloadSpec.OneDm -> Intent(Intent.ACTION_VIEW).apply {
+            component = ComponentName(spec.packageName, "$ONE_DOWNLOAD_MANAGER.Downloader")
+            data = spec.videoUrl.toUri()
+            putExtra("extra_filename", spec.filename)
+            putExtra("extra_headers", headers.toBundle())
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+
+        is ExternalDownloadSpec.Adm -> Intent().apply {
+            component = ComponentName(spec.packageName, "${spec.packageName}.AEditor")
+            putExtra(ADM_ACTION_LIST_ADD, "${spec.videoUrl.toUri()}<info>${spec.filename}")
+            putExtra("android.media.intent.extra.HTTP_HEADERS", headers.toAdmBundle())
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+
+        is ExternalDownloadSpec.ShareText -> buildShareDownloadIntent(spec.packageName, spec.videoUrl)
+
+        is ExternalDownloadSpec.ViewVideo -> {
+            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(spec.videoUrl.toUri(), "video/*")
+                spec.packageName?.let { setPackage(it) }
+                putExtra("extra_filename", spec.filename)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (spec.packageName != null && !canHandleView(viewIntent)) {
+                buildShareDownloadIntent(spec.packageName, spec.videoUrl)
+            } else {
+                viewIntent
+            }
+        }
     }
 
-    // ADM expects the scheme obfuscated in its header bundle.
+    private fun buildShareDownloadIntent(pkgName: String, videoUrl: String): Intent =
+        Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, videoUrl)
+            setPackage(pkgName)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+
+    private fun Headers?.toBundle(): Bundle = Bundle().apply {
+        this@toBundle?.forEach { (name, value) -> putString(name, value) }
+    }
+
+    // The scheme is obfuscated in this header bundle by the receiving app's convention.
     private fun Headers?.toAdmBundle(): Bundle = Bundle().apply {
         this@toAdmBundle?.forEach { (name, value) ->
             putString(name, value.replace("http", "h_ttp"))
@@ -555,7 +581,12 @@ class AnimeDownloader(
         video.videoUrl = TorrentServerUtils.getTorrentPlayLink(torrent, index)
     }
 
-    private suspend fun ffmpegDownloadVideo(video: Video, tmpDir: UniFile, download: AnimeDownload) {
+    private suspend fun ffmpegDownloadVideo(
+        video: Video,
+        tmpDir: UniFile,
+        download: AnimeDownload,
+        forceHls: Boolean = false,
+    ) {
         withContext(Dispatchers.IO) {
             val filename = DiskUtil.buildValidFilename(download.episode.name)
             // Plain cache path: ffkitsaf output handles don't survive across retry sessions
@@ -568,9 +599,9 @@ class AnimeDownloader(
                     "${it.first}: ${it.second.replace("'", "'\\''")}\r\n"
                 }
 
-                val ffmpegOptions = buildFFmpegOptions(video, headerOptions, tmpFile.absolutePath)
+                val ffmpegOptions = buildFFmpegOptions(video, headerOptions, tmpFile.absolutePath, forceHls)
 
-                val ffprobeCommand = buildFFprobeDurationCommand(video, headers)
+                val ffprobeCommand = buildFFprobeDurationCommand(video, headers, forceHls)
                 val inputDuration = getDuration(ffprobeCommand) ?: 0F
                 val duration = inputDuration.toLong().coerceAtLeast(1L)
 
@@ -659,67 +690,14 @@ class AnimeDownloader(
         throw IllegalStateException("Unreachable")
     }
 
-    private fun buildFFmpegOptions(video: Video, headerOptions: String, ffmpegFilename: String): Array<String> {
-        val streamOptions = video.ffmpegStreamArgs.joinToString(" ") { (key, value) -> "-$key \"$value\"" }
-
-        fun formatInputs(tracks: List<Track>) = tracks.joinToString(" ", postfix = " ") {
-            buildList {
-                if (it.url.startsWith("http")) {
-                    if (headerOptions.isNotBlank()) add(headerOptions)
-                }
-                add("-i")
-                add("\"${it.url}\"")
-            }.joinToString(" ")
-        }
-
-        fun formatMaps(tracks: List<Track>, type: String, offset: Int = 0) = tracks.indices.joinToString(" ") {
-            "-map ${it + 1 + offset}:$type"
-        }
-
-        fun formatMetadata(tracks: List<Track>, type: String) = tracks.mapIndexed { i, track ->
-            "-metadata:s:$type:$i \"title=${track.lang}\""
-        }.joinToString(" ")
-
-        val subtitleInputs = formatInputs(video.subtitleTracks)
-        val subtitleMaps = formatMaps(video.subtitleTracks, "s")
-        val subtitleMetadata = formatMetadata(video.subtitleTracks, "s")
-
-        val audioInputs = formatInputs(video.audioTracks)
-        val audioMaps = formatMaps(video.audioTracks, "a", video.subtitleTracks.size)
-        val audioMetadata = formatMetadata(video.audioTracks, "a")
-
-        val videoInput = buildList {
-            if (video.videoUrl.startsWith("http")) {
-                if (headerOptions.isNotBlank()) add(headerOptions)
-                if (streamOptions.isNotBlank()) add(streamOptions)
-                // HLS-only: extension proxies serve extensionless segment URLs, which this
-                // FFmpeg build rejects under its default allowed_segment_extensions list.
-                // discardcorrupt drops the mangled/ad-junk packets proxies emit instead of
-                // letting them abort the copy-mux at the bitstream filter.
-                if (isHlsLikeInput(video.videoUrl)) {
-                    add("-allowed_extensions ALL -allowed_segment_extensions ALL -extension_picky 0")
-                    add("-fflags +discardcorrupt")
-                }
-            }
-            add("-i")
-            add("\"${video.videoUrl}\"")
-        }.joinToString(" ")
-
-        val videoOptions = video.ffmpegVideoArgs.joinToString(" ") { (key, value) -> "-$key \"$value\"" }
-
-        val command = listOf(
-            videoInput, subtitleInputs, audioInputs,
-            "-map 0:v", audioMaps, "-map 0:a?", subtitleMaps, "-map 0:s? -map 0:t?",
-            "-f matroska -c:a copy -c:v copy -c:s copy",
-            subtitleMetadata, audioMetadata,
-            videoOptions,
-            "\"$ffmpegFilename\" -y",
-        )
-            .filter(String::isNotBlank)
-            .joinToString(" ")
-
-        return FFmpegKitConfig.parseArguments(command)
-    }
+    private fun buildFFmpegOptions(
+        video: Video,
+        headerOptions: String,
+        ffmpegFilename: String,
+        forceHls: Boolean = false,
+    ): Array<String> = FFmpegKitConfig.parseArguments(
+        buildFFmpegCommandString(video, headerOptions, ffmpegFilename, forceHls),
+    )
 
     private suspend fun getDuration(ffprobeCommand: Array<String>): Float? {
         return try {
@@ -744,14 +722,18 @@ class AnimeDownloader(
         }
     }
 
-    private fun buildFFprobeDurationCommand(video: Video, headers: Headers): Array<String> = buildList {
+    private fun buildFFprobeDurationCommand(
+        video: Video,
+        headers: Headers,
+        forceHls: Boolean = false,
+    ): Array<String> = buildList {
         if (headers.size > 0) {
             add("-headers")
             add(headers.joinToString("") { "${it.first}: ${it.second}\r\n" })
         }
         add("-rw_timeout")
         add("15000000")
-        if (isHlsLikeInput(video.videoUrl)) {
+        if (forceHls || isHlsLikeInput(video.videoUrl)) {
             add("-allowed_extensions")
             add("ALL")
             add("-allowed_segment_extensions")
@@ -996,6 +978,84 @@ private fun String.isHlsContentType(): Boolean {
 
 private class HlsStreamRequiresFFmpegException : Exception()
 
+internal fun buildFFmpegCommandString(
+    video: Video,
+    headerOptions: String,
+    ffmpegFilename: String,
+    forceHls: Boolean = false,
+): String {
+    val streamOptions = video.ffmpegStreamArgs.joinToString(" ") { (key, value) -> "-$key \"$value\"" }
+
+    fun formatInputs(tracks: List<Track>) = tracks.joinToString(" ", postfix = " ") {
+        formatFFmpegInput(it.url, headerOptions)
+    }
+
+    fun formatMaps(tracks: List<Track>, type: String, offset: Int = 0) = tracks.indices.joinToString(" ") {
+        "-map ${it + 1 + offset}:$type"
+    }
+
+    fun formatMetadata(tracks: List<Track>, type: String) = tracks.mapIndexed { i, track ->
+        "-metadata:s:$type:$i \"title=${track.lang}\""
+    }.joinToString(" ")
+
+    val subtitleInputs = formatInputs(video.subtitleTracks)
+    val subtitleMaps = formatMaps(video.subtitleTracks, "s")
+    val subtitleMetadata = formatMetadata(video.subtitleTracks, "s")
+
+    val audioInputs = formatInputs(video.audioTracks)
+    val audioMaps = formatMaps(video.audioTracks, "a", video.subtitleTracks.size)
+    val audioMetadata = formatMetadata(video.audioTracks, "a")
+
+    val videoInput = formatFFmpegInput(
+        url = video.videoUrl,
+        headerOptions = headerOptions,
+        extraOptions = streamOptions,
+        isHls = forceHls || isHlsLikeInput(video.videoUrl),
+    )
+
+    val videoOptions = video.ffmpegVideoArgs.joinToString(" ") { (key, value) -> "-$key \"$value\"" }
+
+    return listOf(
+        videoInput,
+        subtitleInputs,
+        audioInputs,
+        "-map 0:v",
+        audioMaps,
+        "-map 0:a?",
+        subtitleMaps,
+        "-map 0:s? -map 0:t?",
+        "-f matroska -c:a copy -c:v copy -c:s copy",
+        subtitleMetadata,
+        audioMetadata,
+        videoOptions,
+        "\"$ffmpegFilename\" -y",
+    )
+        .filter(String::isNotBlank)
+        .joinToString(" ")
+}
+
+private fun formatFFmpegInput(
+    url: String,
+    headerOptions: String,
+    extraOptions: String = "",
+    isHls: Boolean = isHlsLikeInput(url),
+): String = buildList {
+    if (url.startsWith("http")) {
+        if (headerOptions.isNotBlank()) add(headerOptions)
+        if (extraOptions.isNotBlank()) add(extraOptions)
+        // HLS-only: extension proxies/hosts serve extensionless or disguised (.png, etc.) segment
+        // URLs, which FFmpeg rejects under its default allowed_segment_extensions list, and
+        // demuxer options apply per -i input. discardcorrupt drops mangled/ad-junk packets
+        // instead of letting them abort the copy-mux at the bitstream filter.
+        if (isHls) {
+            add("-allowed_extensions ALL -allowed_segment_extensions ALL -extension_picky 0")
+            add("-fflags +discardcorrupt")
+        }
+    }
+    add("-i")
+    add("\"$url\"")
+}.joinToString(" ")
+
 internal fun buildFFmpegFailureMessage(
     exitCode: String,
     failStackTrace: String?,
@@ -1034,6 +1094,35 @@ private const val MIN_DISK_SPACE = 500L * 1024 * 1024
 private const val ONE_DOWNLOAD_MANAGER = "idm.internet.download.manager"
 private const val ADM_DOWNLOAD_MANAGER = "com.dv.adm"
 private const val ADM_ACTION_LIST_ADD = "com.dv.get.ACTION_LIST_ADD"
+private val SHARE_EXTERNAL_DOWNLOADERS = setOf(
+    "com.deniscerri.ytdl",
+    "com.junkfood.seal",
+)
+
+internal sealed interface ExternalDownloadSpec {
+    data class OneDm(val packageName: String, val videoUrl: String, val filename: String) : ExternalDownloadSpec
+    data class Adm(val packageName: String, val videoUrl: String, val filename: String) : ExternalDownloadSpec
+    data class ShareText(val packageName: String, val videoUrl: String) : ExternalDownloadSpec
+    data class ViewVideo(val packageName: String?, val videoUrl: String, val filename: String) : ExternalDownloadSpec
+}
+
+internal fun resolveExternalDownloadSpec(
+    pkgName: String,
+    videoUrl: String,
+    filename: String,
+): ExternalDownloadSpec {
+    val normalizedPkg = pkgName.trim()
+    return when {
+        normalizedPkg.isEmpty() -> ExternalDownloadSpec.ViewVideo(null, videoUrl, filename)
+        normalizedPkg.startsWith(ONE_DOWNLOAD_MANAGER) ->
+            ExternalDownloadSpec.OneDm(normalizedPkg, videoUrl, "$filename.mkv")
+        normalizedPkg.startsWith(ADM_DOWNLOAD_MANAGER) ->
+            ExternalDownloadSpec.Adm(normalizedPkg, videoUrl, "$filename.mkv")
+        normalizedPkg in SHARE_EXTERNAL_DOWNLOADERS ->
+            ExternalDownloadSpec.ShareText(normalizedPkg, videoUrl)
+        else -> ExternalDownloadSpec.ViewVideo(normalizedPkg, videoUrl, filename)
+    }
+}
 
 private val VIDEO_EXTENSIONS = setOf("mp4", "mkv", "webm", "avi", "m4v", "ts")
 

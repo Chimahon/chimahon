@@ -265,6 +265,7 @@ data object DictionaryTab : Tab {
         val showPitchText by dictionaryPreferences.showPitchText().collectAsState()
         val groupTerms by dictionaryPreferences.groupTerms().collectAsState()
         val compactGlossary by dictionaryPreferences.compactGlossary().collectAsState()
+        val compactTags by dictionaryPreferences.compactTags().collectAsState()
         val recursiveNavMode by dictionaryPreferences.recursiveLookupMode().collectAsState()
     val eInkMode by dictionaryPreferences.eInkMode().collectAsState()
         val popupFontSizePref by dictionaryPreferences.fontSize().collectAsState()
@@ -272,6 +273,10 @@ data object DictionaryTab : Tab {
         val wordAudioEnabled by dictionaryPreferences.wordAudioEnabled().collectAsState()
         val autoKanaConversion by dictionaryPreferences.autoKanaConversion().collectAsState()
         val groupPitches by dictionaryPreferences.groupPitches().collectAsState()
+        val paginatedScrolling by dictionaryPreferences.paginatedScrolling().collectAsState()
+        val paginatedScrollStepSize by dictionaryPreferences.paginatedScrollStepSize().collectAsState()
+        val scrollBehavior by dictionaryPreferences.scrollBehavior().collectAsState()
+        val showNavigationButtons by dictionaryPreferences.showNavigationButtons().collectAsState()
         // ── Lookup history stack ──────────────────────────────────────────────
         val lookupStack = remember { mutableStateListOf<TabLookupFrame>() }
         var activeTabIndex by remember { mutableIntStateOf(0) }
@@ -791,6 +796,12 @@ data object DictionaryTab : Tab {
                         tabs = buildTabs().map { GlossTab(it.label, it.active) },
                         wordAudioEnabled = wordAudioEnabled,
                         groupPitches = groupPitches,
+                        compactGlossary = compactGlossary,
+                        compactTags = compactTags,
+                        paginatedScrolling = paginatedScrolling,
+                        paginatedScrollStep = paginatedScrollStepSize,
+                        scrollBehavior = scrollBehavior,
+                        showNavigationButtons = showNavigationButtons,
                         onAnkiLookup = onAnkiLookup,
                         onRecursiveLookup = stableRecursiveLookup,
                         onTabSelect = stableTabSelect,

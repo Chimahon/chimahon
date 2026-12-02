@@ -269,27 +269,6 @@ fun OcrStatusOverlay(
     }
 }
 
-@Composable
-fun OcrTapHint(
-    visible: Boolean,
-    hintText: String,
-    modifier: Modifier = Modifier,
-) {
-    if (!visible) return
-    Surface(
-        modifier = modifier,
-        shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
-        tonalElevation = 2.dp,
-    ) {
-        Text(
-            text = hintText,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-            style = MaterialTheme.typography.bodyMedium,
-        )
-    }
-}
-
 fun cropBitmap(bitmap: Bitmap, left: Float, top: Float, right: Float, bottom: Float): Bitmap {
     val w = bitmap.width; val h = bitmap.height
     val x = (left * w).toInt().coerceIn(0, w)

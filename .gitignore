@@ -4,6 +4,7 @@
 .kotlin
 build
 .cxx
+.vscode
 
 # IDE files
 *.iml

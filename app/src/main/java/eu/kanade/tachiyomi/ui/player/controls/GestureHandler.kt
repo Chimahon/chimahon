@@ -50,13 +50,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextAlign
@@ -164,16 +161,15 @@ fun GestureHandler(
     val haptics = LocalHapticFeedback.current
     val subtitleSwipeDistance = with(LocalDensity.current) { 30.dp.toPx() }
     var subtitleViewport by remember { mutableStateOf(IntSize.Zero) }
-    var subtitleOrigin by remember { mutableStateOf(Offset.Zero) }
     val subtitleTap by rememberUpdatedState(onSubtitleTap)
     val subtitleLongPress by rememberUpdatedState(onSubtitleLongPress)
 
+    // Keep tap/long-press hit-testing full-bleed so top-aligned secondary subtitles inside the
+    // gesture inset remain clickable, while drag gestures stay inset by safeGestures.
     Box(
         modifier = modifier
             .fillMaxSize()
             .onSizeChanged { subtitleViewport = it }
-            .windowInsetsPadding(WindowInsets.safeGestures)
-            .onGloballyPositioned { subtitleOrigin = it.positionInRoot() }
             .pointerInput(Unit) {
                 coroutineScope {
                     val originalSpeed = viewModel.playbackSpeed.value
@@ -181,14 +177,21 @@ fun GestureHandler(
                     var lastTapAt = 0L
                     var lastTapX = 0f
                     var lastTapY = 0f
+                    var dismissedPanelOnPress = false
                     val doubleTapWindowMillis = 220L
                     val doubleTapDistance = viewConfiguration.touchSlop * 4
 
                     detectTapGestures(
                         onTap = { position ->
+                            if (dismissedPanelOnPress) {
+                                dismissedPanelOnPress = false
+                                pendingSingleTap?.cancel()
+                                lastTapAt = 0L
+                                return@detectTapGestures
+                            }
                             if (subtitleTap(
-                                    position.x + subtitleOrigin.x,
-                                    position.y + subtitleOrigin.y,
+                                    position.x,
+                                    position.y,
                                     subtitleViewport.width,
                                     subtitleViewport.height,
                                 )
@@ -250,8 +253,11 @@ fun GestureHandler(
                         },
                         onPress = {
                             if (viewModel.suppressTap.value) return@detectTapGestures
-                            if (panelShown != Panels.None && !allowGesturesInPanels) {
+                            dismissedPanelOnPress = if (panelShown != Panels.None && !allowGesturesInPanels) {
                                 viewModel.panelShown.update { Panels.None }
+                                true
+                            } else {
+                                false
                             }
                             val press = PressInteraction.Press(
                                 it.copy(x = if (it.x > size.width * 3 / 5) it.x - size.width * 0.6f else it.x),
@@ -281,12 +287,16 @@ fun GestureHandler(
                         onLongPress = {
                             pendingSingleTap?.cancel()
                             lastTapAt = 0L
+                            if (dismissedPanelOnPress) {
+                                dismissedPanelOnPress = false
+                                return@detectTapGestures
+                            }
                             if (areControlsLocked) return@detectTapGestures
                             if (!isLongPressing) {
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                 if (subtitleLongPress(
-                                        it.x + subtitleOrigin.x,
-                                        it.y + subtitleOrigin.y,
+                                        it.x,
+                                        it.y,
                                         subtitleViewport.width,
                                         subtitleViewport.height,
                                     )
@@ -301,8 +311,13 @@ fun GestureHandler(
                         },
                     )
                 }
-            }
-            .pointerInput(areControlsLocked, subtitleSwipeControls, subtitleSwipeDistance) {
+            },
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeGestures)
+                .pointerInput(areControlsLocked, subtitleSwipeControls, subtitleSwipeDistance) {
                 if (!subtitleSwipeControls || areControlsLocked) return@pointerInput
                 var startedAt = 0L
                 var totalDragX = 0f
@@ -456,7 +471,8 @@ fun GestureHandler(
                     }
                 }
             },
-    )
+        )
+    }
 }
 
 @Composable

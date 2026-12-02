@@ -248,7 +248,7 @@ private val markerSections = listOf(
         ),
     ),
     MarkerSection("Frequency", listOf(Marker.FREQUENCIES, Marker.FREQUENCY_LOWEST, Marker.FREQUENCY_HARMONIC_RANK, Marker.FREQUENCY_AVERAGE_RANK)),
-    MarkerSection("Media", listOf(Marker.WORD_AUDIO, Marker.AUDIO, Marker.SCREENSHOT, Marker.SENTENCE_AUDIO)),
+    MarkerSection("Media", listOf(Marker.WORD_AUDIO, Marker.AUDIO, Marker.SCREENSHOT, Marker.COVER, Marker.SENTENCE_AUDIO)),
     MarkerSection(
         "Context",
         listOf(
@@ -305,6 +305,7 @@ private val markerDisplayLabels: Map<String, String> = Marker.ALL_WITH_TODO.asso
         Marker.PITCH_ACCENT_GRAPHS_JJ -> "${prefix}Pitch Graphs JJ"
         Marker.MORAE -> "${prefix}Morae"
         Marker.SCREENSHOT -> "${prefix}Screenshot"
+        Marker.COVER -> "${prefix}Book Cover"
         Marker.MEDIA_NAME -> "${prefix}Media Name"
         Marker.CHAPTER -> "${prefix}Chapter"
         Marker.MEDIA -> "${prefix}Media"
@@ -603,6 +604,9 @@ object SettingsDictionaryScreen : SearchableSettings {
         val heightPref = dictionaryPreferences.popupHeight()
         val height by heightPref.collectAsState()
 
+        val popupGapPref = dictionaryPreferences.popupGap()
+        val popupGap by popupGapPref.collectAsState()
+
         val popupSwipeThresholdPref = dictionaryPreferences.popupSwipeThreshold()
         val popupSwipeThreshold by popupSwipeThresholdPref.collectAsState()
         val popupSwipeToDismiss by dictionaryPreferences.popupSwipeToDismiss().collectAsState()
@@ -676,14 +680,29 @@ object SettingsDictionaryScreen : SearchableSettings {
                 ),
             )
             add(
+                Preference.PreferenceItem.SwitchPreference(
+                    preference = dictionaryPreferences.popupAvoidCoveringText(),
+                    title = stringResource(MR.strings.pref_dict_popup_avoid_covering),
+                    subtitle = stringResource(MR.strings.pref_dict_popup_avoid_covering_summary),
+                ),
+            )
+            add(
+                Preference.PreferenceItem.SliderPreference(
+                    value = popupGap,
+                    title = stringResource(MR.strings.pref_dict_popup_gap),
+                    subtitle = "${popupGap}dp",
+                    valueRange = 0..48 step 2,
+                    steps = 23,
+                    onValueChanged = { popupGapPref.set(it) },
+                ),
+            )
+            add(
                 Preference.PreferenceItem.ListPreference(
                     preference = dictionaryPreferences.renderer(),
                     entries = persistentListOf(
                         DictionaryPreferences.RENDERER_WEBVIEW to "WebView",
                         DictionaryPreferences.RENDERER_COMPOSE to "Native",
-                    ).filter { (renderer, _) ->
-                        DictionaryPreferences.supportsNativeRenderer || renderer == DictionaryPreferences.RENDERER_WEBVIEW
-                    }.associate { it.first to it.second }.toPersistentMap(),
+                    ).associate { it.first to it.second }.toPersistentMap(),
                     title = "Renderer",
                     subtitle = "Native draws entries without a WebView",
                 ),
@@ -706,7 +725,7 @@ object SettingsDictionaryScreen : SearchableSettings {
                     ),
                 )
             }
-            if (renderer == DictionaryPreferences.RENDERER_WEBVIEW && paginatedScrolling) {
+            if (paginatedScrolling) {
                 add(
                     Preference.PreferenceItem.SliderPreference(
                         value = paginatedScrollStepSize,
@@ -718,26 +737,24 @@ object SettingsDictionaryScreen : SearchableSettings {
                     ),
                 )
             }
-            if (renderer == DictionaryPreferences.RENDERER_WEBVIEW) {
-                add(
-                    Preference.PreferenceItem.ListPreference(
-                        preference = dictionaryPreferences.scrollBehavior(),
-                        entries = persistentListOf(
-                            DictionaryPreferences.SCROLL_SMOOTH to "Smooth",
-                            DictionaryPreferences.SCROLL_INSTANT to "Instant",
-                        ).associate { it.first to it.second }.toPersistentMap(),
-                        title = "Scroll behavior",
-                        subtitle = "Controls how floating navigation buttons scroll between entries",
-                    ),
-                )
-                add(
-                    Preference.PreferenceItem.SwitchPreference(
-                        preference = dictionaryPreferences.volumeKeyNavigation(),
-                        title = "Volume key navigation",
-                        subtitle = "Use volume keys to scroll between dictionary entries",
-                    ),
-                )
-            }
+            add(
+                Preference.PreferenceItem.ListPreference(
+                    preference = dictionaryPreferences.scrollBehavior(),
+                    entries = persistentListOf(
+                        DictionaryPreferences.SCROLL_SMOOTH to "Smooth",
+                        DictionaryPreferences.SCROLL_INSTANT to "Instant",
+                    ).associate { it.first to it.second }.toPersistentMap(),
+                    title = "Scroll behavior",
+                    subtitle = "Controls how floating navigation buttons scroll between entries",
+                ),
+            )
+            add(
+                Preference.PreferenceItem.SwitchPreference(
+                    preference = dictionaryPreferences.volumeKeyNavigation(),
+                    title = "Volume key navigation",
+                    subtitle = "Use volume keys to scroll between dictionary entries",
+                ),
+            )
         }.toPersistentList() as kotlinx.collections.immutable.ImmutableList<Preference.PreferenceItem<out Any, out Any>>
 
         return listOf(
@@ -918,17 +935,11 @@ object SettingsDictionaryScreen : SearchableSettings {
                         title = "E-Ink mode",
                         subtitle = "Removes animations, shadows, and rounded corners for better readability on e-ink displays",
                     ),
-                    *if (renderer == DictionaryPreferences.RENDERER_WEBVIEW) {
-                        arrayOf<Preference.PreferenceItem<out Any, out Any>>(
-                            Preference.PreferenceItem.SwitchPreference(
-                                preference = dictionaryPreferences.paginatedScrolling(),
-                                title = "Paginated scrolling",
-                                subtitle = "Scroll by page-sized steps instead of smooth scrolling",
-                            ),
-                        )
-                    } else {
-                        emptyArray()
-                    },
+                    Preference.PreferenceItem.SwitchPreference(
+                        preference = dictionaryPreferences.paginatedScrolling(),
+                        title = "Paginated scrolling",
+                        subtitle = "Scroll by page-sized steps instead of smooth scrolling",
+                    ),
                     Preference.PreferenceItem.CustomPreference(
                         title = stringResource(MR.strings.pref_dict_custom_css),
                         content = {
@@ -1032,22 +1043,21 @@ object SettingsDictionaryScreen : SearchableSettings {
                         title = stringResource(MR.strings.pref_dict_group_terms),
                         subtitle = stringResource(MR.strings.pref_dict_group_terms_summary),
                     ),
-                    *if (renderer == DictionaryPreferences.RENDERER_WEBVIEW) {
-                        arrayOf<Preference.PreferenceItem<out Any, out Any>>(
-                            Preference.PreferenceItem.SwitchPreference(
-                                preference = dictionaryPreferences.compactGlossary(),
-                                title = "Compact glossaries",
-                                subtitle = "Show all senses inline separated by · instead of a numbered list",
-                            ),
-                            Preference.PreferenceItem.SwitchPreference(
-                                preference = dictionaryPreferences.showNavigationButtons(),
-                                title = stringResource(KMR.strings.pref_dict_show_navigation_buttons),
-                                subtitle = stringResource(KMR.strings.pref_dict_show_navigation_buttons_summary),
-                            ),
-                        )
-                    } else {
-                        emptyArray()
-                    },
+                    Preference.PreferenceItem.SwitchPreference(
+                        preference = dictionaryPreferences.compactGlossary(),
+                        title = "Compact glossaries",
+                        subtitle = "Show all senses inline separated by · instead of a numbered list",
+                    ),
+                    Preference.PreferenceItem.SwitchPreference(
+                        preference = dictionaryPreferences.compactTags(),
+                        title = "Compact tags",
+                        subtitle = "Show repeated grammar and usage tags only once per dictionary",
+                    ),
+                    Preference.PreferenceItem.SwitchPreference(
+                        preference = dictionaryPreferences.showNavigationButtons(),
+                        title = stringResource(KMR.strings.pref_dict_show_navigation_buttons),
+                        subtitle = stringResource(KMR.strings.pref_dict_show_navigation_buttons_summary),
+                    ),
                     Preference.PreferenceItem.ListPreference(
                         preference = dictionaryPreferences.recursiveLookupMode(),
                         entries = persistentListOf(

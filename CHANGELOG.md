@@ -4,12 +4,105 @@ All notable changes to Chimahon are documented here.
 
 The format follows a Keep a Changelog style and uses Semantic Versioning.
 
-## [Unreleased]
+## [v2.5.5]
+
+### Added
+
+- Adjustable subtitle blur box in player subtitle settings to cover hardcoded subtitles
+- Discord Rich Presence for novels
+- Configurable long-strip prev/next jump distance
+- YTDLnis and Seal support in external downloader settings
+- Hyperlink navigation in the native dictionary popup, supporting internal cross-references and external URLs
+- Option to keep the dictionary popup from covering the tapped word (with configurable offset distance)
+- In-chapter OCR text search from the manga reader toolbar when OCR is enabled
+- `{cover}` Anki field marker for series/book covers with media deduplication
+- Anime immersion stats tracking watch time and mined Anki cards in the stats screen and widget
+- Export chapter OCR results as `.mokuro` files from the chapter menu, multi-select bar, and reader three-dot menu (including cached chapters)
+
+### Changed
+
+- Anime screenshots and OCR frame capture now capture directly from mpv first, with FFmpeg as a fallback
+- Downloaded and local chapters now save visible OCR cache files beside the chapter files
+- Tapping a headword in the dictionary popup now falls back to a normal word lookup when no kanji dictionaries are installed
+
+### Fixed
+
+- OPDS catalog search failing on Android
+- Clear error message when a standard Yomitan/Yomichan dictionary zip is imported into Data & Storage dictionary backup import
+- Anime downloads failing on streams with separate audio tracks using disguised segment extensions (e.g., `.png`)
+- Cancelled background jobs logging spurious foreground errors instead of stopping cleanly
+- Chapter OCR indicator alignment in the chapter list
+- Anime extension incognito mode not applying to playback, history, progress, sync triggers, or Discord Rich Presence
+- Native kanji card recursive lookup using the word under the tap instead of the first word in the definition
+- Extended Hangul Jamo support in native lookup
+- Local anime AVIF exports and fallback screenshots failing to open the video file
+- Panel-by-panel navigation crashing when leaving the reader while panel detection is still running
+- Secondary subtitles near the top of the player ignoring taps
+- Novel reader taps selecting the wrong word on scaled pages
+- Novel reader paged text overflowing or clipping on open, resize, and settings changes
+- Custom external downloader packages failing to launch
+- Russian dictionary lookup failing on uppercase words
+- WebView dictionary popup briefly flashing the previous lookup when reopened
+- Native dictionary renderer ignoring the selected system serif font and system script fallbacks
+- Native dictionary frequency chips and Anki `{frequency-average-rank}` differing from the WebView
+
+## [v2.5.4]
+
+### Fixed
+
+- Torrent server crash loop when Android ends the dataSync foreground service timeout
+- Novel library crashing on first open when a preference emitted during screen-model construction
+
+## [v2.5.3]
+
+### Added
+
+- Native dictionary popup paginated scrolling, entry navigation, floating navigation buttons, and volume-key paging matching the WebView
+- Compact tags option for dictionary popups, showing repeated grammar and usage tags only once per dictionary
+- Expandable details in the native dictionary popup, including the Japanese definition section
+
+### Fixed
+
+- Google Drive sync failing when the default Google token endpoint can't be reached, with a fallback token endpoint
+- Native Anki export using a different lookup result than the card showed for grouped terms, and missing the glossary when a dictionary had a custom display name
+- Native dictionary cards and dictionary groups appearing in a different order than the WebView entries
+- Native headword furigana splitting an all-kanji word's reading across each kanji instead of showing it over the whole word
+- Native dictionary popup exporting the first dictionary when no dictionary was selected
+- Sentence audio export using the active playback stream, including tokenized HLS and localhost extension proxies
+- Hoster loading failing after an episode lookup error
+- DASH playback failing with `Failed to recognize file format.` because the bundled FFmpeg build omitted the DASH demuxer
+- Dictionary lookup popup sometimes staying invisible after closing and reopening it in the player
+- Novel updates view missing on upgraded installs
+
+## [v2.5.2]
+
+### Fixed
+
+- Recursive dictionary popup crashing when it opened a child popup
+- Native dictionary renderer crashing on a lookup taken after the app had been idle
+- YouTube videos crashing when their stream data carried xtags entries
+
+## [v2.5.1]
+
+### Added
+
+- Kanji entries in the native renderer: stroke-order glyph, numbered meanings, wrapping readings and the WebView's statistics columns
+- Native dictionary renderer on Android 8-10, so Native is offered on every supported release
+- CSS `font-family` support in the native renderer, including serif and monospace fallbacks
+
+### Changed
+
+- Native pitch diagrams now use the WebView's geometry, colours and per-source layout
+- Popup font size and system font scale now apply to native dictionary text
+- NewPipe Extractor updated to v0.27.1 for YouTube episodes
 
 ### Fixed
 
 - Native dictionary renderer crash when shaping text with a font face it had not preloaded
 - Native dictionary renderer ignoring the selected custom dictionary font
+- Native renderer using the wrong font for tag pills, frequency chips and recursive tab labels
+- External downloader never starting when a package was selected
+- Anki `{glossary-first}` exporting the selected dictionary instead of the first glossary
 
 ## [v2.5.0]
 

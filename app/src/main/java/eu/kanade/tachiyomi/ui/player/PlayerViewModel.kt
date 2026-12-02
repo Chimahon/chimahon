@@ -28,6 +28,7 @@ import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.media.AudioManager
 import android.net.Uri
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.DisplayMetrics
 import android.view.inputmethod.InputMethodManager
@@ -40,8 +41,10 @@ import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.CreationExtras
 import dev.icerock.moko.resources.StringResource
+import com.canopus.chimareader.data.AnimeStatsStorage
 import eu.kanade.domain.entries.anime.interactor.SetAnimeViewerFlags
 import eu.kanade.domain.base.BasePreferences
+import eu.kanade.domain.source.anime.interactor.GetAnimeIncognitoState
 import eu.kanade.domain.episode.model.toDbEpisode
 import eu.kanade.domain.track.interactor.TrackEpisode
 import eu.kanade.domain.track.service.TrackPreferences
@@ -56,6 +59,7 @@ import eu.kanade.tachiyomi.animesource.model.SerializableHoster.Companion.serial
 import eu.kanade.tachiyomi.animesource.model.SerializableHoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.TimeStamp
 import eu.kanade.tachiyomi.animesource.model.Video
+import eu.kanade.tachiyomi.data.cache.AnimeCoverCache
 import eu.kanade.tachiyomi.data.database.models.Episode
 import eu.kanade.tachiyomi.data.database.models.toDomainEpisode
 import eu.kanade.tachiyomi.data.download.DownloadManager
@@ -89,8 +93,18 @@ import eu.kanade.tachiyomi.ui.player.utils.JimakuApi
 import eu.kanade.tachiyomi.ui.player.utils.JimakuEntry
 import eu.kanade.tachiyomi.ui.player.utils.JimakuFile
 import eu.kanade.tachiyomi.ui.player.utils.JimakuMediaGuess
+import eu.kanade.tachiyomi.ui.player.utils.SubtitleListEmptyReason
+import eu.kanade.tachiyomi.ui.player.utils.SubtitleListTiming
+import eu.kanade.tachiyomi.ui.player.utils.SubtitleListTrack
+import eu.kanade.tachiyomi.ui.player.utils.SubtitleRegexFilterOptions
 import eu.kanade.tachiyomi.ui.player.utils.TrackSelect
-import eu.kanade.tachiyomi.ui.player.utils.applySubtitleRegexFilters
+import eu.kanade.tachiyomi.ui.player.utils.appendLiveSubtitleCue
+import eu.kanade.tachiyomi.ui.player.utils.computeCueSeekTargetSeconds
+import eu.kanade.tachiyomi.ui.player.utils.decodeSubtitleCues
+import eu.kanade.tachiyomi.ui.player.utils.findActiveSubtitleCueMatch
+import eu.kanade.tachiyomi.ui.player.utils.isImageSubtitleCodec
+import eu.kanade.tachiyomi.ui.player.utils.maxSubtitleCueDuration
+import eu.kanade.tachiyomi.ui.player.utils.prepareSubtitleCues
 import eu.kanade.tachiyomi.ui.player.utils.subtitleRegexFilterOptions
 import eu.kanade.tachiyomi.ui.player.utils.displayName
 import eu.kanade.tachiyomi.ui.player.utils.guessJimakuMedia
@@ -110,7 +124,12 @@ import eu.kanade.tachiyomi.util.storage.cacheImageDir
 import eu.kanade.tachiyomi.util.system.toast
 import `is`.xyz.mpv.MPVLib
 import `is`.xyz.mpv.Utils
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.ImmutableSet
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.collections.immutable.toImmutableSet
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -122,6 +141,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -198,6 +219,7 @@ class PlayerViewModel @JvmOverloads constructor(
     internal val subtitlePreferences: SubtitlePreferences = Injekt.get(),
     private val dictionaryPreferences: DictionaryPreferences = Injekt.get(),
     private val basePreferences: BasePreferences = Injekt.get(),
+    private val getAnimeIncognitoState: GetAnimeIncognitoState = Injekt.get(),
     private val syncPreferences: SyncPreferences = Injekt.get(),
     private val getCustomButtons: GetCustomButtons = Injekt.get(),
     private val trackSelect: TrackSelect = Injekt.get(),
@@ -246,12 +268,31 @@ class PlayerViewModel @JvmOverloads constructor(
     val jimakuState = _jimakuState.asStateFlow()
     private val _subtitlesVisible = MutableStateFlow(true)
     val subtitlesVisible = _subtitlesVisible.asStateFlow()
-    private val _subtitleCues = MutableStateFlow<List<SubtitleCue>>(emptyList())
+    private val _subtitleCues = MutableStateFlow<ImmutableList<SubtitleCue>>(persistentListOf())
     val subtitleCues = _subtitleCues.asStateFlow()
+    private val _activeSubtitleCueIndices = MutableStateFlow<ImmutableSet<Int>>(persistentSetOf())
+    val activeSubtitleCueIndices = _activeSubtitleCueIndices.asStateFlow()
     private val _activeSubtitleCueIndex = MutableStateFlow<Int?>(null)
     val activeSubtitleCueIndex = _activeSubtitleCueIndex.asStateFlow()
+    private val _nearestSubtitleCueIndex = MutableStateFlow<Int?>(null)
+    val nearestSubtitleCueIndex = _nearestSubtitleCueIndex.asStateFlow()
+    private val _subtitleListTrack = MutableStateFlow(SubtitleListTrack.Primary)
+    val subtitleListTrack = _subtitleListTrack.asStateFlow()
+    private val _subtitleListEmptyReason = MutableStateFlow(SubtitleListEmptyReason.WaitingForCues)
+    val subtitleListEmptyReason = _subtitleListEmptyReason.asStateFlow()
+    private val _subtitleListTiming = MutableStateFlow(SubtitleListTiming())
+    val subtitleListTiming = _subtitleListTiming.asStateFlow()
     private val subtitleJson = Json { ignoreUnknownKeys = true }
+    private var subtitleCuesJob: Job? = null
+    private var lastSubtitleLinesKey: SubtitleLinesCacheKey? = null
+    private var maxSubtitleCueDurationSeconds: Double = 0.0
+    private var secondaryLiveCues: List<SubtitleCue> = emptyList()
+    private var secondaryLiveSid: Int = -1
     private var lastAutoJimakuKey: String? = null
+    private var lastWatchTickMs: Long = 0L
+    private var pendingWatchTimeMs: Long = 0L
+    private var pendingWatchAnimeId: Long = 0L
+    private val watchStatsLock = Any()
 
     private val _audioTracks = MutableStateFlow<List<VideoTrack>>(emptyList())
     val audioTracks = _audioTracks.asStateFlow()
@@ -370,7 +411,6 @@ class PlayerViewModel @JvmOverloads constructor(
             SentenceAudioMpvSnapshotReader(object : SentenceAudioMpvPropertyReader {
                 override fun string(name: String): String? = MPVLib.getPropertyString(name)
                 override fun int(name: String): Int? = MPVLib.getPropertyInt(name)
-                override fun boolean(name: String): Boolean? = MPVLib.getPropertyBoolean(name)
             }).read()
         },
     )
@@ -392,6 +432,13 @@ class PlayerViewModel @JvmOverloads constructor(
     val primaryButton = _primaryButton.asStateFlow()
 
     init {
+        panelShown
+            .onEach { panel ->
+                if (panel != Panels.SubtitleSideList) {
+                    clearSubtitleListState()
+                }
+            }
+            .launchIn(viewModelScope)
         viewModelScope.launchIO {
             try {
                 val buttons = getCustomButtons.getAll()
@@ -488,6 +535,14 @@ class PlayerViewModel @JvmOverloads constructor(
             null
         }
     }
+    val getTrackCodec: (Int) -> String? = {
+        if (it != -1) {
+            MPVLib.getPropertyString("track-list/$it/codec")
+                ?.takeIf { codec -> codec.isNotBlank() }
+        } else {
+            null
+        }
+    }
 
     private var trackLoadingJob: Job? = null
     fun loadTracks() {
@@ -510,6 +565,7 @@ class PlayerViewModel @JvmOverloads constructor(
                                 name = getTrackTitle(i),
                                 language = getTrackLanguage(i),
                                 externalFilename = getTrackExternalFilename(i),
+                                codec = getTrackCodec(i),
                             )
                             subTracks.add(track)
                         }
@@ -561,6 +617,15 @@ class PlayerViewModel @JvmOverloads constructor(
         val name: String,
         val language: String?,
         val externalFilename: String? = null,
+        val codec: String? = null,
+    )
+
+    private data class SubtitleLinesCacheKey(
+        val track: SubtitleListTrack,
+        val sid: Int,
+        val rawJson: String?,
+        val liveCount: Int,
+        val options: SubtitleRegexFilterOptions,
     )
 
     @Immutable
@@ -925,43 +990,181 @@ class PlayerViewModel @JvmOverloads constructor(
 
     fun refreshSubtitleRegexFilters() {
         MPVLib.setPropertyBoolean("sub-text-filter-refresh", true)
+        lastSubtitleLinesKey = null
         refreshSubtitleCues()
     }
 
+    fun setSubtitleListTrack(track: SubtitleListTrack) {
+        val resolved = if (track == SubtitleListTrack.Secondary && selectedSubtitles.value.second != -1) {
+            SubtitleListTrack.Secondary
+        } else {
+            SubtitleListTrack.Primary
+        }
+        if (_subtitleListTrack.value == resolved) return
+        _subtitleListTrack.update { resolved }
+        lastSubtitleLinesKey = null
+        refreshSubtitleCues()
+    }
+
+    fun onSecondarySubtitleTextChanged(rawText: String) {
+        val secondarySid = selectedSubtitles.value.second
+        if (secondarySid == -1) return
+        if (secondarySid != secondaryLiveSid) {
+            secondaryLiveSid = secondarySid
+            secondaryLiveCues = emptyList()
+        }
+        if (rawText.isBlank()) {
+            if (panelShown.value == Panels.SubtitleSideList && _subtitleListTrack.value == SubtitleListTrack.Secondary) {
+                updateActiveSubtitleCue()
+            }
+            return
+        }
+        val start = runCatching { MPVLib.getPropertyDouble("secondary-sub-start") }.getOrNull()
+        val end = runCatching { MPVLib.getPropertyDouble("secondary-sub-end") }.getOrNull()
+        val updated = appendLiveSubtitleCue(
+            existing = secondaryLiveCues,
+            rawText = rawText,
+            startSeconds = start,
+            endSeconds = end,
+            fallbackPositionSeconds = _pos.value.toDouble(),
+        )
+        if (updated !== secondaryLiveCues) {
+            secondaryLiveCues = updated
+            if (panelShown.value == Panels.SubtitleSideList && _subtitleListTrack.value == SubtitleListTrack.Secondary) {
+                refreshSubtitleCues()
+            }
+        } else if (panelShown.value == Panels.SubtitleSideList && _subtitleListTrack.value == SubtitleListTrack.Secondary) {
+            updateActiveSubtitleCue()
+        }
+    }
+
+    private fun clearSubtitleListState() {
+        subtitleCuesJob?.cancel()
+        subtitleCuesJob = null
+        lastSubtitleLinesKey = null
+        maxSubtitleCueDurationSeconds = 0.0
+        _subtitleCues.update { persistentListOf() }
+        _activeSubtitleCueIndices.update { persistentSetOf() }
+        _activeSubtitleCueIndex.update { null }
+        _nearestSubtitleCueIndex.update { null }
+    }
+
     private fun refreshSubtitleCues() {
-        if (panelShown.value != Panels.SubtitleSideList) return
+        if (panelShown.value != Panels.SubtitleSideList) {
+            clearSubtitleListState()
+            return
+        }
+        val selected = selectedSubtitles.value
+        if (selected.second == -1 && _subtitleListTrack.value == SubtitleListTrack.Secondary) {
+            _subtitleListTrack.update { SubtitleListTrack.Primary }
+        }
+        val activeTrack = _subtitleListTrack.value
+        val activeSid = if (activeTrack == SubtitleListTrack.Secondary) selected.second else selected.first
+        if (activeSid == -1) {
+            clearSubtitleListState()
+            _subtitleListEmptyReason.update { SubtitleListEmptyReason.NoTrackSelected }
+            _subtitleListTiming.update { currentSubtitleListTiming(activeTrack) }
+            return
+        }
+        val trackMeta = subtitleTracks.value.firstOrNull { it.id == activeSid }
+        val emptyReason = if (isImageSubtitleCodec(trackMeta?.codec)) {
+            SubtitleListEmptyReason.ImageBasedTrack
+        } else {
+            SubtitleListEmptyReason.WaitingForCues
+        }
+        _subtitleListEmptyReason.update { emptyReason }
+
+        val options = subtitlePreferences.subtitleRegexFilterOptions()
         // MPV_FORMAT_STRING serializes this native node property as JSON.
         // MPV owns decoding and durations; absent ends stay unknown.
-        val lines = MPVLib.getPropertyString("sub-lines")
-        val options = subtitlePreferences.subtitleRegexFilterOptions()
-        val cues = lines?.let {
-            runCatching { subtitleJson.decodeFromString<List<SubtitleCue>>(it) }.getOrNull()
-        }.orEmpty().mapIndexedNotNull { index, cue ->
-            val text = cue.text.applySubtitleRegexFilters(options)
-            if (text.isBlank() || !cue.positionSeconds.isFinite() ||
-                cue.endPositionSeconds?.let { !it.isFinite() || it < cue.positionSeconds } == true
-            ) {
-                null
+        val rawJson = if (activeTrack == SubtitleListTrack.Primary) {
+            MPVLib.getPropertyString("sub-lines")
+        } else {
+            runCatching { MPVLib.getPropertyString("secondary-sub-lines") }.getOrNull()
+        }
+        val liveSnapshot = if (activeTrack == SubtitleListTrack.Secondary && rawJson.isNullOrBlank()) {
+            secondaryLiveCues
+        } else {
+            emptyList()
+        }
+        val cacheKey = SubtitleLinesCacheKey(
+            track = activeTrack,
+            sid = activeSid,
+            rawJson = rawJson,
+            liveCount = liveSnapshot.size,
+            options = options,
+        )
+        if (cacheKey == lastSubtitleLinesKey) {
+            updateActiveSubtitleCue()
+            return
+        }
+
+        subtitleCuesJob?.cancel()
+        subtitleCuesJob = viewModelScope.launch(Dispatchers.Default) {
+            val rawCues = if (!rawJson.isNullOrBlank()) {
+                decodeSubtitleCues(rawJson, subtitleJson)
             } else {
-                cue.copy(index = index, text = text)
+                liveSnapshot
+            }
+            val prepared = prepareSubtitleCues(rawCues, options)
+            val maxDuration = maxSubtitleCueDuration(prepared)
+            val immutableCues = prepared.toImmutableList()
+
+            withContext(Dispatchers.Main) {
+                if (panelShown.value != Panels.SubtitleSideList || _subtitleListTrack.value != activeTrack) {
+                    return@withContext
+                }
+                lastSubtitleLinesKey = cacheKey
+                maxSubtitleCueDurationSeconds = maxDuration
+                if (_subtitleCues.value != immutableCues) {
+                    _subtitleCues.update { immutableCues }
+                }
+                updateActiveSubtitleCue()
             }
         }
-        _subtitleCues.update { cues }
-        updateActiveSubtitleCue()
+    }
+
+    private fun currentSubtitleListTiming(track: SubtitleListTrack = _subtitleListTrack.value): SubtitleListTiming {
+        return if (track == SubtitleListTrack.Secondary) {
+            val delay = runCatching { MPVLib.getPropertyDouble("secondary-sub-delay") }.getOrNull()
+                ?.takeIf { it.isFinite() } ?: 0.0
+            SubtitleListTiming(speed = 1.0, delaySeconds = delay)
+        } else {
+            val speed = MPVLib.getPropertyDouble("sub-speed")?.takeIf { it.isFinite() && it > 0.0 } ?: 1.0
+            val delay = MPVLib.getPropertyDouble("sub-delay")?.takeIf { it.isFinite() } ?: 0.0
+            SubtitleListTiming(speed = speed, delaySeconds = delay)
+        }
     }
 
     private fun updateActiveSubtitleCue() {
+        if (panelShown.value != Panels.SubtitleSideList) return
+        val activeTrack = _subtitleListTrack.value
+        val timing = currentSubtitleListTiming(activeTrack)
+        _subtitleListTiming.update { timing }
         // sub-start is in the same raw subtitle timeline as sub-lines. MPV has
         // already selected the active event using its delay/speed settings.
-        val start = MPVLib.getPropertyDouble("sub-start")
-        val cue = start?.takeIf { it.isFinite() }?.let { activeStart ->
-            subtitleCues.value.lastOrNull {
-                it.positionSeconds <= activeStart &&
-                    (it.endPositionSeconds?.let { end -> activeStart < end }
-                        ?: (kotlin.math.abs(it.positionSeconds - activeStart) < 0.001))
-            }
+        val start = if (activeTrack == SubtitleListTrack.Secondary) {
+            runCatching { MPVLib.getPropertyDouble("secondary-sub-start") }.getOrNull()
+        } else {
+            MPVLib.getPropertyDouble("sub-start")
         }
-        _activeSubtitleCueIndex.update { cue?.index }
+        val match = findActiveSubtitleCueMatch(
+            cues = subtitleCues.value,
+            maxCueDuration = maxSubtitleCueDurationSeconds,
+            subStart = start,
+            playbackPosSeconds = _pos.value.toDouble(),
+            timing = timing,
+        )
+        val activeSet = match.activeIndices.toImmutableSet()
+        if (_activeSubtitleCueIndices.value != activeSet) {
+            _activeSubtitleCueIndices.update { activeSet }
+        }
+        if (_activeSubtitleCueIndex.value != match.anchorCueIndex) {
+            _activeSubtitleCueIndex.update { match.anchorCueIndex }
+        }
+        if (_nearestSubtitleCueIndex.value != match.nearestCueIndex) {
+            _nearestSubtitleCueIndex.update { match.nearestCueIndex }
+        }
     }
 
     fun selectSub(id: Int) {
@@ -979,13 +1182,22 @@ class PlayerViewModel @JvmOverloads constructor(
                 }
             }
         }
-        activity.player.secondarySid = _selectedSubtitles.value.second
-        activity.player.sid = _selectedSubtitles.value.first
+        val updated = _selectedSubtitles.value
+        if (updated.second != secondaryLiveSid) {
+            secondaryLiveSid = updated.second
+            secondaryLiveCues = emptyList()
+        }
+        activity.player.secondarySid = updated.second
+        activity.player.sid = updated.first
         refreshSubtitleCues()
         rememberSubtitleSelectionForCurrentEpisode()
     }
 
     fun updateSubtitle(sid: Int, secondarySid: Int) {
+        if (secondarySid != secondaryLiveSid) {
+            secondaryLiveSid = secondarySid
+            secondaryLiveCues = emptyList()
+        }
         _selectedSubtitles.update { Pair(sid, secondarySid) }
         refreshSubtitleCues()
     }
@@ -994,9 +1206,9 @@ class PlayerViewModel @JvmOverloads constructor(
         val cue = subtitleCues.value.firstOrNull { it.index == index } ?: return
         // Unlike lookup geometry, sub-lines exposes raw subtitle timestamps.
         // Convert only here, when seeking to a row chosen from the native list.
-        val speed = MPVLib.getPropertyDouble("sub-speed") ?: 1.0
-        val delay = MPVLib.getPropertyDouble("sub-delay") ?: 0.0
-        seekTo((cue.positionSeconds * speed + delay).coerceAtLeast(0.0))
+        val timing = currentSubtitleListTiming(_subtitleListTrack.value)
+        val durationSeconds = activity.player.duration?.toDouble()
+        seekTo(computeCueSeekTargetSeconds(cue, timing, durationSeconds))
     }
 
     fun seekToAdjacentSubtitle(forward: Boolean) {
@@ -1021,11 +1233,70 @@ class PlayerViewModel @JvmOverloads constructor(
 
     fun updatePlayBackPos(pos: Float) {
         onSecondReached(pos.toInt(), duration.value.toInt())
+        recordAnimeWatchTick()
         val previousSecond = _pos.value.toInt()
         _pos.update { pos }
         if (panelShown.value == Panels.SubtitleSideList) {
             if (previousSecond != pos.toInt()) refreshSubtitleCues() else updateActiveSubtitleCue()
         }
+    }
+
+    private fun recordAnimeWatchTick() {
+        val animeId = currentAnime.value?.id ?: 0L
+        if (paused.value || incognitoMode || animeId <= 0L) {
+            flushAnimeWatchStats()
+            return
+        }
+        val now = SystemClock.elapsedRealtime()
+        var shouldFlush = false
+        synchronized(watchStatsLock) {
+            if (pendingWatchAnimeId != 0L && pendingWatchAnimeId != animeId) {
+                shouldFlush = true
+            } else {
+                if (lastWatchTickMs > 0L) {
+                    val delta = now - lastWatchTickMs
+                    if (delta in 1L..5_000L) {
+                        pendingWatchTimeMs += delta
+                    }
+                }
+                lastWatchTickMs = now
+                pendingWatchAnimeId = animeId
+                if (pendingWatchTimeMs >= 15_000L) {
+                    shouldFlush = true
+                }
+            }
+        }
+        if (shouldFlush) {
+            flushAnimeWatchStats()
+            synchronized(watchStatsLock) {
+                lastWatchTickMs = now
+                pendingWatchAnimeId = animeId
+            }
+        }
+    }
+
+    private fun flushAnimeWatchStats() {
+        val toFlushMs: Long
+        val animeId: Long
+        synchronized(watchStatsLock) {
+            toFlushMs = pendingWatchTimeMs
+            animeId = pendingWatchAnimeId
+            pendingWatchTimeMs = 0L
+            lastWatchTickMs = 0L
+        }
+        if (toFlushMs < 1_000L || animeId <= 0L) return
+        val appContext = activity.applicationContext
+        viewModelScope.launchNonCancellable {
+            AnimeStatsStorage.addStats(appContext, toFlushMs, animeId)
+        }
+    }
+
+    suspend fun loadCurrentAnimeCoverBytes(): ByteArray? = withIOContext {
+        val anime = currentAnime.value ?: return@withIOContext null
+        val animeCoverCache = Injekt.get<AnimeCoverCache>()
+        val coverFile = animeCoverCache.getCustomCoverFile(anime.id).takeIf { it.isFile }
+            ?: animeCoverCache.getCoverFile(anime.thumbnailUrl)?.takeIf { it.isFile }
+        coverFile?.let { runCatching { it.readBytes() }.getOrNull() }
     }
 
     fun updateReadAhead(value: Long) {
@@ -1059,6 +1330,7 @@ class PlayerViewModel @JvmOverloads constructor(
     }
 
     fun pause() {
+        flushAnimeWatchStats()
         activity.player.paused = true
         _paused.update { true }
         runCatching {
@@ -1069,6 +1341,9 @@ class PlayerViewModel @JvmOverloads constructor(
     fun unpause() {
         restartIfAtEnd()
         clearEndOfFileState()
+        synchronized(watchStatsLock) {
+            lastWatchTickMs = 0L
+        }
         activity.player.paused = false
         _paused.update { false }
     }
@@ -1187,7 +1462,7 @@ class PlayerViewModel @JvmOverloads constructor(
 
     fun seekTo(position: Double, precise: Boolean = true) {
         val duration = activity.player.duration?.toDouble() ?: 0.0
-        if (position < 0.0 || position > duration) return
+        if (position < 0.0 || (duration > 0.0 && position > duration)) return
         val target = if (duration > 0.0 && position >= duration) duration - 1.0 else position
         clearEndOfFileState()
         MPVLib.command(arrayOf("seek", target.coerceAtLeast(0.0).toString(), if (precise) "absolute" else "absolute+keyframes"))
@@ -1341,8 +1616,10 @@ class PlayerViewModel @JvmOverloads constructor(
             }
             "show_panel" -> {
                 when (data) {
+                    "subtitle_side_list" -> showPanel(Panels.SubtitleSideList)
                     "subtitle_settings" -> showPanel(Panels.SubtitleSettings)
                     "subtitle_delay" -> showPanel(Panels.SubtitleDelay)
+                    "subtitle_regex" -> showPanel(Panels.SubtitleRegex)
                     "audio_delay" -> showPanel(Panels.AudioDelay)
                     "video_filters" -> showPanel(Panels.VideoFilters)
                 }
@@ -1488,6 +1765,10 @@ class PlayerViewModel @JvmOverloads constructor(
         _hosterList.update { _ -> emptyList() }
         _hosterExpandedList.update { _ -> emptyList() }
         _selectedHosterVideoIndex.update { _ -> Pair(-1, -1) }
+        secondaryLiveCues = emptyList()
+        secondaryLiveSid = -1
+        _subtitleListTrack.update { SubtitleListTrack.Primary }
+        clearSubtitleListState()
     }
 
     fun changeEpisode(previous: Boolean, autoPlay: Boolean = false) {
@@ -1554,6 +1835,7 @@ class PlayerViewModel @JvmOverloads constructor(
     }
 
     override fun onCleared() {
+        flushAnimeWatchStats()
         if (currentEpisode.value != null) {
             saveWatchingProgress(currentEpisode.value!!)
             episodeToDownload?.let {
@@ -1583,7 +1865,8 @@ class PlayerViewModel @JvmOverloads constructor(
     private val eventChannel = Channel<Event>()
     val eventFlow = eventChannel.receiveAsFlow()
 
-    val incognitoMode = basePreferences.incognitoMode().get()
+    val incognitoMode: Boolean
+        get() = getAnimeIncognitoState.await(currentAnime.value?.source)
     private val downloadAheadAmount = downloadPreferences.autoDownloadWhileReading().get()
 
     internal val relativeTime = uiPreferences.relativeTime().get()
@@ -1638,6 +1921,7 @@ class PlayerViewModel @JvmOverloads constructor(
         val secondaryKey: String?,
     )
 
+    private val addedTracksLock = Any()
     private val addedSubtitleTracksByEpisodeId = mutableMapOf<Long, MutableList<AddedSubtitleTrack>>()
     private val addedAudioTracksByEpisodeId = mutableMapOf<Long, MutableList<AddedAudioTrack>>()
     private val subtitleTrackSelectionsByEpisodeId = mutableMapOf<Long, SubtitleTrackSelection>()
@@ -1884,38 +2168,47 @@ class PlayerViewModel @JvmOverloads constructor(
 
     private fun rememberAddedSubtitleForCurrentEpisode(track: AddedSubtitleTrack) {
         val episodeId = currentSubtitleEpisodeId() ?: return
-        val tracks = addedSubtitleTracksByEpisodeId.getOrPut(episodeId) { mutableListOf() }
-        val sourceKey = if (track.isContentUri) track.uriString else track.path
-        if (tracks.none { existing ->
-                existing.isContentUri == track.isContentUri &&
-                    (if (existing.isContentUri) existing.uriString else existing.path) == sourceKey
+        synchronized(addedTracksLock) {
+            val tracks = addedSubtitleTracksByEpisodeId.getOrPut(episodeId) { mutableListOf() }
+            val sourceKey = if (track.isContentUri) track.uriString else track.path
+            if (tracks.none { existing ->
+                    existing.isContentUri == track.isContentUri &&
+                        (if (existing.isContentUri) existing.uriString else existing.path) == sourceKey
+                }
+            ) {
+                tracks += track
             }
-        ) {
-            tracks += track
+            pendingSubtitleSelectionKey = track.selectionKey()
         }
-        pendingSubtitleSelectionKey = track.selectionKey()
     }
 
     private fun rememberSubtitleSelectionForCurrentEpisode() {
         val episodeId = currentSubtitleEpisodeId() ?: return
         val (primarySid, secondarySid) = selectedSubtitles.value
         val tracks = subtitleTracks.value
-        subtitleTrackSelectionsByEpisodeId[episodeId] = SubtitleTrackSelection(
+        val selection = SubtitleTrackSelection(
             primaryKey = tracks.firstOrNull { it.id == primarySid }?.selectionKey(),
             secondaryKey = tracks.firstOrNull { it.id == secondarySid }?.selectionKey(),
         )
+        synchronized(addedTracksLock) {
+            subtitleTrackSelectionsByEpisodeId[episodeId] = selection
+        }
     }
 
     fun restoreAddedSubtitlesForCurrentEpisode(): Int {
         val episodeId = currentSubtitleEpisodeId() ?: return 0
-        val tracks = addedSubtitleTracksByEpisodeId.getOrPut(episodeId) { mutableListOf() }
-        for (file in savedJimakuSubtitles(episodeId)) {
-            if (tracks.none { !it.isContentUri && it.path == file.absolutePath }) {
-                tracks += AddedSubtitleTrack(file.toURI().toString(), file.absolutePath, file.name, false)
+        val jimakuFiles = savedJimakuSubtitles(episodeId)
+        val tracksSnapshot = synchronized(addedTracksLock) {
+            val tracks = addedSubtitleTracksByEpisodeId.getOrPut(episodeId) { mutableListOf() }
+            for (file in jimakuFiles) {
+                if (tracks.none { !it.isContentUri && it.path == file.absolutePath }) {
+                    tracks += AddedSubtitleTrack(file.toURI().toString(), file.absolutePath, file.name, false)
+                }
             }
+            tracks.toList()
         }
         var restored = 0
-        tracks.forEach { track ->
+        tracksSnapshot.forEach { track ->
             val path = if (track.isContentUri) {
                 Uri.parse(track.uriString).openContentFd(activity)
             } else {
@@ -1942,20 +2235,24 @@ class PlayerViewModel @JvmOverloads constructor(
 
     private fun rememberAddedAudioForCurrentEpisode(track: AddedAudioTrack) {
         val episodeId = currentEpisode.value?.id ?: return
-        val tracks = addedAudioTracksByEpisodeId.getOrPut(episodeId) { mutableListOf() }
-        val sourceKey = if (track.isContentUri) track.uriString else track.path
-        if (tracks.none { existing ->
-                existing.isContentUri == track.isContentUri &&
-                    (if (existing.isContentUri) existing.uriString else existing.path) == sourceKey
+        synchronized(addedTracksLock) {
+            val tracks = addedAudioTracksByEpisodeId.getOrPut(episodeId) { mutableListOf() }
+            val sourceKey = if (track.isContentUri) track.uriString else track.path
+            if (tracks.none { existing ->
+                    existing.isContentUri == track.isContentUri &&
+                        (if (existing.isContentUri) existing.uriString else existing.path) == sourceKey
+                }
+            ) {
+                tracks += track
             }
-        ) {
-            tracks += track
         }
     }
 
     fun restoreAddedAudioForCurrentEpisode(): Int {
         val episodeId = currentEpisode.value?.id ?: return 0
-        val tracks = addedAudioTracksByEpisodeId[episodeId].orEmpty()
+        val tracks = synchronized(addedTracksLock) {
+            addedAudioTracksByEpisodeId[episodeId]?.toList().orEmpty()
+        }
         var restored = 0
         tracks.forEach { track ->
             val path = if (track.isContentUri) {
@@ -1977,21 +2274,26 @@ class PlayerViewModel @JvmOverloads constructor(
     private fun restoreSubtitleSelectionForCurrentEpisode(): Boolean {
         val episodeId = currentSubtitleEpisodeId() ?: return false
         val tracks = subtitleTracks.value
-        val savedSelection = subtitleTrackSelectionsByEpisodeId[episodeId]
+        val (savedSelection, fallbackPrimaryKey) = synchronized(addedTracksLock) {
+            val saved = subtitleTrackSelectionsByEpisodeId[episodeId]
+            val fallback = saved?.primaryKey
+                ?: pendingSubtitleSelectionKey
+                ?: addedSubtitleTracksByEpisodeId[episodeId]?.lastOrNull()?.selectionKey()
+            saved to fallback
+        }
 
         if (savedSelection != null && savedSelection.primaryKey == null) {
             activity.player.secondarySid = -1
             activity.player.sid = -1
             _selectedSubtitles.update { Pair(-1, -1) }
             refreshSubtitleCues()
-            pendingSubtitleSelectionKey = null
+            synchronized(addedTracksLock) {
+                pendingSubtitleSelectionKey = null
+            }
             return true
         }
 
-        val primaryKey = savedSelection?.primaryKey
-            ?: pendingSubtitleSelectionKey
-            ?: addedSubtitleTracksByEpisodeId[episodeId]?.lastOrNull()?.selectionKey()
-            ?: return false
+        val primaryKey = fallbackPrimaryKey ?: return false
         val primaryTrack = tracks.firstOrNull { it.selectionKey() == primaryKey } ?: return false
         val secondaryTrack = savedSelection
             ?.secondaryKey
@@ -2003,11 +2305,14 @@ class PlayerViewModel @JvmOverloads constructor(
         activity.player.sid = primaryTrack.id
         _selectedSubtitles.update { Pair(primaryTrack.id, secondaryTrack?.id ?: -1) }
         refreshSubtitleCues()
-        pendingSubtitleSelectionKey = null
+        synchronized(addedTracksLock) {
+            pendingSubtitleSelectionKey = null
+        }
         return true
     }
 
     fun loadStandaloneVideo(video: Video) {
+        flushAnimeWatchStats()
         currentHosterList = null
         qualityIndex = Pair(-1, -1)
 
@@ -2867,7 +3172,7 @@ class PlayerViewModel @JvmOverloads constructor(
         // KMK -->
         // No hasTrackers gate: it was a stale snapshot taken at init, so trackers bound
         // later were silently skipped. TrackEpisode.await already no-ops without tracks.
-        if (basePreferences.incognitoMode().get()) return
+        if (incognitoMode) return
         // KMK <--
         if (!trackPreferences.autoUpdateTrack().get()) return
 

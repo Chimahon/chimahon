@@ -4,6 +4,9 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.constrainHeight
@@ -19,7 +22,8 @@ import kotlin.math.roundToInt
 public class NativeCardFragment(val document: NativeGlossaryDocument, val dictionary: String = "",
     val left: Int = 0, val before: Int = 0, val after: Int = 0,
     val action: StructuredNode.Element? = null, val headword: String? = null,
-    val background: Int = 0, val stripe: Int = 0, val tint: Int? = null)
+    val background: Int = 0, val stripe: Int = 0, val tint: Int? = null,
+    val pieceIndex: Int = -1)
 
 private data class CardFill(override val x: Int, override val y: Int,
     override val width: Int, override val height: Int, val color: Int) : NativeGlossaryItem {
@@ -58,9 +62,13 @@ public fun placeNativeCard(fragments: List<NativeCardFragment>, visible: Boolean
         if (fragment.stripe ushr 24 != 0) items.add(CardFill(x, y,
             (4 * fragment.document.density.density).roundToInt(), fragment.document.height, fragment.stripe))
         fragment.document.items.forEach { item ->
-            val surface = if (item is NativeCommandSurface && fragment.tint != null) item.tinted(fragment.tint) else item
-            val moved = (if (surface is NativeCommandSurface && fragment.headword != null)
-                surface.asHeadword(fragment.headword) else surface).moved(x, y)
+            val source = when {
+                item is NativeGlossaryDetails -> item.copy(pieceIndex = fragment.pieceIndex)
+                item is NativeCommandSurface && fragment.tint != null -> item.tinted(fragment.tint)
+                else -> item
+            }
+            val moved = (if (source is NativeCommandSurface && fragment.headword != null)
+                source.asHeadword(fragment.headword) else source).moved(x, y)
             items.add(if (moved is NativeGlossaryImage) moved.copy(source = moved.source.copy(
                 attributes = moved.source.attributes.copy(properties = moved.source.attributes.properties +
                     ("cardDictionary" to fragment.dictionary)))) else moved)
@@ -74,28 +82,45 @@ public fun placeNativeCard(fragments: List<NativeCardFragment>, visible: Boolean
         ceil(placed.last()).toInt().coerceAtLeast(1), items, profilingId, first.profilingPlanId)
 }
 
+/** CSS #RRGGBBAA (the card theme's own serialisation) to a Compose colour. */
+private fun nativeInheritedColor(value: String?): Color? {
+    if (value == null || value.length != 9 || value[0] != '#') return null
+    val hex = value.substring(1).toLongOrNull(16) ?: return null
+    return Color(
+        red = ((hex shr 24) and 0xFF).toInt(),
+        green = ((hex shr 16) and 0xFF).toInt(),
+        blue = ((hex shr 8) and 0xFF).toInt(),
+        alpha = (hex and 0xFF).toInt(),
+    )
+}
+
 /** A single drawing view per card; only images and real action controls remain Compose children. */
 @Composable
 public fun NativeDocumentContent(document: NativeGlossaryDocument, dictionary: String,
     onLookup: ((String) -> Unit)?, onAction: (StructuredNode.Element) -> Unit,
     modifier: Modifier = Modifier, onLongAction: ((StructuredNode.Element) -> Unit)? = null,
-    onKanjiLookup: ((String) -> Unit)? = null, onRecursiveLookup: ((NativeGlossaryHit) -> Unit)? = null) {
+    onKanjiLookup: ((String) -> Unit)? = null, onRecursiveLookup: ((NativeGlossaryHit) -> Unit)? = null,
+    onDetails: ((NativeGlossaryDetails) -> Unit)? = null, onTextSelectionChanged: ((String?) -> Unit)? = null) {
     val selection = LocalNativeRecursiveSelection.current
     if (document.images.isEmpty()) {
         AndroidView(modifier = modifier, factory = { createNativeGlossaryView(it, document) }, update = {
-            it.bind(document, dictionary, onLookup, onAction, onLongAction, onKanjiLookup, onRecursiveLookup, selection)
+            it.bind(document, dictionary, onLookup, onAction, onLongAction, onKanjiLookup, onRecursiveLookup, selection, onDetails, onTextSelectionChanged)
         })
         return
     }
     val media = LocalMediaDataUris.current
     Layout(modifier = modifier, content = {
         AndroidView(factory = { createNativeGlossaryView(it, document) }, update = {
-            it.bind(document, dictionary, onLookup, onAction, onLongAction, onKanjiLookup, onRecursiveLookup, selection)
+            it.bind(document, dictionary, onLookup, onAction, onLongAction, onKanjiLookup, onRecursiveLookup, selection, onDetails, onTextSelectionChanged)
         })
         document.images.forEach { image ->
             val props = image.source.attributes.properties
             AsyncImage(model = resolveMediaUri2(props["cardDictionary"] ?: dictionary, props["path"].orEmpty(), media),
-                contentDescription = props["title"])
+                contentDescription = props["title"],
+                colorFilter = if (props["appearance"] == "monochrome") {
+                    ColorFilter.tint(nativeInheritedColor(props["dc-current-color"]) ?: document.style.color,
+                        BlendMode.SrcIn)
+                } else null)
         }
     }) { children, bounds ->
         val body = children.first().measure(Constraints.fixed(document.width, document.height))

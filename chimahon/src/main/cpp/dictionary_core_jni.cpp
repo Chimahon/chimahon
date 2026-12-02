@@ -40,11 +40,16 @@ template <class T, auto Destroy> using Owned = std::unique_ptr<T, decltype(Destr
 struct Context {
     Owned<dc_stylesheets, dc_stylesheets_destroy> sheets{nullptr, dc_stylesheets_destroy};
     dc_compile_options options;
+    std::vector<uint32_t> open_details;
+    std::string language = "ja";
+    std::string default_font_family = "sans-serif";
 };
 struct Drawing {
     Owned<dc_prepared_document, dc_prepared_document_destroy> prepared{nullptr, dc_prepared_document_destroy};
     Owned<dc_drawing_plan, dc_drawing_plan_destroy> plan{nullptr, dc_drawing_plan_destroy};
     Owned<dc_portable_document, dc_portable_destroy> portable{nullptr, dc_portable_destroy};
+    std::string language = "ja";
+    std::string default_font_family = "sans-serif";
     float parse_ms = 0, style_ms = 0, begin_ms = 0;
 };
 void failure(JNIEnv *env, const char *message) {
@@ -65,7 +70,11 @@ template <class T> T &object(jlong handle) {
 } // namespace
 extern "C" JNIEXPORT jlong JNICALL Java_chimahon_renderer_DictionaryCore_openBatch(JNIEnv *env, jobject,
                                                                                    jobjectArray css, jfloat font,
-                                                                                   jboolean dark, jboolean expanded) {
+                                                                                   jboolean dark, jboolean expanded,
+                                                                                   jboolean compact,
+                                                                                   jstring language,
+                                                                                   jintArray open_details,
+                                                                                   jstring default_font_family) {
     try {
         if (!css)
             throw std::invalid_argument("Null stylesheets");
@@ -88,11 +97,27 @@ extern "C" JNIEXPORT jlong JNICALL Java_chimahon_renderer_DictionaryCore_openBat
         for (const auto &s : strings)
             sources.push_back({s.data(), s.size()});
         auto result = std::make_unique<Context>();
+        result->language = language ? utf8(env, language) : "ja";
+        if (result->language.empty()) result->language = "ja";
+        result->default_font_family = default_font_family ? utf8(env, default_font_family) : "sans-serif";
+        if (result->default_font_family.empty()) result->default_font_family = "sans-serif";
         // Enumerate the system font catalog while the popup is still composing; the
         // first portable batch would otherwise pay it on the plan's critical path.
-        dictionary_system_fonts();
+        dictionary_system_fonts(result->language.c_str(), result->default_font_family.c_str());
         // Match the unchanged Android WebView's default minimum text size.
-        result->options = {font, dark != 0, expanded != 0,8.f};
+        result->options = {font, dark != 0, expanded != 0, 8.f, compact != 0, nullptr, 0, 0};
+        if (open_details) {
+            const auto count = env->GetArrayLength(open_details);
+            result->open_details.resize(count);
+            if (count)
+                env->GetIntArrayRegion(open_details, 0, count,
+                    reinterpret_cast<jint *>(result->open_details.data()));
+            if (env->ExceptionCheck())
+                throw std::runtime_error("Invalid open details indices");
+            result->options.open_details = result->open_details.data();
+            result->options.open_details_count = result->open_details.size();
+            result->options.open_details_set = 1;
+        }
         dc_stylesheets *sheets = nullptr;
         dc_error error{};
         if (dc_stylesheets_create(sources.data(), sources.size(), &sheets, &error))
@@ -168,6 +193,8 @@ extern "C" JNIEXPORT jlong JNICALL Java_chimahon_renderer_DictionaryCore_prepare
         const auto parsed_at = clock();
         Owned<dc_document, dc_document_destroy> raw(parsed, dc_document_destroy);
         auto result = std::make_unique<Drawing>();
+        result->language = c.language;
+        result->default_font_family = c.default_font_family;
         dc_prepared_document *prepared = nullptr;
         if (dc_compile_styled_configured(parsed, c.sheets.get(), mapping.data(), mapping.size(), &c.options, &prepared,
                                          &error))
@@ -201,16 +228,16 @@ extern "C" JNIEXPORT jintArray JNICALL Java_chimahon_renderer_DictionaryCore_dra
             v.font_count,    v.names_bytes,     v.text_count,   v.request_count, v.context_count,
             v.command_count, v.hit_count,       v.source_count, p.image_count,   p.property_count,
             p.text_bytes,    p.paragraph_count, p.ruby_count,   p.table_count,   static_cast<size_t>(v.lines), v.shaping_run_count,
-            facts.font_count, facts.punctuation_count};
-        jint values[18];
-        for (size_t i = 0; i < 18; ++i) {
+            facts.font_count, facts.punctuation_count, v.disclosure_count};
+        jint values[19];
+        for (size_t i = 0; i < 19; ++i) {
             if (sizes[i] > INT_MAX)
                 throw std::length_error("Drawing packet limit");
             values[i] = static_cast<jint>(sizes[i]);
         }
-        auto result = env->NewIntArray(18);
+        auto result = env->NewIntArray(19);
         if (result)
-            env->SetIntArrayRegion(result, 0, 18, values);
+            env->SetIntArrayRegion(result, 0, 19, values);
         return result;
     } catch (const std::exception &e) {
         failure(env, e.what());
@@ -298,6 +325,7 @@ extern "C" JNIEXPORT jobject JNICALL Java_chimahon_renderer_DictionaryCore_drawi
         case 18: data = facts.metrics; size = facts.font_count * sizeof(dc_run_metrics); break;
         case 19: data = facts.punctuation; size = facts.punctuation_count * sizeof(uint32_t) * 2; break;
         case 20: data = facts.punctuation_types; size = facts.punctuation_count; break;
+        case 21: data = v.disclosures; size = v.disclosure_count * sizeof(dc_drawing_disclosure); break;
         default:
             throw std::invalid_argument("Unknown drawing section");
         }
@@ -350,7 +378,7 @@ extern "C" JNIEXPORT void JNICALL Java_chimahon_renderer_DictionaryCore_measureP
         std::vector<dc_font_file> files;
         for (jsize i = 0; i < count; ++i) files.push_back({names[i].c_str(), static_cast<uint32_t>(collections[i])});
         // The selected app font comes first; system faces fill in missing glyphs.
-        for (const auto &system : dictionary_system_fonts()) {
+        for (const auto &system : dictionary_system_fonts(drawing.language.c_str(), drawing.default_font_family.c_str())) {
             const bool present = std::any_of(files.begin(), files.end(), [&](const dc_font_file &file) {
                 return file.collection_index == system.collection_index && std::strcmp(file.path, system.path) == 0;
             });
@@ -359,7 +387,7 @@ extern "C" JNIEXPORT void JNICALL Java_chimahon_renderer_DictionaryCore_measureP
         const auto &fonts = files;
         dc_portable_document *document = nullptr;
         dc_error error{};
-        if (dc_portable_create(drawing.plan.get(), fonts.data(), fonts.size(), &document, &error))
+        if (dc_portable_create_language(drawing.plan.get(), fonts.data(), fonts.size(), drawing.language.c_str(), &document, &error))
             throw std::runtime_error(error.message);
         drawing.portable.reset(document);
         if (dc_portable_measure(document, scale, &error)) throw std::runtime_error(error.message);
@@ -606,13 +634,15 @@ extern "C" JNIEXPORT jobjectArray JNICALL Java_chimahon_renderer_DictionaryCore_
         if (status < 0) throw std::runtime_error(error.message);
         if (status == 0) return nullptr;
         jclass string_class = env->FindClass("java/lang/String");
-        jobjectArray result = env->NewObjectArray(6, string_class, nullptr);
+        jobjectArray result = env->NewObjectArray(7, string_class, nullptr);
         if (result) {
             static const jchar empty_char = 0;
             jstring word = env->NewString(hit.word ? reinterpret_cast<const jchar *>(hit.word) : &empty_char,
                                           static_cast<jsize>(hit.word_length));
             jstring sentence = env->NewString(hit.sentence ? reinterpret_cast<const jchar *>(hit.sentence) : &empty_char,
                                               static_cast<jsize>(hit.sentence_length));
+            jstring href = env->NewString(hit.href ? reinterpret_cast<const jchar *>(hit.href) : &empty_char,
+                                          static_cast<jsize>(hit.href_length));
             jstring values[] = {
                 word,
                 sentence,
@@ -620,8 +650,9 @@ extern "C" JNIEXPORT jobjectArray JNICALL Java_chimahon_renderer_DictionaryCore_
                 env->NewStringUTF(std::to_string(hit.text_offset).c_str()),
                 env->NewStringUTF(std::to_string(hit.sentence_offset).c_str()),
                 env->NewStringUTF(std::to_string(hit.character).c_str()),
+                href,
             };
-            for (int i = 0; i < 6 && !env->ExceptionCheck(); ++i) {
+            for (int i = 0; i < 7 && !env->ExceptionCheck(); ++i) {
                 env->SetObjectArrayElement(result, i, values[i]);
                 env->DeleteLocalRef(values[i]);
             }
@@ -660,6 +691,80 @@ extern "C" JNIEXPORT jstring JNICALL Java_chimahon_renderer_DictionaryCore_sourc
         size_t length = 0;
         const int status = dc_source_text(d.plan.get(), static_cast<uint32_t>(source), &text, &length);
         if (status < 0) throw std::runtime_error("Source text failed");
+        jstring result = text ? env->NewString(reinterpret_cast<const jchar *>(text),
+                                               static_cast<jsize>(length)) : nullptr;
+        dc_source_text_destroy(text);
+        return result;
+    } catch (const std::exception &e) { failure(env, e.what()); }
+    return nullptr;
+}
+
+extern "C" JNIEXPORT jintArray JNICALL Java_chimahon_renderer_DictionaryCore_nearestCharRange(
+    JNIEnv *env, jobject, jlong handle, jint source, jfloat x, jfloat y) {
+    try {
+        auto &d = object<Drawing>(handle);
+        if (!d.plan) throw std::invalid_argument("Missing drawing plan");
+        int32_t start = -1, end = -1;
+        const int status = dc_nearest_char_range(d.plan.get(), static_cast<uint32_t>(source), x, y, &start, &end);
+        if (status <= 0 || start < 0 || end <= start) return nullptr;
+        jint values[2] = {start, end};
+        auto result = env->NewIntArray(2);
+        if (result) env->SetIntArrayRegion(result, 0, 2, values);
+        return result;
+    } catch (const std::exception &e) { failure(env, e.what()); }
+    return nullptr;
+}
+
+extern "C" JNIEXPORT jintArray JNICALL Java_chimahon_renderer_DictionaryCore_sourceBounds(
+    JNIEnv *env, jobject, jlong handle, jint source) {
+    try {
+        auto &d = object<Drawing>(handle);
+        if (!d.plan) throw std::invalid_argument("Missing drawing plan");
+        int32_t start = -1, end = -1;
+        const int status = dc_source_bounds(d.plan.get(), static_cast<uint32_t>(source), &start, &end);
+        if (status <= 0 || start < 0 || end <= start) return nullptr;
+        jint values[2] = {start, end};
+        auto result = env->NewIntArray(2);
+        if (result) env->SetIntArrayRegion(result, 0, 2, values);
+        return result;
+    } catch (const std::exception &e) { failure(env, e.what()); }
+    return nullptr;
+}
+
+extern "C" JNIEXPORT jfloatArray JNICALL Java_chimahon_renderer_DictionaryCore_rangeRects(
+    JNIEnv *env, jobject, jlong handle, jint source, jint start_offset, jint end_offset) {
+    try {
+        auto &d = object<Drawing>(handle);
+        if (!d.plan) throw std::invalid_argument("Missing drawing plan");
+        if (start_offset < 0 || end_offset <= start_offset) return env->NewFloatArray(0);
+        float *rects = nullptr;
+        size_t count = 0;
+        const int status = dc_range_rects(d.plan.get(), static_cast<uint32_t>(source),
+                                          static_cast<uint32_t>(start_offset),
+                                          static_cast<uint32_t>(end_offset),
+                                          &rects, &count);
+        if (status < 0) throw std::runtime_error("Range rects failed");
+        auto result = env->NewFloatArray(static_cast<jsize>(count));
+        if (result && count > 0) env->SetFloatArrayRegion(result, 0, static_cast<jsize>(count), rects);
+        dc_selection_rects_destroy(rects);
+        return result;
+    } catch (const std::exception &e) { failure(env, e.what()); }
+    return nullptr;
+}
+
+extern "C" JNIEXPORT jstring JNICALL Java_chimahon_renderer_DictionaryCore_rangeText(
+    JNIEnv *env, jobject, jlong handle, jint source, jint start_offset, jint end_offset) {
+    try {
+        auto &d = object<Drawing>(handle);
+        if (!d.plan) throw std::invalid_argument("Missing drawing plan");
+        if (start_offset < 0 || end_offset <= start_offset) return nullptr;
+        uint16_t *text = nullptr;
+        size_t length = 0;
+        const int status = dc_range_text(d.plan.get(), static_cast<uint32_t>(source),
+                                         static_cast<uint32_t>(start_offset),
+                                         static_cast<uint32_t>(end_offset),
+                                         &text, &length);
+        if (status < 0) throw std::runtime_error("Range text failed");
         jstring result = text ? env->NewString(reinterpret_cast<const jchar *>(text),
                                                static_cast<jsize>(length)) : nullptr;
         dc_source_text_destroy(text);

@@ -1,6 +1,6 @@
 [versions]
 aboutlib_version = "13.2.1"
-newpipe-extractor = "v0.26.4"
+newpipe-extractor = "v0.27.1"
 leakcanary = "2.14"
 moko = "0.26.4"
 okhttp_version = "5.3.2"
@@ -16,12 +16,11 @@ junit = "6.0.3"
 materialKolor = "5.0.0-alpha07"
 image-cropper = "4.7.0"
 datastore = "1.1.2"
-media3 = "1.5.1"
 aniyomi-mpv-lib = "8.1.2.mpv4"
 seeker = "1.2.2"
 media = "1.7.1"
 truetypeparser = "2.1.4"
-chimahon-ffmpeg = "v8.1.1.8"
+chimahon-ffmpeg = "v8.1.1.10"
 litert = "2.1.6"
 quickjs-kt = "1.0.0-alpha13"
 
@@ -85,8 +84,6 @@ compose-grid = "io.woong.compose.grid:grid:1.2.2"
 reorderable = { module = "sh.calvin.reorderable:reorderable", version = "3.1.0" }
 palette-ktx = "androidx.palette:palette-ktx:1.0.0"
 haze = "dev.chrisbanes.haze:haze:1.7.2"
-media3-exoplayer = { module = "androidx.media3:media3-exoplayer", version.ref = "media3" }
-media3-common = { module = "androidx.media3:media3-common", version.ref = "media3" }
 
 aniyomi-mpv = { module = "com.github.sohilsayed:aniyomi-mpv-lib", version.ref = "aniyomi-mpv-lib" }
 seeker = { module = "io.github.2307vivek:seeker", version.ref = "seeker" }
@@ -162,4 +159,3 @@ sqldelight = ["sqldelight-android-driver", "sqldelight-coroutines", "sqldelight-
 voyager = ["voyager-navigator", "voyager-screenmodel", "voyager-tab-navigator", "voyager-transitions"]
 test = ["junit-jupiter", "kotest-assertions", "mockk"]
 markdown = ["markdown-core", "markdown-coil"]
-media3 = ["media3-exoplayer", "media3-common"]
