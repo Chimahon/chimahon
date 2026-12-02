@@ -54,6 +54,8 @@ class SubtitlePreferences(
         ?.let { preferenceStore.getString("pref_jimaku_title_anime_$it", "") }
         ?: jimakuTitle()
 
+    fun downloadedSubtitlesEnabled() = preferenceStore.getBoolean("pref_subtitle_downloaded_enabled", false)
+
     // Non-preferences
 
     fun screenshotSubtitles() = preferenceStore.getBoolean("pref_screenshot_subtitles", false)
