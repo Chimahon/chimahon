@@ -5,9 +5,10 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import chimahon.audio.WordAudioService
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -23,6 +24,7 @@ object WordAudioPlayer {
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private var mediaPlayer: MediaPlayer? = null
     private var currentAudioFd: ParcelFileDescriptor? = null
+    private var activePlayback: CompletableDeferred<Boolean>? = null
 
     private val service: WordAudioService by Injekt.injectLazy()
 
@@ -33,31 +35,54 @@ object WordAudioPlayer {
     /** Play a resolved audio [url]; handles `chimahon-local://` file descriptors. */
     fun playUrl(url: String) {
         scope.launch {
-            try {
-                stop()
-                val player = mediaPlayer ?: MediaPlayer().also { mediaPlayer = it }
-                player.reset()
-                if (url.startsWith("chimahon-local://")) {
-                    val uri = Uri.parse(url)
-                    val sourceId = uri.host ?: return@launch
-                    val filePath = uri.path?.substring(1) ?: return@launch
-                    val pfd = withContext(Dispatchers.IO) {
-                        service.getAudioDataFd(filePath, sourceId)
-                    } ?: return@launch
-                    currentAudioFd = pfd
-                    player.setDataSource(pfd.fileDescriptor)
-                } else {
-                    player.setDataSource(url)
-                }
-                player.prepareAsync()
-                player.setOnPreparedListener { it.start() }
-            } catch (e: Exception) {
-                Log.e("WordAudioPlayer", "Error playing audio: $url", e)
+            playUrlAndAwait(url)
+        }
+    }
+
+    /** Play a resolved audio [url] and suspend until playback finishes, fails, or is stopped. */
+    suspend fun playUrlAndAwait(url: String): Boolean = withContext(Dispatchers.Main.immediate) {
+        stop()
+        val finished = CompletableDeferred<Boolean>()
+        activePlayback = finished
+        try {
+            val player = mediaPlayer ?: MediaPlayer().also { mediaPlayer = it }
+            player.reset()
+            if (url.startsWith("chimahon-local://")) {
+                val uri = Uri.parse(url)
+                val sourceId = uri.host ?: return@withContext false
+                val filePath = uri.path?.substring(1) ?: return@withContext false
+                val pfd = withContext(Dispatchers.IO) {
+                    service.getAudioDataFd(filePath, sourceId)
+                } ?: return@withContext false
+                currentAudioFd = pfd
+                player.setDataSource(pfd.fileDescriptor)
+            } else {
+                player.setDataSource(url)
+            }
+            player.setOnPreparedListener { it.start() }
+            player.setOnCompletionListener { finished.complete(true) }
+            player.setOnErrorListener { _, _, _ ->
+                finished.complete(false)
+                true
+            }
+            player.prepareAsync()
+            finished.await()
+        } catch (e: CancellationException) {
+            stop()
+            throw e
+        } catch (e: Exception) {
+            Log.e("WordAudioPlayer", "Error playing audio: $url", e)
+            false
+        } finally {
+            if (activePlayback === finished) {
+                activePlayback = null
             }
         }
     }
 
     fun stop() {
+        activePlayback?.complete(true)
+        activePlayback = null
         try {
             mediaPlayer?.stop()
             mediaPlayer?.reset()
@@ -65,5 +90,6 @@ object WordAudioPlayer {
         try {
             currentAudioFd?.close()
         } catch (_: Exception) { }
+        currentAudioFd = null
     }
 }

@@ -2,7 +2,12 @@ package eu.kanade.tachiyomi.ui.dictionary.compose
 
 import android.content.Context
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -44,8 +49,10 @@ import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
@@ -63,6 +70,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
@@ -107,6 +115,7 @@ import eu.kanade.tachiyomi.ui.dictionary.getDictionaryTitle
 import eu.kanade.tachiyomi.ui.dictionary.orderLookupResultsForDisplay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -285,6 +294,7 @@ fun DictionaryEntryCompose(
     groupTerms: Boolean = true,
     activeProfile: AnkiProfile,
     existingExpressions: Set<String> = emptySet(),
+    pendingAnkiExpressions: Set<String> = emptySet(),
     showPitchDiagram: Boolean = true,
     showPitchNumber: Boolean = true,
     showPitchText: Boolean = true,
@@ -514,6 +524,17 @@ fun DictionaryEntryCompose(
         // set instance) recomposes just the two IconButtons: every card body skips, because none
         // of TermCardView's parameters changed.
         LocalExistingExpressions provides existingExpressions,
+        LocalPendingAnkiExpressions provides pendingAnkiExpressions,
+        LocalContentColor provides onBg,
+        LocalPopupActionHoverBg provides (
+            if (eInkMode) {
+                onBg.copy(alpha = 0.18f)
+            } else if (appearance.isAmoled && appearance.isDark) {
+                Color.White.copy(alpha = 0.14f)
+            } else {
+                hoverBg
+            }
+            ),
     ) {
     Column(modifier = Modifier.background(bgColor).onSizeChanged { contentViewportHeightPx = it.height }) {
         if (showTabStrip || showBackChip) {
@@ -1002,12 +1023,63 @@ internal suspend fun buildCards(
  * [TermCardAnkiActions]. See the provider for why this is a local instead of a parameter.
  */
 private val LocalExistingExpressions = compositionLocalOf { emptySet<String>() }
+private val LocalPendingAnkiExpressions = compositionLocalOf { emptySet<String>() }
+private val LocalPopupActionHoverBg = compositionLocalOf { Color.Unspecified }
+
+@Composable
+private fun PopupActionButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    active: Boolean = false,
+    onBg: Color,
+    content: @Composable (highlighted: Boolean) -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    var tapNonce by remember { mutableIntStateOf(0) }
+    var tapFlash by remember { mutableStateOf(false) }
+    LaunchedEffect(tapNonce) {
+        if (tapNonce > 0) {
+            tapFlash = true
+            delay(220L)
+            tapFlash = false
+        }
+    }
+    val highlighted = isPressed || tapFlash || active
+    val hoverBg = LocalPopupActionHoverBg.current.let {
+        if (it == Color.Unspecified) onBg.copy(alpha = 0.12f) else it
+    }
+    val containerColor by animateColorAsState(
+        targetValue = if (highlighted) hoverBg else Color.Transparent,
+        animationSpec = tween(durationMillis = 180),
+        label = "popupActionBg",
+    )
+    Box(
+        modifier = modifier
+            .size(28.dp)
+            .clip(CircleShape)
+            .background(containerColor)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = ripple(bounded = true, color = onBg),
+                enabled = enabled,
+                onClick = {
+                    tapNonce++
+                    onClick()
+                },
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        content(highlighted)
+    }
+}
 
 /**
  * The per-card Anki add/view buttons in their own recomposition scope.
  *
  * `alreadyAdded` is read here, not by the native document host, so when an Anki add swaps the
- * `existingExpressions` set, only these two IconButtons recompose. The card body (gloss, ruby,
+ * `existingExpressions` set, only these two buttons recompose. The card body (gloss, ruby,
  * tables) keeps identical parameters and is skipped. [selectedDict] stays owned by the card (the
  * group headers write it on long-press); it is only *passed* here. It is the raw dictionary name
  * from [DictionaryGroup.dictName], not the display title, matching the WebView's export key.
@@ -1023,33 +1095,66 @@ internal fun TermCardAnkiActions(
     popupSelection: String? = null,
 ) {
     val alreadyAdded = expression in LocalExistingExpressions.current
+    val pending = expression in LocalPendingAnkiExpressions.current
     val showAdd = !alreadyAdded || dupAction != "prevent"
     val addAction = rememberUpdatedState { onAnkiLookup(resultIndex, null, selectedDict, popupSelection, false) }
     val openAction = rememberUpdatedState { onAnkiLookup(resultIndex, null, selectedDict, popupSelection, true) }
     val onAdd = remember { { addAction.value() } }
     val onOpen = remember { { openAction.value() } }
     if (showAdd) {
-        IconButton(
+        PopupActionButton(
             onClick = onAdd,
-            modifier = Modifier.size(28.dp),
-        ) {
+            enabled = !pending,
+            active = pending,
+            onBg = onBg,
+        ) { highlighted ->
+            val iconTint by animateColorAsState(
+                targetValue = when {
+                    alreadyAdded -> Color(0xFF4CAF50)
+                    highlighted -> onBg
+                    else -> onBg.copy(alpha = 0.6f)
+                },
+                animationSpec = tween(durationMillis = 180),
+                label = "ankiAddTint",
+            )
+            val pulseAlpha = if (pending) {
+                val transition = rememberInfiniteTransition(label = "ankiPendingPulse")
+                transition.animateFloat(
+                    initialValue = 1f,
+                    targetValue = 0.45f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(durationMillis = 550),
+                        repeatMode = RepeatMode.Reverse,
+                    ),
+                    label = "ankiPendingAlpha",
+                ).value
+            } else {
+                1f
+            }
             Icon(
                 imageVector = if (alreadyAdded) Icons.Outlined.Check else Icons.Outlined.Add,
                 contentDescription = null,
-                tint = if (alreadyAdded) Color(0xFF4CAF50) else onBg.copy(alpha = 0.6f),
-                modifier = Modifier.size(20.dp),
+                tint = iconTint,
+                modifier = Modifier
+                    .size(20.dp)
+                    .alpha(pulseAlpha),
             )
         }
     }
     if (alreadyAdded) {
-        IconButton(
+        PopupActionButton(
             onClick = onOpen,
-            modifier = Modifier.size(28.dp),
-        ) {
+            onBg = onBg,
+        ) { highlighted ->
+            val iconTint by animateColorAsState(
+                targetValue = if (highlighted) onBg else onBg.copy(alpha = 0.6f),
+                animationSpec = tween(durationMillis = 180),
+                label = "ankiOpenTint",
+            )
             Icon(
                 imageVector = Icons.Outlined.MenuBook,
                 contentDescription = null,
-                tint = onBg.copy(alpha = 0.6f),
+                tint = iconTint,
                 modifier = Modifier.size(20.dp),
             )
         }
@@ -1160,9 +1265,17 @@ internal fun WordAudioButton(
 ) {
     val scope = rememberCoroutineScope()
     var playing by remember(expression, reading) { mutableStateOf(false) }
+    var error by remember(expression, reading) { mutableStateOf(false) }
     var playbackRequest by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-    androidx.compose.runtime.DisposableEffect(expression, reading) {
+    DisposableEffect(expression, reading) {
         onDispose { playbackRequest?.cancel() }
+    }
+
+    LaunchedEffect(error) {
+        if (error) {
+            delay(1000L)
+            error = false
+        }
     }
 
     LaunchedEffect(expression, reading, autoplay) {
@@ -1171,25 +1284,44 @@ internal fun WordAudioButton(
         if (url != null) WordAudioPlayer.playUrl(url)
     }
 
-    IconButton(
+    PopupActionButton(
         onClick = {
-            if (playing) return@IconButton
+            playbackRequest?.cancel()
             playbackRequest = scope.launch {
                 playing = true
+                error = false
                 try {
                     val url = WordAudioPlayer.findAudio(expression, reading)
-                    if (url != null) WordAudioPlayer.playUrl(url)
+                    if (url != null) {
+                        if (!WordAudioPlayer.playUrlAndAwait(url)) {
+                            error = true
+                        }
+                    } else {
+                        error = true
+                    }
                 } finally {
                     playing = false
                 }
             }
         },
-        modifier = modifier.size(28.dp),
-    ) {
+        active = playing,
+        onBg = onBg,
+        modifier = modifier,
+    ) { highlighted ->
+        val iconTint by animateColorAsState(
+            targetValue = when {
+                error -> Color(0xFFE57373)
+                playing -> accent
+                highlighted -> onBg
+                else -> onBg.copy(alpha = 0.6f)
+            },
+            animationSpec = tween(durationMillis = 180),
+            label = "wordAudioTint",
+        )
         Icon(
             imageVector = Icons.Outlined.VolumeUp,
             contentDescription = null,
-            tint = if (playing) accent.copy(alpha = 0.7f) else onBg.copy(alpha = 0.6f),
+            tint = iconTint,
             modifier = Modifier.size(20.dp),
         )
     }

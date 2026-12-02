@@ -241,6 +241,7 @@ fun OcrLookupPopup(
     val styles = currentFrame?.styles ?: emptyList()
     val mediaDataUris = currentFrame?.mediaDataUris ?: emptyMap()
     val existingExpressions = currentFrame?.existingExpressions ?: emptySet()
+    var pendingAnkiExpressions by remember { mutableStateOf(emptySet<String>()) }
     val entryJsons = currentFrame?.entryJsons
     var childPopupRequest by remember { mutableStateOf<RecursivePopupRequest?>(null) }
     val nativeRecursiveSelection = remember { NativeRecursiveSelection() }
@@ -435,16 +436,12 @@ fun OcrLookupPopup(
         }
 
         val cleanQuery = if (isRecursive) {
-            query.replace(Regex("[\\s\\p{Punct}「」『』【】（）〔〕［］｛｝〈〉《》…、。！？!?]+"), "").trim()
+            cleanRecursivePopupQuery(query, activeProfile.languageCode)
         } else {
             query.trim()
         }
 
-        if (isRecursive) {
-            if (cleanQuery.isBlank()) return
-            // Ignore if entirely ascii/english letters and numbers
-            if (cleanQuery.all { it.code <= 127 }) return
-        }
+        if (isRecursive && cleanQuery.isBlank()) return
 
         val finalQuery = if (isRecursive) cleanQuery else query
         val nativeLookup = rendererMode == DictionaryPreferences.RENDERER_COMPOSE
@@ -716,6 +713,8 @@ fun OcrLookupPopup(
         forceOpen: Boolean = false,
     ) {
         val result = results.getOrNull(index) ?: return
+        val expression = result.term.expression
+        if (expression in pendingAnkiExpressions) return
         val miningFrame = currentFrame
         val miningSentence = miningFrame?.sentence ?: fullText
         val miningOffset = result.matched
@@ -741,19 +740,25 @@ fun OcrLookupPopup(
         }
 
         if (forceOpen) {
-            val expression = result.term.expression
             val cachedNoteId = currentFrame?.existingCardIds?.get(expression)
+            pendingAnkiExpressions = pendingAnkiExpressions + expression
             miningScope.launch {
-                val noteIds = AnkiCardCreator.findExistingCardIds(
-                    context = context,
-                    expression = expression,
-                    deckName = ankiDeck,
-                    dupScope = ankiDupScope,
-                ).ifEmpty { listOfNotNull(cachedNoteId) }
-                if (noteIds.isEmpty()) return@launch
-                withContext(kotlinx.coroutines.Dispatchers.Main) {
-                    updateStatus(expression, noteIds.first())
-                    chimahon.anki.AnkiDroidBridge(context).guiBrowseNotes(noteIds)
+                try {
+                    val noteIds = AnkiCardCreator.findExistingCardIds(
+                        context = context,
+                        expression = expression,
+                        deckName = ankiDeck,
+                        dupScope = ankiDupScope,
+                    ).ifEmpty { listOfNotNull(cachedNoteId) }
+                    if (noteIds.isEmpty()) return@launch
+                    withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        updateStatus(expression, noteIds.first())
+                        chimahon.anki.AnkiDroidBridge(context).guiBrowseNotes(noteIds)
+                    }
+                } finally {
+                    withContext(kotlinx.coroutines.Dispatchers.Main + kotlinx.coroutines.NonCancellable) {
+                        pendingAnkiExpressions = pendingAnkiExpressions - expression
+                    }
                 }
             }
             return
@@ -762,50 +767,141 @@ fun OcrLookupPopup(
         val shouldUseCropMode = screenshotFieldMapped && cropMode == "crop" && onCropTriggered != null
 
         if (shouldUseCropMode) {
+            pendingAnkiExpressions = pendingAnkiExpressions + expression
             miningScope.launch {
-                val coverBytes = if (coverFieldMapped) onRequestCover?.invoke() else null
-                val sentenceAudioBytes = if (sentenceAudioFieldMapped && mediaRequest == null) {
-                    onRequestSentenceAudio?.invoke()
-                } else {
-                    null
+                try {
+                    val coverBytes = if (coverFieldMapped) onRequestCover?.invoke() else null
+                    val sentenceAudioBytes = if (sentenceAudioFieldMapped && mediaRequest == null) {
+                        onRequestSentenceAudio?.invoke()
+                    } else {
+                        null
+                    }
+                    val ankiResult = AnkiCardCreator.addToAnki(
+                        context = context,
+                        result = result,
+                        deck = ankiDeck,
+                        model = ankiModel,
+                        fieldMapJson = ankiFieldMap,
+                        tags = ankiTags,
+                        dupCheck = ankiDupCheck,
+                        dupScope = ankiDupScope,
+                        dupAction = ankiDupAction,
+                        sentence = miningSentence,
+                        offset = miningOffset,
+                        media = mediaInfo,
+                        coverBytes = coverBytes,
+                        sentenceAudioBytes = sentenceAudioBytes,
+                        glossaryIndex = glossaryIndex,
+                        selection = result.matched,
+                        selectedDict = selectedDict,
+                        popupSelection = popupSelection,
+                        styles = styles,
+                        forceOpen = forceOpen,
+                        type = type,
+                        syncOnCreate = ankiSyncOnCreate,
+                        profileId = activeProfile.id,
+                        titleId = titleId,
+                        mediaRequest = mediaRequest,
+                        dictionaryOrder = activeProfile.dictionaryOrder,
+                        dictionaryCategories = activeProfile.dictionaryCategoryMap(),
+                    )
+                    if (ankiResult is AnkiResult.Success || ankiResult is AnkiResult.CardExists || ankiResult is AnkiResult.OpenCard) {
+                        withContext(kotlinx.coroutines.Dispatchers.Main) {
+                            when (ankiResult) {
+                                is AnkiResult.Success -> {
+                                    updateStatus(result.term.expression, ankiResult.noteId)
+                                    onAnkiMediaWarnings(ankiResult.mediaWarnings)
+                                    dismissPopup()
+                                    onCropTriggered.invoke(ankiResult.noteId, glossaryIndex)
+                                }
+                                is AnkiResult.CardExists -> {
+                                    updateStatus(result.term.expression, ankiResult.noteId)
+                                    context.toast(MR.strings.anki_card_exists)
+                                }
+                                is AnkiResult.OpenCard -> {
+                                    updateStatus(result.term.expression, ankiResult.noteId)
+                                    chimahon.anki.AnkiDroidBridge(context).guiBrowseNotes(ankiResult.noteIds)
+                                }
+                                else -> {}
+                            }
+                        }
+                    } else {
+                        withContext(kotlinx.coroutines.Dispatchers.Main) {
+                            when (ankiResult) {
+                                is AnkiResult.PermissionDenied -> context.toast(MR.strings.pref_anki_permission_denied)
+                                is AnkiResult.Error -> context.toast(
+                                    context.stringResource(MR.strings.anki_card_error, ankiResult.message),
+                                )
+                                is AnkiResult.NotConfigured -> context.toast(MR.strings.anki_not_configured)
+                                else -> {}
+                            }
+                        }
+                    }
+                } finally {
+                    withContext(kotlinx.coroutines.Dispatchers.Main + kotlinx.coroutines.NonCancellable) {
+                        pendingAnkiExpressions = pendingAnkiExpressions - expression
+                    }
                 }
-                val ankiResult = AnkiCardCreator.addToAnki(
-                    context = context,
-                    result = result,
-                    deck = ankiDeck,
-                    model = ankiModel,
-                    fieldMapJson = ankiFieldMap,
-                    tags = ankiTags,
-                    dupCheck = ankiDupCheck,
-                    dupScope = ankiDupScope,
-                    dupAction = ankiDupAction,
-                    sentence = miningSentence,
-                    offset = miningOffset,
-                    media = mediaInfo,
-                    coverBytes = coverBytes,
-                    sentenceAudioBytes = sentenceAudioBytes,
-                    glossaryIndex = glossaryIndex,
-                    selection = result.matched,
-                    selectedDict = selectedDict,
-                    popupSelection = popupSelection,
-                    styles = styles,
-                    forceOpen = forceOpen,
-                    type = type,
-                    syncOnCreate = ankiSyncOnCreate,
-                    profileId = activeProfile.id,
-                    titleId = titleId,
-                    mediaRequest = mediaRequest,
-                    dictionaryOrder = activeProfile.dictionaryOrder,
-                    dictionaryCategories = activeProfile.dictionaryCategoryMap(),
-                )
-                if (ankiResult is AnkiResult.Success || ankiResult is AnkiResult.CardExists || ankiResult is AnkiResult.OpenCard) {
+            }
+        } else {
+            pendingAnkiExpressions = pendingAnkiExpressions + expression
+            miningScope.launch {
+                try {
+                    val encoding = if (screenshotFieldMapped && cropMode != "no_screenshot") {
+                        onRequestScreenshot?.invoke()?.let { ImageEncoder.encode(it) }
+                    } else {
+                        null
+                    }
+                    val screenshotBytes = if (
+                        cropMode == chimahon.anki.AnkiScreenshotMode.ANIMATED_SCENE.storageValue &&
+                        onRequestAnimatedScene != null
+                    ) {
+                        onRequestAnimatedScene.invoke()
+                    } else {
+                        encoding?.bytes
+                    }
+                    val coverBytes = if (coverFieldMapped) onRequestCover?.invoke() else null
+                    val sentenceAudioBytes = if (sentenceAudioFieldMapped && mediaRequest == null) {
+                        onRequestSentenceAudio?.invoke()
+                    } else {
+                        null
+                    }
+                    val ankiResult = AnkiCardCreator.addToAnki(
+                        context = context,
+                        result = result,
+                        deck = ankiDeck,
+                        model = ankiModel,
+                        fieldMapJson = ankiFieldMap,
+                        tags = ankiTags,
+                        dupCheck = ankiDupCheck,
+                        dupScope = ankiDupScope,
+                        dupAction = ankiDupAction,
+                        sentence = miningSentence,
+                        offset = miningOffset,
+                        media = mediaInfo,
+                        glossaryIndex = glossaryIndex,
+                        screenshotBytes = screenshotBytes,
+                        coverBytes = coverBytes,
+                        sentenceAudioBytes = sentenceAudioBytes,
+                        selection = result.matched,
+                        selectedDict = selectedDict,
+                        popupSelection = popupSelection,
+                        styles = styles,
+                        forceOpen = forceOpen,
+                        type = type,
+                        syncOnCreate = ankiSyncOnCreate,
+                        profileId = activeProfile.id,
+                        titleId = titleId,
+                        mediaRequest = mediaRequest,
+                        dictionaryOrder = activeProfile.dictionaryOrder,
+                        dictionaryCategories = activeProfile.dictionaryCategoryMap(),
+                    )
                     withContext(kotlinx.coroutines.Dispatchers.Main) {
                         when (ankiResult) {
                             is AnkiResult.Success -> {
                                 updateStatus(result.term.expression, ankiResult.noteId)
                                 onAnkiMediaWarnings(ankiResult.mediaWarnings)
-                                dismissPopup()
-                                onCropTriggered.invoke(ankiResult.noteId, glossaryIndex)
+                                context.toast(MR.strings.anki_card_added)
                             }
                             is AnkiResult.CardExists -> {
                                 updateStatus(result.term.expression, ankiResult.noteId)
@@ -815,93 +911,16 @@ fun OcrLookupPopup(
                                 updateStatus(result.term.expression, ankiResult.noteId)
                                 chimahon.anki.AnkiDroidBridge(context).guiBrowseNotes(ankiResult.noteIds)
                             }
-                            else -> {}
-                        }
-                    }
-                } else {
-                    withContext(kotlinx.coroutines.Dispatchers.Main) {
-                        when (ankiResult) {
                             is AnkiResult.PermissionDenied -> context.toast(MR.strings.pref_anki_permission_denied)
                             is AnkiResult.Error -> context.toast(
                                 context.stringResource(MR.strings.anki_card_error, ankiResult.message),
                             )
                             is AnkiResult.NotConfigured -> context.toast(MR.strings.anki_not_configured)
-                            else -> {}
                         }
                     }
-                }
-            }
-        } else {
-            miningScope.launch {
-                val encoding = if (screenshotFieldMapped && cropMode != "no_screenshot") {
-                    onRequestScreenshot?.invoke()?.let { ImageEncoder.encode(it) }
-                } else {
-                    null
-                }
-                val screenshotBytes = if (
-                    cropMode == chimahon.anki.AnkiScreenshotMode.ANIMATED_SCENE.storageValue &&
-                    onRequestAnimatedScene != null
-                ) {
-                    onRequestAnimatedScene.invoke()
-                } else {
-                    encoding?.bytes
-                }
-                val coverBytes = if (coverFieldMapped) onRequestCover?.invoke() else null
-                val sentenceAudioBytes = if (sentenceAudioFieldMapped && mediaRequest == null) {
-                    onRequestSentenceAudio?.invoke()
-                } else {
-                    null
-                }
-                val ankiResult = AnkiCardCreator.addToAnki(
-                    context = context,
-                    result = result,
-                    deck = ankiDeck,
-                    model = ankiModel,
-                    fieldMapJson = ankiFieldMap,
-                    tags = ankiTags,
-                    dupCheck = ankiDupCheck,
-                    dupScope = ankiDupScope,
-                    dupAction = ankiDupAction,
-                    sentence = miningSentence,
-                    offset = miningOffset,
-                    media = mediaInfo,
-                    glossaryIndex = glossaryIndex,
-                    screenshotBytes = screenshotBytes,
-                    coverBytes = coverBytes,
-                    sentenceAudioBytes = sentenceAudioBytes,
-                    selection = result.matched,
-                    selectedDict = selectedDict,
-                    popupSelection = popupSelection,
-                    styles = styles,
-                    forceOpen = forceOpen,
-                    type = type,
-                    syncOnCreate = ankiSyncOnCreate,
-                    profileId = activeProfile.id,
-                    titleId = titleId,
-                    mediaRequest = mediaRequest,
-                    dictionaryOrder = activeProfile.dictionaryOrder,
-                    dictionaryCategories = activeProfile.dictionaryCategoryMap(),
-                )
-                withContext(kotlinx.coroutines.Dispatchers.Main) {
-                    when (ankiResult) {
-                        is AnkiResult.Success -> {
-                            updateStatus(result.term.expression, ankiResult.noteId)
-                            onAnkiMediaWarnings(ankiResult.mediaWarnings)
-                            context.toast(MR.strings.anki_card_added)
-                        }
-                        is AnkiResult.CardExists -> {
-                            updateStatus(result.term.expression, ankiResult.noteId)
-                            context.toast(MR.strings.anki_card_exists)
-                        }
-                        is AnkiResult.OpenCard -> {
-                            updateStatus(result.term.expression, ankiResult.noteId)
-                            chimahon.anki.AnkiDroidBridge(context).guiBrowseNotes(ankiResult.noteIds)
-                        }
-                        is AnkiResult.PermissionDenied -> context.toast(MR.strings.pref_anki_permission_denied)
-                        is AnkiResult.Error -> context.toast(
-                            context.stringResource(MR.strings.anki_card_error, ankiResult.message),
-                        )
-                        is AnkiResult.NotConfigured -> context.toast(MR.strings.anki_not_configured)
+                } finally {
+                    withContext(kotlinx.coroutines.Dispatchers.Main + kotlinx.coroutines.NonCancellable) {
+                        pendingAnkiExpressions = pendingAnkiExpressions - expression
                     }
                 }
             }
@@ -1261,10 +1280,10 @@ fun OcrLookupPopup(
         } else if (recursiveNavMode == "popup") {
             // Sync lookup (same warm path as pushLookup's recursive branch),
             // then create a child popup with the results — no parent WebView update.
-            val cleanQuery = word.replace(Regex("[\\s\\p{Punct}「」『』【】（）〔〕［］｛｝〈〉《》…、。！？!?]+"), "").trim()
-            if (cleanQuery.isNotBlank() && cleanQuery.any { it.code > 127 }) {
+            val cleanQuery = cleanRecursivePopupQuery(word, activeProfile.languageCode)
+            if (cleanQuery.isNotBlank()) {
                 val result = runCatching {
-                    repository.lookup(cleanQuery, dictionaryPaths, activeProfile.languageCode)
+                    repository.lookupWithSearchResolution(cleanQuery, dictionaryPaths, activeProfile)
                 }.getOrElse {
                     chimahon.DictionaryRepository.LookupResult2(
                         results = emptyList(),
@@ -1726,6 +1745,7 @@ fun OcrLookupPopup(
                             showPitchText = showPitchText,
                             activeProfile = activeProfile,
                             existingExpressions = existingExpressions,
+                            pendingAnkiExpressions = pendingAnkiExpressions,
                             entryJsons = entryJsons,
                             customCss = customCss,
                             eInkMode = eInkMode,
@@ -1914,6 +1934,33 @@ fun OcrLookupPopup(
             isRecursiveChild = true,
             titleId = titleId,
         )
+    }
+}
+
+private val RECURSIVE_EDGE_PUNCT_REGEX =
+    Regex("^[\\s\\p{Punct}「」『』【】（）〔〕［］｛｝〈〉《》…、。！？!?]+|[\\s\\p{Punct}「」『』【】（）〔〕［］｛｝〈〉《》…、。！？!?]+$")
+private val RECURSIVE_CJK_STRIP_REGEX =
+    Regex("[\\s\\p{Punct}「」『』【】（）〔〕［］｛｝〈〉《》…、。！？!?]+")
+private val RECURSIVE_WHITESPACE_REGEX = Regex("\\s+")
+private val CJK_BASE_LANGS = setOf("ja", "zh", "yue", "ko")
+
+internal fun cleanRecursivePopupQuery(query: String, languageCode: String): String {
+    val trimmed = query.replace(RECURSIVE_EDGE_PUNCT_REGEX, "").trim()
+    if (trimmed.isEmpty()) return ""
+    val baseLang = languageCode.trim().substringBefore('-').substringBefore('_').lowercase()
+    val hasCjk = trimmed.any { ch ->
+        val code = ch.code
+        code in 0x3000..0x9FFF ||
+            code in 0xF900..0xFAFF ||
+            code in 0xFF00..0xFFEF ||
+            code in 0x1100..0x11FF ||
+            code in 0x3130..0x318F ||
+            code in 0xAC00..0xD7AF
+    }
+    return if (hasCjk || (baseLang in CJK_BASE_LANGS && trimmed.any { it.code > 127 })) {
+        trimmed.replace(RECURSIVE_CJK_STRIP_REGEX, "").trim()
+    } else {
+        trimmed.replace(RECURSIVE_WHITESPACE_REGEX, " ").trim()
     }
 }
 
