@@ -184,9 +184,8 @@ fun GestureHandler(
                     var dismissedPanelOnPress = false
                     val doubleTapWindowMillis = 220L
                     val doubleTapDistance = viewConfiguration.touchSlop * 4
-                    val controlsOnLongTapOnly = toggleControlsOnLongTap &&
-                        disableLongPressScr &&
-                        !areControlsLocked
+                    fun controlsOnLongTapOnly(): Boolean =
+                        toggleControlsOnLongTap && disableLongPressScr
 
                     detectTapGestures(
                         onTap = { position ->
@@ -253,7 +252,8 @@ fun GestureHandler(
                                         lastTapAt = 0L
                                         val action = resolveSingleTapAction(
                                             controlsShown = viewModel.controlsShown.value,
-                                            controlsOnLongTapOnly = controlsOnLongTapOnly,
+                                            controlsLocked = areControlsLocked,
+                                            controlsOnLongTapOnly = controlsOnLongTapOnly(),
                                         )
                                         when (action) {
                                             SingleTapAction.ShowControls -> viewModel.showControls()
@@ -319,7 +319,7 @@ fun GestureHandler(
                                 ) {
                                     return@detectTapGestures
                                 }
-                                if (controlsOnLongTapOnly) {
+                                if (controlsOnLongTapOnly()) {
                                     if (viewModel.controlsShown.value) {
                                         viewModel.hideControls()
                                     } else {

@@ -8,9 +8,11 @@ internal enum class SingleTapAction {
 
 internal fun resolveSingleTapAction(
     controlsShown: Boolean,
+    controlsLocked: Boolean,
     controlsOnLongTapOnly: Boolean,
 ): SingleTapAction = when {
     controlsShown -> SingleTapAction.HideControls
+    controlsLocked -> SingleTapAction.ShowControls
     controlsOnLongTapOnly -> SingleTapAction.None
     else -> SingleTapAction.ShowControls
 }
