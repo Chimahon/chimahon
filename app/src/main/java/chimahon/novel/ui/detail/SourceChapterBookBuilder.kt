@@ -52,11 +52,71 @@ object SourceChapterBookBuilder {
         return "src_${source.id}_${key.sha256().take(16)}"
     }
 
-    internal fun chapterContentToXhtml(content: ChapterContent): String = when (content) {
+    internal fun chapterContentToXhtml(content: ChapterContent, baseUrl: String = ""): String = when (content) {
         is ChapterContent.Text -> buildChapterXhtml(content.text)
-        is ChapterContent.Html -> buildHtmlChapterXhtml(content.html)
-        is ChapterContent.Images -> buildImageChapterXhtml(content.urls)
-        is ChapterContent.Mixed -> buildMixedChapterXhtml(content.items)
+        is ChapterContent.Html -> buildHtmlChapterXhtml(content.html, baseUrl)
+        is ChapterContent.Images -> buildImageChapterXhtml(content.urls, baseUrl)
+        is ChapterContent.Mixed -> buildMixedChapterXhtml(content.items, baseUrl)
+    }
+
+    internal fun resolveChapterImageUrl(raw: String, baseUrl: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isBlank()) return ""
+        if (trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true) ||
+            trimmed.startsWith("data:", ignoreCase = true)
+        ) {
+            return trimmed
+        }
+        if (trimmed.startsWith("//")) {
+            val scheme = if (baseUrl.startsWith("http://", ignoreCase = true)) "http:" else "https:"
+            return "$scheme$trimmed"
+        }
+        if (baseUrl.isNotBlank()) {
+            runCatching { java.net.URI(baseUrl).resolve(trimmed).toString() }.getOrNull()
+                ?.takeIf { it.isNotBlank() }
+                ?.let { return it }
+        }
+        return trimmed
+    }
+
+    internal fun normalizeChapterImages(html: String, baseUrl: String = ""): String {
+        if (!html.contains("<img", ignoreCase = true)) return html
+        return try {
+            val doc = Jsoup.parseBodyFragment(html, baseUrl)
+            for (img in doc.select("img")) {
+                var src = img.attr("src").trim()
+                val isPlaceholder = src.isBlank() ||
+                    src.startsWith("data:image/svg", ignoreCase = true) ||
+                    src.startsWith("data:image/gif", ignoreCase = true)
+                if (isPlaceholder) {
+                    val lazyAttr = listOf("data-src", "data-lazy-src", "data-original", "data-url", "data-actualsrc")
+                        .firstNotNullOfOrNull { attr -> img.attr(attr).trim().takeIf { it.isNotBlank() } }
+                        ?: listOf("srcset", "data-srcset")
+                            .firstNotNullOfOrNull { attr ->
+                                img.attr(attr)
+                                    .substringBefore(",")
+                                    .trim()
+                                    .substringBefore(" ")
+                                    .trim()
+                                    .takeIf { it.isNotBlank() }
+                            }
+                    if (!lazyAttr.isNullOrBlank()) {
+                        src = lazyAttr
+                    }
+                }
+                if (src.isNotBlank()) {
+                    img.attr("src", src)
+                    val resolved = img.absUrl("src").ifBlank { resolveChapterImageUrl(src, baseUrl) }
+                    if (resolved.isNotBlank()) {
+                        img.attr("src", resolved)
+                    }
+                }
+            }
+            doc.body().html()
+        } catch (_: Exception) {
+            html
+        }
     }
 
     internal fun buildChapterXhtml(text: String): String = """<?xml version="1.0" encoding="utf-8"?>
@@ -68,8 +128,13 @@ ${text.escapeXml().replace("\n\n", "</p><p>").let { "<p>$it</p>" }}
 </body>
 </html>"""
 
-    internal fun buildHtmlChapterXhtml(html: String): String {
-        val sanitized = Jsoup.clean(html, SAFELIST)
+    internal fun buildHtmlChapterXhtml(html: String, baseUrl: String = ""): String {
+        val normalized = normalizeChapterImages(html, baseUrl)
+        val sanitized = if (baseUrl.isNotBlank()) {
+            Jsoup.clean(normalized, baseUrl, SAFELIST)
+        } else {
+            Jsoup.clean(normalized, SAFELIST)
+        }
         return """<?xml version="1.0" encoding="utf-8"?>
 <!DOCTYPE html>
 <html xmlns="http://www.w3.org/1999/xhtml">
@@ -80,9 +145,10 @@ $sanitized
 </html>"""
     }
 
-    private fun buildImageChapterXhtml(imageUrls: List<String>): String {
+    private fun buildImageChapterXhtml(imageUrls: List<String>, baseUrl: String = ""): String {
         val images = imageUrls.joinToString("\n") { url ->
-            """<div style="text-align:center;margin:0;page-break-after:always;"><img src="${url.escapeUrl()}" style="max-width:100%;height:auto;object-fit:contain;"/></div>"""
+            val resolved = resolveChapterImageUrl(url, baseUrl)
+            """<div style="text-align:center;margin:0;page-break-after:always;"><img src="${resolved.escapeUrl()}" style="max-width:100%;height:auto;object-fit:contain;"/></div>"""
         }
         return """<?xml version="1.0" encoding="utf-8"?>
 <!DOCTYPE html>
@@ -94,16 +160,23 @@ $images
 </html>"""
     }
 
-    private fun buildMixedChapterXhtml(items: List<ContentItem>): String {
+    private fun buildMixedChapterXhtml(items: List<ContentItem>, baseUrl: String = ""): String {
         val body = items.joinToString("\n") { item ->
             when (item) {
                 is ContentItem.Text -> item.text.escapeXml()
-                is ContentItem.Image -> """<div style="text-align:center;"><img src="${item.url.escapeUrl()}" style="max-width:100%;height:auto;"/></div>"""
-                is ContentItem.Html -> Jsoup.clean(item.html, SAFELIST)
-                is ContentItem.Images -> item.urls.joinToString("") { url ->
-                    """<div style="text-align:center;"><img src="${url.escapeUrl()}" style="max-width:100%;height:auto;"/></div>"""
+                is ContentItem.Image -> {
+                    val resolved = resolveChapterImageUrl(item.url, baseUrl)
+                    """<div style="text-align:center;"><img src="${resolved.escapeUrl()}" style="max-width:100%;height:auto;"/></div>"""
                 }
-                is ContentItem.Mixed -> buildMixedChapterXhtml(item.items)
+                is ContentItem.Html -> {
+                    val normalized = normalizeChapterImages(item.html, baseUrl)
+                    if (baseUrl.isNotBlank()) Jsoup.clean(normalized, baseUrl, SAFELIST) else Jsoup.clean(normalized, SAFELIST)
+                }
+                is ContentItem.Images -> item.urls.joinToString("") { url ->
+                    val resolved = resolveChapterImageUrl(url, baseUrl)
+                    """<div style="text-align:center;"><img src="${resolved.escapeUrl()}" style="max-width:100%;height:auto;"/></div>"""
+                }
+                is ContentItem.Mixed -> buildMixedChapterXhtml(item.items, baseUrl)
             }
         }
         return """<?xml version="1.0" encoding="utf-8"?>
@@ -144,31 +217,50 @@ $body
 
     private const val MAX_MIRRORED_IMAGE_BYTES = 8 * 1024 * 1024
 
+    private const val DEFAULT_IMAGE_UA =
+        "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+
     /**
      * Mirrors remote chapter images into [contentDir] for offline reading,
      * rewriting their srcs to local filenames. Anything that fails keeps its
      * remote URL. Operates on full xhtml documents; returns the (possibly
      * re-serialized) document.
      */
-    internal suspend fun mirrorChapterImages(xhtml: String, contentDir: java.io.File): String {
+    internal suspend fun mirrorChapterImages(
+        xhtml: String,
+        contentDir: java.io.File,
+        referer: String? = null,
+        userAgent: String? = null,
+    ): String {
         if (!xhtml.contains("<img", ignoreCase = true)) return xhtml
         return try {
             val client = Injekt.get<eu.kanade.tachiyomi.network.NetworkHelper>().client
+            val effectiveUserAgent = userAgent?.takeIf { it.isNotBlank() }
+                ?: runCatching { Injekt.get<eu.kanade.tachiyomi.network.NetworkPreferences>().defaultUserAgent().get() }
+                    .getOrNull()
+                    ?.takeIf { it.isNotBlank() }
+                ?: DEFAULT_IMAGE_UA
             val doc = Jsoup.parse(xhtml)
             var changed = false
             for (img in doc.select("img[src]")) {
-                val src = img.attr("src").trim()
+                var src = img.attr("src").trim()
+                if (src.startsWith("//")) src = "https:$src"
                 if (src.isBlank() || !(src.startsWith("http://") || src.startsWith("https://"))) continue
                 try {
                     val fileName = "img_" + src.sha256().take(16) + src.guessImageExtension()
                     val target = java.io.File(contentDir, fileName)
                     if (!target.isFile || target.length() <= 0L) {
-                        val request = okhttp3.Request.Builder()
+                        val requestBuilder = okhttp3.Request.Builder()
                             .url(src)
-                            .header("User-Agent", "Mozilla/5.0")
-                            .build()
-                        client.newCall(request).execute().use { response ->
+                            .header("User-Agent", effectiveUserAgent)
+                            .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+                        if (!referer.isNullOrBlank()) {
+                            requestBuilder.header("Referer", referer)
+                        }
+                        client.newCall(requestBuilder.build()).execute().use { response ->
                             if (!response.isSuccessful) return@use
+                            val contentType = response.header("Content-Type").orEmpty().lowercase()
+                            if (contentType.startsWith("text/html")) return@use
                             val bytes = response.body.bytes()
                             if (bytes.isEmpty() || bytes.size > MAX_MIRRORED_IMAGE_BYTES) return@use
                             target.writeBytes(bytes)
