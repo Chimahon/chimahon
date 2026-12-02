@@ -371,7 +371,8 @@ internal fun NativeTermCardContent(model: NativeTermCard, profile: AnkiProfile,
     onAnkiLookup: ((Int, Int?, String?, String?, Boolean) -> Unit)?,
     onRecursiveLookup: ((String, String?, Int?, Float?, Float?, String?) -> Unit)?,
     audioEnabled: Boolean, autoplay: Boolean, accent: Color, onBg: Color,
-    onTextSelectionActiveChange: ((Boolean) -> Unit)? = null) {
+    onTextSelectionActiveChange: ((Boolean) -> Unit)? = null,
+    onSelectionControllerChanged: ((NativeSelectionController?) -> Unit)? = null) {
     var open by remember(model) { mutableStateOf(model.initiallyOpen) }
     var processDetails by remember(model) { mutableStateOf(false) }
     var selected by remember(model) { mutableStateOf<String?>(null) }
@@ -463,7 +464,8 @@ internal fun NativeTermCardContent(model: NativeTermCard, profile: AnkiProfile,
             onTextSelectionChanged = { text ->
                 selectedText = text
                 onTextSelectionActiveChange?.invoke(!text.isNullOrEmpty())
-            })
+            },
+            onSelectionControllerChanged = onSelectionControllerChanged)
         val headHeight = with(model.layout.density) { model.documents.getValue(model.pieces.first().nodes).height.toDp() }
         /* Chrome follows the drawing by one frame: the first composition of a card then only builds
            the native view, which is what the popup must show; the audio and Anki controls arrive on

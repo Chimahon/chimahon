@@ -32,6 +32,14 @@ import kotlin.math.hypot
 public val LocalNativeGlossaryDocuments = compositionLocalOf<Map<List<StructuredNode>, NativeGlossaryDocument>> { emptyMap() }
 public val LocalLookupProfilingId = compositionLocalOf { 0L }
 
+public data class NativeSelectionController(
+    val text: String,
+    val onCopy: () -> Unit,
+    val onSelectAll: () -> Unit,
+    val onLookup: (() -> Unit)?,
+    val onClear: () -> Unit,
+)
+
 public fun createNativeGlossaryView(context: Context, document: NativeGlossaryDocument): NativeGlossaryView =
     NativeRenderDiagnostics.section(document.profilingId, document.profilingPlanId, "document.view.create",
         "document=${System.identityHashCode(document)}") { NativeGlossaryView(context) }
@@ -48,6 +56,7 @@ public class NativeGlossaryView(context: Context) : View(context) {
     private var detailsAction: ((NativeGlossaryDetails) -> Unit)? = null
     private var longAction: ((StructuredNode.Element) -> Unit)? = null
     private var textSelectionChanged: ((String?) -> Unit)? = null
+    private var selectionControllerChanged: ((NativeSelectionController?) -> Unit)? = null
     private var kanjiLookup: ((String) -> Unit)? = null
     private var recursiveLookup: ((NativeGlossaryHit) -> Unit)? = null
     private var recursiveSelection: NativeRecursiveSelection? = null
@@ -124,12 +133,14 @@ public class NativeGlossaryView(context: Context) : View(context) {
     fun bind(value: NativeGlossaryDocument, name: String, onLookup: ((String) -> Unit)?, onToggle: (StructuredNode.Element) -> Unit,
         onLongAction: ((StructuredNode.Element) -> Unit)? = null, onKanjiLookup: ((String) -> Unit)? = null,
         onRecursiveLookup: ((NativeGlossaryHit) -> Unit)? = null, selection: NativeRecursiveSelection? = null,
-        onDetails: ((NativeGlossaryDetails) -> Unit)? = null, onTextSelectionChanged: ((String?) -> Unit)? = null) {
+        onDetails: ((NativeGlossaryDetails) -> Unit)? = null, onTextSelectionChanged: ((String?) -> Unit)? = null,
+        onSelectionControllerChanged: ((NativeSelectionController?) -> Unit)? = null) {
         lookup = onLookup
         toggle = onToggle
         detailsAction = onDetails
         longAction = onLongAction
         textSelectionChanged = onTextSelectionChanged
+        selectionControllerChanged = onSelectionControllerChanged
         kanjiLookup = onKanjiLookup
         recursiveLookup = onRecursiveLookup
         recursiveSelection = selection
@@ -372,6 +383,7 @@ public class NativeGlossaryView(context: Context) : View(context) {
             invalidate()
             textSelectionChanged?.invoke(null)
         }
+        selectionControllerChanged?.invoke(null)
     }
 
     private fun handleRadiusPx(): Float = 8f * resources.displayMetrics.density
@@ -465,7 +477,7 @@ public class NativeGlossaryView(context: Context) : View(context) {
             }
             return
         }
-        actionMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             val callback = object : ActionMode.Callback2() {
                 override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
                     menu.add(Menu.NONE, MENU_COPY, 0, android.R.string.copy)
@@ -523,6 +535,30 @@ public class NativeGlossaryView(context: Context) : View(context) {
             }
             runCatching { startActionMode(callback) }.getOrNull()
         }
+        actionMode = mode
+        if (mode == null) {
+            publishSelectionController()
+        } else {
+            selectionControllerChanged?.invoke(null)
+        }
+    }
+
+    private fun publishSelectionController() {
+        val currentText = textSelectionString
+        if (currentText.isEmpty() || textSelectionRects.isEmpty()) {
+            selectionControllerChanged?.invoke(null)
+            return
+        }
+        val canLookup = recursiveLookup != null || lookup != null
+        selectionControllerChanged?.invoke(
+            NativeSelectionController(
+                text = currentText,
+                onCopy = { performSelectionCopy() },
+                onSelectAll = { performSelectionSelectAll(mode = null) },
+                onLookup = if (canLookup) ({ performSelectionLookup() }) else null,
+                onClear = { clearTextSelection() },
+            ),
+        )
     }
 
     private fun computeSelectionBounds(outRect: Rect) {
@@ -543,42 +579,57 @@ public class NativeGlossaryView(context: Context) : View(context) {
         )
     }
 
+    private fun performSelectionCopy() {
+        val chosen = textSelectionString
+        if (chosen.isNotEmpty()) {
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            clipboard?.setPrimaryClip(ClipData.newPlainText("Chimahon", chosen))
+            Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
+        }
+        clearTextSelection()
+    }
+
+    private fun performSelectionSelectAll(mode: ActionMode?): Boolean {
+        val surface = textSelectionSurface ?: return false
+        val bounds = surface.sourceBounds() ?: return false
+        if (bounds.size == 2 && bounds[1] > bounds[0]) {
+            setTextSelection(surface, bounds[0], bounds[1], showToolbar = false)
+            if (mode != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    mode.invalidateContentRect()
+                }
+            } else {
+                publishSelectionController()
+            }
+            return true
+        }
+        return false
+    }
+
+    private fun performSelectionLookup() {
+        val chosen = textSelectionString.trim()
+        val rect = Rect()
+        computeSelectionBounds(rect)
+        val (tapX, tapY) = windowTapDp(rect.exactCenterX(), rect.exactCenterY())
+        clearTextSelection()
+        if (chosen.isNotEmpty()) {
+            if (recursiveLookup != null) {
+                recursiveLookup?.invoke(NativeGlossaryHit(lookup = chosen, tapX = tapX, tapY = tapY))
+            } else {
+                lookup?.invoke(chosen)
+            }
+        }
+    }
+
     private fun handleSelectionAction(itemId: Int, mode: ActionMode): Boolean {
         when (itemId) {
             MENU_COPY -> {
-                val chosen = textSelectionString
-                if (chosen.isNotEmpty()) {
-                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                    clipboard?.setPrimaryClip(ClipData.newPlainText("Chimahon", chosen))
-                    Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
-                }
-                clearTextSelection()
+                performSelectionCopy()
                 return true
             }
-            MENU_SELECT_ALL -> {
-                val surface = textSelectionSurface ?: return false
-                val bounds = surface.sourceBounds() ?: return false
-                if (bounds.size == 2 && bounds[1] > bounds[0]) {
-                    setTextSelection(surface, bounds[0], bounds[1], showToolbar = false)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                        mode.invalidateContentRect()
-                    }
-                }
-                return true
-            }
+            MENU_SELECT_ALL -> return performSelectionSelectAll(mode)
             MENU_LOOKUP -> {
-                val chosen = textSelectionString.trim()
-                val rect = Rect()
-                computeSelectionBounds(rect)
-                val (tapX, tapY) = windowTapDp(rect.exactCenterX(), rect.exactCenterY())
-                clearTextSelection()
-                if (chosen.isNotEmpty()) {
-                    if (recursiveLookup != null) {
-                        recursiveLookup?.invoke(NativeGlossaryHit(lookup = chosen, tapX = tapX, tapY = tapY))
-                    } else {
-                        lookup?.invoke(chosen)
-                    }
-                }
+                performSelectionLookup()
                 return true
             }
         }

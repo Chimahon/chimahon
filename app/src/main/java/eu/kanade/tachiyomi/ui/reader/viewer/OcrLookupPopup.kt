@@ -8,8 +8,10 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -24,9 +26,12 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import eu.kanade.tachiyomi.ui.dictionary.compose.NativeSelectionController
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -245,9 +250,13 @@ fun OcrLookupPopup(
     }
     var contentReady by remember { mutableStateOf(false) }
     var nativeTextSelectionActive by remember { mutableStateOf(false) }
-    LaunchedEffect(visible) {
+    var activeSelectionController by remember { mutableStateOf<NativeSelectionController?>(null) }
+    LaunchedEffect(visible, lookupString) {
         if (!visible) {
             nativeTextSelectionActive = false
+            activeSelectionController = null
+        } else {
+            activeSelectionController = null
         }
     }
     var readyNativeFrameId by remember(visible) { mutableStateOf<String?>(null) }
@@ -1646,6 +1655,41 @@ fun OcrLookupPopup(
                 if (recursiveNavMode == "popup" && dismissOnOutsideTap) {
                     PopupCloseChrome()
                 }
+                activeSelectionController?.let { selCtrl ->
+                    Surface(
+                        color = colorScheme.surfaceVariant.copy(alpha = 0.94f),
+                        contentColor = colorScheme.onSurfaceVariant,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            TextButton(
+                                onClick = selCtrl.onCopy,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            ) { Text("Copy", style = MaterialTheme.typography.labelMedium) }
+                            TextButton(
+                                onClick = selCtrl.onSelectAll,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            ) { Text("Select all", style = MaterialTheme.typography.labelMedium) }
+                            selCtrl.onLookup?.let { onSelLookup ->
+                                TextButton(
+                                    onClick = onSelLookup,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                ) { Text("Lookup", style = MaterialTheme.typography.labelMedium) }
+                            }
+                            TextButton(
+                                onClick = selCtrl.onClear,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            ) { Text("Clear", style = MaterialTheme.typography.labelMedium) }
+                        }
+                    }
+                    HorizontalDivider(color = colorScheme.outlineVariant.copy(alpha = 0.5f))
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1710,6 +1754,7 @@ fun OcrLookupPopup(
                             onNavigateReady = onNativeNavigateReady,
                             requestFocusOnMount = true,
                             onTextSelectionActiveChange = { nativeTextSelectionActive = it },
+                            onSelectionControllerChanged = { activeSelectionController = it },
                             modifier = Modifier.fillMaxSize(),
                         )
                         }

@@ -344,6 +344,7 @@ fun DictionaryEntryCompose(
     /** Mirrors DictionaryEntryWebView's `requestFocusOnMount` (the popup WebView hosts set it). */
     requestFocusOnMount: Boolean = false,
     onTextSelectionActiveChange: ((Boolean) -> Unit)? = null,
+    onSelectionControllerChanged: ((NativeSelectionController?) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val appearance = rememberDictionaryRenderAppearance(eInkMode)
@@ -713,7 +714,8 @@ fun DictionaryEntryCompose(
                                     } else {
                                         activeSelectionCards - index
                                     }
-                                })
+                                },
+                                onSelectionControllerChanged = onSelectionControllerChanged)
                         }
                     }
                 }
