@@ -8,7 +8,7 @@ import uy.kohesive.injekt.api.get
 /**
  * Remote control for an open dictionary popup, independent of the active renderer.
  * Hosts fill it from `OcrLookupPopup(onNativeNavigateReady, onNativeMineReady)` and their popup
- * WebView.
+ * WebView. The topmost registered popup (e.g. a recursive child) wins over these fields.
  */
 class DictionaryPopupHandle {
     var nativeNavigate: ((Int) -> Unit)? = null
@@ -19,18 +19,21 @@ class DictionaryPopupHandle {
         get() = Injekt.get<DictionaryPreferences>().renderer().get() == DictionaryPreferences.RENDERER_WEBVIEW
 
     fun navigate(delta: Int) {
+        val top = DictionaryPopupControls.top()
         if (usesWebView) {
-            webView?.evaluateJavascript("window.DictionaryRenderer && window.DictionaryRenderer.navigate($delta);", null)
+            (top?.webView ?: webView)
+                ?.evaluateJavascript("window.DictionaryRenderer && window.DictionaryRenderer.navigate($delta);", null)
         } else {
-            nativeNavigate?.invoke(delta)
+            (top?.navigate ?: nativeNavigate)?.invoke(delta)
         }
     }
 
     fun mineCurrent() {
+        val top = DictionaryPopupControls.top()
         if (usesWebView) {
-            webView?.evaluateJavascript(MINE_CURRENT_ENTRY_JS, null)
+            (top?.webView ?: webView)?.evaluateJavascript(MINE_CURRENT_ENTRY_JS, null)
         } else {
-            nativeMine?.invoke()
+            (top?.mine ?: nativeMine)?.invoke()
         }
     }
 

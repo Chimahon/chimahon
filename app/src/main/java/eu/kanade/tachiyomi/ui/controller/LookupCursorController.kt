@@ -1,8 +1,6 @@
 package eu.kanade.tachiyomi.ui.controller
 
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -55,19 +53,58 @@ class LookupCursorController<K>(
 
         /** Length of the dictionary match for [text], used by word navigation. */
         suspend fun matchLength(text: String): Int? = null
+
+        /**
+         * Hosts whose pages change without telling the controller (e.g. subtitle seeks) return the
+         * delay after which a cursor following a page turn should reappear.
+         */
+        val pageTurnSettleMillis: Long? get() = null
+
+        /**
+         * True for scrollable text (popup definitions): at the edge [turnPage] scrolls, and the
+         * cursor stays on its character and continues once the new text is loaded.
+         */
+        val scrollsInPlace: Boolean get() = false
+
+        /** Scrolls [rect] into view; returns true when it scrolled and the geometry changed. */
+        fun ensureVisible(rect: CursorRect): Boolean = false
+
+        /** Hide the cursor once a lookup started (the text under it is about to be replaced). */
+        val hideAfterLookup: Boolean get() = false
+
+        /** Called whenever the cursor moved, appeared (non-null) or disappeared (null). */
+        /** Called whenever the drawn cursor changed: moved, grew to a word, appeared or disappeared (null). */
+        fun onCursorShape(shape: CursorShape?) {}
     }
 
     private sealed interface Command {
         data class Action(val action: ControllerAction) : Command
         data object Reveal : Command
         data object Revalidate : Command
+        data object Show : Command
     }
 
     private enum class Placement { START, END }
 
     /** Screen rectangle of the cursor glyph, observed by the hosts' overlays. */
-    var cursorRect by mutableStateOf<CursorRect?>(null)
-        private set
+    private val cursorRectState = mutableStateOf<CursorRect?>(null)
+
+    /** Screen rectangle of the character under the cursor (scrolling, hit testing). */
+    var cursorRect: CursorRect?
+        get() = cursorRectState.value
+        private set(value) {
+            cursorRectState.value = value
+        }
+
+    private val cursorShapeState = mutableStateOf<CursorShape?>(null)
+
+    /** What the overlays draw: the character, or the whole word with "cursor spans word". */
+    var cursorShape: CursorShape?
+        get() = cursorShapeState.value
+        private set(value) {
+            cursorShapeState.value = value
+            host.onCursorShape(value)
+        }
 
     val isCursorVisible: Boolean get() = cursorRect != null
 
@@ -81,6 +118,8 @@ class LookupCursorController<K>(
     private var pendingPlacement: Placement? = null
     private var lookupJob: Job? = null
     private var revealJob: Job? = null
+    private var spanJob: Job? = null
+    private var spanJobKey: CursorKey<K>? = null
 
     init {
         scope.launch {
@@ -93,6 +132,7 @@ class LookupCursorController<K>(
                             model = null
                             ensureModel()
                         }
+                        Command.Show -> ensureModel()?.let { if (showIfHidden(it)) keepVisible() }
                     }
                 }
             }
@@ -122,9 +162,17 @@ class LookupCursorController<K>(
             ControllerAction.PREVIOUS_PAGE,
             ControllerAction.TOGGLE_MENU,
             -> true
+            else -> false
         }
         if (applies) commands.trySend(Command.Action(action))
         return applies
+    }
+
+    /** Shows the cursor (at the estimated reading position) without looking anything up. */
+    fun show(): Boolean {
+        if (!host.hasText()) return false
+        commands.trySend(Command.Show)
+        return true
     }
 
     /**
@@ -158,6 +206,12 @@ class LookupCursorController<K>(
         val key = lastLookupKey ?: return
         matchKey = key
         matchLength = length
+        // The popup lookup already measured the word: grow the cursor without another lookup.
+        if (key == positionKey && length > 0 && preferences.cursorSpansWord().get()) {
+            spanJob?.cancel()
+            val current = position ?: return
+            model?.let { cursorShape = it.shapeOf(current, length) }
+        }
     }
 
     fun hideCursor() {
@@ -168,9 +222,11 @@ class LookupCursorController<K>(
 
     private fun clearCursor() {
         lookupJob?.cancel()
+        spanJob?.cancel()
         position = null
         positionKey = null
         cursorRect = null
+        cursorShape = null
     }
 
     private suspend fun process(action: ControllerAction) {
@@ -188,10 +244,28 @@ class LookupCursorController<K>(
             ControllerAction.POPUP_PREVIOUS_ENTRY -> host.navigatePopup(-1)
             ControllerAction.MINE -> host.mineFromPopup()
             ControllerAction.NEXT_PAGE, ControllerAction.PREVIOUS_PAGE -> {
+                val follow = isCursorVisible
                 hideCursor()
-                host.turnPage(action == ControllerAction.NEXT_PAGE)
+                if (host.isPopupVisible) host.dismissPopup()
+                // A visible cursor follows to the start of the new page so reading can continue.
+                if (follow) pendingPlacement = Placement.START
+                if (!host.turnPage(action == ControllerAction.NEXT_PAGE)) {
+                    pendingPlacement = null
+                } else if (follow) {
+                    scheduleRevealIfSilent()
+                }
             }
             ControllerAction.TOGGLE_MENU -> host.toggleMenu()
+            else -> Unit
+        }
+    }
+
+    private fun scheduleRevealIfSilent() {
+        val settle = host.pageTurnSettleMillis ?: return
+        revealJob?.cancel()
+        revealJob = scope.launch {
+            delay(settle)
+            commands.trySend(Command.Reveal)
         }
     }
 
@@ -222,7 +296,8 @@ class LookupCursorController<K>(
     }
 
     private fun estimatedStart(model: LookupCursorModel<K>): CursorPosition? {
-        if (!preferences.cursorStartsAtReadingPosition().get()) return model.firstLookupable()
+        // Scrollable hosts estimate "the first visible character", which is not a reading-speed guess.
+        if (!host.scrollsInPlace && !preferences.cursorStartsAtReadingPosition().get()) return model.firstLookupable()
         val read = host.estimateCharsRead(model) ?: return model.firstLookupable()
         return model.readingPosition(read)
     }
@@ -231,6 +306,36 @@ class LookupCursorController<K>(
         position = target
         positionKey = model.keyOf(target)
         cursorRect = model.glyph(target)?.rect
+        updateShape(model, target)
+    }
+
+    /**
+     * Draws the character at once; with "cursor spans word" it then grows to the word. Spaced
+     * scripts and already measured words are immediate, otherwise the dictionary match is resolved
+     * once the cursor rests, so held-down keys do not queue a lookup per character.
+     */
+    private fun updateShape(model: LookupCursorModel<K>, target: CursorPosition) {
+        val key = positionKey
+        // A rebuild of the same text (revalidation) keeps the lookup already running for this key.
+        if (spanJobKey != key) spanJob?.cancel()
+        if (!preferences.cursorSpansWord().get()) {
+            cursorShape = model.shapeOf(target)
+            return
+        }
+        val known = model.spacedWordLength(target) ?: knownMatchLength()
+        cursorShape = model.shapeOf(target, known ?: 1)
+        if (known != null || key == null) return
+        if (spanJobKey == key && spanJob?.isActive == true) return
+        spanJobKey = key
+        spanJob = scope.launch {
+            delay(SPAN_DEBOUNCE_MILLIS)
+            val length = resolveMatchLength(model, target) ?: return@launch
+            if (positionKey != key) return@launch
+            matchKey = key
+            matchLength = length
+            val current = position ?: return@launch
+            cursorShape = (this@LookupCursorController.model ?: model).shapeOf(current, length)
+        }
     }
 
     private suspend fun moveCursor(action: ControllerAction) {
@@ -258,11 +363,42 @@ class LookupCursorController<K>(
             }
         }
         if (target == null) {
-            onEdge(forward)
+            if (host.scrollsInPlace) {
+                scrollPastEdge(action, forward)
+            } else {
+                onEdge(forward)
+            }
             return
         }
         applyPosition(model, target)
+        keepVisible()
         maybeLookupWhileMoving()
+    }
+
+    /** Scrolls the cursor's glyph into view, then re-reads the geometry it moved to. */
+    private suspend fun keepVisible() {
+        val rect = cursorRect ?: return
+        if (!host.ensureVisible(rect)) return
+        delay(SCROLL_SETTLE_MILLIS)
+        model = null
+        ensureModel()
+    }
+
+    /** Scrollable text: load the text past the edge, then retry the same move once. */
+    private suspend fun scrollPastEdge(action: ControllerAction, forward: Boolean) {
+        if (!host.turnPage(forward)) return
+        delay(SCROLL_SETTLE_MILLIS)
+        model = null
+        val reloaded = ensureModel() ?: return
+        val current = position ?: return
+        val line = reloaded.line(current) ?: return
+        val target = when (action) {
+            ControllerAction.NEXT_WORD -> reloaded.stepWord(current, forward = true)
+            ControllerAction.PREVIOUS_WORD -> reloaded.stepWord(current, forward = false)
+            else -> action.cursorStep(line.vertical)?.let { reloaded.step(current, it) }
+        } ?: return
+        applyPosition(reloaded, target)
+        keepVisible()
     }
 
     private fun onEdge(forward: Boolean) {
@@ -274,6 +410,7 @@ class LookupCursorController<K>(
             pendingPlacement = null
         } else {
             clearCursor()
+            scheduleRevealIfSilent()
         }
     }
 
@@ -304,6 +441,7 @@ class LookupCursorController<K>(
         val target = position ?: return
         lastLookupKey = positionKey
         host.lookupAt(model, target)
+        if (host.hideAfterLookup) hideCursor()
     }
 
     private fun maybeLookupWhileMoving() {
@@ -329,6 +467,8 @@ class LookupCursorController<K>(
 
     companion object {
         private const val LOOKUP_DEBOUNCE_MILLIS = 140L
+        private const val SCROLL_SETTLE_MILLIS = 220L
+        private const val SPAN_DEBOUNCE_MILLIS = 120L
         private const val MATCH_TIMEOUT_MILLIS = 600L
 
         /** Characters read in [elapsedMillis] at [charsPerHour]. */

@@ -18,7 +18,8 @@ import uy.kohesive.injekt.api.get
 class ControllerKeyDispatcher(
     private val preferences: ControllerPreferences = Injekt.get(),
 ) {
-    private val consumedKeys = mutableSetOf<Int>()
+    /** Keys whose down was consumed, with the binding that fired so repeats re-fire the same one. */
+    private val consumedKeys = mutableMapOf<Int, BindingSlot>()
     private var cachedRaw: String? = null
     private var cachedBindings: ControllerBindings = ControllerBindings.DEFAULT
 
@@ -33,14 +34,17 @@ class ControllerKeyDispatcher(
         return cachedBindings
     }
 
-    /** The action bound to [event]'s key, ignoring the enabled switch and modifiers. */
-    fun actionFor(event: KeyEvent): ControllerAction? = bindings().actionFor(event.keyCode)
-
     /**
+     * @param contexts the active contexts, most specific first. The key goes to the first context
+     * binding it whose handler accepts; declined keys continue to the next context, then fall through.
      * @param handler performs the action and returns whether it applied in the current state.
      * @return true when the event was consumed.
      */
-    fun dispatch(event: KeyEvent, handler: (ControllerAction) -> Boolean): Boolean {
+    fun dispatch(
+        event: KeyEvent,
+        contexts: List<ControllerContext>,
+        handler: (ControllerAction, ControllerContext) -> Boolean,
+    ): Boolean {
         if (!isEnabled) {
             consumedKeys.clear()
             return false
@@ -50,17 +54,23 @@ class ControllerKeyDispatcher(
             KeyEvent.ACTION_DOWN -> {
                 // Ctrl/Alt/Meta combinations keep their existing meaning (e.g. Ctrl+Right = next chapter).
                 if (event.isCtrlPressed || event.isAltPressed || event.isMetaPressed) return false
-                val action = bindings().actionFor(code) ?: return false
                 if (event.repeatCount > 0) {
-                    if (code !in consumedKeys) return false
-                    if (action.repeatable) handler(action)
+                    val slot = consumedKeys[code] ?: return false
+                    if (slot.action.repeatable) handler(slot.action, slot.context)
                     return true
                 }
-                val handled = handler(action)
-                if (handled) consumedKeys += code else consumedKeys -= code
-                handled
+                consumedKeys -= code
+                val bindings = bindings()
+                for (context in contexts) {
+                    val action = bindings.actionFor(context, code) ?: continue
+                    if (handler(action, context)) {
+                        consumedKeys[code] = BindingSlot(context, action)
+                        return true
+                    }
+                }
+                false
             }
-            KeyEvent.ACTION_UP -> consumedKeys.remove(code)
+            KeyEvent.ACTION_UP -> consumedKeys.remove(code) != null
             else -> code in consumedKeys
         }
     }

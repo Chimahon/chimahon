@@ -16,6 +16,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
@@ -42,10 +43,12 @@ import dev.icerock.moko.resources.StringResource
 import eu.kanade.presentation.more.settings.Preference
 import eu.kanade.tachiyomi.ui.controller.ControllerAction
 import eu.kanade.tachiyomi.ui.controller.ControllerBindings
+import eu.kanade.tachiyomi.ui.controller.ControllerContext
 import eu.kanade.tachiyomi.ui.controller.ControllerPreferences
 import eu.kanade.tachiyomi.ui.controller.RESERVED_KEY_CODES
 import eu.kanade.tachiyomi.ui.controller.keyCodeLabel
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.persistentMapOf
 import tachiyomi.i18n.kmk.KMR
 import tachiyomi.presentation.core.util.collectAsState
 import uy.kohesive.injekt.Injekt
@@ -74,9 +77,10 @@ object SettingsControllerScreen : SearchableSettings {
                     Preference.PreferenceItem.SwitchPreference(
                         preference = preferences.enabled(),
                         title = "Controller and keyboard actions",
-                        subtitle = "Use the bindings below in the novel reader, manga reader (OCR) and player " +
-                            "(subtitles). Bound keys replace their default action, e.g. the D-pad moves the " +
-                            "lookup cursor instead of turning pages while text is on screen.",
+                        subtitle = "Use the bindings below in the novel reader, manga reader (OCR), player " +
+                            "(subtitles), dictionary popups and the rest of the app. Bound keys replace their " +
+                            "default action, e.g. the D-pad moves the lookup cursor instead of turning pages " +
+                            "while text is on screen.",
                     ),
                     Preference.PreferenceItem.SwitchPreference(
                         preference = preferences.cursorStartsAtReadingPosition(),
@@ -89,6 +93,25 @@ object SettingsControllerScreen : SearchableSettings {
                         preference = preferences.lookupWhileMoving(),
                         title = "Look up while moving",
                         subtitle = "While the dictionary popup is open, moving the cursor looks up the new position",
+                        enabled = enabled,
+                    ),
+                    Preference.PreferenceItem.ListPreference(
+                        preference = preferences.cursorStyle(),
+                        entries = persistentMapOf(
+                            ControllerPreferences.CURSOR_STYLE_BOX to "Box",
+                            ControllerPreferences.CURSOR_STYLE_UNDERLINE to "Underline",
+                            ControllerPreferences.CURSOR_STYLE_HIGHLIGHT to "Highlight",
+                        ),
+                        title = "Cursor style",
+                        enabled = enabled,
+                    ),
+                    Preference.PreferenceItem.SwitchPreference(
+                        preference = preferences.cursorSpansWord(),
+                        title = "Cursor covers the whole word",
+                        subtitle = "Instead of one character. In text without spaces (Japanese, Chinese) every " +
+                            "move runs a dictionary lookup to find where the word ends: the word appears " +
+                            "a moment after the cursor moves, and slower devices or large dictionaries " +
+                            "may lag and use more battery.",
                         enabled = enabled,
                     ),
                     Preference.PreferenceItem.SwitchPreference(
@@ -121,22 +144,44 @@ object SettingsControllerScreen : SearchableSettings {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun KeyBindingsEditor(preferences: ControllerPreferences, enabled: Boolean) {
     val raw by preferences.bindings().collectAsState()
     val bindings = remember(raw) { ControllerBindings.parse(raw) }
+    var context by remember { mutableStateOf(ControllerContext.NOVEL) }
     var editing by remember { mutableStateOf<ControllerAction?>(null) }
 
     Column(modifier = Modifier.fillMaxWidth()) {
         Text(
-            text = "Tap an action, then press the buttons or keys to assign. Gamepads must be in " +
-                "Android (D-input) or keyboard mode.",
+            text = "Each situation has its own bindings, so one button can do different things. When " +
+                "several apply (e.g. a popup open over the cursor), the first one listed wins; a key it " +
+                "does not bind, or whose action does not apply right now, goes to the next. Gamepads must " +
+                "be in Android (D-input) or keyboard mode.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
         )
-        ControllerAction.entries.forEach { action ->
-            val keys = bindings.keysFor(action)
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(horizontal = 16.dp),
+        ) {
+            ControllerContext.entries.forEach { option ->
+                FilterChip(
+                    selected = option == context,
+                    onClick = { context = option },
+                    enabled = enabled,
+                    label = { Text(option.title) },
+                )
+            }
+        }
+        Text(
+            text = context.description,
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+        )
+        ControllerAction.availableIn(context).forEach { action ->
+            val keys = bindings.keysFor(context, action)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -157,17 +202,25 @@ private fun KeyBindingsEditor(preferences: ControllerPreferences, enabled: Boole
                 )
             }
         }
-        TextButton(
-            onClick = { preferences.bindings().set("") },
-            enabled = enabled,
-            modifier = Modifier.padding(horizontal = 8.dp),
-        ) {
-            Text("Reset all bindings")
+        FlowRow(modifier = Modifier.padding(horizontal = 8.dp)) {
+            TextButton(
+                onClick = { preferences.saveBindings(bindings.resetContext(context)) },
+                enabled = enabled,
+            ) {
+                Text("Reset ${context.title.lowercase()}")
+            }
+            TextButton(
+                onClick = { preferences.bindings().set("") },
+                enabled = enabled,
+            ) {
+                Text("Reset everything")
+            }
         }
     }
 
     editing?.let { action ->
         KeyCaptureDialog(
+            context = context,
             action = action,
             bindings = bindings,
             onChange = preferences::saveBindings,
@@ -179,6 +232,7 @@ private fun KeyBindingsEditor(preferences: ControllerPreferences, enabled: Boole
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun KeyCaptureDialog(
+    context: ControllerContext,
     action: ControllerAction,
     bindings: ControllerBindings,
     onChange: (ControllerBindings) -> Unit,
@@ -190,7 +244,16 @@ private fun KeyCaptureDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(action.title) },
+        title = {
+            Column {
+                Text(action.title)
+                Text(
+                    text = context.title,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Surface(
@@ -204,11 +267,11 @@ private fun KeyCaptureDialog(
                             val code = event.nativeKeyEvent.keyCode
                             if (code in RESERVED_KEY_CODES) return@onPreviewKeyEvent false
                             if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) {
-                                val previous = bindings.actionFor(code)
+                                val previous = bindings.actionFor(context, code)
                                 if (previous != action) {
-                                    onChange(bindings.withKey(action, code))
+                                    onChange(bindings.withKey(context, action, code))
                                     message = if (previous != null) {
-                                        "${keyCodeLabel(code)} moved from \"${previous.title}\""
+                                        "${keyCodeLabel(code)} moved from \"${previous.title}\" (${context.title} only)"
                                     } else {
                                         "Added ${keyCodeLabel(code)}"
                                     }
@@ -227,7 +290,7 @@ private fun KeyCaptureDialog(
                         )
                     }
                 }
-                val keys = bindings.keysFor(action)
+                val keys = bindings.keysFor(context, action)
                 if (keys.isEmpty()) {
                     Text("Not bound", color = MaterialTheme.colorScheme.outline)
                 } else {
@@ -235,7 +298,7 @@ private fun KeyCaptureDialog(
                         keys.forEach { code ->
                             InputChip(
                                 selected = false,
-                                onClick = { onChange(bindings.withoutKey(action, code)) },
+                                onClick = { onChange(bindings.withoutKey(context, action, code)) },
                                 label = { Text(keyCodeLabel(code)) },
                                 trailingIcon = {
                                     Icon(Icons.Outlined.Close, contentDescription = "Remove", modifier = Modifier.size(16.dp))
@@ -250,7 +313,7 @@ private fun KeyCaptureDialog(
             TextButton(onClick = onDismiss) { Text("Done") }
         },
         dismissButton = {
-            TextButton(onClick = { onChange(bindings.reset(action)) }) { Text("Default") }
+            TextButton(onClick = { onChange(bindings.reset(context, action)) }) { Text("Default") }
         },
     )
 }

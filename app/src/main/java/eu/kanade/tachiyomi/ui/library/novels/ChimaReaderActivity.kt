@@ -75,16 +75,25 @@ import uy.kohesive.injekt.injectLazy
  * [NovelReaderActivity.activityClass] is pointed at this class from [AppModule]
  * so that `NovelReaderActivity.launch()` calls automatically land here.
  */
-class ChimaReaderActivity : NovelReaderActivity() {
+class ChimaReaderActivity : NovelReaderActivity(), eu.kanade.tachiyomi.ui.controller.ControllerKeyTarget {
 
     private val readerPreferences: eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences by uy.kohesive.injekt.injectLazy()
     private var popupWebView: WebView? = null
     /** Popup remote control (entry navigation, mining) for volume keys and controllers. */
     private val popupHandle = eu.kanade.tachiyomi.ui.controller.DictionaryPopupHandle()
-    private val controllerDispatcher = eu.kanade.tachiyomi.ui.controller.ControllerKeyDispatcher()
     private val controllerPreferences: eu.kanade.tachiyomi.ui.controller.ControllerPreferences by injectLazy()
+    private val novelCursorHost by lazy { NovelCursorHost() }
     private val lookupCursor by lazy {
-        eu.kanade.tachiyomi.ui.controller.LookupCursorController(lifecycleScope, NovelCursorHost())
+        eu.kanade.tachiyomi.ui.controller.LookupCursorController(lifecycleScope, novelCursorHost)
+    }
+    private val controllerSession by lazy {
+        eu.kanade.tachiyomi.ui.controller.ControllerSession(
+            scope = lifecycleScope,
+            screen = eu.kanade.tachiyomi.ui.controller.ControllerContext.NOVEL,
+            textCursor = lookupCursor,
+            textHost = novelCursorHost,
+            screenAction = ::onControllerScreenAction,
+        )
     }
     /** When the current page became visible, for the reading-speed cursor estimate. */
     private var pageShownAtMillis = SystemClock.elapsedRealtime()
@@ -260,7 +269,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
     }
 
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
-        if (controllerDispatcher.dispatch(event, lookupCursor::handle)) return true
+        if (controllerSession.dispatch(event)) return true
         if (isPopupActive && event.action == android.view.KeyEvent.ACTION_DOWN) {
             when (event.keyCode) {
                 android.view.KeyEvent.KEYCODE_VOLUME_UP -> {
@@ -276,9 +285,30 @@ class ChimaReaderActivity : NovelReaderActivity() {
         return super.dispatchKeyEvent(event)
     }
 
-    override fun onWindowFocusChanged(hasFocus: Boolean) {
-        super.onWindowFocusChanged(hasFocus)
-        if (!hasFocus) controllerDispatcher.reset()
+    override fun dispatchControllerKey(event: android.view.KeyEvent): Boolean = controllerSession.dispatch(event)
+
+    /** Novel-specific controller actions; the rest goes to the lookup cursor. */
+    private fun onControllerScreenAction(action: eu.kanade.tachiyomi.ui.controller.ControllerAction): Boolean {
+        val vm = readerViewModel
+        return when (action) {
+            eu.kanade.tachiyomi.ui.controller.ControllerAction.NEXT_CHAPTER -> {
+                lookupCursor.hideCursor()
+                if (popupVisible) dismissLookupPopup()
+                vm?.nextChapter()
+                vm != null
+            }
+            eu.kanade.tachiyomi.ui.controller.ControllerAction.PREVIOUS_CHAPTER -> {
+                lookupCursor.hideCursor()
+                if (popupVisible) dismissLookupPopup()
+                vm?.previousChapter()
+                vm != null
+            }
+            eu.kanade.tachiyomi.ui.controller.ControllerAction.GO_BACK -> {
+                onBackPressedDispatcher.onBackPressed()
+                true
+            }
+            else -> false
+        }
     }
 
     private fun dismissLookupPopup() {
@@ -634,7 +664,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
         }
         eu.kanade.presentation.theme.TachiyomiTheme {
             SelectionHighlightOverlay()
-            eu.kanade.tachiyomi.ui.controller.LookupCursorOverlay(lookupCursor.cursorRect)
+            eu.kanade.tachiyomi.ui.controller.LookupCursorOverlay(lookupCursor.cursorShape)
             val state = lookupState
             if (state != null || popupVisible) {
                 val popupState = state ?: LookupState("", "", 0f, 0f, 0f, 0f, isVerticalWriting, chimahon.anki.AnkiProfile.EMPTY)

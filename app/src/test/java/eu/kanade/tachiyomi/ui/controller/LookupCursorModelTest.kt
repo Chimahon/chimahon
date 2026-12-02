@@ -131,6 +131,48 @@ class LookupCursorModelTest {
     }
 
     @Test
+    fun keyedFlowLinesSurviveScrolling() {
+        // Two horizontal lines; after scrolling, the first one left the collected window.
+        fun flow(id: String, x: Float, y: Float) =
+            FlowGlyph(CursorGlyph("a", CursorRect(x, y, x + 10f, y + 10f), true), vertical = false, group = 0, id = id)
+        val before = LookupCursorModel(
+            buildKeyedFlowLines(listOf(flow("1:0", 0f, 0f), flow("1:1", 10f, 0f), flow("1:2", 0f, 20f), flow("1:3", 10f, 20f))),
+        )
+        val key = before.keyOf(CursorPosition(1, 1))!!
+        val after = LookupCursorModel(
+            buildKeyedFlowLines(listOf(flow("1:2", 0f, -80f), flow("1:3", 10f, -80f), flow("1:4", 0f, -60f))),
+        )
+        assertEquals(CursorPosition(0, 1), after.find(key))
+        assertEquals(-80f, after.glyph(after.find(key)!!)!!.rect.top)
+    }
+
+    @Test
+    fun spacedWordsAreMeasuredWithoutTheDictionary() {
+        val model = horizontalModel("hello world")
+        assertEquals(5, model.spacedWordLength(CursorPosition(0, 0)))
+        assertEquals(3, model.spacedWordLength(CursorPosition(0, 8)))
+        // Japanese needs a dictionary match.
+        assertNull(horizontalModel("吾輩は猫").spacedWordLength(CursorPosition(0, 0)))
+    }
+
+    @Test
+    fun wordShapeMergesPerLineAndStopsAtGroup() {
+        fun g(x: Float, y: Float) = CursorGlyph("字", CursorRect(x, y, x + 10f, y + 10f), true)
+        val model = LookupCursorModel(
+            listOf(
+                CursorLine(0, listOf(g(0f, 0f), g(10f, 0f)), vertical = false, group = 0),
+                CursorLine(1, listOf(g(0f, 20f), g(10f, 20f)), vertical = false, group = 0),
+                CursorLine(2, listOf(g(0f, 40f)), vertical = false, group = 1),
+            ),
+        )
+        val wrapped = model.shapeOf(CursorPosition(0, 1), length = 2)!!
+        assertEquals(listOf(CursorRect(10f, 0f, 20f, 10f), CursorRect(0f, 20f, 10f, 30f)), wrapped.rects)
+        // A match longer than the paragraph never covers the next one.
+        val clamped = model.shapeOf(CursorPosition(1, 0), length = 9)!!
+        assertEquals(listOf(CursorRect(0f, 20f, 20f, 30f)), clamped.rects)
+    }
+
+    @Test
     fun emptyModelWhenNothingIsLookupable() {
         val model = horizontalModel("   ")
         assertTrue(model.isEmpty)

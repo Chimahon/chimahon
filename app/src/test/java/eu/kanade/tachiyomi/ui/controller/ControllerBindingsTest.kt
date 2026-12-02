@@ -3,53 +3,101 @@ package eu.kanade.tachiyomi.ui.controller
 import android.view.KeyEvent
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class ControllerBindingsTest {
 
+    private val player = ControllerContext.PLAYER
+    private val cursor = ControllerContext.TEXT_CURSOR
+    private val popup = ControllerContext.POPUP
+
     @Test
     fun blankValueMeansDefaults() {
         val bindings = ControllerBindings.parse("")
-        assertEquals(ControllerAction.LOOKUP, bindings.actionFor(KeyEvent.KEYCODE_BUTTON_A))
-        assertEquals(ControllerAction.CURSOR_DOWN, bindings.actionFor(KeyEvent.KEYCODE_DPAD_DOWN))
+        assertEquals(ControllerAction.LOOKUP, bindings.actionFor(cursor, KeyEvent.KEYCODE_BUTTON_A))
+        assertEquals(ControllerAction.CURSOR_DOWN, bindings.actionFor(cursor, KeyEvent.KEYCODE_DPAD_DOWN))
+    }
+
+    @Test
+    fun sameKeyMeansDifferentActionsPerContext() {
+        val bindings = ControllerBindings.DEFAULT
+        assertEquals(ControllerAction.PLAY_PAUSE, bindings.actionFor(player, KeyEvent.KEYCODE_BUTTON_A))
+        assertEquals(ControllerAction.LOOKUP, bindings.actionFor(cursor, KeyEvent.KEYCODE_BUTTON_A))
+        assertEquals(ControllerAction.POPUP_BACK, bindings.actionFor(popup, KeyEvent.KEYCODE_BUTTON_B))
+        assertEquals(ControllerAction.CLOSE, bindings.actionFor(cursor, KeyEvent.KEYCODE_BUTTON_B))
+    }
+
+    @Test
+    fun defaultsNeverBindAKeyTwiceInOneContext() {
+        ControllerContext.entries.forEach { context ->
+            val keys = ControllerAction.availableIn(context).flatMap { it.defaultKeys(context) }
+            assertEquals(keys.size, keys.toSet().size, "duplicate default key in $context")
+        }
+    }
+
+    @Test
+    fun defaultsOnlyUseContextsTheActionSupports() {
+        ControllerAction.entries.forEach { action ->
+            assertTrue(action.contexts.containsAll(action.defaults.keys), "$action has defaults outside its contexts")
+        }
     }
 
     @Test
     fun roundTripsThroughSerialization() {
         val edited = ControllerBindings.DEFAULT
-            .withKey(ControllerAction.NEXT_PAGE, KeyEvent.KEYCODE_VOLUME_DOWN)
-            .withoutKey(ControllerAction.LOOKUP, KeyEvent.KEYCODE_ENTER)
+            .withKey(player, ControllerAction.NEXT_EPISODE, KeyEvent.KEYCODE_VOLUME_DOWN)
+            .withoutKey(cursor, ControllerAction.LOOKUP, KeyEvent.KEYCODE_ENTER)
         assertEquals(edited, ControllerBindings.parse(edited.serialize()))
     }
 
     @Test
-    fun bindingAKeyMovesItFromItsPreviousAction() {
-        val edited = ControllerBindings.DEFAULT.withKey(ControllerAction.MINE, KeyEvent.KEYCODE_BUTTON_A)
-        assertEquals(ControllerAction.MINE, edited.actionFor(KeyEvent.KEYCODE_BUTTON_A))
-        assertEquals(false, KeyEvent.KEYCODE_BUTTON_A in edited.keysFor(ControllerAction.LOOKUP))
+    fun bindingAKeyMovesItOnlyWithinItsContext() {
+        val edited = ControllerBindings.DEFAULT.withKey(cursor, ControllerAction.NEXT_WORD, KeyEvent.KEYCODE_BUTTON_A)
+        assertEquals(ControllerAction.NEXT_WORD, edited.actionFor(cursor, KeyEvent.KEYCODE_BUTTON_A))
+        assertEquals(false, KeyEvent.KEYCODE_BUTTON_A in edited.keysFor(cursor, ControllerAction.LOOKUP))
+        // Other contexts keep their own meaning for the key.
+        assertEquals(ControllerAction.PLAY_PAUSE, edited.actionFor(player, KeyEvent.KEYCODE_BUTTON_A))
+        assertEquals(ControllerAction.LOOKUP, edited.actionFor(ControllerContext.DEFINITION_CURSOR, KeyEvent.KEYCODE_BUTTON_A))
     }
 
     @Test
     fun explicitlyUnboundActionsStayUnbound() {
-        val parsed = ControllerBindings.parse("LOOKUP:|CLOSE:${KeyEvent.KEYCODE_BUTTON_B}")
-        assertEquals(emptyList<Int>(), parsed.keysFor(ControllerAction.LOOKUP))
-        assertNull(parsed.actionFor(KeyEvent.KEYCODE_BUTTON_A))
+        val parsed = ControllerBindings.parse("TEXT_CURSOR.LOOKUP:|TEXT_CURSOR.CLOSE:${KeyEvent.KEYCODE_BUTTON_B}")
+        assertEquals(emptyList<Int>(), parsed.keysFor(cursor, ControllerAction.LOOKUP))
+        assertNull(parsed.actionFor(cursor, KeyEvent.KEYCODE_BUTTON_A))
+        assertEquals(ControllerAction.LOOKUP, parsed.actionFor(ControllerContext.NOVEL, KeyEvent.KEYCODE_BUTTON_A))
     }
 
     @Test
-    fun actionsMissingFromStoredValueGetUnusedDefaults() {
-        // MINE is absent and its default key was reassigned to CLOSE: it must not steal it back.
-        val parsed = ControllerBindings.parse("CLOSE:${KeyEvent.KEYCODE_BUTTON_SELECT}")
-        assertEquals(ControllerAction.CLOSE, parsed.actionFor(KeyEvent.KEYCODE_BUTTON_SELECT))
-        assertEquals(emptyList<Int>(), parsed.keysFor(ControllerAction.MINE))
-        assertEquals(ControllerAction.LOOKUP, parsed.actionFor(KeyEvent.KEYCODE_BUTTON_A))
+    fun slotsMissingFromStoredValueGetUnusedDefaults() {
+        // POPUP.MINE is absent and its default key was reassigned: it must not steal it back.
+        val parsed = ControllerBindings.parse("POPUP.CLOSE:${KeyEvent.KEYCODE_BUTTON_SELECT}")
+        assertEquals(ControllerAction.CLOSE, parsed.actionFor(popup, KeyEvent.KEYCODE_BUTTON_SELECT))
+        assertEquals(emptyList<Int>(), parsed.keysFor(popup, ControllerAction.MINE))
+        // The same default in another context is unaffected.
+        assertEquals(ControllerAction.MINE, parsed.actionFor(ControllerContext.DEFINITION_CURSOR, KeyEvent.KEYCODE_BUTTON_SELECT))
     }
 
     @Test
-    fun resetRestoresDefaultsForOneAction() {
+    fun invalidSlotsAreIgnored() {
+        // PLAY_PAUSE cannot be bound in the novel reader; the v1 format has no context.
+        val parsed = ControllerBindings.parse("NOVEL.PLAY_PAUSE:${KeyEvent.KEYCODE_BUTTON_A}|LOOKUP:5")
+        assertEquals(ControllerAction.LOOKUP, parsed.actionFor(ControllerContext.NOVEL, KeyEvent.KEYCODE_BUTTON_A))
+        assertEquals(ControllerBindings.DEFAULT, parsed)
+    }
+
+    @Test
+    fun resetRestoresDefaults() {
         val edited = ControllerBindings.DEFAULT
-            .withoutKey(ControllerAction.LOOKUP, KeyEvent.KEYCODE_BUTTON_A)
-            .reset(ControllerAction.LOOKUP)
-        assertEquals(ControllerAction.LOOKUP.defaultKeys, edited.keysFor(ControllerAction.LOOKUP))
+            .withoutKey(cursor, ControllerAction.LOOKUP, KeyEvent.KEYCODE_BUTTON_A)
+            .reset(cursor, ControllerAction.LOOKUP)
+        assertEquals(ControllerAction.LOOKUP.defaultKeys(cursor), edited.keysFor(cursor, ControllerAction.LOOKUP))
+
+        val cleared = ControllerBindings.DEFAULT
+            .withKey(player, ControllerAction.TOGGLE_SUBTITLES, KeyEvent.KEYCODE_S)
+            .withoutKey(player, ControllerAction.PLAY_PAUSE, KeyEvent.KEYCODE_BUTTON_A)
+            .resetContext(player)
+        assertEquals(ControllerBindings.DEFAULT, cleared)
     }
 }

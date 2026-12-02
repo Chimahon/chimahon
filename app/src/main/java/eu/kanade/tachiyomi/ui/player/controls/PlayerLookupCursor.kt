@@ -3,6 +3,7 @@ package eu.kanade.tachiyomi.ui.player.controls
 import android.content.Context
 import androidx.compose.ui.unit.IntSize
 import chimahon.DictionaryRepository
+import eu.kanade.tachiyomi.ui.controller.ControllerAction
 import eu.kanade.tachiyomi.ui.controller.CursorLine
 import eu.kanade.tachiyomi.ui.controller.CursorPosition
 import eu.kanade.tachiyomi.ui.controller.DictionaryPopupHandle
@@ -18,6 +19,49 @@ import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 
 internal data class SubtitleCursorKey(val track: String, val eventId: Int, val eventStart: Double, val line: Int)
+
+/**
+ * Player-specific controller actions (playback, subtitle lines, episodes). Returns false for
+ * actions it does not handle, which then go to the subtitle lookup cursor.
+ */
+internal fun playerControllerAction(
+    action: ControllerAction,
+    viewModel: PlayerViewModel,
+    lookupCursor: LookupCursorController<SubtitleCursorKey>,
+    isLookupOpen: Boolean,
+    closeLookup: () -> Unit,
+    goBack: () -> Unit,
+): Boolean {
+    when (action) {
+        ControllerAction.PLAY_PAUSE -> {
+            if (isLookupOpen) {
+                // Playing again means done studying this line.
+                closeLookup()
+                lookupCursor.hideCursor()
+                viewModel.unpause()
+            } else {
+                viewModel.pauseUnpause()
+            }
+        }
+        // Subtitle lines are the player's pages: a visible cursor follows to the new line.
+        ControllerAction.NEXT_SUBTITLE -> return lookupCursor.handle(ControllerAction.NEXT_PAGE)
+        ControllerAction.PREVIOUS_SUBTITLE -> return lookupCursor.handle(ControllerAction.PREVIOUS_PAGE)
+        ControllerAction.REPLAY_SUBTITLE -> {
+            if (isLookupOpen) closeLookup()
+            lookupCursor.hideCursor()
+            runCatching { MPVLib.command(arrayOf("sub-seek", "0")) }
+            viewModel.unpause()
+        }
+        ControllerAction.SEEK_FORWARD -> viewModel.rightSeek()
+        ControllerAction.SEEK_BACKWARD -> viewModel.leftSeek()
+        ControllerAction.NEXT_EPISODE -> viewModel.changeEpisode(previous = false)
+        ControllerAction.PREVIOUS_EPISODE -> viewModel.changeEpisode(previous = true)
+        ControllerAction.TOGGLE_SUBTITLES -> viewModel.setSubtitlesVisible(!viewModel.subtitlesVisible.value)
+        ControllerAction.GO_BACK -> goBack()
+        else -> return false
+    }
+    return true
+}
 
 /** mpv properties publishing the rendered glyph geometry of the primary and secondary subtitles. */
 internal val SUBTITLE_GEOMETRY_PROPERTIES = listOf("sub-text-geometry", "secondary-sub-text-geometry")
@@ -123,6 +167,9 @@ internal class PlayerCursorHost(
         if (viewModel.controlsShown.value) viewModel.hideControls() else viewModel.showControls()
         return true
     }
+
+    /** mpv seeks silently; reveal a cursor that follows a subtitle change once the line rendered. */
+    override val pageTurnSettleMillis: Long = 350L
 
     override suspend fun matchLength(text: String): Int? {
         val preferences = Injekt.get<DictionaryPreferences>()

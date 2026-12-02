@@ -201,7 +201,7 @@ import java.io.File
 import kotlin.time.Duration.Companion.seconds
 import androidx.compose.ui.graphics.Color as ComposeColor
 
-class ReaderActivity : BaseActivity() {
+class ReaderActivity : BaseActivity(), eu.kanade.tachiyomi.ui.controller.ControllerKeyTarget {
 
     companion object {
         private val ocrProgressHudTopPadding = 124.dp
@@ -257,11 +257,42 @@ class ReaderActivity : BaseActivity() {
     private var ocrNativeNavigate: ((Int) -> Unit)? = null
     /** "Mine current entry" action published by the native dictionary popup, for controllers. */
     private var ocrNativeMine: (() -> Unit)? = null
-    private val controllerDispatcher = eu.kanade.tachiyomi.ui.controller.ControllerKeyDispatcher()
     private val controllerPreferences: eu.kanade.tachiyomi.ui.controller.ControllerPreferences by injectLazy()
+    private val mangaCursorHost by lazy { MangaCursorHost() }
     private val lookupCursor by lazy {
-        eu.kanade.tachiyomi.ui.controller.LookupCursorController(lifecycleScope, MangaCursorHost())
+        eu.kanade.tachiyomi.ui.controller.LookupCursorController(lifecycleScope, mangaCursorHost)
     }
+    private val controllerSession by lazy {
+        eu.kanade.tachiyomi.ui.controller.ControllerSession(
+            scope = lifecycleScope,
+            screen = eu.kanade.tachiyomi.ui.controller.ControllerContext.MANGA,
+            textCursor = lookupCursor,
+            textHost = mangaCursorHost,
+            screenAction = ::onControllerScreenAction,
+        )
+    }
+
+    override fun dispatchControllerKey(event: KeyEvent): Boolean = controllerSession.dispatch(event)
+
+    /** Manga-specific controller actions; the rest goes to the OCR lookup cursor. */
+    private fun onControllerScreenAction(action: eu.kanade.tachiyomi.ui.controller.ControllerAction): Boolean =
+        when (action) {
+            eu.kanade.tachiyomi.ui.controller.ControllerAction.NEXT_CHAPTER -> {
+                lookupCursor.hideCursor()
+                loadNextChapter()
+                true
+            }
+            eu.kanade.tachiyomi.ui.controller.ControllerAction.PREVIOUS_CHAPTER -> {
+                lookupCursor.hideCursor()
+                loadPreviousChapter()
+                true
+            }
+            eu.kanade.tachiyomi.ui.controller.ControllerAction.GO_BACK -> {
+                onBackPressedDispatcher.onBackPressed()
+                true
+            }
+            else -> false
+        }
     /** When the current page became visible, for the reading-speed cursor estimate. */
     private var pageShownAtMillis = android.os.SystemClock.elapsedRealtime()
     /** Set while a lookup started by the controller cursor waits for its match length. */
@@ -591,7 +622,7 @@ class ReaderActivity : BaseActivity() {
                     )
                 }
 
-                eu.kanade.tachiyomi.ui.controller.LookupCursorOverlay(lookupCursor.cursorRect)
+                eu.kanade.tachiyomi.ui.controller.LookupCursorOverlay(lookupCursor.cursorShape)
 
                 ContentOverlay(state = state)
 
@@ -1486,7 +1517,7 @@ class ReaderActivity : BaseActivity() {
             return super.dispatchKeyEvent(event)
         }
 
-        if (controllerDispatcher.dispatch(event, lookupCursor::handle)) return true
+        if (controllerSession.dispatch(event)) return true
 
         // Chimahon: Redirect volume keys to the OCR popup if it's active
         if (ocrPopupVisible) {

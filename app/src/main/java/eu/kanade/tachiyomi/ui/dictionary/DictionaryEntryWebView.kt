@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.os.SystemClock
 import android.util.Log
 import android.webkit.WebView
+import eu.kanade.tachiyomi.ui.controller.controllerKeyTarget
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
@@ -220,6 +221,8 @@ fun DictionaryEntryWebView(
                 webView.setOnLongClickListener { false }
                 val dictPrefs = Injekt.get<DictionaryPreferences>()
                 webView.setOnKeyListener { v, keyCode, event ->
+                    // Controller bindings keep working while a focusable popup window owns the keys.
+                    if (v.context.controllerKeyTarget()?.dispatchControllerKey(event) == true) return@setOnKeyListener true
                     if (event.action == android.view.KeyEvent.ACTION_DOWN && dictPrefs.volumeKeyNavigation().get()) {
                         when (keyCode) {
                             android.view.KeyEvent.KEYCODE_VOLUME_UP -> {

@@ -53,6 +53,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntSize
+import eu.kanade.tachiyomi.ui.controller.ControllerContext
+import eu.kanade.tachiyomi.ui.controller.ControllerSession
 import eu.kanade.tachiyomi.ui.controller.DictionaryPopupHandle
 import eu.kanade.tachiyomi.ui.controller.LookupCursorController
 import eu.kanade.tachiyomi.ui.controller.LookupCursorOverlay
@@ -257,37 +259,53 @@ fun PlayerControls(
     var subtitleViewport by remember { mutableStateOf(IntSize.Zero) }
     var cursorLookupPending by remember { mutableStateOf(false) }
     val popupHandle = remember { DictionaryPopupHandle() }
-    val lookupCursor = remember(viewModel) {
-        LookupCursorController(
-            scope = cursorScope,
-            host = PlayerCursorHost(
-                context = context,
-                viewModel = viewModel,
-                popupHandle = popupHandle,
-                viewport = { subtitleViewport },
-                canLookup = {
-                    viewModel.subtitlesVisible.value && !viewModel.areControlsLocked.value &&
-                        viewModel.panelShown.value == Panels.None &&
-                        viewModel.sheetShown.value == Sheets.None &&
-                        viewModel.dialogShown.value == Dialogs.None
-                },
-                isLookupOpen = { subtitleLookupRequest != null },
-                openLookup = { request ->
-                    if (subtitleLookupRequest == null) wasPlayerAlreadyPause = viewModel.paused.value
-                    viewModel.pause()
-                    subtitleLookupRequest = request
-                },
-                closeLookup = { resume ->
-                    subtitleLookupRequest = null
-                    if (resume && !wasPlayerAlreadyPause) viewModel.unpause()
-                },
-                onCursorLookup = { cursorLookupPending = true },
-            ),
+    val cursorHost = remember(viewModel) {
+        PlayerCursorHost(
+            context = context,
+            viewModel = viewModel,
+            popupHandle = popupHandle,
+            viewport = { subtitleViewport },
+            canLookup = {
+                viewModel.subtitlesVisible.value && !viewModel.areControlsLocked.value &&
+                    viewModel.panelShown.value == Panels.None &&
+                    viewModel.sheetShown.value == Sheets.None &&
+                    viewModel.dialogShown.value == Dialogs.None
+            },
+            isLookupOpen = { subtitleLookupRequest != null },
+            openLookup = { request ->
+                if (subtitleLookupRequest == null) wasPlayerAlreadyPause = viewModel.paused.value
+                viewModel.pause()
+                subtitleLookupRequest = request
+            },
+            closeLookup = { resume ->
+                subtitleLookupRequest = null
+                if (resume && !wasPlayerAlreadyPause) viewModel.unpause()
+            },
+            onCursorLookup = { cursorLookupPending = true },
         )
     }
-    DisposableEffect(lookupCursor) {
-        viewModel.controllerActionHandler = lookupCursor::handle
-        onDispose { viewModel.controllerActionHandler = null }
+    val lookupCursor = remember(cursorHost) { LookupCursorController(scope = cursorScope, host = cursorHost) }
+    val controllerSession = remember(lookupCursor) {
+        ControllerSession(
+            scope = cursorScope,
+            screen = ControllerContext.PLAYER,
+            textCursor = lookupCursor,
+            textHost = cursorHost,
+            screenAction = { action ->
+                playerControllerAction(
+                    action = action,
+                    viewModel = viewModel,
+                    lookupCursor = lookupCursor,
+                    isLookupOpen = subtitleLookupRequest != null,
+                    closeLookup = { subtitleLookupRequest = null },
+                    goBack = { (context as? androidx.activity.ComponentActivity)?.onBackPressedDispatcher?.onBackPressed() },
+                )
+            },
+        )
+    }
+    DisposableEffect(controllerSession) {
+        viewModel.controllerSession = controllerSession
+        onDispose { viewModel.controllerSession = null }
     }
     LaunchedEffect(lookupCursor.isCursorVisible) {
         // Follow the subtitle: the cursor disappears when its line is no longer rendered.
@@ -303,15 +321,17 @@ fun PlayerControls(
         onSubtitleLongPress = lookupNativeSubtitle,
     )
     val highlightColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-    Canvas(Modifier.fillMaxSize()) {
-        val request = subtitleLookupRequest ?: return@Canvas
-        if (request.matchedCharCount <= 0) return@Canvas
-        val start = request.charOffset + request.matchOffset
-        val end = start + request.matchedCharCount
-        request.nativeRectangles.mergedHighlightBounds(start, end).forEach {
-            drawRect(highlightColor, it.topLeft, it.size)
+    Box(Modifier.fillMaxSize().onSizeChanged { subtitleViewport = it }) {
+        Canvas(Modifier.fillMaxSize()) {
+            val request = subtitleLookupRequest ?: return@Canvas
+            if (request.matchedCharCount <= 0) return@Canvas
+            val start = request.charOffset + request.matchOffset
+            val end = start + request.matchedCharCount
+            request.nativeRectangles.mergedHighlightBounds(start, end).forEach {
+                drawRect(highlightColor, it.topLeft, it.size)
+            }
         }
-        LookupCursorOverlay(lookupCursor.cursorRect, screenSpace = false)
+        LookupCursorOverlay(lookupCursor.cursorShape, screenSpace = false)
     }
     DoubleTapToSeekOvals(doubleTapSeekAmount, seekText, interactionSource)
     CompositionLocalProvider(

@@ -12,6 +12,12 @@ data class CursorRect(val left: Float, val top: Float, val right: Float, val bot
     val centerY: Float get() = (top + bottom) / 2f
 }
 
+/**
+ * What the overlay draws: one rectangle per visual line the cursor covers (several when a word
+ * wraps), in reading order.
+ */
+data class CursorShape(val rects: List<CursorRect>, val vertical: Boolean)
+
 /** One visible character (a full code point / grapheme the host can look up from). */
 data class CursorGlyph(
     val text: String,
@@ -183,6 +189,57 @@ class LookupCursorModel<K>(lines: List<CursorLine<K>>) {
         }
     }
 
+    /**
+     * Length of the word starting at [position] in text separated by spaces (letters, digits,
+     * apostrophes...), or null for scripts written without spaces, where only a dictionary match
+     * can tell where the word ends.
+     */
+    fun spacedWordLength(position: CursorPosition): Int? {
+        val cls = glyph(position)?.let { charClass(it.text) } ?: return null
+        if (cls != CharClass.WORD && cls != CharClass.HANGUL) return null
+        var length = 1
+        var current = position
+        while (true) {
+            val candidate = next(current) ?: return length
+            val candidateGlyph = glyph(candidate) ?: return length
+            if (charClass(candidateGlyph.text) != cls || !sameGroup(current, candidate)) return length
+            length++
+            current = candidate
+        }
+    }
+
+    /**
+     * The cursor outline for [length] characters from [position] (stopping at the end of its
+     * group), merged into one rectangle per visual line.
+     */
+    fun shapeOf(position: CursorPosition, length: Int = 1): CursorShape? {
+        val first = glyph(position) ?: return null
+        val rects = mutableListOf<CursorRect>()
+        var lineRect = first.rect
+        var lineIndex = position.line
+        var current = position
+        for (step in 1 until length) {
+            val candidate = next(current) ?: break
+            if (!sameGroup(position, candidate)) break
+            val rect = glyph(candidate)?.rect ?: break
+            if (candidate.line != lineIndex) {
+                rects += lineRect
+                lineRect = rect
+                lineIndex = candidate.line
+            } else {
+                lineRect = CursorRect(
+                    min(lineRect.left, rect.left),
+                    min(lineRect.top, rect.top),
+                    max(lineRect.right, rect.right),
+                    max(lineRect.bottom, rect.bottom),
+                )
+            }
+            current = candidate
+        }
+        rects += lineRect
+        return CursorShape(rects, vertical = lines[position.line].vertical)
+    }
+
     /** Up to [maxChars] characters of continuous text starting at [position], for match lookups. */
     fun textFrom(position: CursorPosition, maxChars: Int = 24): String = buildString {
         var current: CursorPosition? = position
@@ -245,6 +302,8 @@ data class FlowGlyph(
     val vertical: Boolean,
     /** Paragraph / block identity; a new group always starts a new line. */
     val group: Int,
+    /** Stable identity of the glyph, used as the key of the line it starts (see [buildKeyedFlowLines]). */
+    val id: Any? = null,
 )
 
 /**
@@ -252,19 +311,31 @@ data class FlowGlyph(
  * a new line starts when the paragraph or writing mode changes, or when the next glyph no
  * longer overlaps the current line on the cross axis.
  */
-fun buildFlowLines(glyphs: List<FlowGlyph>): List<CursorLine<Int>> {
-    val lines = mutableListOf<CursorLine<Int>>()
+fun buildFlowLines(glyphs: List<FlowGlyph>): List<CursorLine<Int>> = buildFlowLinesWith(glyphs) { index, _ -> index }
+
+/**
+ * Like [buildFlowLines], keyed by the [FlowGlyph.id] of each line's first glyph, so the cursor
+ * finds its line again after the text scrolled and the visible window changed.
+ */
+fun buildKeyedFlowLines(glyphs: List<FlowGlyph>): List<CursorLine<Any>> =
+    buildFlowLinesWith(glyphs) { index, first -> first.id ?: index }
+
+private fun <K> buildFlowLinesWith(glyphs: List<FlowGlyph>, keyOf: (Int, FlowGlyph) -> K): List<CursorLine<K>> {
+    val lines = mutableListOf<CursorLine<K>>()
     var current = mutableListOf<CursorGlyph>()
+    var currentFirst: FlowGlyph? = null
     var currentVertical = false
     var currentGroup = Int.MIN_VALUE
     var crossStart = 0f
     var crossEnd = 0f
 
     fun flush() {
-        if (current.isNotEmpty()) {
-            lines += CursorLine(key = lines.size, glyphs = current, vertical = currentVertical, group = currentGroup)
+        val first = currentFirst
+        if (current.isNotEmpty() && first != null) {
+            lines += CursorLine(key = keyOf(lines.size, first), glyphs = current, vertical = currentVertical, group = currentGroup)
         }
         current = mutableListOf()
+        currentFirst = null
     }
 
     glyphs.forEach { flow ->
@@ -289,6 +360,7 @@ fun buildFlowLines(glyphs: List<FlowGlyph>): List<CursorLine<Int>> {
             crossStart = min(crossStart, start)
             crossEnd = max(crossEnd, end)
         }
+        if (current.isEmpty()) currentFirst = flow
         current += flow.glyph
     }
     flush()

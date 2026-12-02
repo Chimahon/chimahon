@@ -343,6 +343,8 @@ fun DictionaryEntryCompose(
     onNavigateReady: (((Int) -> Unit)?) -> Unit = {},
     /** Receives an action that mines the entry at the top of the list, for controller hosts. */
     onMineReady: ((() -> Unit)?) -> Unit = {},
+    /** Receives a pixel scroller for the result list, for the controller definition cursor. */
+    onScrollReady: (((Float) -> Unit)?) -> Unit = {},
     /** Mirrors DictionaryEntryWebView's `requestFocusOnMount` (the popup WebView hosts set it). */
     requestFocusOnMount: Boolean = false,
     onTextSelectionActiveChange: ((Boolean) -> Unit)? = null,
@@ -612,6 +614,13 @@ fun DictionaryEntryCompose(
         DisposableEffect(mineCurrent, onMineReady) {
             onMineReady(mineCurrent)
             onDispose { onMineReady(null) }
+        }
+        val scrollByPixels: (Float) -> Unit = remember(popupListState, scrollScope) {
+            { px -> scrollScope.launch { popupListState.scrollBy(px) } }
+        }
+        DisposableEffect(scrollByPixels, onScrollReady) {
+            onScrollReady(scrollByPixels)
+            onDispose { onScrollReady(null) }
         }
         /* renderer.js: while paginated, touchmove is cancelled (no free drag) and wheel events
            turn one page each; a swipe shorter than 15px is a tap and does nothing. */
