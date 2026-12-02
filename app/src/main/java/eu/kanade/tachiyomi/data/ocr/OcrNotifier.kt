@@ -118,6 +118,10 @@ internal class OcrNotifier(private val context: Context) {
         )
     }
 
+    fun showProgress(queue: List<OcrQueueItem>) {
+        context.notify(Notifications.ID_OCR_PROGRESS, progress(queue))
+    }
+
     fun dismissStatus() = context.cancelNotification(Notifications.ID_OCR_STATUS)
 
     private fun queueSummary(queue: List<OcrQueueItem>): String = context.stringResource(

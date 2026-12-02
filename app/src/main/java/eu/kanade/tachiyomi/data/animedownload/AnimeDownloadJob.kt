@@ -20,6 +20,7 @@ import eu.kanade.tachiyomi.util.system.networkStateFlow
 import eu.kanade.tachiyomi.util.system.notificationBuilder
 import eu.kanade.tachiyomi.util.system.setForegroundSafely
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combineTransform
 import kotlinx.coroutines.flow.launchIn
@@ -72,17 +73,22 @@ class AnimeDownloadJob(
         setForegroundSafely()
 
         coroutineScope {
-            combineTransform(
+            val networkJob = combineTransform(
                 applicationContext.networkStateFlow(),
                 downloadPreferences.downloadOnlyOverWifi().changes(),
                 transform = { a, b -> emit(checkNetworkState(a, b)) },
             )
                 .onEach { networkCheck = it }
                 .launchIn(this)
-        }
 
-        while (active) {
-            active = !isStopped && animeDownloadManager.isRunning && networkCheck
+            try {
+                while (active) {
+                    delay(500)
+                    active = !isStopped && animeDownloadManager.isRunning && networkCheck
+                }
+            } finally {
+                networkJob.cancel()
+            }
         }
 
         return Result.success()

@@ -14,7 +14,6 @@ import androidx.work.WorkerParameters
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.data.notification.Notifications
 import eu.kanade.tachiyomi.util.system.notificationBuilder
-import eu.kanade.tachiyomi.util.system.setForegroundSafely
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import uy.kohesive.injekt.Injekt
@@ -43,7 +42,6 @@ class NovelDownloadJob(
     }
 
     override suspend fun doWork(): Result {
-        setForegroundSafely()
         return Result.success()
     }
 

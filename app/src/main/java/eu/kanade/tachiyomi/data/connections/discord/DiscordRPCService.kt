@@ -9,10 +9,13 @@ import android.R.attr.action
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.graphics.BitmapFactory
+import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import androidx.annotation.RequiresApi
 import androidx.compose.ui.util.fastAny
 import androidx.core.content.ContextCompat
 import eu.kanade.domain.connections.service.ConnectionsPreferences
@@ -44,6 +47,7 @@ import kotlin.math.floor
 class DiscordRPCService : Service() {
 
     private val connectionsManager: ConnectionsManager by injectLazy()
+    private var timedOut = false
 
     override fun onCreate() {
         super.onCreate()
@@ -106,6 +110,10 @@ class DiscordRPCService : Service() {
     override fun onBind(intent: Intent): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (timedOut) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         when (intent?.action) {
             ACTION_RESTART -> restartRPC()
             STOP_SERVICE -> {
@@ -115,6 +123,12 @@ class DiscordRPCService : Service() {
             }
         }
         return START_STICKY
+    }
+
+    @RequiresApi(Build.VERSION_CODES.VANILLA_ICE_CREAM)
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        timedOut = true
+        stopSelf()
     }
 
     private fun restartRPC() {
@@ -169,7 +183,15 @@ class DiscordRPCService : Service() {
             setUsesChronometer(true)
         }
 
-        startForeground(Notifications.ID_DISCORD_RPC, builder.build())
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                Notifications.ID_DISCORD_RPC,
+                builder.build(),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+            )
+        } else {
+            startForeground(Notifications.ID_DISCORD_RPC, builder.build())
+        }
     }
 
     companion object {

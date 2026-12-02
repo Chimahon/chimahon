@@ -163,6 +163,7 @@ class AnimeDownloader(
 
         if (reason != null) {
             notifier.onWarning(reason)
+            AnimeDownloadJob.stop(context)
             return
         }
 

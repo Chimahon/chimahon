@@ -48,7 +48,9 @@ class OcrJob(context: Context, workerParams: WorkerParameters) : CoroutineWorker
         notifier.dismissStatus()
         val completed = AtomicInteger()
         val updates = launch {
-            ocrManager.queueState.sample(500).collect { setForegroundSafely() }
+            ocrManager.queueState.sample(500).collect {
+                if (!isStopped) notifier.showProgress(it)
+            }
         }
 
         try {
