@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.ui.player.controls
 
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import eu.kanade.tachiyomi.ui.reader.viewer.extractOcrLookupString
 import eu.kanade.tachiyomi.ui.reader.viewer.isLookupStartChar
@@ -19,17 +20,25 @@ internal data class NativeSubtitleGeometry(
         if (version != 1 || w <= 0 || h <= 0 || width <= 0 || height <= 0) return null
         val scaleX = width.toFloat() / w
         val scaleY = height.toFloat() / h
+        val point = Offset(x, y)
         for (event in events.asReversed()) {
             if (!event.start.isFinite() || !event.end.isFinite() || event.end <= event.start) continue
-            val spans = event.spans.filter {
-                it.start >= 0 && it.end in (it.start + 1)..event.text.length && it.w > 0 && it.h > 0
-            }
-            val selected = spans.filter { it.rect(scaleX, scaleY).contains(androidx.compose.ui.geometry.Offset(x, y)) }
-                .minByOrNull { it.w.toLong() * it.h } ?: continue
-            if (!isLookupStartChar(event.text[selected.start])) continue
+            val rectangles = spansForEvent(event, scaleX, scaleY)
+            if (rectangles.isEmpty()) continue
+            val directHit = rectangles
+                .filter { it.bounds.contains(point) }
+                .minByOrNull { it.bounds.width * it.bounds.height }
+            val selected = if (directHit != null && isLookupStartChar(event.text[directHit.start])) {
+                directHit
+            } else {
+                rectangles.groupVisualLines()
+                    .filter { (lineRect, _) -> lineRect.contains(point) }
+                    .flatMap { (_, lineGlyphs) -> lineGlyphs }
+                    .filter { isLookupStartChar(event.text[it.start]) }
+                    .minByOrNull { distanceSquaredToRect(point, it.bounds) }
+            } ?: continue
             val lookup = extractOcrLookupString(event.text, selected.start).take(80).trim()
             if (lookup.isBlank()) continue
-            val rectangles = spans.map { NativeSubtitleRectangle(it.start, it.end, it.rect(scaleX, scaleY)) }
             val bounds = rectangles.map { it.bounds }.reduce { a, b ->
                 Rect(minOf(a.left, b.left), minOf(a.top, b.top), maxOf(a.right, b.right), maxOf(a.bottom, b.bottom))
             }
@@ -58,6 +67,12 @@ internal data class NativeSubtitleGeometry(
         return null
     }
 
+    private fun spansForEvent(event: NativeSubtitleEvent, scaleX: Float, scaleY: Float): List<NativeSubtitleRectangle> {
+        return event.spans
+            .filter { it.start >= 0 && it.end in (it.start + 1)..event.text.length && it.w > 0 && it.h > 0 }
+            .map { NativeSubtitleRectangle(it.start, it.end, it.rect(scaleX, scaleY)) }
+    }
+
     companion object {
         private val json = Json { ignoreUnknownKeys = true }
 
@@ -65,6 +80,20 @@ internal data class NativeSubtitleGeometry(
             runCatching { json.decodeFromString<NativeSubtitleGeometry>(it) }.getOrNull()
         }
     }
+}
+
+private fun distanceSquaredToRect(point: Offset, rect: Rect): Float {
+    val dx = when {
+        point.x < rect.left -> rect.left - point.x
+        point.x > rect.right -> point.x - rect.right
+        else -> 0f
+    }
+    val dy = when {
+        point.y < rect.top -> rect.top - point.y
+        point.y > rect.bottom -> point.y - rect.bottom
+        else -> 0f
+    }
+    return dx * dx + dy * dy
 }
 
 @Serializable
@@ -83,30 +112,42 @@ internal data class NativeSubtitleSpan(val start: Int, val end: Int, val x: Int,
 
 data class NativeSubtitleRectangle(val start: Int, val end: Int, val bounds: Rect)
 
-/** Join selected glyph ink into one highlight per visual line, including rotated vertical text. */
-internal fun List<NativeSubtitleRectangle>.mergedHighlightBounds(start: Int, end: Int): List<Rect> {
+private fun List<NativeSubtitleRectangle>.groupVisualLines(): List<Pair<Rect, List<NativeSubtitleRectangle>>> {
+    if (isEmpty()) return emptyList()
     val vertical = zipWithNext().count { (a, b) ->
         abs(a.bounds.center.y - b.bounds.center.y) > abs(a.bounds.center.x - b.bounds.center.x)
     } > (size - 1) / 2
-    val lines = mutableListOf<Rect>()
-    filter { it.start < end && it.end > start }.forEach { glyph ->
+    val lineRects = mutableListOf<Rect>()
+    val lineGlyphs = mutableListOf<MutableList<NativeSubtitleRectangle>>()
+    forEach { glyph ->
         val rect = glyph.bounds
-        val line = lines.indexOfFirst {
+        val line = lineRects.indexOfFirst {
             if (vertical) {
-                minOf(it.right, rect.right) - maxOf(it.left, rect.left) >= minOf(it.width, rect.width) / 2
+                minOf(it.right, rect.right) - maxOf(it.left, rect.left) >= minOf(it.width, rect.width) / 2f
             } else {
-                minOf(it.bottom, rect.bottom) - maxOf(it.top, rect.top) >= minOf(it.height, rect.height) / 2
+                minOf(it.bottom, rect.bottom) - maxOf(it.top, rect.top) >= minOf(it.height, rect.height) / 2f
             }
         }
         if (line < 0) {
-            lines += rect
+            lineRects += rect
+            lineGlyphs += mutableListOf(glyph)
         } else {
-            val previous = lines[line]
-            lines[line] = Rect(
-                minOf(previous.left, rect.left), minOf(previous.top, rect.top),
-                maxOf(previous.right, rect.right), maxOf(previous.bottom, rect.bottom),
+            val previous = lineRects[line]
+            lineRects[line] = Rect(
+                minOf(previous.left, rect.left),
+                minOf(previous.top, rect.top),
+                maxOf(previous.right, rect.right),
+                maxOf(previous.bottom, rect.bottom),
             )
+            lineGlyphs[line] += glyph
         }
     }
-    return lines
+    return lineRects.indices.map { i -> lineRects[i] to lineGlyphs[i] }
+}
+
+/** Join selected glyph ink into one highlight per visual line, including rotated vertical text. */
+internal fun List<NativeSubtitleRectangle>.mergedHighlightBounds(start: Int, end: Int): List<Rect> {
+    return filter { it.start < end && it.end > start }
+        .groupVisualLines()
+        .map { (lineRect, _) -> lineRect }
 }
