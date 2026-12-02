@@ -1,6 +1,7 @@
 package eu.kanade.tachiyomi
 
 import android.annotation.SuppressLint
+import android.app.ActivityManager
 import android.app.Application
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
@@ -10,6 +11,7 @@ import android.content.IntentFilter
 import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.Looper
+import android.os.Process
 import android.webkit.WebView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.DefaultLifecycleObserver
@@ -124,6 +126,7 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
     @SuppressLint("LaunchActivityFromNotification")
     override fun onCreate() {
         super<Application>.onCreate()
+        if (currentProcessName() == "$packageName:tile") return
         patchInjekt()
 
         // KMK -->
@@ -348,6 +351,15 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
         // <-- AM (DISCORD)
         
         eu.kanade.tachiyomi.glance.ChimahonWidgetManager.updateAllWidgets(this)
+    }
+
+    private fun currentProcessName(): String? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            return getProcessName()
+        }
+        val pid = Process.myPid()
+        val manager = getSystemService(ACTIVITY_SERVICE) as? ActivityManager
+        return manager?.runningAppProcesses?.firstOrNull { it.pid == pid }?.processName
     }
 
     override fun getPackageName(): String {

@@ -1,15 +1,14 @@
 package eu.kanade.tachiyomi.ui.dictionary
 
+import android.app.ActivityManager
 import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.Build
-import android.provider.Settings
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
-import tachiyomi.core.common.i18n.stringResource
-import tachiyomi.i18n.MR
+import eu.kanade.tachiyomi.R
 
 class ScreenLookupTileService : TileService() {
 
@@ -20,13 +19,24 @@ class ScreenLookupTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
-        if (ScreenLookupServiceState.isRunning.value) {
+        if (isScreenLookupRunning()) {
             ScreenLookupService.stop(this)
             updateTile(active = false)
             return
         }
 
         startPermissionActivity()
+    }
+
+    private fun isScreenLookupRunning(): Boolean {
+        val manager = getSystemService(ACTIVITY_SERVICE) as? ActivityManager ?: return false
+        val targetClass = ScreenLookupService::class.java.name
+        return runCatching {
+            @Suppress("DEPRECATION")
+            manager.getRunningServices(Int.MAX_VALUE).any {
+                it.service.className == targetClass
+            }
+        }.getOrDefault(false)
     }
 
     private fun startPermissionActivity() {
@@ -47,9 +57,9 @@ class ScreenLookupTileService : TileService() {
         }
     }
 
-    private fun updateTile(active: Boolean = ScreenLookupServiceState.isRunning.value) {
+    private fun updateTile(active: Boolean = isScreenLookupRunning()) {
         qsTile?.apply {
-            label = this@ScreenLookupTileService.stringResource(MR.strings.screen_lookup_title)
+            label = getString(R.string.screen_lookup_title)
             state = if (active) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
             updateTile()
         }
