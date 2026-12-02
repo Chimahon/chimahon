@@ -68,6 +68,7 @@ object OwOCRMerger {
         val hasJpText: Boolean,
         val hasKanji: Boolean,
         val rotation: Double = 0.0,
+        val charSpans: List<Float>? = null,
         var isFurigana: Boolean = false,
         var paragraphId: Int? = null,
     )
@@ -92,6 +93,7 @@ object OwOCRMerger {
                 hasJpText = line.hasJpText,
                 hasKanji = line.hasKanji,
                 rotation = line.rotation,
+                charSpans = line.charSpans,
             )
         }
     }
@@ -239,14 +241,8 @@ object OwOCRMerger {
         val top = filtered.minOf { it.bbox.top }
         val bottom = filtered.maxOf { it.bbox.bottom }
 
-        val textContent = buildString {
-            for ((idx, line) in filtered.withIndex()) {
-                if (idx > 0) {
-                    append('\n')
-                }
-                append(OcrPreprocessor.clean(line.text))
-            }
-        }
+        val textLines = filtered.map { OcrPreprocessor.clean(it.text) }
+        val textContent = textLines.joinToString("\n")
 
         val forcedOrientation = if (isVertical) "vertical" else "horizontal"
         val writingDirection = when {
@@ -264,7 +260,10 @@ object OwOCRMerger {
             tightBoundingBox = BoundingBox(x = left, y = top, width = right - left, height = bottom - top, rotation = Math.toDegrees(avgRotation)),
             isMerged = filtered.size > 1,
             forcedOrientation = forcedOrientation,
-            constituentBoxes = filtered.map { it.bbox.toBoundingBox() },
+            constituentBoxes = filtered.mapIndexed { idx, it ->
+                val spans = it.charSpans?.takeIf { s -> s.size == textLines[idx].length * 2 }
+                it.bbox.toBoundingBox(spans)
+            },
         )
 
         val largestLineCharSize = if (isVertical) {
@@ -321,14 +320,8 @@ object OwOCRMerger {
         val top = ordered.minOf { it.bbox.top }
         val bottom = ordered.maxOf { it.bbox.bottom }
 
-        val textContent = buildString {
-            for ((idx, line) in ordered.withIndex()) {
-                if (idx > 0) {
-                    append('\n')
-                }
-                append(OcrPreprocessor.clean(line.text))
-            }
-        }
+        val textLines = ordered.map { OcrPreprocessor.clean(it.text) }
+        val textContent = textLines.joinToString("\n")
 
         val forcedOrientation = if (isVertical) "vertical" else "horizontal"
         val writingDirection = when {
@@ -342,7 +335,10 @@ object OwOCRMerger {
             tightBoundingBox = BoundingBox(x = left, y = top, width = right - left, height = bottom - top),
             isMerged = ordered.size > 1,
             forcedOrientation = forcedOrientation,
-            constituentBoxes = ordered.map { it.bbox.toBoundingBox() },
+            constituentBoxes = ordered.mapIndexed { idx, it ->
+                val spans = it.charSpans?.takeIf { s -> s.size == textLines[idx].length * 2 }
+                it.bbox.toBoundingBox(spans)
+            },
         )
 
         val largestLineCharSize = if (isVertical) {
@@ -942,8 +938,8 @@ object OwOCRMerger {
     private fun BoundingBox.toNormalized(): NormalizedBBox =
         NormalizedBBox(x, y, x + width, y + height)
 
-    private fun NormalizedBBox.toBoundingBox(): BoundingBox =
-        BoundingBox(x = left, y = top, width = width, height = height, rotation = Math.toDegrees(rotation))
+    private fun NormalizedBBox.toBoundingBox(charSpans: List<Float>? = null): BoundingBox =
+        BoundingBox(x = left, y = top, width = width, height = height, rotation = Math.toDegrees(rotation), charSpans = charSpans)
 
     // ================================================================
     // STAGE 4: groupParagraphsIntoRows

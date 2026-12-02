@@ -29,6 +29,7 @@ data class EngineLine(
     val hasJpText: Boolean,
     val hasKanji: Boolean,
     val rotation: Double = 0.0,
+    val charSpans: List<Float>? = null,
 )
 
 private val CJ_REGEX = Regex("[\u3041-\u3096\u30A1-\u30FA\u4E01-\u9FFF]")
@@ -39,6 +40,7 @@ fun EngineLine(
     bbox: NormalizedBBox,
     writingDirection: WritingDirection?,
     language: OcrLanguage,
+    charSpans: List<Float>? = null,
 ): EngineLine {
     val cleanedText = OcrPreprocessor.clean(text)
     val normalizedText = CJ_REGEX.findAll(cleanedText).map { it.value }.joinToString("")
@@ -47,6 +49,7 @@ fun EngineLine(
     val charCount = cleanedText.length.coerceAtLeast(1)
     val dimension = if (writingDirection == WritingDirection.TTB) bbox.height else bbox.width
     val characterSize = dimension / charCount
+    val alignedSpans = charSpans?.takeIf { it.size == cleanedText.length * 2 }
 
     return EngineLine(
         text = cleanedText,
@@ -56,5 +59,6 @@ fun EngineLine(
         hasJpText = hasJpText,
         hasKanji = hasKanji,
         rotation = bbox.rotation,
+        charSpans = alignedSpans,
     )
 }

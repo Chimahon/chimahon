@@ -2739,6 +2739,7 @@ class ReaderViewModel @JvmOverloads constructor(
                         xmax = (lineBox.x + lineBox.width).toFloat().coerceIn(0f, 1f),
                         ymax = (lineBox.y + lineBox.height).toFloat().coerceIn(0f, 1f),
                         rotation = (lineBox.rotation ?: 0.0).toFloat(),
+                        charSpans = lineBox.charSpans,
                     )
                 }
 
@@ -3226,7 +3227,7 @@ private fun chimahon.ocr.OcrTextBlock.toViewerBlock(): eu.kanade.tachiyomi.ui.re
         lines = lines,
         vertical = vertical,
         lineGeometries = lineGeometries?.map { lg ->
-            eu.kanade.tachiyomi.ui.reader.viewer.OcrLineGeometry(lg.xmin, lg.ymin, lg.xmax, lg.ymax, lg.rotation)
+            eu.kanade.tachiyomi.ui.reader.viewer.OcrLineGeometry(lg.xmin, lg.ymin, lg.xmax, lg.ymax, lg.rotation, lg.charSpans)
         },
         language = language,
     )
@@ -3241,6 +3242,6 @@ private fun OcrTextBlock.toCacheBlock() = chimahon.ocr.OcrTextBlock(
     ymax = ymax,
     lines = lines,
     vertical = vertical,
-    lineGeometries = lineGeometries?.map { chimahon.ocr.OcrLineGeometry(it.xmin, it.ymin, it.xmax, it.ymax, it.rotation) },
+    lineGeometries = lineGeometries?.map { chimahon.ocr.OcrLineGeometry(it.xmin, it.ymin, it.xmax, it.ymax, it.rotation, it.charSpans) },
     language = language,
 )

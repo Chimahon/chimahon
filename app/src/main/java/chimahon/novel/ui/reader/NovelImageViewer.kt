@@ -509,7 +509,7 @@ private class NovelSubsamplingImageView(context: Context) : SubsamplingScaleImag
             } else {
                 block.lines.mapIndexedNotNull { lineIndex, line ->
                     val rect = lineViewRect(line) ?: return@mapIndexedNotNull null
-                    val vertical = line.isVertical(block.vertical)
+                    val vertical = OcrHitTester.isLineVertical(block.vertical, rect.left, rect.top, rect.right, rect.bottom)
                     OcrCharacterLine(
                         value = NovelOcrLineTarget(block, line, rect, vertical),
                         text = line.text,

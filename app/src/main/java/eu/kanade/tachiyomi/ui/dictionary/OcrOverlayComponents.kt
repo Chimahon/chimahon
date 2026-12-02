@@ -2,18 +2,35 @@ package eu.kanade.tachiyomi.ui.dictionary
 
 import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -24,7 +41,13 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import chimahon.ocr.OcrHitTester
 import chimahon.ocr.OcrNormalizedBounds
 import eu.kanade.tachiyomi.ui.reader.viewer.OcrTextBlock
@@ -35,6 +58,14 @@ data class OcrSelection(
     val lookupString: String,
     val sentence: String,
     val sentenceOffset: Int,
+    val anchorX: Float,
+    val anchorY: Float,
+    val anchorWidth: Float,
+    val anchorHeight: Float,
+)
+
+data class OcrSelectionPanelState(
+    val text: String,
     val anchorX: Float,
     val anchorY: Float,
     val anchorWidth: Float,
@@ -56,32 +87,56 @@ fun OcrBlockCanvas(
     onEmptyTap: () -> Unit,
     modifier: Modifier = Modifier,
     showBoxes: Boolean = true,
+    onBlockLongPressed: ((OcrTextBlock, Float, Float, Float, Float) -> Unit)? = null,
 ) {
     val highlightColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
     val currentOnBlockTapped by rememberUpdatedState(onBlockTapped)
     val currentOnEmptyTap by rememberUpdatedState(onEmptyTap)
+    val currentOnBlockLongPressed by rememberUpdatedState(onBlockLongPressed)
 
     Canvas(
         modifier = modifier
             .fillMaxSize()
-            .pointerInput(blocks, boxScaleX, boxScaleY) {
-                detectTapGestures { offset ->
+            .pointerInput(blocks, boxScaleX, boxScaleY, onBlockLongPressed != null) {
+                fun hitBlock(offset: Offset): OcrTextBlock? {
                     val x = offset.x / size.width
                     val y = offset.y / size.height
-                    val tapped = blocks.mapNotNull { block ->
+                    return blocks.mapNotNull { block ->
                         block.screenLookupLineHit(x, y, size.width.toFloat(), size.height.toFloat())
                             ?.let { block to it.distance }
                     }.minByOrNull { it.second }?.first ?: OcrHitTester.findBlock(blocks, x, y, boxScaleX, boxScaleY) {
                         OcrNormalizedBounds(it.xmin, it.ymin, it.xmax, it.ymax)
                     }
-                    if (tapped == null) {
-                        currentOnEmptyTap()
-                    } else {
-                        val tapX = (offset.x / size.width).coerceIn(0f, 1f)
-                        val tapY = (offset.y / size.height).coerceIn(0f, 1f)
-                        currentOnBlockTapped(tapped, tapX, tapY)
-                    }
                 }
+
+                detectTapGestures(
+                    onLongPress = if (onBlockLongPressed != null) {
+                        { offset ->
+                            val tapped = hitBlock(offset)
+                            if (tapped != null) {
+                                currentOnBlockLongPressed?.invoke(
+                                    tapped,
+                                    tapped.xmin * size.width,
+                                    tapped.ymin * size.height,
+                                    (tapped.xmax - tapped.xmin) * size.width,
+                                    (tapped.ymax - tapped.ymin) * size.height,
+                                )
+                            }
+                        }
+                    } else {
+                        null
+                    },
+                    onTap = { offset ->
+                        val tapped = hitBlock(offset)
+                        if (tapped == null) {
+                            currentOnEmptyTap()
+                        } else {
+                            val tapX = (offset.x / size.width).coerceIn(0f, 1f)
+                            val tapY = (offset.y / size.height).coerceIn(0f, 1f)
+                            currentOnBlockTapped(tapped, tapX, tapY)
+                        }
+                    },
+                )
             },
     ) {
         blocks.forEach { block ->
@@ -195,8 +250,20 @@ private fun DrawScope.drawMatchHighlight(
         if (absStart < lineEnd && absEnd > accumulated && i == geoIndex) {
             val overlapL = maxOf(absStart, accumulated)
             val overlapR = minOf(absEnd, lineEnd)
-            val startFrac = (overlapL - accumulated).toFloat() / lineLen.coerceAtLeast(1)
-            val endFrac = (overlapR - accumulated).toFloat() / lineLen.coerceAtLeast(1)
+            val lineIsVertical = OcrHitTester.isLineVertical(
+                block.vertical,
+                geo.xmin * size.width,
+                geo.ymin * size.height,
+                geo.xmax * size.width,
+                geo.ymax * size.height,
+            )
+            val (startFrac, endFrac) = OcrHitTester.rangeSpan(
+                text = block.lines[i],
+                start = overlapL - accumulated,
+                end = overlapR - accumulated,
+                vertical = lineIsVertical,
+                charSpans = geo.charSpans,
+            )
 
             val lCx = (geo.xmin + geo.xmax) / 2f
             val lCy = (geo.ymin + geo.ymax) / 2f
@@ -214,14 +281,7 @@ private fun DrawScope.drawMatchHighlight(
             val padX = (lW - origW) / 2f
             val padY = (lH - origH) / 2f
 
-            if (OcrHitTester.isLineVertical(
-                    block.vertical,
-                    geo.xmin * size.width,
-                    geo.ymin * size.height,
-                    geo.xmax * size.width,
-                    geo.ymax * size.height,
-                )
-            ) {
+            if (lineIsVertical) {
                 drawRect(
                     color = highlightColor,
                     topLeft = Offset(lLeft, lTop + padY + origH * startFrac),
@@ -237,6 +297,134 @@ private fun DrawScope.drawMatchHighlight(
             return
         }
         accumulated = lineEnd
+    }
+}
+
+@Composable
+fun BoxScope.OcrSelectionPanel(
+    state: OcrSelectionPanelState,
+    onDismiss: () -> Unit,
+    onLookup: ((String) -> Unit)? = null,
+    isScreenCoordinates: Boolean = false,
+) {
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(10f),
+    ) {
+        val density = LocalDensity.current
+        val clipboardManager = LocalClipboardManager.current
+        val rootLocation = remember { IntArray(2) }
+        if (isScreenCoordinates) {
+            LocalView.current.getLocationOnScreen(rootLocation)
+        } else {
+            rootLocation[0] = 0
+            rootLocation[1] = 0
+        }
+
+        val margin = 16.dp
+        val availableWidth = (maxWidth - 32.dp).coerceAtLeast(1.dp)
+        val panelWidth = minOf(availableWidth, 360.dp)
+        val availableHeight = (maxHeight - 32.dp).coerceAtLeast(1.dp)
+        val panelMaxHeight = minOf(availableHeight, 280.dp)
+
+        val anchorCenterX = with(density) {
+            (state.anchorX + state.anchorWidth / 2f - rootLocation[0]).toDp()
+        }
+        val anchorTop = with(density) {
+            (state.anchorY - rootLocation[1]).toDp()
+        }
+        val anchorHeight = with(density) {
+            state.anchorHeight.toDp()
+        }
+
+        val xUpperBound = (maxWidth - panelWidth - margin).let {
+            if (it > margin) it else margin
+        }
+        val requestedX = anchorCenterX - panelWidth / 2
+        val panelX = requestedX.coerceIn(margin, xUpperBound)
+
+        val belowY = anchorTop + anchorHeight + 8.dp
+        val aboveY = anchorTop - panelMaxHeight - 8.dp
+        val fitsBelow = belowY + panelMaxHeight + margin <= maxHeight
+        val requestedY = if (fitsBelow) belowY else aboveY
+        val yUpperBound = (maxHeight - panelMaxHeight - margin).let {
+            if (it > margin) it else margin
+        }
+        val panelY = requestedY.coerceIn(margin, yUpperBound)
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss,
+                ),
+        )
+
+        Surface(
+            modifier = Modifier
+                .offset(x = panelX, y = panelY)
+                .width(panelWidth)
+                .heightIn(max = panelMaxHeight),
+            shape = MaterialTheme.shapes.small,
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.98f),
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            shadowElevation = 8.dp,
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                SelectionContainer(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState())
+                        .padding(14.dp),
+                ) {
+                    Text(
+                        text = state.text,
+                        fontSize = 18.sp,
+                        lineHeight = 22.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(
+                        onClick = {
+                            clipboardManager.setText(AnnotatedString(state.text))
+                            onDismiss()
+                        },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Text("Copy", style = MaterialTheme.typography.labelMedium)
+                    }
+                    if (onLookup != null) {
+                        TextButton(
+                            onClick = {
+                                onDismiss()
+                                onLookup(state.text)
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Text("Lookup", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                    TextButton(
+                        onClick = onDismiss,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Text("Close", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+        }
     }
 }
 

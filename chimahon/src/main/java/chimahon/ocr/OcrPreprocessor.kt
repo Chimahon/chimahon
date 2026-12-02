@@ -4,7 +4,7 @@ package chimahon.ocr
  * Port of Mangatan's cleanOcrText replacement engine.
  * Standardizes punctuation sequences without touching whitespace or newlines.
  */
-internal object OcrPreprocessor {
+object OcrPreprocessor {
 
     private val COMPLEX_PUNCTUATION_REGEX = Regex("[!?\\.\\u2026\\u22EE\\uff0e\\uff1f\\uff01\\uff65]{2,}")
     private const val KATAKANA_MIDDLE_DOTS = "･･･"

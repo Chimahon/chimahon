@@ -175,6 +175,7 @@ internal fun remapBlocksToCanvas(
                     xmax = toCanvasX(geo.xmax),
                     ymax = toCanvasY(geo.ymax),
                     rotation = geo.rotation,
+                    charSpans = geo.charSpans,
                 )
             },
         )

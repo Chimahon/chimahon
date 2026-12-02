@@ -564,7 +564,7 @@ class OcrCacheManager(
         lines = lines,
         vertical = vertical,
         lineGeometries = lineGeometries?.map { lg ->
-            chimahon.ocr.OcrLineGeometry(lg.xmin, lg.ymin, lg.xmax, lg.ymax, lg.rotation)
+            chimahon.ocr.OcrLineGeometry(lg.xmin, lg.ymin, lg.xmax, lg.ymax, lg.rotation, lg.charSpans)
         },
         language = language,
     )
@@ -577,7 +577,7 @@ class OcrCacheManager(
         lines = lines,
         vertical = vertical,
         lineGeometries = lineGeometries?.map { lg ->
-            chimahon.ocr.OcrLineGeometry(lg.xmin, lg.ymin, lg.xmax, lg.ymax, lg.rotation)
+            chimahon.ocr.OcrLineGeometry(lg.xmin, lg.ymin, lg.xmax, lg.ymax, lg.rotation, lg.charSpans)
         },
         language = language,
     )

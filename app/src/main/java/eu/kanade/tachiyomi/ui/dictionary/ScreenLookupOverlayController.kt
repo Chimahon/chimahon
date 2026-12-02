@@ -416,17 +416,18 @@ internal fun ScreenLookupOverlay(
     var isLoading by remember(screenshot) { mutableStateOf(initialBlocks == null) }
     var error by remember(screenshot) { mutableStateOf<String?>(null) }
     var selection by remember(screenshot) { mutableStateOf<OcrSelection?>(null) }
+    var selectionPanel by remember(screenshot) { mutableStateOf<OcrSelectionPanelState?>(null) }
     var lookupNonce by remember(screenshot) { mutableIntStateOf(0) }
 
-    val canSwipeHistory = displayImage != null && selection == null && onHistorySwipe != null
+    val canSwipeHistory = displayImage != null && selection == null && selectionPanel == null && onHistorySwipe != null
     val historySwipeThreshold = with(localDensity) { HISTORY_SWIPE_THRESHOLD_DP.dp.toPx() }
 
     SideEffect {
         onBack?.invoke {
-            if (selection != null) {
-                selection = null
-            } else {
-                onClose()
+            when {
+                selectionPanel != null -> selectionPanel = null
+                selection != null -> selection = null
+                else -> onClose()
             }
             true
         }
@@ -518,6 +519,7 @@ internal fun ScreenLookupOverlay(
 
         LaunchedEffect(widthPx, heightPx) {
             selection = null
+            selectionPanel = null
             matchedCharCount = 0
             matchOffset = 0
         }
@@ -546,6 +548,7 @@ internal fun ScreenLookupOverlay(
             activeMatchOffset = matchOffset,
             selection = selection,
             onBlockTapped = { tapped, tapX, tapY ->
+                selectionPanel = null
                 val lineHit = tapped.screenLookupLineHit(tapX, tapY, widthPx, heightPx)
                 val charOffset = tapped.toOrderedOffset(tapped.screenLookupCharOffset(tapX, tapY, widthPx, heightPx))
                 val text = tapped.orderedFullText
@@ -583,8 +586,24 @@ internal fun ScreenLookupOverlay(
             },
             onEmptyTap = {
                 selection = null
+                selectionPanel = null
+            },
+            onBlockLongPressed = { tapped, ax, ay, aw, ah ->
+                val text = tapped.orderedFullText
+                if (text.isNotBlank()) {
+                    selection = null
+                    selectionPanel = OcrSelectionPanelState(text, ax, ay, aw, ah)
+                }
             },
         )
+
+        selectionPanel?.let { panel ->
+            OcrSelectionPanel(
+                state = panel,
+                onDismiss = { selectionPanel = null },
+                isScreenCoordinates = false,
+            )
+        }
 
         OcrStatusOverlay(
             isLoading = isLoading,

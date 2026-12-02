@@ -24,6 +24,8 @@ import eu.kanade.tachiyomi.data.ocr.recognizePage
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.dictionary.OcrBlockCanvas
 import eu.kanade.tachiyomi.ui.dictionary.OcrSelection
+import eu.kanade.tachiyomi.ui.dictionary.OcrSelectionPanel
+import eu.kanade.tachiyomi.ui.dictionary.OcrSelectionPanelState
 import eu.kanade.tachiyomi.ui.dictionary.OcrStatusOverlay
 import eu.kanade.tachiyomi.ui.dictionary.getDictionaryPaths
 import eu.kanade.tachiyomi.ui.dictionary.screenLookupCharOffset
@@ -78,15 +80,22 @@ internal fun PlayerVideoOcrOverlay(
         }
     }
 
-    BackHandler(onBack = onDismiss)
-
     var matchedCharCount by remember { mutableIntStateOf(0) }
     var matchOffset by remember { mutableIntStateOf(0) }
     var blocks by remember { mutableStateOf<List<OcrTextBlock>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var selection by remember { mutableStateOf<OcrSelection?>(null) }
+    var selectionPanel by remember { mutableStateOf<OcrSelectionPanelState?>(null) }
     var lookupNonce by remember { mutableIntStateOf(0) }
+
+    BackHandler {
+        if (selectionPanel != null) {
+            selectionPanel = null
+        } else {
+            onDismiss()
+        }
+    }
 
     BoxWithConstraints(
         modifier = Modifier.fillMaxSize(),
@@ -133,6 +142,7 @@ internal fun PlayerVideoOcrOverlay(
             activeMatchOffset = matchOffset,
             selection = selection,
             onBlockTapped = { tapped, tapX, tapY ->
+                selectionPanel = null
                 val charOffset = tapped.screenLookupCharOffset(tapX, tapY, widthPx, heightPx)
                 val orderedCharOffset = tapped.toOrderedOffset(charOffset)
                 val text = tapped.orderedFullText
@@ -163,8 +173,29 @@ internal fun PlayerVideoOcrOverlay(
                     selection = null
                 }
             },
-            onEmptyTap = { onDismiss() },
+            onEmptyTap = {
+                if (selectionPanel != null) {
+                    selectionPanel = null
+                } else {
+                    onDismiss()
+                }
+            },
+            onBlockLongPressed = { tapped, ax, ay, aw, ah ->
+                val text = tapped.orderedFullText
+                if (text.isNotBlank()) {
+                    selection = null
+                    selectionPanel = OcrSelectionPanelState(text, ax, ay, aw, ah)
+                }
+            },
         )
+
+        selectionPanel?.let { panel ->
+            OcrSelectionPanel(
+                state = panel,
+                onDismiss = { selectionPanel = null },
+                isScreenCoordinates = false,
+            )
+        }
 
         OcrStatusOverlay(
             isLoading = isLoading,
@@ -240,6 +271,7 @@ private fun remapToScreenArea(
                 xmax = (offX + geo.xmax * videoW) / screenWidth,
                 ymax = (offY + geo.ymax * videoH) / screenHeight,
                 rotation = geo.rotation,
+                charSpans = geo.charSpans,
             )
         }
         block.copy(

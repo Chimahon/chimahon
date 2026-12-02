@@ -759,6 +759,7 @@ class OcrManager(
                                     xmax = (lineBox.x + lineBox.width).toFloat().coerceIn(0f, 1f),
                                     ymax = (lineBox.y + lineBox.height).toFloat().coerceIn(0f, 1f),
                                     rotation = (lineBox.rotation ?: 0.0).toFloat(),
+                                    charSpans = lineBox.charSpans,
                                 )
                             }
 
@@ -806,7 +807,7 @@ class OcrManager(
                                     lines = it.lines,
                                     vertical = it.vertical,
                                     lineGeometries = it.lineGeometries?.map { lg ->
-                                        chimahon.ocr.OcrLineGeometry(lg.xmin, lg.ymin, lg.xmax, lg.ymax, lg.rotation)
+                                        chimahon.ocr.OcrLineGeometry(lg.xmin, lg.ymin, lg.xmax, lg.ymax, lg.rotation, lg.charSpans)
                                     }
                                 )
                             },
@@ -853,6 +854,7 @@ class OcrManager(
                                         xmax = (lineBox.x + lineBox.width).toFloat().coerceIn(0f, 1f),
                                         ymax = (lineBox.y + lineBox.height).toFloat().coerceIn(0f, 1f),
                                         rotation = (lineBox.rotation ?: 0.0).toFloat(),
+                                        charSpans = lineBox.charSpans,
                                     )
                                 }
 
@@ -885,7 +887,7 @@ class OcrManager(
                                         lines = it.lines,
                                         vertical = it.vertical,
                                         lineGeometries = it.lineGeometries?.map { lg ->
-                                            chimahon.ocr.OcrLineGeometry(lg.xmin, lg.ymin, lg.xmax, lg.ymax, lg.rotation)
+                                            chimahon.ocr.OcrLineGeometry(lg.xmin, lg.ymin, lg.xmax, lg.ymax, lg.rotation, lg.charSpans)
                                         },
                                     )
                                 },
@@ -987,6 +989,7 @@ class OcrManager(
         val xmax: Float,
         val ymax: Float,
         val rotation: Float = 0f,
+        val charSpans: List<Float>? = null,
     )
 
     data class OcrTextBlock(

@@ -286,7 +286,7 @@ class OcrSubsamplingImageView(
         if (text.isBlank()) return
 
         val rect = getLineRect(geo, host.ocrBoxScaleX, host.ocrBoxScaleY) ?: return
-        val lineIsVertical = OcrHitTester.isLineVertical(isVertical, geo.xmin, geo.ymin, geo.xmax, geo.ymax)
+        val lineIsVertical = OcrHitTester.isLineVertical(isVertical, rect.left, rect.top, rect.right, rect.bottom)
         val matchedStart = host.activeOcrCharOffset - lineStartOffset
         val matchedEnd = matchedStart + host.activeOcrMatchedCount
         OcrTextOverlayPainter.drawLine(
@@ -302,6 +302,7 @@ class OcrSubsamplingImageView(
             borderPaint = borderPaint.takeIf { host.ocrOutlineVisible },
             highlightPaint = if (highlightMatches && host.activeOcrMatchedCount > 0) highlightPaint else null,
             highlightRange = if (highlightMatches && host.activeOcrMatchedCount > 0) matchedStart until matchedEnd else null,
+            charSpans = geo.charSpans,
             drawVerticalCharacter = ::drawVerticalChar,
             verticalCenter = ::verticalCenter,
         )
@@ -336,15 +337,14 @@ class OcrSubsamplingImageView(
         val rect = getLineRect(geo, scaleX, scaleY) ?: return null
         if (start <= 0 && end >= text.length) return rect
 
-        val sW = rect.width()
-        val sH = rect.height()
-        val charW = sW / text.length.coerceAtLeast(1)
-        val charH = sH / text.length.coerceAtLeast(1)
-
-        return if (isVertical) {
-            RectF(rect.left, rect.top + start * charH, rect.right, rect.top + end * charH)
+        val lineIsVertical = OcrHitTester.isLineVertical(isVertical, rect.left, rect.top, rect.right, rect.bottom)
+        val (startFrac, endFrac) = OcrHitTester.rangeSpan(text, start, end, lineIsVertical, geo.charSpans)
+        return if (lineIsVertical) {
+            val sH = rect.height()
+            RectF(rect.left, rect.top + startFrac * sH, rect.right, rect.top + endFrac * sH)
         } else {
-            RectF(rect.left + start * charW, rect.top, rect.left + end * charW, rect.bottom)
+            val sW = rect.width()
+            RectF(rect.left + startFrac * sW, rect.top, rect.left + endFrac * sW, rect.bottom)
         }
     }
 

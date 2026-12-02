@@ -402,6 +402,7 @@ class LensClient(
             bbox = normBox,
             writingDirection = direction,
             language = language,
+            charSpans = box.charSpans,
         )
     }
 

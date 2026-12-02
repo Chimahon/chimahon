@@ -2,12 +2,15 @@ package chimahon.local.ocr
 
 import chimahon.ocr.EngineLine
 import chimahon.ocr.NormalizedBBox
+import chimahon.ocr.OcrHitTester
 import chimahon.ocr.OcrLanguage
+import chimahon.ocr.OcrPreprocessor
 import chimahon.ocr.WritingDirection
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.min
 
 data class ParsedLensResponse(
@@ -39,6 +42,7 @@ object LensResponseParser {
     private const val DIR_LINE = 4
     private const val DIR_LINE_ALT = 3
     private const val DIR_CHAR = 2
+    private const val DIR_WORD = 1
     private const val DIR_CHAR_ALT = 0
 
     private val blockedTexts = setOf(
@@ -105,6 +109,15 @@ object LensResponseParser {
         return visit(root)
     }
 
+    private data class ResolvedToken(
+        val text: String,
+        val cleanedText: String,
+        val box: NormalizedBBox,
+        val rawAngleDegrees: Double,
+        val language: OcrLanguage,
+        val dir: Int,
+    )
+
     private fun buildLines(
         entries: List<Field>,
         imageWidth: Int,
@@ -113,35 +126,253 @@ object LensResponseParser {
         val parsed = entries.mapNotNull { parseEntry(it, imageWidth, imageHeight) }
         val result = mutableListOf<EngineLine>()
         var i = 0
-        val seenTexts = mutableSetOf<String>()
         while (i < parsed.size) {
             if (parsed[i].dir != DIR_LINE && parsed[i].dir != DIR_LINE_ALT) {
                 i++
                 continue
             }
             i++
+            val dir2Lines = mutableListOf<ResolvedToken>()
+            val dir1Words = mutableListOf<ResolvedToken>()
+            val dir0Symbols = mutableListOf<ResolvedToken>()
             while (i < parsed.size && parsed[i].dir != DIR_LINE && parsed[i].dir != DIR_LINE_ALT) {
                 val e = parsed[i]
-                if ((e.dir == DIR_CHAR || e.dir == DIR_CHAR_ALT) && e.text != null && e.text !in blockedTexts && e.text !in seenTexts) {
-                    seenTexts += e.text
-                    val bestBox = (
-                        e.msg?.let { findBox(it, imageWidth, imageHeight) }
-                            ?: e.bbox
-                            ?: continue
-                        )
-                    result.add(
-                        EngineLine(
+                if ((e.dir == DIR_CHAR || e.dir == DIR_WORD || e.dir == DIR_CHAR_ALT) &&
+                    !e.text.isNullOrEmpty() &&
+                    e.text !in blockedTexts
+                ) {
+                    val bestBox = e.bbox ?: e.msg?.let { findBox(it, imageWidth, imageHeight) }
+                    if (bestBox != null) {
+                        val token = ResolvedToken(
                             text = e.text,
-                            bbox = bestBox,
-                            writingDirection = inferDirection(bestBox, e.rawAngleDegrees),
+                            cleanedText = OcrPreprocessor.clean(e.text),
+                            box = bestBox,
+                            rawAngleDegrees = e.rawAngleDegrees,
                             language = languageMap[e.language] ?: OcrLanguage.JAPANESE,
-                        ),
-                    )
+                            dir = e.dir,
+                        )
+                        when (e.dir) {
+                            DIR_CHAR -> dir2Lines.add(token)
+                            DIR_WORD -> dir1Words.add(token)
+                            DIR_CHAR_ALT -> dir0Symbols.add(token)
+                        }
+                    }
                 }
                 i++
             }
+
+            val lineTokens = when {
+                dir2Lines.isNotEmpty() -> {
+                    val extras = dir0Symbols.filter { sym ->
+                        sym.text.length >= 2 && dir2Lines.none { isCenterInside(sym.box, it.box, 0f) }
+                    }
+                    if (extras.isEmpty()) dir2Lines else dir2Lines + extras
+                }
+                dir0Symbols.isNotEmpty() -> dir0Symbols
+                else -> dir1Words
+            }
+
+            for (lineToken in lineTokens) {
+                val cleanedLineText = lineToken.cleanedText
+                if (cleanedLineText.isEmpty()) continue
+                if (result.any { it.text == cleanedLineText && boxIoU(it.bbox, lineToken.box) > 0.5 }) {
+                    continue
+                }
+                val direction = inferDirection(
+                    lineToken.box,
+                    lineToken.rawAngleDegrees,
+                    imageWidth,
+                    imageHeight,
+                )
+                val charSpans = if (lineToken.dir == DIR_CHAR) {
+                    collectLineCharSpans(
+                        cleanedLineText = cleanedLineText,
+                        lineBox = lineToken.box,
+                        isVertical = direction == WritingDirection.TTB,
+                        symbols = dir0Symbols,
+                        words = dir1Words,
+                        imageWidth = imageWidth,
+                        imageHeight = imageHeight,
+                    )
+                } else {
+                    null
+                }
+                result.add(
+                    EngineLine(
+                        text = lineToken.text,
+                        bbox = lineToken.box,
+                        writingDirection = direction,
+                        language = lineToken.language,
+                        charSpans = charSpans,
+                    ),
+                )
+            }
         }
         return result
+    }
+
+    private fun isCenterInside(inner: NormalizedBBox, outer: NormalizedBBox, margin: Float): Boolean =
+        inner.centerX >= outer.left - margin &&
+            inner.centerX <= outer.right + margin &&
+            inner.centerY >= outer.top - margin &&
+            inner.centerY <= outer.bottom + margin
+
+    private fun boxIoU(a: NormalizedBBox, b: NormalizedBBox): Double {
+        val ix0 = max(a.left, b.left)
+        val iy0 = max(a.top, b.top)
+        val ix1 = min(a.right, b.right)
+        val iy1 = min(a.bottom, b.bottom)
+        val iw = (ix1 - ix0).coerceAtLeast(0.0)
+        val ih = (iy1 - iy0).coerceAtLeast(0.0)
+        val inter = iw * ih
+        if (inter <= 0.0) return 0.0
+        val union = a.width * a.height + b.width * b.height - inter
+        return if (union > 0.0) inter / union else 0.0
+    }
+
+    private fun collectLineCharSpans(
+        cleanedLineText: String,
+        lineBox: NormalizedBBox,
+        isVertical: Boolean,
+        symbols: List<ResolvedToken>,
+        words: List<ResolvedToken>,
+        imageWidth: Int,
+        imageHeight: Int,
+    ): List<Float>? {
+        if (cleanedLineText.isEmpty()) return null
+        if (symbols.isNotEmpty()) {
+            matchTokensToLine(cleanedLineText, lineBox, isVertical, symbols, imageWidth, imageHeight)
+                ?.let { return it }
+        }
+        if (words.isNotEmpty()) {
+            matchTokensToLine(cleanedLineText, lineBox, isVertical, words, imageWidth, imageHeight)
+                ?.let { return it }
+        }
+        return null
+    }
+
+    private fun matchTokensToLine(
+        cleanedLineText: String,
+        lineBox: NormalizedBBox,
+        isVertical: Boolean,
+        tokens: List<ResolvedToken>,
+        imageWidth: Int,
+        imageHeight: Int,
+    ): List<Float>? {
+        val tol = (min(lineBox.width, lineBox.height) * 0.55 + 0.004).toFloat()
+        val contained = mutableListOf<ResolvedToken>()
+        for (token in tokens) {
+            if (!isCenterInside(token.box, lineBox, tol)) continue
+            val sizeOk = if (isVertical) {
+                token.box.width <= lineBox.width * 2.2
+            } else {
+                token.box.height <= lineBox.height * 2.2
+            }
+            if (!sizeOk) continue
+            val tokenClean = token.cleanedText
+            if (contained.any { it.cleanedText == tokenClean && boxIoU(it.box, token.box) > 0.6 }) {
+                continue
+            }
+            contained.add(token)
+        }
+        if (contained.isEmpty()) return null
+
+        contained.sortWith(
+            if (isVertical) compareBy { it.box.centerY } else compareBy { it.box.centerX },
+        )
+
+        // Handle vertical lines whose bounding box was emitted un-swapped (width > height in pixels)
+        val effTop: Double
+        val effBottom: Double
+        if (isVertical && imageWidth > 0 && imageHeight > 0 &&
+            lineBox.width * imageWidth > lineBox.height * imageHeight
+        ) {
+            val halfY = (lineBox.width * imageWidth * 0.5) / imageHeight
+            effTop = lineBox.centerY - halfY
+            effBottom = lineBox.centerY + halfY
+        } else {
+            effTop = lineBox.top
+            effBottom = lineBox.bottom
+        }
+        val effHeight = effBottom - effTop
+        val effWidth = lineBox.width
+        if ((isVertical && effHeight <= 0.0) || (!isVertical && effWidth <= 0.0)) return null
+
+        val matched = ArrayList<Triple<IntRange, Float, Float>>(contained.size)
+        var cursor = 0
+        var matchedChars = 0
+        for (token in contained) {
+            val tc = token.cleanedText.filterNot { it.isWhitespace() }
+            if (tc.isEmpty()) continue
+            while (cursor < cleanedLineText.length && cleanedLineText[cursor].isWhitespace()) cursor++
+            if (cursor >= cleanedLineText.length) break
+
+            val idx = if (cleanedLineText.regionMatches(cursor, tc, 0, tc.length)) {
+                cursor
+            } else {
+                val found = cleanedLineText.indexOf(tc, cursor)
+                if (found in cursor..(cursor + 4)) found else -1
+            }
+            if (idx < 0) continue
+
+            val s0: Float
+            val s1: Float
+            if (isVertical) {
+                s0 = ((token.box.top - effTop) / effHeight).toFloat().coerceIn(0f, 1f)
+                s1 = ((token.box.bottom - effTop) / effHeight).toFloat().coerceIn(s0, 1f)
+            } else {
+                s0 = ((token.box.left - lineBox.left) / effWidth).toFloat().coerceIn(0f, 1f)
+                s1 = ((token.box.right - lineBox.left) / effWidth).toFloat().coerceIn(s0, 1f)
+            }
+            matched.add(Triple(idx until (idx + tc.length), s0, s1))
+            matchedChars += tc.length
+            cursor = idx + tc.length
+        }
+
+        if (matched.isEmpty() || matchedChars * 2 < cleanedLineText.length) return null
+
+        val out = FloatArray(cleanedLineText.length * 2)
+        var filledUntil = 0
+        var prevEnd = 0f
+        for ((range, rawStart, rawEnd) in matched) {
+            val s0 = rawStart.coerceAtLeast(prevEnd)
+            val s1 = rawEnd.coerceAtLeast(s0)
+            if (range.first > filledUntil) {
+                subdivideSpan(cleanedLineText, filledUntil, range.first, prevEnd, s0, out)
+            }
+            subdivideSpan(cleanedLineText, range.first, range.last + 1, s0, s1, out)
+            filledUntil = range.last + 1
+            prevEnd = s1
+        }
+        if (filledUntil < cleanedLineText.length) {
+            subdivideSpan(cleanedLineText, filledUntil, cleanedLineText.length, prevEnd, 1f, out)
+        }
+        return out.toList()
+    }
+
+    private fun subdivideSpan(
+        text: String,
+        startIdx: Int,
+        endIdx: Int,
+        spanStart: Float,
+        spanEnd: Float,
+        out: FloatArray,
+    ) {
+        if (startIdx >= endIdx) return
+        var totalWeight = 0f
+        for (idx in startIdx until endIdx) {
+            totalWeight += OcrHitTester.charWeight(text[idx])
+        }
+        val span = (spanEnd - spanStart).coerceAtLeast(0f)
+        var acc = 0f
+        for (idx in startIdx until endIdx) {
+            val w = if (totalWeight > 0f) OcrHitTester.charWeight(text[idx]) / totalWeight else 1f / (endIdx - startIdx)
+            val c0 = spanStart + span * acc
+            acc += w
+            val c1 = if (idx == endIdx - 1) spanEnd else (spanStart + span * acc)
+            out[idx * 2] = c0
+            out[idx * 2 + 1] = c1.coerceAtLeast(c0)
+        }
     }
 
     private data class RawEntry(
@@ -160,7 +391,7 @@ object LensResponseParser {
     ): RawEntry? {
         val msg = entry.child ?: return null
         val dir = msg.fields.firstOrNull { it.number == 4 }?.numberValue?.toInt() ?: return null
-        if (dir != DIR_LINE && dir != DIR_LINE_ALT && dir != DIR_CHAR && dir != DIR_CHAR_ALT) return null
+        if (dir != DIR_LINE && dir != DIR_LINE_ALT && dir != DIR_CHAR && dir != DIR_WORD && dir != DIR_CHAR_ALT) return null
         val text = msg.fields.firstOrNull { it.number == 15 }?.text
             ?.let { cleanText(it) }
         val lang = msg.fields.firstOrNull { it.number == 13 }?.child
@@ -183,15 +414,7 @@ object LensResponseParser {
         val w = rect.fields.firstOrNull { it.number == 3 }?.numberValue ?: return null to 0.0
         val h = rect.fields.firstOrNull { it.number == 4 }?.numberValue ?: return null to 0.0
         val angle = rect.fields.firstOrNull { it.number == 5 }?.numberValue ?: 0.0
-        if (w <= 0.0 || h <= 0.0 || imageWidth <= 0 || imageHeight <= 0) return null to angle
-
-        val left = (x / imageWidth).coerceIn(0.0, 1.0)
-        val top = (y / imageHeight).coerceIn(0.0, 1.0)
-        val right = ((x + w) / imageWidth).coerceIn(0.0, 1.0)
-        val bottom = ((y + h) / imageHeight).coerceIn(0.0, 1.0)
-        if (right - left < 0.003 || bottom - top < 0.003) return null to angle
-
-        return NormalizedBBox(left, top, right, bottom, Math.toRadians(angle)) to angle
+        return screenAiRect(x, y, w, h, angle, imageWidth, imageHeight) to angle
     }
 
     // ---- legacy recursive bbox search (fallback) ----
@@ -345,12 +568,19 @@ object LensResponseParser {
 
     // ---- direction inference ----
 
-    private fun inferDirection(box: NormalizedBBox, protoAngleDegrees: Double): WritingDirection {
+    private fun inferDirection(
+        box: NormalizedBBox,
+        protoAngleDegrees: Double,
+        imageWidth: Int,
+        imageHeight: Int,
+    ): WritingDirection {
         if (abs(protoAngleDegrees) > 5.0) {
             val norm = normalizedRadians(Math.toRadians(protoAngleDegrees))
             if (abs(abs(norm) - Math.PI / 2.0) < 0.5) return WritingDirection.TTB
         }
-        return if (box.width <= box.height) WritingDirection.TTB else WritingDirection.LTR
+        val pw = if (imageWidth > 0) box.width * imageWidth else box.width
+        val ph = if (imageHeight > 0) box.height * imageHeight else box.height
+        return if (pw <= ph) WritingDirection.TTB else WritingDirection.LTR
     }
 
     private fun normalizedRadians(value: Double): Double {
@@ -369,9 +599,9 @@ object LensResponseParser {
             .replace('\n', ' ')
             .replace('\r', ' ')
             .trim()
-        if (cleaned.length < 2) return ""
+        if (cleaned.isEmpty()) return ""
         val printable = cleaned.count { it.code in 0x20..0x7E || it.code >= 0xA0 }
-        return if (printable >= cleaned.length * 9 / 10) cleaned else ""
+        return if (printable * 10 >= cleaned.length * 9 && (cleaned.length > 1 || printable == 1)) cleaned else ""
     }
 
     // ---- protobuf wire-format decoder ----
@@ -454,9 +684,9 @@ object LensResponseParser {
 
     private fun readableText(data: ByteArray, start: Int, end: Int): String? {
         val size = end - start
-        if (size !in 2..500) return null
+        if (size !in 1..500) return null
         val text = try {
-            data.copyOfRange(start, end).toString(Charsets.UTF_8)
+            String(data, start, size, Charsets.UTF_8)
         } catch (_: Throwable) {
             return null
         }
@@ -466,8 +696,8 @@ object LensResponseParser {
             .replace('\n', ' ')
             .replace('\r', ' ')
             .trim()
-        if (cleaned.length < 2) return null
+        if (cleaned.isEmpty()) return null
         val printable = cleaned.count { it.code in 0x20..0x7E || it.code >= 0xA0 }
-        return if (printable >= cleaned.length * 9 / 10) cleaned else null
+        return if (printable * 10 >= cleaned.length * 9 && (cleaned.length > 1 || printable == 1)) cleaned else null
     }
 }

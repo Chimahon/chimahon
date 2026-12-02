@@ -9,6 +9,7 @@ data class OcrLineGeometry(
     val xmax: Float,
     val ymax: Float,
     val rotation: Float = 0f,
+    val charSpans: List<Float>? = null,
 )
 
 @Serializable

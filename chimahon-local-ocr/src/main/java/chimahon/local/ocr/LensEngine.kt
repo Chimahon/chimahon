@@ -71,36 +71,13 @@ class LensEngine(private val context: Context) : chimahon.ocr.OcrEngine {
         }
     }
 
-    private var dumpCounter = 0
-
     fun ocrLines(bitmap: Bitmap): List<EngineLine> {
         if (!initialized) return emptyList()
         val req = byteArrayOf(0x60, 0x0E, 0x72, 0x00)
         val response = nativeApi.sendRequest(req, bitmap)
         if (response == null || response.isEmpty()) return emptyList()
 
-        if (response.size > 0) {
-            try {
-                val dumpDir = File(context.cacheDir, "ocr_dumps")
-                dumpDir.mkdirs()
-                val baseName = "response_${dumpCounter++}_${bitmap.width}x${bitmap.height}"
-                val rawFile = File(dumpDir, "$baseName.bin")
-                rawFile.writeBytes(response)
-                Log.d(TAG, "Dumped raw (${response.size} bytes) to ${rawFile.absolutePath}")
-
-                val parsed = LensResponseParser.parse(response, bitmap.width, bitmap.height)
-                val jsonFile = File(dumpDir, "$baseName.json")
-                jsonFile.writeText(parsed.toJson())
-                Log.d(TAG, "Dumped parsed to ${jsonFile.absolutePath}")
-
-                return parsed.lines
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed to dump response", e)
-            }
-        }
-
-        val parsed = LensResponseParser.parse(response, bitmap.width, bitmap.height)
-        return parsed.lines
+        return LensResponseParser.parse(response, bitmap.width, bitmap.height).lines
     }
 
     private fun assetVersion(): String {

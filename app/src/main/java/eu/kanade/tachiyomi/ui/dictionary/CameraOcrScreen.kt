@@ -107,6 +107,7 @@ class CameraOcrScreen : Screen() {
         var isLoading by remember { mutableStateOf(false) }
         var blocks by remember { mutableStateOf<List<OcrTextBlock>>(emptyList()) }
         var selection by remember { mutableStateOf<OcrSelection?>(null) }
+        var selectionPanel by remember { mutableStateOf<OcrSelectionPanelState?>(null) }
         var lookupNonce by remember { mutableIntStateOf(0) }
         var matchedCharCount by remember { mutableIntStateOf(0) }
         var matchOffset by remember { mutableIntStateOf(0) }
@@ -148,6 +149,7 @@ class CameraOcrScreen : Screen() {
 
         fun launchCapture() {
             selection = null
+            selectionPanel = null
             blocks = emptyList()
             matchedCharCount = 0
             matchOffset = 0
@@ -162,13 +164,15 @@ class CameraOcrScreen : Screen() {
 
         fun navigateOut() {
             selection = null
+            selectionPanel = null
             captureFile.delete()
             capturePath = null
             navigator.pop()
         }
 
-        BackHandler(enabled = selection != null) { selection = null }
-        BackHandler(enabled = selection == null) { navigateOut() }
+        BackHandler(enabled = selectionPanel != null) { selectionPanel = null }
+        BackHandler(enabled = selection != null && selectionPanel == null) { selection = null }
+        BackHandler(enabled = selection == null && selectionPanel == null) { navigateOut() }
 
         DisposableEffect(Unit) {
             onDispose {
@@ -300,6 +304,7 @@ class CameraOcrScreen : Screen() {
                         activeMatchOffset = matchOffset,
                         selection = selection,
                         onBlockTapped = { tapped, tapX, tapY ->
+                            selectionPanel = null
                             val charOffset = tapped.screenLookupCharOffset(tapX, tapY, canvasWidth, canvasHeight)
                             val orderedCharOffset = tapped.toOrderedOffset(charOffset)
                             val text = tapped.orderedFullText
@@ -330,8 +335,26 @@ class CameraOcrScreen : Screen() {
                                 selection = null
                             }
                         },
-                        onEmptyTap = { selection = null },
+                        onEmptyTap = {
+                            selection = null
+                            selectionPanel = null
+                        },
+                        onBlockLongPressed = { tapped, ax, ay, aw, ah ->
+                            val text = tapped.orderedFullText
+                            if (text.isNotBlank()) {
+                                selection = null
+                                selectionPanel = OcrSelectionPanelState(text, ax, ay, aw, ah)
+                            }
+                        },
                     )
+
+                    selectionPanel?.let { panel ->
+                        OcrSelectionPanel(
+                            state = panel,
+                            onDismiss = { selectionPanel = null },
+                            isScreenCoordinates = false,
+                        )
+                    }
 
                     OcrStatusOverlay(
                         isLoading = isLoading,

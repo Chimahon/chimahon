@@ -123,6 +123,7 @@ object OcrCoordinateMapper {
                     xmax = ((geo.xmax - offset) * 2f).coerceIn(0f, 1f),
                     ymax = geo.ymax,
                     rotation = geo.rotation,
+                    charSpans = geo.charSpans,
                 )
             }
 
@@ -311,6 +312,7 @@ object OcrCoordinateMapper {
                     xmax = ((geo.xmax - xOffset) * 2f).coerceIn(0f, 1f),
                     ymax = (yOffset + geo.ymax * 0.5f).coerceIn(0f, 1f),
                     rotation = geo.rotation,
+                    charSpans = geo.charSpans,
                 )
             }
 
@@ -351,7 +353,7 @@ object OcrCoordinateMapper {
                 val gnXmax = if (clockwise) 1f - geo.ymin else geo.ymax
                 val gnYmax = if (clockwise) geo.xmax else 1f - geo.xmin
                 if (gnXmax <= gnXmin || gnYmax <= gnYmin) return@mapNotNull null
-                OcrLineGeometry(gnXmin, gnYmin, gnXmax, gnYmax, geo.rotation)
+                OcrLineGeometry(gnXmin, gnYmin, gnXmax, gnYmax, geo.rotation, if (clockwise) geo.charSpans else null)
             }
 
             block.copy(
@@ -393,7 +395,7 @@ object OcrCoordinateMapper {
                 val gnXmin = if (geo.xmin < 0.5f) geo.xmin * ratio else geo.xmin * ratio + gap
                 val gnXmax = if (geo.xmax < 0.5f) geo.xmax * ratio else geo.xmax * ratio + gap
                 if (gnXmax <= gnXmin) return@mapNotNull null
-                OcrLineGeometry(gnXmin, geo.ymin, gnXmax, geo.ymax, geo.rotation)
+                OcrLineGeometry(gnXmin, geo.ymin, gnXmax, geo.ymax, geo.rotation, geo.charSpans)
             }
 
             block.copy(
@@ -448,7 +450,7 @@ object OcrCoordinateMapper {
                 val gnXmax = (gpxMax / totalW).coerceIn(0f, 1f)
                 val gnYmax = (gpyMax / totalH).coerceIn(0f, 1f)
                 if (gnXmax <= gnXmin || gnYmax <= gnYmin) return@mapNotNull null
-                OcrLineGeometry(gnXmin, gnYmin, gnXmax, gnYmax, geo.rotation)
+                OcrLineGeometry(gnXmin, gnYmin, gnXmax, gnYmax, geo.rotation, geo.charSpans)
             }
 
             block.copy(
@@ -491,7 +493,7 @@ object OcrCoordinateMapper {
                 val gnXmax = coordinate((geo.xmax - cropRect.left) / cropW)
                 val gnYmax = coordinate((geo.ymax - cropRect.top) / cropH)
                 if (gnXmax <= gnXmin || gnYmax <= gnYmin) return@mapNotNull null
-                OcrLineGeometry(gnXmin, gnYmin, gnXmax, gnYmax, geo.rotation)
+                OcrLineGeometry(gnXmin, gnYmin, gnXmax, gnYmax, geo.rotation, geo.charSpans)
             }
 
             block.copy(

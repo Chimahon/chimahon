@@ -67,6 +67,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalConfiguration
 import chimahon.MediaInfo
+import eu.kanade.tachiyomi.ui.dictionary.OcrSelectionPanel
+import eu.kanade.tachiyomi.ui.dictionary.OcrSelectionPanelState
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -355,14 +357,6 @@ class ReaderActivity : BaseActivity() {
         val deferredLookup: kotlinx.coroutines.Deferred<chimahon.DictionaryRepository.LookupResult2>? = null,
     )
 
-    private data class OcrSelectionPanelState(
-        val text: String,
-        val anchorX: Float,
-        val anchorY: Float,
-        val anchorWidth: Float,
-        val anchorHeight: Float,
-    )
-
     var isScrollingThroughPages = false
         private set
 
@@ -584,6 +578,7 @@ class ReaderActivity : BaseActivity() {
                     OcrSelectionPanel(
                         state = selectionState,
                         onDismiss = ::dismissOcrSelectionPanel,
+                        isScreenCoordinates = true,
                     )
                 }
                 if (ocrRegionSelecting) {
@@ -1051,108 +1046,6 @@ class ReaderActivity : BaseActivity() {
                         runOnUiThread { ocrPopupVisible = false }
                     }
                 }
-            }
-        }
-    }
-
-    @Composable
-    private fun BoxScope.OcrSelectionPanel(
-        state: OcrSelectionPanelState,
-        onDismiss: () -> Unit,
-    ) {
-        BoxWithConstraints(
-            modifier = Modifier
-                .fillMaxSize()
-                .zIndex(10f),
-        ) {
-            val density = LocalDensity.current
-            val rootView = LocalView.current
-            val rootLocation = remember { IntArray(2) }
-            rootView.getLocationOnScreen(rootLocation)
-
-            val margin = 16.dp
-            val availableWidth = (maxWidth - 32.dp).coerceAtLeast(1.dp)
-            val panelWidth = minOf(availableWidth, 360.dp)
-            val availableHeight = (maxHeight - 32.dp).coerceAtLeast(1.dp)
-            val panelMaxHeight = minOf(availableHeight, 280.dp)
-
-            val anchorCenterX = with(density) {
-                (state.anchorX + state.anchorWidth / 2f - rootLocation[0]).toDp()
-            }
-            val anchorTop = with(density) {
-                (state.anchorY - rootLocation[1]).toDp()
-            }
-            val anchorHeight = with(density) {
-                state.anchorHeight.toDp()
-            }
-
-            val xUpperBound = (maxWidth - panelWidth - margin).let {
-                if (it > margin) it else margin
-            }
-            val requestedX = anchorCenterX - panelWidth / 2
-            val panelX = requestedX.coerceIn(margin, xUpperBound)
-
-            val belowY = anchorTop + anchorHeight + 8.dp
-            val aboveY = anchorTop - panelMaxHeight - 8.dp
-            val fitsBelow = belowY + panelMaxHeight + margin <= maxHeight
-            val requestedY = if (fitsBelow) belowY else aboveY
-            val yUpperBound = (maxHeight - panelMaxHeight - margin).let {
-                if (it > margin) it else margin
-            }
-            val panelY = requestedY.coerceIn(margin, yUpperBound)
-
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = onDismiss,
-                    ),
-            )
-
-            val textColor = MaterialTheme.colorScheme.onSurface.toArgb()
-            val highlightColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.32f).toArgb()
-            val textPaddingPx = with(density) { 14.dp.toPx().toInt() }
-
-            Surface(
-                modifier = Modifier
-                    .offset(x = panelX, y = panelY)
-                    .width(panelWidth)
-                    .heightIn(max = panelMaxHeight),
-                shape = MaterialTheme.shapes.small,
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.98f),
-                contentColor = MaterialTheme.colorScheme.onSurface,
-                shadowElevation = 8.dp,
-            ) {
-                AndroidView(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = panelMaxHeight),
-                    factory = { context ->
-                        TextView(context).apply {
-                            setTextIsSelectable(true)
-                            textSize = 18f
-                            setLineSpacing(0f, 1.12f)
-                            setPadding(textPaddingPx, textPaddingPx, textPaddingPx, textPaddingPx)
-                            setBackgroundColor(Color.TRANSPARENT)
-                            isFocusable = true
-                            isFocusableInTouchMode = true
-                        }
-                    },
-                    update = { textView ->
-                        if (textView.text.toString() != state.text) {
-                            textView.text = state.text
-                        }
-                        textView.setTextColor(textColor)
-                        textView.highlightColor = highlightColor
-                        textView.post {
-                            if (!textView.hasFocus()) {
-                                textView.requestFocus()
-                            }
-                        }
-                    },
-                )
             }
         }
     }

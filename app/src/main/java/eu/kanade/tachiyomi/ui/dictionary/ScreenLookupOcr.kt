@@ -34,6 +34,7 @@ internal fun List<OcrResult>.toScreenLookupBlocks(language: String): List<OcrTex
                         xmax = (lineBox.x + lineBox.width).toFloat().coerceIn(0f, 1f),
                         ymax = (lineBox.y + lineBox.height).toFloat().coerceIn(0f, 1f),
                         rotation = (lineBox.rotation ?: 0.0).toFloat(),
+                        charSpans = lineBox.charSpans,
                     )
                 },
                 language = language,
@@ -58,6 +59,7 @@ internal fun OcrTextBlock.screenLookupLineHit(tapX: Float, tapY: Float, width: F
                 vertical = OcrHitTester.isLineVertical(
                     vertical, geo.xmin * width, geo.ymin * height, geo.xmax * width, geo.ymax * height,
                 ),
+                charSpans = geo.charSpans,
             ).also { offset += lines[index].length }
         }
         OcrHitTester.hitLines(characterLines, tapX * width, tapY * height)

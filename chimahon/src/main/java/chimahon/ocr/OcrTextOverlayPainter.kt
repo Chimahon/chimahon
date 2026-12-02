@@ -21,6 +21,7 @@ object OcrTextOverlayPainter {
         borderPaint: Paint? = null,
         highlightPaint: Paint? = null,
         highlightRange: IntRange? = null,
+        charSpans: List<Float>? = null,
         drawVerticalCharacter: ((Canvas, Char, Float, Float, Float, Paint) -> Unit)? = null,
         verticalCenter: ((Float, Int, Float, Char) -> Float)? = null,
     ) {
@@ -31,9 +32,9 @@ object OcrTextOverlayPainter {
         borderPaint?.let { canvas.drawRect(rect, it) }
 
         if (vertical) {
-            drawVertical(canvas, text, rect, density, scaleCompensation, minimumTextSize, textPaint, highlightPaint, highlightRange, drawVerticalCharacter, verticalCenter)
+            drawVertical(canvas, text, rect, density, scaleCompensation, minimumTextSize, textPaint, highlightPaint, highlightRange, charSpans, drawVerticalCharacter, verticalCenter)
         } else {
-            drawHorizontal(canvas, text, rect, density, scaleCompensation, minimumTextSize, textPaint, highlightPaint, highlightRange)
+            drawHorizontal(canvas, text, rect, density, scaleCompensation, minimumTextSize, textPaint, highlightPaint, highlightRange, charSpans)
         }
         canvas.restore()
     }
@@ -48,6 +49,7 @@ object OcrTextOverlayPainter {
         textPaint: TextPaint,
         highlightPaint: Paint?,
         highlightRange: IntRange?,
+        charSpans: List<Float>?,
     ) {
         var low = minimumTextSize
         var high = rect.height() * 2f * scaleCompensation
@@ -66,13 +68,16 @@ object OcrTextOverlayPainter {
         textPaint.textSize = best
         textPaint.textAlign = Paint.Align.CENTER
         val baseline = -(textPaint.fontMetrics.ascent + textPaint.fontMetrics.descent) / 2f
-        val step = rect.width() / text.length.coerceAtLeast(1)
+        val lineW = rect.width()
         text.forEachIndexed { index, char ->
+            val (sFrac, eFrac) = OcrHitTester.charSpan(text, index, vertical = false, charSpans = charSpans)
+            val charLeft = rect.left + lineW * sFrac
+            val charRight = rect.left + lineW * eFrac
             if (highlightRange?.contains(index) == true) {
-                highlightPaint?.let { canvas.drawRect(rect.left + step * index, rect.top, rect.left + step * (index + 1), rect.bottom, it) }
+                highlightPaint?.let { canvas.drawRect(charLeft, rect.top, charRight, rect.bottom, it) }
             }
             if (textPaint.alpha > 0) {
-                canvas.drawText(char.toString(), rect.left + step * (index + 0.5f), rect.centerY() + baseline, textPaint)
+                canvas.drawText(char.toString(), (charLeft + charRight) * 0.5f, rect.centerY() + baseline, textPaint)
             }
         }
     }
@@ -87,10 +92,13 @@ object OcrTextOverlayPainter {
         textPaint: TextPaint,
         highlightPaint: Paint?,
         highlightRange: IntRange?,
+        charSpans: List<Float>?,
         drawVerticalCharacter: ((Canvas, Char, Float, Float, Float, Paint) -> Unit)?,
         verticalCenter: ((Float, Int, Float, Char) -> Float)?,
     ) {
-        val step = rect.height() / text.length.coerceAtLeast(1)
+        val lineH = rect.height()
+        val hasExactSpans = charSpans != null && charSpans.size == text.length * 2
+        val step = lineH / text.length.coerceAtLeast(1)
         var low = minimumTextSize
         var high = minOf(rect.width(), step) * 2f * scaleCompensation
         var best = low
@@ -109,11 +117,18 @@ object OcrTextOverlayPainter {
         textPaint.textAlign = Paint.Align.CENTER
         val baseline = -(textPaint.fontMetrics.ascent + textPaint.fontMetrics.descent) / 2f
         text.forEachIndexed { index, char ->
+            val (sFrac, eFrac) = OcrHitTester.charSpan(text, index, vertical = true, charSpans = charSpans)
+            val charTop = rect.top + lineH * sFrac
+            val charBottom = rect.top + lineH * eFrac
             if (highlightRange?.contains(index) == true) {
-                highlightPaint?.let { canvas.drawRect(rect.left, rect.top + step * index, rect.right, rect.top + step * (index + 1), it) }
+                highlightPaint?.let { canvas.drawRect(rect.left, charTop, rect.right, charBottom, it) }
             }
             if (textPaint.alpha > 0) {
-                val y = verticalCenter?.invoke(rect.top, index, step, char) ?: rect.top + step * (index + 0.5f)
+                val y = if (hasExactSpans) {
+                    (charTop + charBottom) * 0.5f
+                } else {
+                    verticalCenter?.invoke(rect.top, index, step, char) ?: rect.top + step * (index + 0.5f)
+                }
                 if (drawVerticalCharacter != null) {
                     drawVerticalCharacter(canvas, char, rect.centerX(), y, baseline, textPaint)
                 } else {

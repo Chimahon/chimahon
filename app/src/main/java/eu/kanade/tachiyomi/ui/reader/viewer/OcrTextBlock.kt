@@ -41,6 +41,7 @@ data class OcrLineGeometry(
     val xmax: Float,
     val ymax: Float,
     val rotation: Float = 0f,
+    val charSpans: List<Float>? = null,
 )
 
 /**
@@ -164,9 +165,23 @@ internal fun extractOcrLookupString(text: String, start: Int): String {
  * without a separator).
  */
 internal fun OcrTextBlock.extractLookupString(global: Int, wholeWord: Boolean): String {
-    if (!wholeWord) return extractOcrLookupText(fullText, global)
+    val tappedChar = fullText.getOrNull(global)
+    if (!wholeWord || (tappedChar != null && isCjkOrKanaChar(tappedChar))) {
+        return extractOcrLookupText(fullText, global)
+    }
     val (lineStart, lineEnd) = lineBoundariesFor(global)
     return extractWholeWord(fullText, global, lineStart, lineEnd)
+}
+
+private fun isCjkOrKanaChar(ch: Char): Boolean {
+    val code = ch.code
+    return code in 0x3005..0x3007 ||
+        code in 0x3040..0x30FF ||
+        code in 0x31F0..0x31FF ||
+        code in 0x3400..0x4DBF ||
+        code in 0x4E00..0x9FFF ||
+        code in 0xF900..0xFAFF ||
+        code in 0xFF66..0xFF9F
 }
 
 /** [start, end) range of the line containing [offset] within [fullText]. */

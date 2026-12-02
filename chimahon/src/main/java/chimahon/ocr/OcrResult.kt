@@ -6,6 +6,7 @@ data class BoundingBox(
     val width: Double,
     val height: Double,
     val rotation: Double? = null,
+    val charSpans: List<Float>? = null,
 )
 
 data class OcrResult(

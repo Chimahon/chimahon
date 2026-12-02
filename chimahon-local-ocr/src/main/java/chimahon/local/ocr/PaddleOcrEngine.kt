@@ -277,6 +277,13 @@ class PaddleOcrEngine(
                         )
                     }
                 }
+            } else if (lineStr.startsWith("CHARPOS|") && lines.isNotEmpty()) {
+                val payload = lineStr.removePrefix("CHARPOS|")
+                val spans = payload.split(",").mapNotNull { it.toFloatOrNull() }
+                val last = lines.last()
+                if (spans.size == last.text.length * 2) {
+                    lines[lines.lastIndex] = last.copy(charSpans = spans)
+                }
             }
         }
 

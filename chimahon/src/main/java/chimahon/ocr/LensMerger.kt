@@ -48,6 +48,19 @@ internal object LensMerger {
                 }
 
                 val rotationDeg = Math.toDegrees(rotation)
+                val charSpans = computeWordCharSpans(
+                    words = line.words,
+                    cleanText = cleanText,
+                    language = language,
+                    cx = cx,
+                    cy = cy,
+                    w = w,
+                    h = h,
+                    rotation = rotation,
+                    isVertical = isVertical,
+                    imageWidth = imageWidth,
+                    imageHeight = imageHeight,
+                )
                 lines.add(
                     OcrResult(
                         text = cleanText,
@@ -57,6 +70,7 @@ internal object LensMerger {
                             width = w,
                             height = h,
                             rotation = rotationDeg,
+                            charSpans = charSpans,
                         ),
                         isMerged = false,
                         forcedOrientation = if (isVertical) "vertical" else "horizontal",
@@ -65,6 +79,139 @@ internal object LensMerger {
             }
         }
         return lines
+    }
+
+    private fun projectedHalfExtent(
+        bw: Double,
+        bh: Double,
+        rot: Double,
+        ux: Double,
+        uy: Double,
+    ): Double {
+        val c = cos(rot)
+        val s = sin(rot)
+        return 0.5 * (abs(bw * (ux * c + uy * s)) + abs(bh * (-ux * s + uy * c)))
+    }
+
+    private fun subdivideSpan(
+        text: String,
+        startIdx: Int,
+        endIdx: Int,
+        spanStart: Float,
+        spanEnd: Float,
+        out: FloatArray,
+    ) {
+        if (startIdx >= endIdx) return
+        var totalWeight = 0f
+        for (i in startIdx until endIdx) {
+            totalWeight += OcrHitTester.charWeight(text[i])
+        }
+        val span = (spanEnd - spanStart).coerceAtLeast(0f)
+        var acc = 0f
+        for (i in startIdx until endIdx) {
+            val weight = if (totalWeight > 0f) OcrHitTester.charWeight(text[i]) / totalWeight else 1f / (endIdx - startIdx)
+            val c0 = spanStart + span * acc
+            acc += weight
+            val c1 = if (i == endIdx - 1) spanEnd else (spanStart + span * acc)
+            out[i * 2] = c0
+            out[i * 2 + 1] = c1.coerceAtLeast(c0)
+        }
+    }
+
+    private fun computeWordCharSpans(
+        words: List<Word>,
+        cleanText: String,
+        language: OcrLanguage,
+        cx: Double,
+        cy: Double,
+        w: Double,
+        h: Double,
+        rotation: Double,
+        isVertical: Boolean,
+        imageWidth: Int,
+        imageHeight: Int,
+    ): List<Float>? {
+        if (words.isEmpty() || cleanText.isEmpty() || imageWidth <= 0 || imageHeight <= 0) return null
+
+        val ux: Double
+        val uy: Double
+        if (isVertical) {
+            if (abs(rotation) > 0.1) {
+                val sign = if (sin(rotation) < 0.0) -1.0 else 1.0
+                ux = cos(rotation) * sign
+                uy = sin(rotation) * sign
+            } else {
+                val sign = if (cos(rotation) < 0.0) -1.0 else 1.0
+                ux = -sin(rotation) * sign
+                uy = cos(rotation) * sign
+            }
+        } else {
+            val sign = if (cos(rotation) < 0.0) -1.0 else 1.0
+            ux = cos(rotation) * sign
+            uy = sin(rotation) * sign
+        }
+
+        val lineHalf = projectedHalfExtent(w, h, rotation, ux, uy)
+        val lineLen = lineHalf * 2.0
+        if (lineLen <= 1.0) return null
+
+        val matched = ArrayList<Triple<IntRange, Float, Float>>(words.size)
+        var cursor = 0
+        for (word in words) {
+            val wg = word.geometry ?: continue
+            val wc = OcrPreprocessor.clean(postProcessText(word.text, language))
+                .filterNot { it.isWhitespace() }
+            if (wc.isEmpty()) continue
+
+            while (cursor < cleanText.length && cleanText[cursor].isWhitespace()) cursor++
+            if (cursor >= cleanText.length) break
+
+            var matchStart = -1
+            var matchEnd = cursor
+            if (cleanText.regionMatches(cursor, wc, 0, wc.length)) {
+                matchStart = cursor
+                matchEnd = cursor + wc.length
+            } else {
+                val direct = cleanText.indexOf(wc, cursor)
+                if (direct in cursor..(cursor + 3)) {
+                    matchStart = direct
+                    matchEnd = direct + wc.length
+                }
+            }
+            if (matchStart < 0) continue
+
+            val wcx = wg.centerX.toDouble() * imageWidth
+            val wcy = wg.centerY.toDouble() * imageHeight
+            val ww = wg.width.toDouble() * imageWidth
+            val wh = wg.height.toDouble() * imageHeight
+            val centerAlong = (wcx - cx) * ux + (wcy - cy) * uy
+            val wHalf = projectedHalfExtent(ww, wh, wg.rotationZ.toDouble(), ux, uy)
+            val s0 = ((centerAlong - wHalf + lineHalf) / lineLen).toFloat().coerceIn(0f, 1f)
+            val s1 = ((centerAlong + wHalf + lineHalf) / lineLen).toFloat().coerceIn(s0, 1f)
+            matched.add(Triple(matchStart until matchEnd, s0, s1))
+            cursor = matchEnd
+        }
+
+        while (cursor < cleanText.length && cleanText[cursor].isWhitespace()) cursor++
+        if (matched.isEmpty() || cursor < cleanText.length) return null
+
+        val out = FloatArray(cleanText.length * 2)
+        var filledUntil = 0
+        var prevEnd = 0f
+        for ((range, rawStart, rawEnd) in matched) {
+            val s0 = rawStart.coerceAtLeast(prevEnd)
+            val s1 = rawEnd.coerceAtLeast(s0)
+            if (range.first > filledUntil) {
+                subdivideSpan(cleanText, filledUntil, range.first, prevEnd, s0, out)
+            }
+            subdivideSpan(cleanText, range.first, range.last + 1, s0, s1, out)
+            filledUntil = range.last + 1
+            prevEnd = s1
+        }
+        if (filledUntil < cleanText.length) {
+            subdivideSpan(cleanText, filledUntil, cleanText.length, prevEnd, 1f, out)
+        }
+        return out.toList()
     }
 
     private data class Point(val x: Double, val y: Double)
