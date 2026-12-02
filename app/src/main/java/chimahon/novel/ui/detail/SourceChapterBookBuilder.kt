@@ -8,6 +8,10 @@ import org.jsoup.safety.Safelist
 import eu.kanade.tachiyomi.sourcenovel.model.ChapterContent
 import eu.kanade.tachiyomi.sourcenovel.model.ContentItem
 import eu.kanade.tachiyomi.sourcenovel.model.SNNovel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.Serializable
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
@@ -241,36 +245,49 @@ $body
                     ?.takeIf { it.isNotBlank() }
                 ?: DEFAULT_IMAGE_UA
             val doc = Jsoup.parse(xhtml)
-            var changed = false
+            val targets = mutableListOf<Triple<org.jsoup.nodes.Element, String, File>>()
+            val missing = linkedMapOf<String, Pair<String, File>>()
             for (img in doc.select("img[src]")) {
                 var src = img.attr("src").trim()
                 if (src.startsWith("//")) src = "https:$src"
                 if (src.isBlank() || !(src.startsWith("http://") || src.startsWith("https://"))) continue
-                try {
-                    val fileName = "img_" + src.sha256().take(16) + src.guessImageExtension()
-                    val target = java.io.File(contentDir, fileName)
-                    if (!target.isFile || target.length() <= 0L) {
-                        val requestBuilder = okhttp3.Request.Builder()
-                            .url(src)
-                            .header("User-Agent", effectiveUserAgent)
-                            .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
-                        if (!referer.isNullOrBlank()) {
-                            requestBuilder.header("Referer", referer)
+                val fileName = "img_" + src.sha256().take(16) + src.guessImageExtension()
+                val target = File(contentDir, fileName)
+                targets += Triple(img, fileName, target)
+                if ((!target.isFile || target.length() <= 0L) && fileName !in missing) {
+                    missing[fileName] = src to target
+                }
+            }
+            if (missing.isNotEmpty()) {
+                coroutineScope {
+                    missing.values.map { (src, target) ->
+                        async(Dispatchers.IO) {
+                            runCatching {
+                                val requestBuilder = okhttp3.Request.Builder()
+                                    .url(src)
+                                    .header("User-Agent", effectiveUserAgent)
+                                    .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+                                if (!referer.isNullOrBlank()) {
+                                    requestBuilder.header("Referer", referer)
+                                }
+                                client.newCall(requestBuilder.build()).execute().use { response ->
+                                    if (!response.isSuccessful) return@use
+                                    val contentType = response.header("Content-Type").orEmpty().lowercase()
+                                    if (contentType.startsWith("text/html")) return@use
+                                    val bytes = response.body.bytes()
+                                    if (bytes.isEmpty() || bytes.size > MAX_MIRRORED_IMAGE_BYTES) return@use
+                                    target.writeBytes(bytes)
+                                }
+                            }
                         }
-                        client.newCall(requestBuilder.build()).execute().use { response ->
-                            if (!response.isSuccessful) return@use
-                            val contentType = response.header("Content-Type").orEmpty().lowercase()
-                            if (contentType.startsWith("text/html")) return@use
-                            val bytes = response.body.bytes()
-                            if (bytes.isEmpty() || bytes.size > MAX_MIRRORED_IMAGE_BYTES) return@use
-                            target.writeBytes(bytes)
-                        }
-                    }
-                    if (target.isFile && target.length() > 0L) {
-                        img.attr("src", fileName)
-                        changed = true
-                    }
-                } catch (_: Exception) {
+                    }.awaitAll()
+                }
+            }
+            var changed = false
+            for ((img, fileName, target) in targets) {
+                if (target.isFile && target.length() > 0L) {
+                    img.attr("src", fileName)
+                    changed = true
                 }
             }
             if (!changed) xhtml else doc.html()

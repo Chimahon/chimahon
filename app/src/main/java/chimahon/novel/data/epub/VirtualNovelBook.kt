@@ -24,7 +24,7 @@ object VirtualNovelBook {
             SpineItem(idref = "ch$index")
         }
         val manifest = chapters.mapIndexed { index, _ ->
-            val href = "$CONTENT_DIR/${hrefFor(index)}"
+            val href = hrefFor(index)
             "ch$index" to ManifestItem(id = "ch$index", href = href, mediaType = EpubMediaType.XHTML)
         }.toMap()
         val toc = chapters.mapIndexed { index, chapter ->
@@ -38,7 +38,7 @@ object VirtualNovelBook {
             manifest = EpubManifest(items = manifest),
             spine = EpubSpine(items = items),
             tableOfContents = toc,
-            contentDirectory = "OEBPS",
+            contentDirectory = "$CONTENT_DIR/",
         )
     }
 

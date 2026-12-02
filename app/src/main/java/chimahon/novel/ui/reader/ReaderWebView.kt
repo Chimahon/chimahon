@@ -570,7 +570,7 @@ private class ReaderAndroidWebView(
                     // Content loads as a string; the base URL keeps relative resources
                     // resolving and the history URL keeps navigation identity file-based.
                     val html = file.readText()
-                    val baseUrl = file.parentFile?.toURI()?.toString()
+                    val baseUrl = file.parentFile?.toDirectoryBaseUrl()
                     loadDataWithBaseURL(baseUrl, html, "text/html", "utf-8", url)
                 } else {
                     Log.e("ReaderWebView", "File not found: $url")
@@ -612,7 +612,7 @@ private class ReaderAndroidWebView(
 
         try {
             val baseUrl = if (url.startsWith("file://") || !url.contains("://")) {
-                File(url.removePrefix("file://")).parentFile?.toURI()?.toString()
+                File(url.removePrefix("file://")).parentFile?.toDirectoryBaseUrl()
             } else {
                 null
             }
@@ -622,6 +622,9 @@ private class ReaderAndroidWebView(
             onLoadFailed(e.message ?: "Failed to load chapter")
         }
     }
+
+    private fun File.toDirectoryBaseUrl(): String =
+        android.net.Uri.fromFile(this).toString().trimEnd('/') + "/"
 
     private fun ensureReaderViewportMeta(html: String): String {
         val viewportMeta =
