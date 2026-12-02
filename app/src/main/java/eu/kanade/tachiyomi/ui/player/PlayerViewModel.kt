@@ -40,6 +40,8 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.CreationExtras
+import chimahon.player.DownloadedSubtitleLoader
+import chimahon.player.DownloadedSubtitles
 import dev.icerock.moko.resources.StringResource
 import com.canopus.chimareader.data.AnimeStatsStorage
 import eu.kanade.domain.entries.anime.interactor.SetAnimeViewerFlags
@@ -730,6 +732,7 @@ class PlayerViewModel @JvmOverloads constructor(
                 title = title,
                 isContentUri = isContentUri,
             ),
+            rememberSelection = true,
         )
         if (name == null) {
             MPVLib.command(arrayOf("sub-add", path, "cached"))
@@ -781,7 +784,10 @@ class PlayerViewModel @JvmOverloads constructor(
     fun autoLoadJimakuSubtitlesOnVideoOpen() {
         if (!currentVideoAllowsExternalSubtitleLookup()) return
         val episodeId = currentSubtitleEpisodeId()
-        if (episodeId != null && savedJimakuSubtitles(episodeId).isNotEmpty()) return
+        if (episodeId != null) {
+            if (downloadedSubtitleEpisodeId == episodeId) return
+            if (savedJimakuSubtitles(episodeId).isNotEmpty()) return
+        }
 
         val apiKey = subtitlePreferences.jimakuApiKey().get().trim()
         if (apiKey.isBlank()) return
@@ -908,6 +914,7 @@ class PlayerViewModel @JvmOverloads constructor(
                                 title = file.name,
                                 isContentUri = false,
                             ),
+                            rememberSelection = true,
                         )
                         MPVLib.command(arrayOf("sub-add", subtitleFile.absolutePath, "cached", file.name))
                         added += 1
@@ -1933,6 +1940,10 @@ class PlayerViewModel @JvmOverloads constructor(
     private val subtitleTrackSelectionsByEpisodeId = mutableMapOf<Long, SubtitleTrackSelection>()
     private var pendingSubtitleSelectionKey: String? = null
 
+    private val downloadedSubtitleLoader = DownloadedSubtitleLoader()
+    private var episodePositionsByEpisodeId: Map<Long, Int> = emptyMap()
+    private var downloadedSubtitleEpisodeId: Long? = null
+
     /**
      * The episode id of the currently loaded episode. Used to restore from process kill.
      */
@@ -2172,7 +2183,10 @@ class PlayerViewModel @JvmOverloads constructor(
         return currentEpisode.value?.id
     }
 
-    private fun rememberAddedSubtitleForCurrentEpisode(track: AddedSubtitleTrack) {
+    private fun rememberAddedSubtitleForCurrentEpisode(
+        track: AddedSubtitleTrack,
+        rememberSelection: Boolean = false,
+    ) {
         val episodeId = currentSubtitleEpisodeId() ?: return
         synchronized(addedTracksLock) {
             val tracks = addedSubtitleTracksByEpisodeId.getOrPut(episodeId) { mutableListOf() }
@@ -2184,7 +2198,14 @@ class PlayerViewModel @JvmOverloads constructor(
             ) {
                 tracks += track
             }
-            pendingSubtitleSelectionKey = track.selectionKey()
+            val selectionKey = track.selectionKey()
+            pendingSubtitleSelectionKey = selectionKey
+            if (rememberSelection) {
+                subtitleTrackSelectionsByEpisodeId[episodeId] = SubtitleTrackSelection(
+                    primaryKey = selectionKey,
+                    secondaryKey = null,
+                )
+            }
         }
     }
 
@@ -2203,6 +2224,7 @@ class PlayerViewModel @JvmOverloads constructor(
 
     fun restoreAddedSubtitlesForCurrentEpisode(): Int {
         val episodeId = currentSubtitleEpisodeId() ?: return 0
+        restoreDownloadedSubtitleForCurrentEpisode(episodeId)
         val jimakuFiles = savedJimakuSubtitles(episodeId)
         val tracksSnapshot = synchronized(addedTracksLock) {
             val tracks = addedSubtitleTracksByEpisodeId.getOrPut(episodeId) { mutableListOf() }
@@ -2216,7 +2238,9 @@ class PlayerViewModel @JvmOverloads constructor(
         var restored = 0
         tracksSnapshot.forEach { track ->
             val path = if (track.isContentUri) {
-                Uri.parse(track.uriString).openContentFd(activity)
+                runCatching { Uri.parse(track.uriString).openContentFd(activity) }
+                    .onFailure { logcat(LogPriority.WARN, it) { "Failed to open subtitle URI ${track.uriString}" } }
+                    .getOrNull()
             } else {
                 track.path
             } ?: return@forEach
@@ -2229,6 +2253,37 @@ class PlayerViewModel @JvmOverloads constructor(
             restored += 1
         }
         return restored
+    }
+
+    private fun restoreDownloadedSubtitleForCurrentEpisode(episodeId: Long) {
+        downloadedSubtitleEpisodeId = null
+        val position = episodePositionsByEpisodeId[episodeId] ?: return
+        val anime = currentAnime.value ?: return
+        val source = currentSource.value ?: return
+        val file = downloadedSubtitleLoader.findForPosition(
+            animeTitle = anime.title,
+            source = source,
+            position = position,
+        ) ?: return
+
+        val uri = file.uri
+        val isContentUri = uri.scheme == "content"
+        val path = if (isContentUri) {
+            ""
+        } else {
+            file.filePath ?: uri.path.orEmpty()
+        }
+        if (!isContentUri && path.isBlank()) return
+
+        downloadedSubtitleEpisodeId = episodeId
+        rememberAddedSubtitleForCurrentEpisode(
+            AddedSubtitleTrack(
+                uriString = uri.toString(),
+                path = path,
+                title = file.name,
+                isContentUri = isContentUri,
+            ),
+        )
     }
 
     private fun savedJimakuSubtitles(episodeId: Long): List<File> =
@@ -2558,9 +2613,11 @@ class PlayerViewModel @JvmOverloads constructor(
 
     private fun initEpisodeList(anime: Anime): List<Episode> {
         val episodes = runBlocking { getEpisodesByAnimeId.await(anime.id) }
+            .sortedWith(getEpisodeSort(anime, sortDescending = false))
+
+        episodePositionsByEpisodeId = DownloadedSubtitles.positionsForEpisodes(episodes)
 
         return episodes
-            .sortedWith(getEpisodeSort(anime, sortDescending = false))
             .run {
                 if (basePreferences.downloadedOnly().get()) {
                     filterDownloadedEpisodes(anime)

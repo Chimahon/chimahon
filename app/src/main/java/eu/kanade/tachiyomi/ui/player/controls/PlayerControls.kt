@@ -156,6 +156,10 @@ fun PlayerControls(
     var resetControls by remember { mutableStateOf(true) }
     var subtitleLookupRequest by remember { mutableStateOf<SubtitleLookupRequest?>(null) }
     var wasPlayerAlreadyPause by remember { mutableStateOf(false) }
+    val dismissSubtitleLookup = {
+        subtitleLookupRequest = null
+        if (!wasPlayerAlreadyPause) viewModel.unpause()
+    }
     val customButtons by viewModel.customButtons.collectAsState()
     val customButton by viewModel.primaryButton.collectAsState()
 
@@ -179,8 +183,7 @@ fun PlayerControls(
     )
     val openSubtitleLookup: (SubtitleLookupRequest) -> Unit = openSubtitleLookup@{ subtitleLookup ->
         if (subtitleLookupRequest?.matchesTap(subtitleLookup) == true) {
-            subtitleLookupRequest = null
-            if (!wasPlayerAlreadyPause) viewModel.unpause()
+            dismissSubtitleLookup()
             return@openSubtitleLookup
         }
         val currentPanel = viewModel.panelShown.value
@@ -223,19 +226,29 @@ fun PlayerControls(
         viewModel.requestOcr()
     }
     val lookupNativeSubtitle: (Float, Float, Int, Int) -> Boolean = { x, y, width, height ->
-        if (!subtitlesVisible || areControlsLocked || panel != Panels.None ||
-            viewModel.sheetShown.value != Sheets.None || viewModel.dialogShown.value != Dialogs.None
+        val request = if (
+            subtitlesVisible && !areControlsLocked && panel == Panels.None &&
+            viewModel.sheetShown.value == Sheets.None && viewModel.dialogShown.value == Dialogs.None
         ) {
-            false
-        } else {
-            val request = sequenceOf("sub-text-geometry", "secondary-sub-text-geometry")
+            sequenceOf("sub-text-geometry", "secondary-sub-text-geometry")
                 .mapNotNull { property ->
                     NativeSubtitleGeometry.parse(MPVLib.getPropertyString(property))
                         ?.lookupAt(x, y, width, height, property)
                 }
                 .firstOrNull()
-            if (request != null) openSubtitleLookup(request)
-            request != null
+        } else {
+            null
+        }
+        when {
+            request != null -> {
+                openSubtitleLookup(request)
+                true
+            }
+            subtitleLookupRequest != null -> {
+                dismissSubtitleLookup()
+                true
+            }
+            else -> false
         }
     }
     // Controller / keyboard lookup cursor over the rendered subtitle glyphs.
@@ -289,22 +302,14 @@ fun PlayerControls(
         onSubtitleTap = lookupNativeSubtitle,
         onSubtitleLongPress = lookupNativeSubtitle,
     )
-    Box(Modifier.fillMaxSize().onSizeChanged { subtitleViewport = it }) {
-        if (subtitleLookupRequest != null && panel == Panels.None) {
-            Box(Modifier.fillMaxSize().clickable {
-                subtitleLookupRequest = null
-                if (!wasPlayerAlreadyPause) viewModel.unpause()
-            })
-        }
-        val highlightColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-        Canvas(Modifier.fillMaxSize()) {
-            val request = subtitleLookupRequest ?: return@Canvas
-            if (request.matchedCharCount <= 0) return@Canvas
-            val start = request.charOffset + request.matchOffset
-            val end = start + request.matchedCharCount
-            request.nativeRectangles.mergedHighlightBounds(start, end).forEach {
-                drawRect(highlightColor, it.topLeft, it.size)
-            }
+    val highlightColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+    Canvas(Modifier.fillMaxSize()) {
+        val request = subtitleLookupRequest ?: return@Canvas
+        if (request.matchedCharCount <= 0) return@Canvas
+        val start = request.charOffset + request.matchOffset
+        val end = start + request.matchedCharCount
+        request.nativeRectangles.mergedHighlightBounds(start, end).forEach {
+            drawRect(highlightColor, it.topLeft, it.size)
         }
         LookupCursorOverlay(lookupCursor.cursorRect, screenSpace = false)
     }
@@ -867,8 +872,7 @@ fun PlayerControls(
                         interactionSource = lookupBackdropInteraction,
                         indication = null,
                     ) {
-                        subtitleLookupRequest = null
-                        if (!wasPlayerAlreadyPause) viewModel.unpause()
+                        dismissSubtitleLookup()
                     },
             )
         }
@@ -877,10 +881,7 @@ fun PlayerControls(
             viewModel = viewModel,
             request = subtitleLookupRequest,
             popupHandle = popupHandle,
-            onDismiss = {
-                subtitleLookupRequest = null
-                if (!wasPlayerAlreadyPause) viewModel.unpause()
-            },
+            onDismiss = dismissSubtitleLookup,
             onTermMatched = { count, offset ->
                 if (cursorLookupPending) {
                     cursorLookupPending = false
@@ -914,12 +915,11 @@ fun PlayerControls(
     }
 }
 
-private fun SubtitleLookupRequest.matchesTap(selection: SubtitleLookupRequest): Boolean {
-    if (nativeCueKey != selection.nativeCueKey || fullText != selection.fullText || fullText.isEmpty()) return false
-    val start = (charOffset + matchOffset).coerceIn(0, fullText.lastIndex)
-    val end = (start + matchedCharCount.coerceAtLeast(1)).coerceAtMost(fullText.length)
-    return selection.tapCharOffset in start until end ||
-        (selection.lookupString == lookupString && selection.tapCharOffset == tapCharOffset)
+internal fun SubtitleLookupRequest.matchesTap(selection: SubtitleLookupRequest): Boolean {
+    return fullText.isNotEmpty() &&
+        nativeCueKey == selection.nativeCueKey &&
+        fullText == selection.fullText &&
+        tapCharOffset == selection.tapCharOffset
 }
 
 fun <T> playerControlsExitAnimationSpec(): FiniteAnimationSpec<T> = tween(

@@ -321,4 +321,7 @@
     <string name="camera_ocr_unavailable">No camera app is available on this device.</string>
     <string name="camera_ocr_permission_denied">Camera permission was not granted.</string>
     <string name="camera_ocr_capture_failed">Could not capture the photo.</string>
+    <!-- Player subtitles -->
+    <string name="player_pref_subtitle_downloaded_subs">Downloaded subtitles folder</string>
+    <string name="player_pref_subtitle_downloaded_subs_summary">Create and use a _subs folder in anime download folders. Subtitle files are matched to episodes by position.</string>
 </resources>

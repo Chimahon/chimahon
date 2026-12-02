@@ -1,6 +1,7 @@
 package eu.kanade.tachiyomi.data.animedownload
 
 import android.content.Context
+import chimahon.player.DownloadedSubtitles
 import eu.kanade.tachiyomi.animesource.AnimeSource
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.data.animedownload.model.AnimeDownload
@@ -180,6 +181,16 @@ class AnimeDownloadManager(
             val (animeDir, episodeDirs) = provider.findEpisodeDirs(filteredEpisodes, anime, source)
             episodeDirs.forEach { it.delete() }
             cache.removeEpisodes(filteredEpisodes, anime)
+
+            val remaining = animeDir?.listFiles().orEmpty()
+            if (
+                remaining.size == 1 &&
+                remaining[0].name == DownloadedSubtitles.DIRECTORY_NAME &&
+                remaining[0].isDirectory &&
+                remaining[0].listFiles().orEmpty().isEmpty()
+            ) {
+                remaining[0].delete()
+            }
 
             if (animeDir?.listFiles()?.isEmpty() == true) {
                 deleteAnime(anime, source, removeQueued = false)
