@@ -1897,6 +1897,19 @@
   function createDeinflectionRow(process, rules, ruleTags) {
     if (!process || !Array.isArray(process) || process.length === 0) return null;
 
+    if (process.every(p => !p.description)) {
+      const row = document.createElement('div');
+      row.className = 'entry-deinflection-row';
+      row.style.cursor = 'default';
+      process.forEach(p => {
+        const label = document.createElement('div');
+        label.className = 'deinflection-label';
+        label.textContent = p.name;
+        row.appendChild(label);
+      });
+      return row;
+    }
+
     const row = document.createElement('div');
     row.className = 'entry-deinflection-row';
 

@@ -8,6 +8,7 @@ import chimahon.dictionary.DictionaryCommitter
 import chimahon.dictionary.DictionaryType
 import chimahon.dictionary.probeDictionaryTypes
 import chimahon.dictionary.readDictionaryTypes
+import chimahon.dictionary.resolveDictionaryDeinflections
 import chimahon.dictionary.touchDictionariesDir
 import chimahon.dictionary.writeDictionaryTypes
 import chimahon.diagnostics.LookupProfiler
@@ -158,8 +159,19 @@ class DictionaryRepository(
             else HoshiDicts.lookup(activeSession, query, 20, 25).toList()
         }
 
+        var dictionaryDeinflectionsApplied = false
         val results = if (usedNativeLookup) {
-            nativeLookup()
+            val nativeRaw = nativeLookup()
+            val resolution = resolveDictionaryDeinflections(
+                rawResults = nativeRaw,
+                queryTerms = { candidate ->
+                    LookupProfiler.section(requestId, "jni.query") { HoshiDicts.query(activeSession, candidate) }
+                },
+                preProcess = null,
+                maxResults = 20,
+            )
+            dictionaryDeinflectionsApplied = resolution.modified
+            resolution.results
         } else {
             val deinflector = checkNotNull(genericDeinflector)
             val finalResults = mutableListOf<chimahon.LookupResult>()
@@ -188,7 +200,19 @@ class DictionaryRepository(
                     finalResults.addAll(substringResults)
                 }
             }
-            finalResults.distinctBy { it.term.expression to it.term.reading }.take(20)
+            val resolution = resolveDictionaryDeinflections(
+                rawResults = finalResults,
+                queryTerms = { candidate ->
+                    LookupProfiler.section(requestId, "jni.query") { HoshiDicts.query(activeSession, candidate) }
+                },
+                preProcess = { deinflector.preProcess(it) },
+                maxResults = 20,
+            )
+            if (resolution.modified) {
+                resolution.results
+            } else {
+                finalResults.distinctBy { it.term.expression to it.term.reading }.take(20)
+            }
         }
 
         // Media loading is now deferred — don't block on I/O here
@@ -200,7 +224,7 @@ class DictionaryRepository(
             mediaDataUris = emptyMap(),  // Empty on critical path
             error = null,
             profilingId = requestId,
-            session = if (usedNativeLookup) activeSession else 0L,
+            session = if (usedNativeLookup && !dictionaryDeinflectionsApplied) activeSession else 0L,
         )
         } }
     }
