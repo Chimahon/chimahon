@@ -1,6 +1,7 @@
 package eu.kanade.tachiyomi.data.animedownload
 
 import android.content.Context
+import chimahon.player.DownloadedSubtitles
 import com.hippo.unifile.UniFile
 import eu.kanade.tachiyomi.animesource.AnimeSource
 import eu.kanade.tachiyomi.data.animedownload.AnimeDownloadProvider.Companion.TMP_DIR_SUFFIX
@@ -288,6 +289,7 @@ class AnimeDownloadCache(
                             .mapNotNull {
                                 when {
                                     it.name?.endsWith(TMP_DIR_SUFFIX) == true -> null
+                                    it.name == DownloadedSubtitles.DIRECTORY_NAME -> null
                                     it.isDirectory -> it.name
                                     else -> null
                                 }

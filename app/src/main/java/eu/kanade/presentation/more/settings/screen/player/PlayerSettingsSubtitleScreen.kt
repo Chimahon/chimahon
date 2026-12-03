@@ -17,6 +17,7 @@ import eu.kanade.tachiyomi.ui.player.utils.SubtitleFontResolver
 import eu.kanade.tachiyomi.util.system.toast
 import kotlinx.coroutines.launch
 import tachiyomi.i18n.MR
+import tachiyomi.i18n.kmk.KMR
 import tachiyomi.presentation.core.i18n.stringResource
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
@@ -59,6 +60,7 @@ object PlayerSettingsSubtitleScreen : SearchableSettings {
         val blacklist = subtitlePreferences.subtitleBlacklist()
         val blackBars = subtitlePreferences.subtitleBlackBars()
         val jimakuApiKey = subtitlePreferences.jimakuApiKey()
+        val downloadedSubtitles = subtitlePreferences.downloadedSubtitlesEnabled()
         val systemFonts = subtitlePreferences.subtitleSystemFonts()
 
         return listOf(
@@ -141,6 +143,11 @@ object PlayerSettingsSubtitleScreen : SearchableSettings {
                 preference = jimakuApiKey,
                 title = "Jimaku API key",
                 subtitle = "Required to search and download Jimaku subtitles",
+            ),
+            Preference.PreferenceItem.SwitchPreference(
+                preference = downloadedSubtitles,
+                title = stringResource(KMR.strings.player_pref_subtitle_downloaded_subs),
+                subtitle = stringResource(KMR.strings.player_pref_subtitle_downloaded_subs_summary),
             ),
         )
     }

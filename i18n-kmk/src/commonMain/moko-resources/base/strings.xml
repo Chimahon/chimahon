@@ -329,4 +329,7 @@
     <string name="screen_ocr_history_empty">No OCR history yet</string>
     <string name="screen_ocr_history_item">OCR result #%1$d</string>
     <string name="screen_ocr_history_open_failed">Could not open the OCR history result.</string>
+    <!-- Player subtitles -->
+    <string name="player_pref_subtitle_downloaded_subs">Downloaded subtitles folder</string>
+    <string name="player_pref_subtitle_downloaded_subs_summary">Create and use a _subs folder in anime download folders. Subtitle files are matched to episodes by position.</string>
 </resources>
