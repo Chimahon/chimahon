@@ -6,7 +6,6 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -59,6 +58,8 @@ import uy.kohesive.injekt.api.get
  * switch, the lookup cursor behavior and a key binding editor that captures real key presses.
  */
 object SettingsControllerScreen : SearchableSettings {
+    @Suppress("unused")
+    private fun readResolve(): Any = SettingsControllerScreen
 
     @ReadOnlyComposable
     @Composable
@@ -69,6 +70,7 @@ object SettingsControllerScreen : SearchableSettings {
         val preferences = remember { Injekt.get<ControllerPreferences>() }
         val enabled by preferences.enabled().collectAsState()
         val speedSteps by preferences.fallbackReadingSpeedSteps().collectAsState()
+        val popupScrollPercent by preferences.popupScrollPercent().collectAsState()
 
         return listOf(
             Preference.PreferenceGroup(
@@ -121,6 +123,15 @@ object SettingsControllerScreen : SearchableSettings {
                         enabled = enabled,
                     ),
                     Preference.PreferenceItem.SliderPreference(
+                        value = popupScrollPercent,
+                        valueRange = ControllerPreferences.POPUP_SCROLL_PERCENT_RANGE,
+                        title = "Popup scroll amount",
+                        subtitle = "How far the scroll up / scroll down actions move a dictionary popup",
+                        valueString = "$popupScrollPercent% of the popup height",
+                        enabled = enabled,
+                        onValueChanged = { preferences.popupScrollPercent().set(it) },
+                    ),
+                    Preference.PreferenceItem.SliderPreference(
                         value = speedSteps,
                         valueRange = ControllerPreferences.READING_SPEED_STEP_RANGE,
                         title = "Fallback reading speed",
@@ -144,7 +155,6 @@ object SettingsControllerScreen : SearchableSettings {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun KeyBindingsEditor(preferences: ControllerPreferences, enabled: Boolean) {
     val raw by preferences.bindings().collectAsState()
@@ -155,9 +165,10 @@ private fun KeyBindingsEditor(preferences: ControllerPreferences, enabled: Boole
     Column(modifier = Modifier.fillMaxWidth()) {
         Text(
             text = "Each situation has its own bindings, so one button can do different things. When " +
-                "several apply (e.g. a popup open over the cursor), the first one listed wins; a key it " +
-                "does not bind, or whose action does not apply right now, goes to the next. Gamepads must " +
-                "be in Android (D-input) or keyboard mode.",
+                "several apply, the first one listed owns the keys it binds. A dictionary popup hides the " +
+                "reader and player bindings (only the lookup cursor ones still apply under it), and the " +
+                "definition cursor also hides the lookup cursor ones. Gamepads must be in Android " +
+                "(D-input) or keyboard mode.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -229,7 +240,6 @@ private fun KeyBindingsEditor(preferences: ControllerPreferences, enabled: Boole
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun KeyCaptureDialog(
     context: ControllerContext,

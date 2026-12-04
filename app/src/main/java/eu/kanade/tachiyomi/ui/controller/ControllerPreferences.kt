@@ -34,6 +34,9 @@ class ControllerPreferences(
      */
     fun cursorSpansWord() = preferenceStore.getBoolean("pref_controller_cursor_spans_word", false)
 
+    /** How far one controller scroll moves a dictionary popup, in percent of its visible height. */
+    fun popupScrollPercent() = preferenceStore.getInt("pref_controller_popup_scroll_percent", 75)
+
     /** How the cursor is drawn: one of [CURSOR_STYLE_BOX], [CURSOR_STYLE_UNDERLINE], [CURSOR_STYLE_HIGHLIGHT]. */
     fun cursorStyle() = preferenceStore.getString("pref_controller_cursor_style", CURSOR_STYLE_BOX)
 
@@ -46,8 +49,6 @@ class ControllerPreferences(
 
     fun fallbackReadingSpeed(): Int = fallbackReadingSpeedSteps().get().coerceAtLeast(1) * READING_SPEED_STEP
 
-    fun currentBindings(): ControllerBindings = ControllerBindings.parse(bindings().get())
-
     fun saveBindings(bindings: ControllerBindings) {
         bindings().set(bindings.serialize())
     }
@@ -56,6 +57,8 @@ class ControllerPreferences(
         const val CURSOR_STYLE_BOX = "box"
         const val CURSOR_STYLE_UNDERLINE = "underline"
         const val CURSOR_STYLE_HIGHLIGHT = "highlight"
+
+        val POPUP_SCROLL_PERCENT_RANGE = 25..100
 
         const val READING_SPEED_STEP = 500
         const val DEFAULT_READING_SPEED_STEPS = 16 // 8000 characters per hour

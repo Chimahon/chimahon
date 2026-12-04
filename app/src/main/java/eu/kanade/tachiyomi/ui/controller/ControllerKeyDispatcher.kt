@@ -4,13 +4,48 @@ import android.view.KeyEvent
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 
+/** What a key press means in the current situation; see [ControllerBindings.resolve]. */
+sealed interface KeyResolution {
+    /**
+     * Fire [slot]. When its action does not apply right now, the key falls through to the app's
+     * default handling only if [fallThroughOnDecline], otherwise it is swallowed.
+     */
+    data class Fire(val slot: BindingSlot, val fallThroughOnDecline: Boolean) : KeyResolution
+
+    /** Bound only in a situation that is blocked right now: consume it and do nothing. */
+    data object Swallow : KeyResolution
+
+    /** Not bound anywhere relevant: default key handling. */
+    data object Ignore : KeyResolution
+}
+
+/**
+ * Resolves [keyCode] for the situations [active] (most specific first) while [blocked] ones are
+ * hidden behind them (e.g. the reader's own bindings while a dictionary popup is open).
+ *
+ * The first active situation binding the key owns it: its action fires, and if that action does
+ * not apply right now the key is not handed to another situation. Only a screen situation (the
+ * reader, player or app itself) lets a declined key reach the default handling, so unbound
+ * keys and "nothing to do" keep their normal meaning there (e.g. D-pad page turns without text).
+ */
+fun ControllerBindings.resolve(
+    keyCode: Int,
+    active: List<ControllerContext>,
+    blocked: List<ControllerContext> = emptyList(),
+): KeyResolution {
+    for (context in active) {
+        val action = actionFor(context, keyCode) ?: continue
+        return KeyResolution.Fire(BindingSlot(context, action), fallThroughOnDecline = context in ControllerContext.screens)
+    }
+    return if (blocked.any { actionFor(it, keyCode) != null }) KeyResolution.Swallow else KeyResolution.Ignore
+}
+
 /**
  * Translates raw [KeyEvent]s into [ControllerAction]s using the user's bindings.
  *
- * Actions fire on key down (and on auto-repeat for [ControllerAction.repeatable] actions). When the
- * handler accepts a key down, the matching key up is swallowed too, so existing key-up based
- * handlers (pager page turns, novel pagination, mpv) never see half of a key press. When the
- * handler declines (e.g. no OCR text on the page), both halves fall through untouched.
+ * Actions fire on key down (and on auto-repeat for [ControllerAction.repeatable] actions). Once a
+ * key down is consumed, the matching key up is swallowed too, so existing key-up based handlers
+ * (pager page turns, novel pagination, mpv) never see half of a key press.
  *
  * Gamepad hats need no special handling: Android synthesizes D-pad key events from unhandled
  * hat/joystick motion events, which then arrive here as ordinary D-pad keys.
@@ -18,8 +53,8 @@ import uy.kohesive.injekt.api.get
 class ControllerKeyDispatcher(
     private val preferences: ControllerPreferences = Injekt.get(),
 ) {
-    /** Keys whose down was consumed, with the binding that fired so repeats re-fire the same one. */
-    private val consumedKeys = mutableMapOf<Int, BindingSlot>()
+    /** Consumed keys, with the binding that fired (null when swallowed) so repeats repeat it. */
+    private val consumedKeys = mutableMapOf<Int, BindingSlot?>()
     private var cachedRaw: String? = null
     private var cachedBindings: ControllerBindings = ControllerBindings.DEFAULT
 
@@ -35,14 +70,15 @@ class ControllerKeyDispatcher(
     }
 
     /**
-     * @param contexts the active contexts, most specific first. The key goes to the first context
-     * binding it whose handler accepts; declined keys continue to the next context, then fall through.
+     * @param contexts the active situations, most specific first.
+     * @param blocked situations hidden behind the active ones; their keys are swallowed.
      * @param handler performs the action and returns whether it applied in the current state.
      * @return true when the event was consumed.
      */
     fun dispatch(
         event: KeyEvent,
         contexts: List<ControllerContext>,
+        blocked: List<ControllerContext> = emptyList(),
         handler: (ControllerAction, ControllerContext) -> Boolean,
     ): Boolean {
         if (!isEnabled) {
@@ -55,22 +91,34 @@ class ControllerKeyDispatcher(
                 // Ctrl/Alt/Meta combinations keep their existing meaning (e.g. Ctrl+Right = next chapter).
                 if (event.isCtrlPressed || event.isAltPressed || event.isMetaPressed) return false
                 if (event.repeatCount > 0) {
-                    val slot = consumedKeys[code] ?: return false
-                    if (slot.action.repeatable) handler(slot.action, slot.context)
+                    if (code !in consumedKeys) return false
+                    val slot = consumedKeys[code]
+                    if (slot != null && slot.action.repeatable) handler(slot.action, slot.context)
                     return true
                 }
                 consumedKeys -= code
-                val bindings = bindings()
-                for (context in contexts) {
-                    val action = bindings.actionFor(context, code) ?: continue
-                    if (handler(action, context)) {
-                        consumedKeys[code] = BindingSlot(context, action)
-                        return true
+                when (val resolution = bindings().resolve(code, contexts, blocked)) {
+                    KeyResolution.Ignore -> false
+                    KeyResolution.Swallow -> {
+                        consumedKeys[code] = null
+                        true
+                    }
+                    is KeyResolution.Fire -> {
+                        val applied = handler(resolution.slot.action, resolution.slot.context)
+                        if (applied || !resolution.fallThroughOnDecline) {
+                            consumedKeys[code] = resolution.slot
+                            true
+                        } else {
+                            false
+                        }
                     }
                 }
-                false
             }
-            KeyEvent.ACTION_UP -> consumedKeys.remove(code) != null
+            KeyEvent.ACTION_UP -> {
+                val consumed = code in consumedKeys
+                consumedKeys -= code
+                consumed
+            }
             else -> code in consumedKeys
         }
     }

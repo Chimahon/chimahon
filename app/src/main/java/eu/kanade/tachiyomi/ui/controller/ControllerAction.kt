@@ -17,11 +17,13 @@ enum class ControllerContext(
 ) {
     DEFINITION_CURSOR(
         title = "Definition cursor",
-        description = "While moving through a dictionary definition for a recursive lookup",
+        description = "While moving through a dictionary definition for a recursive lookup. Keys not " +
+            "bound here use the dictionary popup bindings; the lookup cursor ones are ignored",
     ),
     POPUP(
         title = "Dictionary popup",
-        description = "While a dictionary popup is open, in any reader or the player",
+        description = "While a dictionary popup is open, in any reader or the player. Keys not bound " +
+            "here use the lookup cursor bindings; the reader and player ones are ignored",
     ),
     TEXT_CURSOR(
         title = "Lookup cursor",
@@ -156,7 +158,21 @@ enum class ControllerAction(
         description = "Move a cursor through the definitions to look up words inside them. Press again to leave",
         repeatable = false,
         contexts = POPUPS,
+        defaults = POPUPS.associateWith { listOf(KeyEvent.KEYCODE_BUTTON_START) },
+    ),
+    POPUP_SCROLL_DOWN(
+        title = "Scroll down",
+        description = "Scroll the popup down by the configured part of its height",
+        repeatable = true,
+        contexts = POPUPS,
         defaults = POPUPS.associateWith { listOf(KeyEvent.KEYCODE_BUTTON_R1) },
+    ),
+    POPUP_SCROLL_UP(
+        title = "Scroll up",
+        description = "Scroll the popup up by the configured part of its height",
+        repeatable = true,
+        contexts = POPUPS,
+        defaults = POPUPS.associateWith { listOf(KeyEvent.KEYCODE_BUTTON_L1) },
     ),
     POPUP_NEXT_ENTRY(
         title = "Next dictionary entry",
@@ -339,10 +355,6 @@ enum class ControllerAction(
     ;
 
     fun defaultKeys(context: ControllerContext): List<Int> = defaults[context].orEmpty()
-
-    val isCursorMove: Boolean
-        get() = this == CURSOR_UP || this == CURSOR_DOWN || this == CURSOR_LEFT || this == CURSOR_RIGHT ||
-            this == NEXT_WORD || this == PREVIOUS_WORD
 
     companion object {
         fun availableIn(context: ControllerContext): List<ControllerAction> = entries.filter { context in it.contexts }

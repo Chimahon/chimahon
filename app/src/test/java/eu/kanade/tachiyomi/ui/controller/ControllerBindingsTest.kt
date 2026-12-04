@@ -84,7 +84,36 @@ class ControllerBindingsTest {
         // PLAY_PAUSE cannot be bound in the novel reader; the v1 format has no context.
         val parsed = ControllerBindings.parse("NOVEL.PLAY_PAUSE:${KeyEvent.KEYCODE_BUTTON_A}|LOOKUP:5")
         assertEquals(ControllerAction.LOOKUP, parsed.actionFor(ControllerContext.NOVEL, KeyEvent.KEYCODE_BUTTON_A))
-        assertEquals(ControllerBindings.DEFAULT, parsed)
+        assertEquals(ControllerBindings.DEFAULT.serialize(), parsed.serialize())
+    }
+
+    @Test
+    fun popupOwnsAKeyAlsoBoundToNextPage() {
+        // The reported conflict: one key for "next entry" in the popup and "next page" in the novel.
+        val key = KeyEvent.KEYCODE_PAGE_DOWN
+        val bindings = ControllerBindings.DEFAULT
+            .withKey(popup, ControllerAction.POPUP_NEXT_ENTRY, key)
+            .withKey(ControllerContext.NOVEL, ControllerAction.NEXT_PAGE, key)
+        val resolution = bindings.resolve(key, active = listOf(popup, cursor), blocked = listOf(ControllerContext.NOVEL))
+        assertEquals(KeyResolution.Fire(BindingSlot(popup, ControllerAction.POPUP_NEXT_ENTRY), fallThroughOnDecline = false), resolution)
+    }
+
+    @Test
+    fun screenKeysAreSwallowedWhileAPopupIsOpen() {
+        // R2 is "next chapter" in the novel reader; with the popup's own R2 unbound it must do nothing.
+        val bindings = ControllerBindings.DEFAULT.withoutKey(popup, ControllerAction.POPUP_NEXT_ENTRY, KeyEvent.KEYCODE_BUTTON_R2)
+        val resolution = bindings.resolve(KeyEvent.KEYCODE_BUTTON_R2, active = listOf(popup), blocked = listOf(ControllerContext.NOVEL))
+        assertEquals(KeyResolution.Swallow, resolution)
+        // Keys bound nowhere keep their default meaning.
+        assertEquals(KeyResolution.Ignore, bindings.resolve(KeyEvent.KEYCODE_Q, active = listOf(popup), blocked = listOf(ControllerContext.NOVEL)))
+    }
+
+    @Test
+    fun onlyScreenSituationsFallThroughWhenTheirActionDeclines() {
+        val novel = ControllerBindings.DEFAULT.resolve(KeyEvent.KEYCODE_DPAD_DOWN, active = listOf(ControllerContext.NOVEL))
+        assertEquals(true, (novel as KeyResolution.Fire).fallThroughOnDecline)
+        val inPopup = ControllerBindings.DEFAULT.resolve(KeyEvent.KEYCODE_BUTTON_L2, active = listOf(popup, ControllerContext.NOVEL))
+        assertEquals(false, (inPopup as KeyResolution.Fire).fallThroughOnDecline)
     }
 
     @Test
