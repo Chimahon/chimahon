@@ -2399,6 +2399,8 @@ class PlayerViewModel @JvmOverloads constructor(
     {
         youtubeLoadJob?.cancel()
         youtubeLoadJob = viewModelScope.launchIO {
+            updateIsLoadingEpisode(true)
+            updateIsLoadingHosters(true)
             try {
                 // Get all stream metadata, then get channel info
                 val prefs = YouTubePreferences(Injekt.get<Application>())
@@ -2412,8 +2414,10 @@ class PlayerViewModel @JvmOverloads constructor(
                     throw IllegalStateException("No playable video streams found")
 
                 saveCurrentEpisodeWatchingProgress()
-                updateIsLoadingEpisode(true)
-                updateIsLoadingHosters(true)
+                flushAnimeWatchStats()
+                _currentAnime.update { null }
+                _currentEpisode.update { null }
+                episodeId = -1L
 
                 val hoster = Hoster(hosterName = "YouTube", videoList = videoMetadata.videoStreams)
                 val selected = streams.firstOrNull { it.preferred }
@@ -2440,7 +2444,9 @@ class PlayerViewModel @JvmOverloads constructor(
                 throw e
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
+                    updateIsLoadingEpisode(false)
                     updateIsLoadingHosters(false)
+                    isLoading.update { false }
                     activity.toast("Failed to load video: ${e.message}")
                 }
             }
