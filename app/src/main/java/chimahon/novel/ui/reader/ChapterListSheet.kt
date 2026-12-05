@@ -80,13 +80,15 @@ fun ChapterListSheet(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            Spacer(modifier = Modifier.width(16.dp))
-                            val charCount = viewModel.accumulatedCharCounts[spineIndex]
-                            Text(
-                                text = charCount?.toString() ?: "...",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            if (viewModel.isLocalBook) {
+                                Spacer(modifier = Modifier.width(16.dp))
+                                val charCount = viewModel.accumulatedCharCounts[spineIndex]
+                                Text(
+                                    text = charCount?.toString() ?: "...",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                     }
                 }
@@ -121,13 +123,15 @@ fun ChapterListSheet(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            Spacer(modifier = Modifier.width(16.dp))
-                            val charCount = viewModel.accumulatedCharCounts[index]
-                            Text(
-                                text = charCount?.toString() ?: "...",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            if (viewModel.isLocalBook) {
+                                Spacer(modifier = Modifier.width(16.dp))
+                                val charCount = viewModel.accumulatedCharCounts[index]
+                                Text(
+                                    text = charCount?.toString() ?: "...",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                     }
                 }

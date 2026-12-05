@@ -24,6 +24,8 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import kotlinx.coroutines.Dispatchers
@@ -33,9 +35,8 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FabPosition
 import androidx.compose.material3.HorizontalDivider
@@ -87,6 +88,8 @@ import chimahon.novel.data.BookStorage
 import chimahon.novel.ui.reader.NovelReaderActivity
 import eu.kanade.domain.ui.UiPreferences
 import eu.kanade.presentation.category.components.ChangeCategoryDialog
+import eu.kanade.presentation.components.TabbedDialog
+import eu.kanade.presentation.components.TabbedDialogPaddings
 import eu.kanade.presentation.components.relativeDateText
 import eu.kanade.presentation.entries.components.EntryBottomActionMenu
 import eu.kanade.presentation.entries.components.EntryToolbar
@@ -108,12 +111,14 @@ import eu.kanade.tachiyomi.sourcenovel.NovelSource
 import eu.kanade.tachiyomi.sourcenovel.NovelsPageSource
 import eu.kanade.tachiyomi.sourcenovel.model.SNNovel
 import eu.kanade.tachiyomi.ui.category.CategoryScreen
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.launch
 import tachiyomi.domain.episode.service.missingEpisodesCount
 import tachiyomi.domain.library.service.LibraryPreferences
 import tachiyomi.domain.novel.model.Novel
 import tachiyomi.domain.source.novel.model.StubNovelSource
 import tachiyomi.i18n.MR
+import tachiyomi.presentation.core.components.CheckboxItem
 import tachiyomi.presentation.core.components.SortItem
 import tachiyomi.presentation.core.components.material.PullRefresh
 import tachiyomi.presentation.core.components.material.Scaffold
@@ -198,8 +203,8 @@ data class NovelDetailScreen(
             .collectAsState(initial = libraryPreferences.swipeToEndAction().get())
         val downloadManager = remember { Injekt.get<NovelDownloadManager>() }
         val downloadQueue by downloadManager.queueState.collectAsState()
-        val visibleChapters = remember(chapters, state.unreadOnly, state.bookmarkedOnly) {
-            state.visibleChapters
+        val visibleChapters = remember(chapters, state.downloadedOnly, state.unreadOnly, state.bookmarkedOnly, downloadQueue) {
+            state.visibleChapters(downloadManager::isDownloaded)
         }
         val uiPreferences = remember { Injekt.get<UiPreferences>() }
         var layoutSize by remember { mutableStateOf(IntSize.Zero) }
@@ -238,16 +243,15 @@ data class NovelDetailScreen(
             NovelChapterSettingsDialog(
                 sortMode = state.sortMode,
                 sortDescending = state.sortDescending,
+                downloadedOnly = state.downloadedOnly,
                 unreadOnly = state.unreadOnly,
                 bookmarkedOnly = state.bookmarkedOnly,
                 onDismiss = { showChapterSettings = false },
-                onSortModeSelected = { mode ->
-                    screenModel.setSortMode(mode)
-                    showChapterSettings = false
+                onSortModeSelected = { mode -> screenModel.setSortMode(mode) },
+                onFilterChanged = { downloaded, unread, bookmarked ->
+                    screenModel.setChapterFilter(downloaded, unread, bookmarked)
                 },
-                onFilterChanged = { unread, bookmarked ->
-                    screenModel.setChapterFilter(unread, bookmarked)
-                },
+                onReset = screenModel::resetChapterSettings,
             )
         }
 
@@ -346,7 +350,7 @@ data class NovelDetailScreen(
                 EntryToolbar(
                     title = state.novel.title,
                     hasFilters = state.sortMode != NovelSort.SORT_SOURCE || !state.sortDescending ||
-                        state.unreadOnly || state.bookmarkedOnly,
+                        state.downloadedOnly || state.unreadOnly || state.bookmarkedOnly,
                     navigateUp = navigator::pop,
                     onClickFilter = { showChapterSettings = true },
                     onClickShare = { shareNovel(context, state.novel, source) },
@@ -733,76 +737,78 @@ data class NovelDetailScreen(
 private fun NovelChapterSettingsDialog(
     sortMode: Long,
     sortDescending: Boolean,
+    downloadedOnly: Boolean,
     unreadOnly: Boolean,
     bookmarkedOnly: Boolean,
     onDismiss: () -> Unit,
     onSortModeSelected: (Long) -> Unit,
-    onFilterChanged: (unread: Boolean, bookmarked: Boolean) -> Unit,
+    onFilterChanged: (downloaded: Boolean, unread: Boolean, bookmarked: Boolean) -> Unit,
+    onReset: () -> Unit,
 ) {
-    AlertDialog(
+    TabbedDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(MR.strings.action_filter)) },
-        text = {
-            Column {
-                // Mirrors eu.kanade.presentation.manga.ChapterSettingsDialog.SortPage (app/src/main/java/eu/kanade/presentation/manga/ChapterSettingsDialog.kt:193)
-                // and domain sorting in tachiyomi.domain.chapter.service.ChapterSort.kt:14 / tachiyomi.domain.episode.service.EpisodeSort.kt:14
-                SortItem(
-                    label = stringResource(MR.strings.sort_by_source),
-                    sortDescending = sortDescending.takeIf { sortMode == NovelSort.SORT_SOURCE },
-                    onClick = { onSortModeSelected(NovelSort.SORT_SOURCE) },
-                )
-                SortItem(
-                    label = stringResource(MR.strings.sort_by_number),
-                    sortDescending = sortDescending.takeIf { sortMode == NovelSort.SORT_NUMBER },
-                    onClick = { onSortModeSelected(NovelSort.SORT_NUMBER) },
-                )
-                SortItem(
-                    label = stringResource(MR.strings.sort_by_upload_date),
-                    sortDescending = sortDescending.takeIf { sortMode == NovelSort.SORT_UPLOAD_DATE },
-                    onClick = { onSortModeSelected(NovelSort.SORT_UPLOAD_DATE) },
-                )
-                SortItem(
-                    label = stringResource(MR.strings.action_sort_alpha),
-                    sortDescending = sortDescending.takeIf { sortMode == NovelSort.SORT_ALPHABET },
-                    onClick = { onSortModeSelected(NovelSort.SORT_ALPHABET) },
-                )
-                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onFilterChanged(!unreadOnly, bookmarkedOnly) }
-                        .padding(vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Checkbox(
+        tabTitles = persistentListOf(
+            stringResource(MR.strings.action_filter),
+            stringResource(MR.strings.action_sort),
+        ),
+        tabOverflowMenuContent = { closeMenu ->
+            DropdownMenuItem(
+                text = { Text(stringResource(MR.strings.action_reset)) },
+                onClick = {
+                    onReset()
+                    closeMenu()
+                },
+            )
+        },
+    ) { page ->
+        Column(
+            modifier = Modifier
+                .padding(vertical = TabbedDialogPaddings.Vertical)
+                .verticalScroll(rememberScrollState()),
+        ) {
+            when (page) {
+                0 -> {
+                    CheckboxItem(
+                        label = stringResource(MR.strings.label_downloaded),
+                        checked = downloadedOnly,
+                        onClick = { onFilterChanged(!downloadedOnly, unreadOnly, bookmarkedOnly) },
+                    )
+                    CheckboxItem(
+                        label = stringResource(MR.strings.action_filter_unread),
                         checked = unreadOnly,
-                        onCheckedChange = { onFilterChanged(it, bookmarkedOnly) },
+                        onClick = { onFilterChanged(downloadedOnly, !unreadOnly, bookmarkedOnly) },
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(text = stringResource(MR.strings.action_filter_unread))
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onFilterChanged(unreadOnly, !bookmarkedOnly) }
-                        .padding(vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Checkbox(
+                    CheckboxItem(
+                        label = stringResource(MR.strings.action_filter_bookmarked),
                         checked = bookmarkedOnly,
-                        onCheckedChange = { onFilterChanged(unreadOnly, it) },
+                        onClick = { onFilterChanged(downloadedOnly, unreadOnly, !bookmarkedOnly) },
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(text = stringResource(MR.strings.action_filter_bookmarked))
+                }
+                1 -> {
+                    SortItem(
+                        label = stringResource(MR.strings.sort_by_source),
+                        sortDescending = sortDescending.takeIf { sortMode == NovelSort.SORT_SOURCE },
+                        onClick = { onSortModeSelected(NovelSort.SORT_SOURCE) },
+                    )
+                    SortItem(
+                        label = stringResource(MR.strings.sort_by_number),
+                        sortDescending = sortDescending.takeIf { sortMode == NovelSort.SORT_NUMBER },
+                        onClick = { onSortModeSelected(NovelSort.SORT_NUMBER) },
+                    )
+                    SortItem(
+                        label = stringResource(MR.strings.sort_by_upload_date),
+                        sortDescending = sortDescending.takeIf { sortMode == NovelSort.SORT_UPLOAD_DATE },
+                        onClick = { onSortModeSelected(NovelSort.SORT_UPLOAD_DATE) },
+                    )
+                    SortItem(
+                        label = stringResource(MR.strings.action_sort_alpha),
+                        sortDescending = sortDescending.takeIf { sortMode == NovelSort.SORT_ALPHABET },
+                        onClick = { onSortModeSelected(NovelSort.SORT_ALPHABET) },
+                    )
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(MR.strings.action_ok))
-            }
-        },
-    )
+        }
+    }
 }
 
 private fun openChapter(

@@ -279,6 +279,7 @@ class ReaderViewModel(
     // In-flight transition fill. Dismissing the overlay cancels it so a bailed
     // turn can never yank the chapter forward after the user left.
     private var transitionEnsureJob: Job? = null
+    private var prefetchJob: Job? = null
 
     // Tracks statistics for current reading session
     var totalExploredCharCount by mutableIntStateOf(0)
@@ -1049,6 +1050,12 @@ class ReaderViewModel(
             return if (direction == NovelTurnDirection.NEXT) nextChapter() else previousChapter()
         }
         chapterTransition = NovelChapterTransition(index, target, direction)
+        if (!isChapterContentCached(target)) {
+            val loader = chapterLoader
+            if (loader != null) {
+                scope.launch(Dispatchers.IO) { runCatching { loader.loadChapterHtml(rootUrl.name, target, openNovel?.id) } }
+            }
+        }
         return false
     }
 
@@ -1214,6 +1221,7 @@ class ReaderViewModel(
                 try {
                     sendChapter(loadChapterContent(index))
                     chapterSessionStartMs = System.currentTimeMillis()
+                    prefetchAround(index)
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
                     chapterTransition = NovelChapterTransition(index, index, NovelTurnDirection.NEXT, error = "Couldn't load chapter")
@@ -1228,6 +1236,7 @@ class ReaderViewModel(
                 chapterTransition = null
                 chapterSessionStartMs = System.currentTimeMillis()
                 sendChapter(html)
+                prefetchAround(index)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 chapterTransition = NovelChapterTransition(index, index, NovelTurnDirection.NEXT, error = "Couldn't load chapter")
@@ -1279,9 +1288,11 @@ class ReaderViewModel(
     }
 
     private fun prefetchAround(center: Int) {
+        if (isLocalBook) return
         val loader = chapterLoader ?: return
-        scope.launch(Dispatchers.IO) {
-            listOf(center - 1, center + 1)
+        prefetchJob?.cancel()
+        prefetchJob = scope.launch(Dispatchers.IO) {
+            listOf(center + 1, center + 2, center - 1)
                 .filter { it in 0 until chapterCount }
                 .forEach { runCatching { loader.loadChapterHtml(rootUrl.name, it, openNovel?.id) } }
         }

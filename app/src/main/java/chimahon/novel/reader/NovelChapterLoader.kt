@@ -12,8 +12,10 @@ import eu.kanade.tachiyomi.sourcenovel.NovelSource
 import eu.kanade.tachiyomi.sourcenovel.model.ChapterContent
 import eu.kanade.tachiyomi.sourcenovel.model.SNChapter
 import eu.kanade.tachiyomi.sourcenovel.model.SNNovel
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 import tachiyomi.domain.novel.model.toSNNovel
 import tachiyomi.domain.novel.repository.NovelChapterRepository
 import tachiyomi.domain.novel.repository.NovelRepository
@@ -36,7 +38,26 @@ class NovelChapterLoader(
     private val htmlCache: NovelChapterCache = Injekt.get(),
 ) {
 
-    suspend fun loadChapterHtml(bookId: String, spineIndex: Int, novelId: Long? = null): String =
+    private val inFlight = ConcurrentHashMap<String, CompletableDeferred<String>>()
+
+    suspend fun loadChapterHtml(bookId: String, spineIndex: Int, novelId: Long? = null): String {
+        val flightKey = "$bookId:$spineIndex:${novelId ?: -1L}"
+        val mine = CompletableDeferred<String>()
+        val existing = inFlight.putIfAbsent(flightKey, mine)
+        if (existing != null) return existing.await()
+        try {
+            val html = loadChapterHtmlInternal(bookId, spineIndex, novelId)
+            mine.complete(html)
+            return html
+        } catch (t: Throwable) {
+            mine.completeExceptionally(t)
+            throw t
+        } finally {
+            inFlight.remove(flightKey, mine)
+        }
+    }
+
+    private suspend fun loadChapterHtmlInternal(bookId: String, spineIndex: Int, novelId: Long?): String =
         withContext(Dispatchers.IO) {
             val resolved = resolve(bookId, spineIndex, novelId) ?: throw IllegalStateException("Unknown chapter")
             val (source, novel, chapter) = resolved
