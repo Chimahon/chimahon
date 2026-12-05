@@ -135,6 +135,7 @@ fun GestureHandler(
     val controlsShown by viewModel.controlsShown.collectAsState()
     val areControlsLocked by viewModel.areControlsLocked.collectAsState()
     val disableLongPressScr by playerPreferences.disableLongPressScreenshot().collectAsState()
+    val singleTapToPause by playerPreferences.singleTapToPause().collectAsState()
     val toggleControlsOnLongTap by playerPreferences.toggleControlsOnLongTap().collectAsState()
     val tapTopAreaToPauseEnabled by playerPreferences.tapTopAreaToPause().collectAsState()
     val pauseAreaHeight by playerPreferences.pauseAreaHeight().collectAsState()
@@ -211,6 +212,7 @@ fun GestureHandler(
                             if (
                                 tapTopAreaToPauseEnabled &&
                                 !areControlsLocked &&
+                                !viewModel.controlsShown.value &&
                                 position.y <= size.height * pauseAreaHeight / 100f
                             ) {
                                 pendingSingleTap?.cancel()
@@ -254,10 +256,20 @@ fun GestureHandler(
                                             controlsShown = viewModel.controlsShown.value,
                                             controlsLocked = areControlsLocked,
                                             controlsOnLongTapOnly = controlsOnLongTapOnly(),
+                                            singleTapToPause = singleTapToPause && !tapTopAreaToPauseEnabled,
                                         )
                                         when (action) {
                                             SingleTapAction.ShowControls -> viewModel.showControls()
                                             SingleTapAction.HideControls -> viewModel.hideControls()
+                                            SingleTapAction.TogglePause -> {
+                                                if (viewModel.paused.value) {
+                                                    viewModel.unpause()
+                                                    viewModel.hideControls()
+                                                } else {
+                                                    viewModel.pause()
+                                                    viewModel.showControls()
+                                                }
+                                            }
                                             SingleTapAction.None -> Unit
                                         }
                                     }
@@ -277,6 +289,7 @@ fun GestureHandler(
                             )
                             val isTapTopAreaPress = tapTopAreaToPauseEnabled &&
                                 !areControlsLocked &&
+                                !viewModel.controlsShown.value &&
                                 it.y <= size.height * pauseAreaHeight / 100f
                             if (!isTapTopAreaPress && !areControlsLocked && isDoubleTapSeeking && seekAmount != 0) {
                                 if (it.x > size.width * 3 / 5) {

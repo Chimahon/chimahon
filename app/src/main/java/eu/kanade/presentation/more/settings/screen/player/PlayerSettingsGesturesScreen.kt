@@ -59,7 +59,10 @@ object PlayerSettingsGesturesScreen : SearchableSettings {
         val subtitleSwipeControls by gesturePreferences.subtitleSwipeControls().collectAsState()
         val disableLongPressScr = playerPreferences.disableLongPressScreenshot()
         val disableLongPressScrEnabled by disableLongPressScr.collectAsState()
+        val singleTapToPause = playerPreferences.singleTapToPause()
+        val singleTapToPauseEnabled by singleTapToPause.collectAsState()
         val toggleControlsOnLongTap = playerPreferences.toggleControlsOnLongTap()
+        val toggleControlsOnLongTapEnabled by toggleControlsOnLongTap.collectAsState()
         val tapTopAreaToPause by playerPreferences.tapTopAreaToPause().collectAsState()
         val pauseAreaHeight by playerPreferences.pauseAreaHeight().collectAsState()
 
@@ -81,6 +84,11 @@ object PlayerSettingsGesturesScreen : SearchableSettings {
                     title = stringResource(MR.strings.pref_disable_long_press_screenshot),
                 ),
                 Preference.PreferenceItem.SwitchPreference(
+                    preference = singleTapToPause,
+                    title = stringResource(MR.strings.pref_single_tap_to_pause),
+                    enabled = !tapTopAreaToPause && !(toggleControlsOnLongTapEnabled && disableLongPressScrEnabled),
+                ),
+                Preference.PreferenceItem.SwitchPreference(
                     preference = toggleControlsOnLongTap,
                     title = stringResource(KMR.strings.pref_long_press_to_toggle_controls),
                     enabled = disableLongPressScrEnabled,
@@ -88,6 +96,7 @@ object PlayerSettingsGesturesScreen : SearchableSettings {
                 Preference.PreferenceItem.SwitchPreference(
                     preference = playerPreferences.tapTopAreaToPause(),
                     title = stringResource(KMR.strings.pref_tap_top_area_to_pause),
+                    enabled = !singleTapToPauseEnabled,
                 ),
                 Preference.PreferenceItem.SliderPreference(
                     value = pauseAreaHeight,
@@ -96,7 +105,7 @@ object PlayerSettingsGesturesScreen : SearchableSettings {
                     valueString = "$pauseAreaHeight%",
                     valueRange = 10..100,
                     steps = 17,
-                    enabled = tapTopAreaToPause,
+                    enabled = tapTopAreaToPause && !singleTapToPauseEnabled,
                     onValueChanged = {
                         playerPreferences.pauseAreaHeight().set(it)
                     },
