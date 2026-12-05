@@ -9,7 +9,6 @@ import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
-import android.app.Activity
 import android.os.Bundle
 import android.os.Looper
 import android.view.View
@@ -182,14 +181,11 @@ class MainActivity : BaseActivity() {
     private var navigator: Navigator? = null
 
     private val controllerDispatcher by lazy { eu.kanade.tachiyomi.ui.controller.ControllerKeyDispatcher() }
-    private val appControllerContexts = listOf(eu.kanade.tachiyomi.ui.controller.ControllerContext.APP)
 
-    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
-        if (controllerDispatcher.dispatch(event, appControllerContexts) { action, _ -> onAppControllerAction(action) }) {
-            return true
-        }
-        return super.dispatchKeyEvent(event)
-    }
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean =
+        controllerDispatcher.dispatch(event, eu.kanade.tachiyomi.ui.controller.ControllerContext.APP) { action, _ ->
+            onAppControllerAction(action)
+        } || super.dispatchKeyEvent(event)
 
     /** App navigation with a controller or keyboard (bindings of the "App navigation" context). */
     private fun onAppControllerAction(action: eu.kanade.tachiyomi.ui.controller.ControllerAction): Boolean {
@@ -269,7 +265,7 @@ class MainActivity : BaseActivity() {
         externalPlayerResult = registerForActivityResult(
             ActivityResultContracts.StartActivityForResult(),
         ) { result ->
-            if (result.resultCode != Activity.RESULT_OK) return@registerForActivityResult
+            if (result.resultCode != RESULT_OK) return@registerForActivityResult
             val externalIntents = ExternalIntents.externalIntents
             // NonCancellable: the user can swipe the task away the instant the external player
             // closes, and a cancelled job would drop the position they just watched.

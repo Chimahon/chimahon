@@ -87,32 +87,63 @@ class ControllerBindingsTest {
         assertEquals(ControllerBindings.DEFAULT.serialize(), parsed.serialize())
     }
 
+    private val novel = ControllerContext.NOVEL
+    private val novelStack = listOf(ControllerContext.DEFINITION_CURSOR, popup, cursor, novel)
+
+    private fun ControllerBindings.resolveIn(key: Int, situation: ControllerContext) =
+        resolve(key, situation, novelStack - situation)
+
     @Test
-    fun popupOwnsAKeyAlsoBoundToNextPage() {
+    fun onlyTheCurrentSituationFires() {
         // The reported conflict: one key for "next entry" in the popup and "next page" in the novel.
         val key = KeyEvent.KEYCODE_PAGE_DOWN
         val bindings = ControllerBindings.DEFAULT
             .withKey(popup, ControllerAction.POPUP_NEXT_ENTRY, key)
-            .withKey(ControllerContext.NOVEL, ControllerAction.NEXT_PAGE, key)
-        val resolution = bindings.resolve(key, active = listOf(popup, cursor), blocked = listOf(ControllerContext.NOVEL))
-        assertEquals(KeyResolution.Fire(BindingSlot(popup, ControllerAction.POPUP_NEXT_ENTRY), fallThroughOnDecline = false), resolution)
+            .withKey(novel, ControllerAction.NEXT_PAGE, key)
+        assertEquals(
+            KeyResolution.Fire(BindingSlot(popup, ControllerAction.POPUP_NEXT_ENTRY), fallThroughOnDecline = false),
+            bindings.resolveIn(key, popup),
+        )
+        assertEquals(
+            KeyResolution.Fire(BindingSlot(novel, ControllerAction.NEXT_PAGE), fallThroughOnDecline = true),
+            bindings.resolveIn(key, novel),
+        )
     }
 
     @Test
-    fun screenKeysAreSwallowedWhileAPopupIsOpen() {
-        // R2 is "next chapter" in the novel reader; with the popup's own R2 unbound it must do nothing.
-        val bindings = ControllerBindings.DEFAULT.withoutKey(popup, ControllerAction.POPUP_NEXT_ENTRY, KeyEvent.KEYCODE_BUTTON_R2)
-        val resolution = bindings.resolve(KeyEvent.KEYCODE_BUTTON_R2, active = listOf(popup), blocked = listOf(ControllerContext.NOVEL))
-        assertEquals(KeyResolution.Swallow, resolution)
+    fun keysOfOtherSituationsDoNothingUnderAnOverlay() {
+        // Page Down turns the page in the reader and the lookup cursor; unbound in the popup, it must do nothing.
+        val bindings = ControllerBindings.DEFAULT
+        assertNull(bindings.actionFor(popup, KeyEvent.KEYCODE_PAGE_DOWN))
+        assertEquals(KeyResolution.Swallow, bindings.resolveIn(KeyEvent.KEYCODE_PAGE_DOWN, popup))
+        // The definition cursor does not use the popup's or the lookup cursor's bindings either.
+        val unbound = bindings.withoutKey(ControllerContext.DEFINITION_CURSOR, ControllerAction.CURSOR_DOWN, KeyEvent.KEYCODE_DPAD_DOWN)
+        assertEquals(KeyResolution.Swallow, unbound.resolveIn(KeyEvent.KEYCODE_DPAD_DOWN, ControllerContext.DEFINITION_CURSOR))
         // Keys bound nowhere keep their default meaning.
-        assertEquals(KeyResolution.Ignore, bindings.resolve(KeyEvent.KEYCODE_Q, active = listOf(popup), blocked = listOf(ControllerContext.NOVEL)))
+        assertEquals(KeyResolution.Ignore, bindings.resolveIn(KeyEvent.KEYCODE_Q, popup))
+    }
+
+    @Test
+    fun screenSituationsKeepTheDefaultHandlingForOtherKeys() {
+        // Select (Add to Anki) is a popup binding: in the reader itself it keeps its normal meaning.
+        assertEquals(KeyResolution.Ignore, ControllerBindings.DEFAULT.resolveIn(KeyEvent.KEYCODE_BUTTON_SELECT, novel))
+    }
+
+    @Test
+    fun overlaysHaveTheirOwnDefaultsForWhatUsedToFallThrough() {
+        val bindings = ControllerBindings.DEFAULT
+        assertEquals(ControllerAction.CURSOR_RIGHT, bindings.actionFor(popup, KeyEvent.KEYCODE_DPAD_RIGHT))
+        assertEquals(ControllerAction.NEXT_WORD, bindings.actionFor(popup, KeyEvent.KEYCODE_BUTTON_X))
+        assertEquals(ControllerAction.NEXT_PAGE, bindings.actionFor(cursor, KeyEvent.KEYCODE_BUTTON_R1))
+        assertEquals(ControllerAction.NEXT_CHAPTER, bindings.actionFor(cursor, KeyEvent.KEYCODE_BUTTON_R2))
+        assertEquals(ControllerAction.TOGGLE_MENU, bindings.actionFor(cursor, KeyEvent.KEYCODE_BUTTON_START))
     }
 
     @Test
     fun onlyScreenSituationsFallThroughWhenTheirActionDeclines() {
-        val novel = ControllerBindings.DEFAULT.resolve(KeyEvent.KEYCODE_DPAD_DOWN, active = listOf(ControllerContext.NOVEL))
-        assertEquals(true, (novel as KeyResolution.Fire).fallThroughOnDecline)
-        val inPopup = ControllerBindings.DEFAULT.resolve(KeyEvent.KEYCODE_BUTTON_L2, active = listOf(popup, ControllerContext.NOVEL))
+        val inNovel = ControllerBindings.DEFAULT.resolveIn(KeyEvent.KEYCODE_DPAD_DOWN, novel)
+        assertEquals(true, (inNovel as KeyResolution.Fire).fallThroughOnDecline)
+        val inPopup = ControllerBindings.DEFAULT.resolveIn(KeyEvent.KEYCODE_BUTTON_L2, popup)
         assertEquals(false, (inPopup as KeyResolution.Fire).fallThroughOnDecline)
     }
 

@@ -7,9 +7,8 @@ import android.view.KeyEvent
  * things depending on what is on screen (e.g. A plays the video, but looks up the word under the
  * cursor once the cursor is shown).
  *
- * A key press is resolved through the active contexts, most specific first (see
- * [ControllerContext.overlays]); when the first match does not apply right now, the next active
- * context gets the key, and finally the app's default key handling.
+ * Exactly one situation is current at a time (the topmost of [ControllerContext.overlays], else
+ * the screen) and only its bindings fire. An action needed in several situations is bound in each.
  */
 enum class ControllerContext(
     val title: String,
@@ -17,29 +16,30 @@ enum class ControllerContext(
 ) {
     DEFINITION_CURSOR(
         title = "Definition cursor",
-        description = "While moving through a dictionary definition for a recursive lookup. Keys not " +
-            "bound here use the dictionary popup bindings; the lookup cursor ones are ignored",
+        description = "While moving through a dictionary definition for a recursive lookup. Only these " +
+            "bindings apply",
     ),
     POPUP(
         title = "Dictionary popup",
-        description = "While a dictionary popup is open, in any reader or the player. Keys not bound " +
-            "here use the lookup cursor bindings; the reader and player ones are ignored",
+        description = "While a dictionary popup is open, in any reader or the player. Only these bindings " +
+            "apply; cursor actions move the lookup cursor behind the popup",
     ),
     TEXT_CURSOR(
         title = "Lookup cursor",
-        description = "While the lookup cursor is shown over novel text, manga text or subtitles",
+        description = "While the lookup cursor is shown over novel text, manga text or subtitles, with no " +
+            "popup open. Only these bindings apply",
     ),
     NOVEL(
         title = "Novel reader",
-        description = "Reading a novel, cursor hidden",
+        description = "Reading a novel, with no lookup cursor or popup shown",
     ),
     MANGA(
         title = "Manga reader",
-        description = "Reading manga, cursor hidden. Cursor actions use the OCR text",
+        description = "Reading manga, with no lookup cursor or popup shown. Cursor actions use the OCR text",
     ),
     PLAYER(
         title = "Video player",
-        description = "Watching a video, cursor hidden. Cursor actions use the subtitles",
+        description = "Watching a video, with no lookup cursor or popup shown. Cursor actions use the subtitles",
     ),
     APP(
         title = "App navigation",
@@ -56,8 +56,11 @@ enum class ControllerContext(
 }
 
 private val READERS = ControllerContext.readers
-private val CURSORS = setOf(ControllerContext.TEXT_CURSOR, ControllerContext.DEFINITION_CURSOR)
+private val OVERLAYS = ControllerContext.overlays.toSet()
 private val POPUPS = setOf(ControllerContext.POPUP, ControllerContext.DEFINITION_CURSOR)
+private val CURSOR_MOVES = READERS + OVERLAYS
+private val PAGED = setOf(ControllerContext.NOVEL, ControllerContext.MANGA, ControllerContext.TEXT_CURSOR)
+private val PLAYBACK = setOf(ControllerContext.PLAYER) + OVERLAYS
 
 /**
  * Actions that an external controller, gamepad, page-turner or keyboard can trigger.
@@ -81,55 +84,56 @@ enum class ControllerAction(
         title = "Cursor up",
         description = "Previous character in vertical text, previous line in horizontal text",
         repeatable = true,
-        contexts = READERS + CURSORS,
-        defaults = (READERS + CURSORS).associateWith { listOf(KeyEvent.KEYCODE_DPAD_UP) },
+        contexts = CURSOR_MOVES,
+        defaults = CURSOR_MOVES.associateWith { listOf(KeyEvent.KEYCODE_DPAD_UP) },
     ),
     CURSOR_DOWN(
         title = "Cursor down",
         description = "Next character in vertical text, next line in horizontal text",
         repeatable = true,
-        contexts = READERS + CURSORS,
-        defaults = (READERS + CURSORS).associateWith { listOf(KeyEvent.KEYCODE_DPAD_DOWN) },
+        contexts = CURSOR_MOVES,
+        defaults = CURSOR_MOVES.associateWith { listOf(KeyEvent.KEYCODE_DPAD_DOWN) },
     ),
     CURSOR_LEFT(
         title = "Cursor left",
         description = "Next line in vertical text, previous character in horizontal text",
         repeatable = true,
-        contexts = READERS + CURSORS,
-        defaults = (READERS + CURSORS).associateWith { listOf(KeyEvent.KEYCODE_DPAD_LEFT) },
+        contexts = CURSOR_MOVES,
+        defaults = CURSOR_MOVES.associateWith { listOf(KeyEvent.KEYCODE_DPAD_LEFT) },
     ),
     CURSOR_RIGHT(
         title = "Cursor right",
         description = "Previous line in vertical text, next character in horizontal text",
         repeatable = true,
-        contexts = READERS + CURSORS,
-        defaults = (READERS + CURSORS).associateWith { listOf(KeyEvent.KEYCODE_DPAD_RIGHT) },
+        contexts = CURSOR_MOVES,
+        defaults = CURSOR_MOVES.associateWith { listOf(KeyEvent.KEYCODE_DPAD_RIGHT) },
     ),
     NEXT_WORD(
         title = "Next word",
         description = "Jump past the word under the cursor (uses the dictionary match length)",
         repeatable = true,
-        contexts = CURSORS,
-        defaults = CURSORS.associateWith { listOf(KeyEvent.KEYCODE_BUTTON_X, KeyEvent.KEYCODE_TAB) },
+        contexts = OVERLAYS,
+        defaults = OVERLAYS.associateWith { listOf(KeyEvent.KEYCODE_BUTTON_X, KeyEvent.KEYCODE_TAB) },
     ),
     PREVIOUS_WORD(
         title = "Previous word",
         description = "Jump back to the start of the previous word",
         repeatable = true,
-        contexts = CURSORS,
-        defaults = CURSORS.associateWith { listOf(KeyEvent.KEYCODE_BUTTON_Y) },
+        contexts = OVERLAYS,
+        defaults = OVERLAYS.associateWith { listOf(KeyEvent.KEYCODE_BUTTON_Y) },
     ),
     LOOKUP(
         title = "Look up",
         description = "Show the cursor at your estimated reading position, or look up the word under it. " +
             "In a definition, opens a recursive lookup",
         repeatable = false,
-        contexts = READERS + CURSORS,
+        contexts = CURSOR_MOVES,
         defaults = mapOf(
             ControllerContext.NOVEL to ENTER_KEYS,
             ControllerContext.MANGA to ENTER_KEYS,
             ControllerContext.PLAYER to listOf(KeyEvent.KEYCODE_BUTTON_Y),
             ControllerContext.TEXT_CURSOR to ENTER_KEYS,
+            ControllerContext.POPUP to ENTER_KEYS,
             ControllerContext.DEFINITION_CURSOR to ENTER_KEYS,
         ),
     ),
@@ -199,83 +203,82 @@ enum class ControllerAction(
     // ── Readers ───────────────────────────────────────────────────────────────
     NEXT_PAGE(
         title = "Next page",
-        description = "Turn the page. With the cursor shown, it moves to the start of the new page",
+        description = "Turn the page. With the cursor shown, it moves to the start of the new page; " +
+            "from a popup, the popup closes first. In the player, the next subtitle line",
         repeatable = true,
-        contexts = setOf(ControllerContext.NOVEL, ControllerContext.MANGA, ControllerContext.TEXT_CURSOR),
-        defaults = setOf(ControllerContext.NOVEL, ControllerContext.MANGA)
-            .associateWith { listOf(KeyEvent.KEYCODE_BUTTON_R1, KeyEvent.KEYCODE_PAGE_DOWN) },
+        contexts = PAGED + ControllerContext.POPUP,
+        defaults = PAGED.associateWith { listOf(KeyEvent.KEYCODE_BUTTON_R1, KeyEvent.KEYCODE_PAGE_DOWN) },
     ),
     PREVIOUS_PAGE(
         title = "Previous page",
-        description = "Turn back a page",
+        description = "Turn back a page; from a popup, the popup closes first. In the player, the " +
+            "previous subtitle line",
         repeatable = true,
-        contexts = setOf(ControllerContext.NOVEL, ControllerContext.MANGA, ControllerContext.TEXT_CURSOR),
-        defaults = setOf(ControllerContext.NOVEL, ControllerContext.MANGA)
-            .associateWith { listOf(KeyEvent.KEYCODE_BUTTON_L1, KeyEvent.KEYCODE_PAGE_UP) },
+        contexts = PAGED + ControllerContext.POPUP,
+        defaults = PAGED.associateWith { listOf(KeyEvent.KEYCODE_BUTTON_L1, KeyEvent.KEYCODE_PAGE_UP) },
     ),
     NEXT_CHAPTER(
         title = "Next chapter",
-        description = "Open the next chapter",
+        description = "Open the next chapter (readers only)",
         repeatable = false,
-        contexts = setOf(ControllerContext.NOVEL, ControllerContext.MANGA),
-        defaults = setOf(ControllerContext.NOVEL, ControllerContext.MANGA)
-            .associateWith { listOf(KeyEvent.KEYCODE_BUTTON_R2) },
+        contexts = PAGED,
+        defaults = PAGED.associateWith { listOf(KeyEvent.KEYCODE_BUTTON_R2) },
     ),
     PREVIOUS_CHAPTER(
         title = "Previous chapter",
-        description = "Open the previous chapter",
+        description = "Open the previous chapter (readers only)",
         repeatable = false,
-        contexts = setOf(ControllerContext.NOVEL, ControllerContext.MANGA),
-        defaults = setOf(ControllerContext.NOVEL, ControllerContext.MANGA)
-            .associateWith { listOf(KeyEvent.KEYCODE_BUTTON_L2) },
+        contexts = PAGED,
+        defaults = PAGED.associateWith { listOf(KeyEvent.KEYCODE_BUTTON_L2) },
     ),
     TOGGLE_MENU(
         title = "Toggle menu",
         description = "Show or hide the reader menu or the player controls",
         repeatable = false,
         contexts = READERS + ControllerContext.TEXT_CURSOR,
-        defaults = READERS.associateWith { listOf(KeyEvent.KEYCODE_BUTTON_START, KeyEvent.KEYCODE_MENU) },
+        defaults = (READERS + ControllerContext.TEXT_CURSOR)
+            .associateWith { listOf(KeyEvent.KEYCODE_BUTTON_START, KeyEvent.KEYCODE_MENU) },
     ),
 
     // ── Player ────────────────────────────────────────────────────────────────
     PLAY_PAUSE(
         title = "Play / pause",
-        description = "Toggle playback",
+        description = "Toggle playback (player only)",
         repeatable = false,
-        contexts = setOf(ControllerContext.PLAYER, ControllerContext.TEXT_CURSOR, ControllerContext.POPUP),
+        contexts = PLAYBACK,
         defaults = mapOf(ControllerContext.PLAYER to listOf(KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_SPACE)),
     ),
     NEXT_SUBTITLE(
         title = "Next subtitle",
-        description = "Seek to the next subtitle line. With the cursor shown, it follows to the new line",
+        description = "Seek to the next subtitle line (player only). With the cursor shown, it follows to the new line",
         repeatable = true,
-        contexts = setOf(ControllerContext.PLAYER, ControllerContext.TEXT_CURSOR, ControllerContext.POPUP),
+        contexts = PLAYBACK,
         defaults = mapOf(ControllerContext.PLAYER to listOf(KeyEvent.KEYCODE_BUTTON_R1)),
     ),
     PREVIOUS_SUBTITLE(
         title = "Previous subtitle",
-        description = "Seek to the previous subtitle line",
+        description = "Seek to the previous subtitle line (player only)",
         repeatable = true,
-        contexts = setOf(ControllerContext.PLAYER, ControllerContext.TEXT_CURSOR, ControllerContext.POPUP),
+        contexts = PLAYBACK,
         defaults = mapOf(ControllerContext.PLAYER to listOf(KeyEvent.KEYCODE_BUTTON_L1)),
     ),
     REPLAY_SUBTITLE(
         title = "Replay subtitle",
-        description = "Seek to the start of the current subtitle line and play it",
+        description = "Seek to the start of the current subtitle line and play it (player only)",
         repeatable = false,
-        contexts = setOf(ControllerContext.PLAYER, ControllerContext.TEXT_CURSOR, ControllerContext.POPUP),
+        contexts = PLAYBACK,
         defaults = mapOf(ControllerContext.PLAYER to listOf(KeyEvent.KEYCODE_BUTTON_X)),
     ),
     SEEK_FORWARD(
         title = "Seek forward",
-        description = "Skip ahead by the double-tap seek duration",
+        description = "Skip ahead by the double-tap seek duration (player only)",
         repeatable = true,
         contexts = setOf(ControllerContext.PLAYER, ControllerContext.TEXT_CURSOR),
         defaults = mapOf(ControllerContext.PLAYER to listOf(KeyEvent.KEYCODE_BUTTON_R2)),
     ),
     SEEK_BACKWARD(
         title = "Seek backward",
-        description = "Skip back by the double-tap seek duration",
+        description = "Skip back by the double-tap seek duration (player only)",
         repeatable = true,
         contexts = setOf(ControllerContext.PLAYER, ControllerContext.TEXT_CURSOR),
         defaults = mapOf(ControllerContext.PLAYER to listOf(KeyEvent.KEYCODE_BUTTON_L2)),
@@ -304,7 +307,7 @@ enum class ControllerAction(
         title = "Back",
         description = "Go back, like the system back button. In a reader or the player, exits it",
         repeatable = false,
-        contexts = setOf(ControllerContext.APP) + READERS,
+        contexts = setOf(ControllerContext.APP, ControllerContext.TEXT_CURSOR) + READERS,
         defaults = mapOf(ControllerContext.APP to listOf(KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_ESCAPE)),
     ),
     NEXT_TAB(

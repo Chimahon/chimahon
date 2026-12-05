@@ -1,12 +1,10 @@
 package eu.kanade.tachiyomi.ui.library.novels
 
 import android.graphics.Bitmap
-import android.net.Uri
 import android.os.Bundle
 import java.io.File
 import android.os.SystemClock
 import android.util.Log
-import chimahon.novel.data.BookStorage
 import android.webkit.WebView
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
@@ -30,7 +28,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -58,6 +55,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import androidx.core.net.toUri
+import kotlin.time.Duration.Companion.seconds
 import org.json.JSONArray
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.core.common.util.system.UrlUtils
@@ -72,12 +71,14 @@ import uy.kohesive.injekt.injectLazy
  * from the EPUB reader WebView into the [OcrLookupPopup] — no screenshot needed,
  * no OCR bitmap involved: just a plain text selection → dictionary lookup.
  *
- * [NovelReaderActivity.activityClass] is pointed at this class from [AppModule]
+ * [NovelReaderActivity.activityClass] is pointed at this class from `AppModule`
  * so that `NovelReaderActivity.launch()` calls automatically land here.
  */
+// Lookup timings are logged under a fixed tag for on-device profiling.
+@android.annotation.SuppressLint("LogNotTimber")
 class ChimaReaderActivity : NovelReaderActivity(), eu.kanade.tachiyomi.ui.controller.ControllerKeyTarget {
 
-    private val readerPreferences: eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences by uy.kohesive.injekt.injectLazy()
+    private val readerPreferences: eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences by injectLazy()
     private var popupWebView: WebView? = null
     /** Popup remote control (entry navigation, mining) for volume keys and controllers. */
     private val popupHandle = eu.kanade.tachiyomi.ui.controller.DictionaryPopupHandle()
@@ -136,7 +137,7 @@ class ChimaReaderActivity : NovelReaderActivity(), eu.kanade.tachiyomi.ui.contro
         val prefs = Injekt.get<DictionaryPreferences>()
         val path = intent.getStringExtra("extra_book_dir")
         if (!path.isNullOrEmpty()) {
-            val root = java.io.File(path)
+            val root = File(path)
             if (root.exists() && root.isDirectory) {
                 // Profile keys stay folder-based so existing overrides keep working.
                 val novelId = intent.getLongExtra("extra_novel_id", -1L).takeIf { it >= 0L }
@@ -206,8 +207,7 @@ class ChimaReaderActivity : NovelReaderActivity(), eu.kanade.tachiyomi.ui.contro
     }
 
     override fun getSettingsNamespace(): String? {
-        val profile = cachedActiveProfile ?: getOrRefreshLookupPaths().first
-        return profile.id.takeIf { it.isNotEmpty() }
+        return (cachedActiveProfile ?: getOrRefreshLookupPaths().first).id.takeIf { it.isNotEmpty() }
     }
 
     override fun getSelectionRectsCallback(): ((String) -> Unit) = { json ->
@@ -268,9 +268,11 @@ class ChimaReaderActivity : NovelReaderActivity(), eu.kanade.tachiyomi.ui.contro
         }
     }
 
+    @android.annotation.SuppressLint("RestrictedApi") // Lint confuses Activity's public override with androidx.core's.
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
         if (controllerSession.dispatch(event)) return true
-        if (isPopupActive && event.action == android.view.KeyEvent.ACTION_DOWN) {
+        if (controllerSession.blocksScreenKey(event)) return true
+        if (isPopupActive && (event.action == android.view.KeyEvent.ACTION_DOWN)) {
             when (event.keyCode) {
                 android.view.KeyEvent.KEYCODE_VOLUME_UP -> {
                     popupHandle.navigate(-1)
@@ -323,7 +325,8 @@ class ChimaReaderActivity : NovelReaderActivity(), eu.kanade.tachiyomi.ui.contro
     /** Characters per hour: this session, then today, then all time, then the configured fallback. */
     private fun currentReadingSpeed(): Int {
         val state = runCatching { readerViewModel?.statisticsTracker?.state }.getOrNull()
-        return state?.session?.takeIf { it.readingTime >= 120.0 }?.lastReadingSpeed?.takeIf { it > 0 }
+        val session = state?.session
+        return session?.lastReadingSpeed?.takeIf { (session.readingTime >= 120.0) && (it > 0) }
             ?: state?.today?.lastReadingSpeed?.takeIf { it > 0 }
             ?: state?.allTime?.lastReadingSpeed?.takeIf { it > 0 }
             ?: controllerPreferences.fallbackReadingSpeed()
@@ -335,7 +338,7 @@ class ChimaReaderActivity : NovelReaderActivity(), eu.kanade.tachiyomi.ui.contro
 
         override suspend fun loadModel(): eu.kanade.tachiyomi.ui.controller.LookupCursorModel<Int>? {
             val bridge = readerViewModel?.bridge ?: return null
-            val payload = kotlinx.coroutines.withTimeoutOrNull(2_000) {
+            val payload = kotlinx.coroutines.withTimeoutOrNull(2.seconds) {
                 kotlinx.coroutines.suspendCancellableCoroutine<NovelGlyphPayload> { continuation ->
                     bridge.send(
                         chimahon.novel.ui.reader.WebViewCommand.CollectCursorGlyphs { json, scale, screenX, screenY ->
@@ -353,7 +356,7 @@ class ChimaReaderActivity : NovelReaderActivity(), eu.kanade.tachiyomi.ui.contro
             model: eu.kanade.tachiyomi.ui.controller.LookupCursorModel<Int>,
             position: eu.kanade.tachiyomi.ui.controller.CursorPosition,
         ) {
-            val index = model.lines.take(position.line).sumOf { it.glyphs.size } + position.index
+            val index = model.lines.asSequence().take(position.line).sumOf { it.glyphs.size } + position.index
             cursorLookupPending = true
             readerViewModel?.bridge?.send(chimahon.novel.ui.reader.WebViewCommand.CursorLookup(index))
         }
@@ -399,8 +402,8 @@ class ChimaReaderActivity : NovelReaderActivity(), eu.kanade.tachiyomi.ui.contro
                 ?: return eu.kanade.tachiyomi.ui.controller.LookupCursorModel(emptyList())
             val glyphs = (0 until array.length()).mapNotNull { i ->
                 val item = array.optJSONArray(i) ?: return@mapNotNull null
-                val x = item.optDouble(1).toFloat() * scale + screenX
-                val y = item.optDouble(2).toFloat() * scale + screenY
+                val x = (item.optDouble(1).toFloat() * scale) + screenX
+                val y = (item.optDouble(2).toFloat() * scale) + screenY
                 val w = item.optDouble(3).toFloat() * scale
                 val h = item.optDouble(4).toFloat() * scale
                 eu.kanade.tachiyomi.ui.controller.FlowGlyph(
@@ -458,12 +461,12 @@ class ChimaReaderActivity : NovelReaderActivity(), eu.kanade.tachiyomi.ui.contro
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("Use volume keys to navigate", style = MaterialTheme.typography.bodyMedium)
                 Switch(
                     checked = volumeKeys,
-                    onCheckedChange = { readerPreferences.readWithVolumeKeys().set(it) }
+                    onCheckedChange = { readerPreferences.readWithVolumeKeys().set(it) },
                 )
             }
 
@@ -471,12 +474,12 @@ class ChimaReaderActivity : NovelReaderActivity(), eu.kanade.tachiyomi.ui.contro
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text("Invert volume keys", style = MaterialTheme.typography.bodyMedium)
                     Switch(
                         checked = volumeKeysInverted,
-                        onCheckedChange = { readerPreferences.readWithVolumeKeysInverted().set(it) }
+                        onCheckedChange = { readerPreferences.readWithVolumeKeysInverted().set(it) },
                     )
                 }
             }
@@ -489,7 +492,7 @@ class ChimaReaderActivity : NovelReaderActivity(), eu.kanade.tachiyomi.ui.contro
      * can be set from the non-Composable [onLookupRequested] override.
      */
     private var lookupState by mutableStateOf<LookupState?>(null)
-    private var popupVisible by mutableStateOf(false)
+    private var popupVisible by mutableStateOf(value = false)
     private var isVerticalWriting = true
 
     /** Selection rects received from JS for Compose highlight overlay. */
@@ -512,7 +515,7 @@ class ChimaReaderActivity : NovelReaderActivity(), eu.kanade.tachiyomi.ui.contro
         val sentenceOffset: Int = 0,
     )
 
-    private var lookupDeferred: kotlinx.coroutines.Deferred<chimahon.DictionaryRepository.LookupResult2>? = null
+    private var lookupDeferred: kotlinx.coroutines.Deferred<DictionaryRepository.LookupResult2>? = null
     private var pendingShowByRects = false
     private var lookupStartTime: Long = 0L
 
@@ -581,12 +584,12 @@ class ChimaReaderActivity : NovelReaderActivity(), eu.kanade.tachiyomi.ui.contro
         lifecycleScope.launch(Dispatchers.Default) {
             val result = try { lookupDeferred?.await() } catch (_: Exception) { null }
             val firstMatched = result?.results?.firstOrNull()?.matched
-            if (fromCursor && firstMatched != null) {
+            if (fromCursor && (firstMatched != null)) {
                 val matchOffset = word.indexOf(firstMatched).coerceAtLeast(0)
                 val length = word.codePointCount(0, matchOffset) + firstMatched.codePointCount(0, firstMatched.length)
                 withContext(Dispatchers.Main) { lookupCursor.onLookupMatched(length) }
             }
-            if (firstMatched != null && resolveAnchorFromWebView) {
+            if ((firstMatched != null) && resolveAnchorFromWebView) {
                 val matchOffset = word.indexOf(firstMatched).coerceAtLeast(0)
                 val charCount = firstMatched.codePointCount(0, firstMatched.length)
                 withContext(Dispatchers.Main) {
@@ -659,15 +662,16 @@ class ChimaReaderActivity : NovelReaderActivity(), eu.kanade.tachiyomi.ui.contro
         val mediaInfo = readerViewModel?.let { vm ->
             chimahon.MediaInfo(
                 mangaTitle = vm.document.title ?: "",
-                chapterName = vm.getCurrentChapterTitle() ?: ""
+                chapterName = vm.getCurrentChapterTitle() ?: "",
             )
         }
         eu.kanade.presentation.theme.TachiyomiTheme {
             SelectionHighlightOverlay()
             eu.kanade.tachiyomi.ui.controller.LookupCursorOverlay(lookupCursor.cursorShape)
             val state = lookupState
-            if (state != null || popupVisible) {
-                val popupState = state ?: LookupState("", "", 0f, 0f, 0f, 0f, isVerticalWriting, chimahon.anki.AnkiProfile.EMPTY)
+            if ((state != null) || popupVisible) {
+                val (word, sentence, anchorX, anchorY, anchorWidth, anchorHeight, vertical, profile, screenshot, offset) =
+                    state ?: LookupState("", "", 0f, 0f, 0f, 0f, isVerticalWriting, chimahon.anki.AnkiProfile.EMPTY)
                 val renderer by remember { Injekt.get<DictionaryPreferences>() }.renderer().collectAsState()
                 val webView = if (renderer == DictionaryPreferences.RENDERER_WEBVIEW) {
                     remember { ensurePopupWebView() }
@@ -675,9 +679,9 @@ class ChimaReaderActivity : NovelReaderActivity(), eu.kanade.tachiyomi.ui.contro
 
                 OcrLookupPopup(
                     visible = popupVisible,
-                    lookupString = if (popupVisible) popupState.word else "",
-                    fullText = popupState.sentence,
-                    charOffset = popupState.sentenceOffset,
+                    lookupString = if (popupVisible) word else "",
+                    fullText = sentence,
+                    charOffset = offset,
                     onDismiss = {
                         popupVisible = false
                         selectionRects.clear()
@@ -687,16 +691,16 @@ class ChimaReaderActivity : NovelReaderActivity(), eu.kanade.tachiyomi.ui.contro
                     },
                     webView = webView,
                     repository = repo,
-                    anchorX = popupState.anchorX,
-                    anchorY = popupState.anchorY,
-                    anchorWidth = popupState.anchorWidth,
-                    anchorHeight = popupState.anchorHeight,
-                    isVertical = popupState.isVertical,
-                    activeProfile = if (popupVisible) getOrRefreshLookupPaths().first else popupState.activeProfile,
+                    anchorX = anchorX,
+                    anchorY = anchorY,
+                    anchorWidth = anchorWidth,
+                    anchorHeight = anchorHeight,
+                    isVertical = vertical,
+                    activeProfile = if (popupVisible) getOrRefreshLookupPaths().first else profile,
                     type = "novel",
                     mediaInfo = mediaInfo,
-                    onRequestScreenshot = if (popupState.screenshot != null) {
-                        { popupState.screenshot }
+                    onRequestScreenshot = if (screenshot != null) {
+                        { screenshot }
                     } else {
                         null
                     },
@@ -707,11 +711,11 @@ class ChimaReaderActivity : NovelReaderActivity(), eu.kanade.tachiyomi.ui.contro
                                 val f = File(path)
                                 if (f.isAbsolute) f else intent.getStringExtra("extra_book_dir")?.let { File(it, path) }
                             }
-                            if (rawFile != null && rawFile.isFile) {
+                            if ((rawFile != null) && rawFile.isFile) {
                                 runCatching { rawFile.readBytes() }.getOrNull()
                             } else if (cover != null && cover.startsWith("content://")) {
                                 runCatching {
-                                    contentResolver.openInputStream(Uri.parse(cover))?.use { it.readBytes() }
+                                    contentResolver.openInputStream(cover.toUri())?.use { it.readBytes() }
                                 }.getOrNull()
                             } else {
                                 null
@@ -781,7 +785,7 @@ class ChimaReaderActivity : NovelReaderActivity(), eu.kanade.tachiyomi.ui.contro
             val chapterLabel = if (connectionsPreferences.useChapterTitles().get() && chapterTitle != null) {
                 chapterTitle
             } else {
-                stringResource(MR.strings.notification_chapters_single, "${viewModel.index + 1}")
+                stringResource(MR.strings.notification_chapters_single, (viewModel.index + 1).toString())
             }
 
             DiscordRPCService.setNovelActivity(

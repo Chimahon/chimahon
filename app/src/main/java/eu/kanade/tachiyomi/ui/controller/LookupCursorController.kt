@@ -9,6 +9,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
+import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * Drives a keyboard/controller "lookup cursor" over whatever text a reader currently shows.
@@ -185,7 +186,7 @@ class LookupCursorController<K>(
         revealJob?.cancel()
         if (pendingPlacement != null) {
             revealJob = scope.launch {
-                delay(settleMillis)
+                delay(settleMillis.milliseconds)
                 commands.trySend(Command.Reveal)
             }
         } else {
@@ -207,7 +208,7 @@ class LookupCursorController<K>(
         matchKey = key
         matchLength = length
         // The popup lookup already measured the word: grow the cursor without another lookup.
-        if (key == positionKey && length > 0 && preferences.cursorSpansWord().get()) {
+        if ((key == positionKey) && (length > 0) && preferences.cursorSpansWord().get()) {
             spanJob?.cancel()
             val current = position ?: return
             model?.let { cursorShape = it.shapeOf(current, length) }
@@ -264,7 +265,7 @@ class LookupCursorController<K>(
         val settle = host.pageTurnSettleMillis ?: return
         revealJob?.cancel()
         revealJob = scope.launch {
-            delay(settle)
+            delay(settle.milliseconds)
             commands.trySend(Command.Reveal)
         }
     }
@@ -328,7 +329,7 @@ class LookupCursorController<K>(
         if (spanJobKey == key && spanJob?.isActive == true) return
         spanJobKey = key
         spanJob = scope.launch {
-            delay(SPAN_DEBOUNCE_MILLIS)
+            delay(SPAN_DEBOUNCE_MILLIS.milliseconds)
             val length = resolveMatchLength(model, target) ?: return@launch
             if (positionKey != key) return@launch
             matchKey = key
@@ -379,7 +380,7 @@ class LookupCursorController<K>(
     private suspend fun keepVisible() {
         val rect = cursorRect ?: return
         if (!host.ensureVisible(rect)) return
-        delay(SCROLL_SETTLE_MILLIS)
+        delay(SCROLL_SETTLE_MILLIS.milliseconds)
         model = null
         ensureModel()
     }
@@ -387,7 +388,7 @@ class LookupCursorController<K>(
     /** Scrollable text: load the text past the edge, then retry the same move once. */
     private suspend fun scrollPastEdge(action: ControllerAction, forward: Boolean) {
         if (!host.turnPage(forward)) return
-        delay(SCROLL_SETTLE_MILLIS)
+        delay(SCROLL_SETTLE_MILLIS.milliseconds)
         model = null
         val reloaded = ensureModel() ?: return
         val current = position ?: return
@@ -402,9 +403,9 @@ class LookupCursorController<K>(
     }
 
     private fun onEdge(forward: Boolean) {
-        if (!preferences.cursorTurnsPages().get()) return
+        // Never turn the page behind an open dictionary popup: the cursor stays on the edge.
+        if (!preferences.cursorTurnsPages().get() || host.isPopupVisible) return
         val placement = if (forward) Placement.START else Placement.END
-        if (host.isPopupVisible) host.dismissPopup()
         pendingPlacement = placement
         if (!host.turnPage(forward)) {
             pendingPlacement = null
@@ -449,7 +450,7 @@ class LookupCursorController<K>(
         lookupJob?.cancel()
         lookupJob = scope.launch {
             // Coalesce held-down keys so slow (e-ink) screens only redraw the final position.
-            delay(LOOKUP_DEBOUNCE_MILLIS)
+            delay(LOOKUP_DEBOUNCE_MILLIS.milliseconds)
             val model = model ?: return@launch
             lookupNow(model)
         }
@@ -461,7 +462,7 @@ class LookupCursorController<K>(
     private suspend fun resolveMatchLength(model: LookupCursorModel<K>, at: CursorPosition): Int? {
         val text = model.textFrom(at)
         if (text.isBlank()) return null
-        return withTimeoutOrNull(MATCH_TIMEOUT_MILLIS) { runCatching { host.matchLength(text) }.getOrNull() }
+        return withTimeoutOrNull(MATCH_TIMEOUT_MILLIS.milliseconds) { runCatching { host.matchLength(text) }.getOrNull() }
             ?.takeIf { it > 0 }
     }
 

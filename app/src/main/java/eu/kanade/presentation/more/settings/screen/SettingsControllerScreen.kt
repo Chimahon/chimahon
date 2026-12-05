@@ -119,7 +119,8 @@ object SettingsControllerScreen : SearchableSettings {
                     Preference.PreferenceItem.SwitchPreference(
                         preference = preferences.cursorTurnsPages(),
                         title = "Cursor turns pages",
-                        subtitle = "Moving past the first or last character turns the page",
+                        subtitle = "Moving past the first or last character turns the page, except while a " +
+                            "dictionary popup is open",
                         enabled = enabled,
                     ),
                     Preference.PreferenceItem.SliderPreference(
@@ -129,8 +130,7 @@ object SettingsControllerScreen : SearchableSettings {
                         subtitle = "How far the scroll up / scroll down actions move a dictionary popup",
                         valueString = "$popupScrollPercent% of the popup height",
                         enabled = enabled,
-                        onValueChanged = { preferences.popupScrollPercent().set(it) },
-                    ),
+                    ) { preferences.popupScrollPercent().set(it) },
                     Preference.PreferenceItem.SliderPreference(
                         value = speedSteps,
                         valueRange = ControllerPreferences.READING_SPEED_STEP_RANGE,
@@ -164,11 +164,10 @@ private fun KeyBindingsEditor(preferences: ControllerPreferences, enabled: Boole
 
     Column(modifier = Modifier.fillMaxWidth()) {
         Text(
-            text = "Each situation has its own bindings, so one button can do different things. When " +
-                "several apply, the first one listed owns the keys it binds. A dictionary popup hides the " +
-                "reader and player bindings (only the lookup cursor ones still apply under it), and the " +
-                "definition cursor also hides the lookup cursor ones. Gamepads must be in Android " +
-                "(D-input) or keyboard mode.",
+            text = "Each situation has its own bindings, so one button can do different things. Only the " +
+                "current situation's bindings apply: the definition cursor, else an open dictionary popup, " +
+                "else the lookup cursor, else the reader, player or app. To do something in a situation, " +
+                "bind it there. Gamepads must be in Android (D-input) or keyboard mode.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -276,7 +275,7 @@ private fun KeyCaptureDialog(
                         .onPreviewKeyEvent { event ->
                             val code = event.nativeKeyEvent.keyCode
                             if (code in RESERVED_KEY_CODES) return@onPreviewKeyEvent false
-                            if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) {
+                            if ((event.type == KeyEventType.KeyDown) && (event.nativeKeyEvent.repeatCount == 0)) {
                                 val previous = bindings.actionFor(context, code)
                                 if (previous != action) {
                                     onChange(bindings.withKey(context, action, code))

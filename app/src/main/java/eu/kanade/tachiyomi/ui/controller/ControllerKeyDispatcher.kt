@@ -12,7 +12,7 @@ sealed interface KeyResolution {
      */
     data class Fire(val slot: BindingSlot, val fallThroughOnDecline: Boolean) : KeyResolution
 
-    /** Bound only in a situation that is blocked right now: consume it and do nothing. */
+    /** Not bound in the current situation, but in another one of this screen: do nothing. */
     data object Swallow : KeyResolution
 
     /** Not bound anywhere relevant: default key handling. */
@@ -20,24 +20,23 @@ sealed interface KeyResolution {
 }
 
 /**
- * Resolves [keyCode] for the situations [active] (most specific first) while [blocked] ones are
- * hidden behind them (e.g. the reader's own bindings while a dictionary popup is open).
+ * Resolves [keyCode] in the one current [situation]: only its bindings fire, never those of the
+ * [others] (the other situations of the same screen, e.g. the novel reader under a popup).
  *
- * The first active situation binding the key owns it: its action fires, and if that action does
- * not apply right now the key is not handed to another situation. Only a screen situation (the
- * reader, player or app itself) lets a declined key reach the default handling, so unbound
- * keys and "nothing to do" keep their normal meaning there (e.g. D-pad page turns without text).
+ * A key the situation does not bind, but one of the [others] does, is swallowed so it cannot
+ * reach the default handling behind an overlay (e.g. a page turn behind the popup). Only a screen
+ * situation (the reader, player or app itself) lets a declined or unbound key reach the default
+ * handling, so "nothing to do" keeps its normal meaning there (e.g. D-pad page turns without text).
  */
 fun ControllerBindings.resolve(
     keyCode: Int,
-    active: List<ControllerContext>,
-    blocked: List<ControllerContext> = emptyList(),
+    situation: ControllerContext,
+    others: List<ControllerContext> = emptyList(),
 ): KeyResolution {
-    for (context in active) {
-        val action = actionFor(context, keyCode) ?: continue
-        return KeyResolution.Fire(BindingSlot(context, action), fallThroughOnDecline = context in ControllerContext.screens)
-    }
-    return if (blocked.any { actionFor(it, keyCode) != null }) KeyResolution.Swallow else KeyResolution.Ignore
+    val screen = situation in ControllerContext.screens
+    actionFor(situation, keyCode)?.let { return KeyResolution.Fire(BindingSlot(situation, it), fallThroughOnDecline = screen) }
+    val boundElsewhere = others.any { actionFor(it, keyCode) != null }
+    return if (boundElsewhere && !screen) KeyResolution.Swallow else KeyResolution.Ignore
 }
 
 /**
@@ -70,15 +69,15 @@ class ControllerKeyDispatcher(
     }
 
     /**
-     * @param contexts the active situations, most specific first.
-     * @param blocked situations hidden behind the active ones; their keys are swallowed.
+     * @param situation the current situation; only its bindings fire.
+     * @param others the screen's other situations; their keys are swallowed under an overlay.
      * @param handler performs the action and returns whether it applied in the current state.
      * @return true when the event was consumed.
      */
     fun dispatch(
         event: KeyEvent,
-        contexts: List<ControllerContext>,
-        blocked: List<ControllerContext> = emptyList(),
+        situation: ControllerContext,
+        others: List<ControllerContext> = emptyList(),
         handler: (ControllerAction, ControllerContext) -> Boolean,
     ): Boolean {
         if (!isEnabled) {
@@ -92,12 +91,11 @@ class ControllerKeyDispatcher(
                 if (event.isCtrlPressed || event.isAltPressed || event.isMetaPressed) return false
                 if (event.repeatCount > 0) {
                     if (code !in consumedKeys) return false
-                    val slot = consumedKeys[code]
-                    if (slot != null && slot.action.repeatable) handler(slot.action, slot.context)
+                    consumedKeys[code]?.takeIf { it.action.repeatable }?.let { handler(it.action, it.context) }
                     return true
                 }
                 consumedKeys -= code
-                when (val resolution = bindings().resolve(code, contexts, blocked)) {
+                when (val resolution = bindings().resolve(code, situation, others)) {
                     KeyResolution.Ignore -> false
                     KeyResolution.Swallow -> {
                         consumedKeys[code] = null
