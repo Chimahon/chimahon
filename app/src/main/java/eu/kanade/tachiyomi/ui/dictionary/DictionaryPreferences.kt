@@ -5,6 +5,7 @@ import chimahon.anki.AnkiProfile
 import chimahon.anki.AnkiProfileStore
 import chimahon.audio.WordAudioPreferences
 import chimahon.dictionary.ko.KoreanParserMode
+import chimahon.ocr.history.SCREEN_OCR_HISTORY_DEFAULT_LIMIT
 import tachiyomi.core.common.preference.Preference
 import tachiyomi.core.common.preference.PreferenceStore
 import tachiyomi.core.common.preference.getEnum
@@ -47,6 +48,12 @@ class DictionaryPreferences(
 
     /** Floating screen-lookup OCR capture button background color as ARGB int; 0 = theme primary. */
     fun ocrButtonColor() = preferenceStore.getInt("pref_ocr_button_color", 0)
+
+    /** Whether Screen OCR keeps recent results in memory for the history popup. */
+    fun ocrHistoryEnabled() = preferenceStore.getBoolean("pref_ocr_history_enabled", false)
+
+    /** Maximum number of Screen OCR history entries kept in memory. */
+    fun ocrHistoryLimit() = preferenceStore.getInt("pref_ocr_history_limit", SCREEN_OCR_HISTORY_DEFAULT_LIMIT)
 
     /** "cloud" (default) or "local" */
     fun ocrEngine() = preferenceStore.getString("pref_ocr_engine", "cloud")

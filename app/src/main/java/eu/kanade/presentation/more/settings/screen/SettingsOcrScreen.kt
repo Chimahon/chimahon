@@ -32,14 +32,16 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import chimahon.ocr.OcrCacheManager
+import chimahon.ocr.history.SCREEN_OCR_HISTORY_MAX_LIMIT
+import chimahon.ocr.history.SCREEN_OCR_HISTORY_MIN_LIMIT
 import dev.icerock.moko.resources.StringResource
 import eu.kanade.presentation.more.settings.Preference
 import eu.kanade.presentation.more.settings.widget.SwitchPreferenceWidget
@@ -49,11 +51,13 @@ import eu.kanade.tachiyomi.ui.player.settings.SubtitlePreferences
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import eu.kanade.tachiyomi.util.system.toast
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toPersistentList
 import kotlinx.collections.immutable.toPersistentMap
 import kotlinx.coroutines.launch
 import tachiyomi.core.common.util.lang.withIOContext
 import tachiyomi.core.common.util.lang.withUIContext
 import tachiyomi.i18n.MR
+import tachiyomi.i18n.kmk.KMR
 import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.util.collectAsState
 import uy.kohesive.injekt.Injekt
@@ -114,6 +118,11 @@ object SettingsOcrScreen : SearchableSettings {
 
         val ocrButtonColorPref = dictionaryPreferences.ocrButtonColor()
         val ocrButtonColor by ocrButtonColorPref.collectAsState()
+
+        val historyEnabledPref = dictionaryPreferences.ocrHistoryEnabled()
+        val historyEnabled by historyEnabledPref.collectAsState()
+        val historyLimitPref = dictionaryPreferences.ocrHistoryLimit()
+        val historyLimit by historyLimitPref.collectAsState()
 
         val videoOcrAudioPaddingPref = dictionaryPreferences.videoOcrSentenceAudioPaddingSeconds()
         val videoOcrAudioPadding by videoOcrAudioPaddingPref.collectAsState()
@@ -355,94 +364,121 @@ object SettingsOcrScreen : SearchableSettings {
             // 4. Behavior
             Preference.PreferenceGroup(
                 title = stringResource(MR.strings.pref_category_behavior),
-                preferenceItems = persistentListOf(
-                    Preference.PreferenceItem.CustomPreference(
-                        title = stringResource(MR.strings.pref_ocr_two_finger_region),
-                        content = {
-                            SwitchPreferenceWidget(
-                                modifier = Modifier.alpha(if (overlayGesture) .38f else 1f),
-                                title = stringResource(MR.strings.pref_ocr_two_finger_region),
-                                subtitle = stringResource(MR.strings.pref_ocr_two_finger_region_summary),
-                                checked = regionGesture,
-                                onCheckedChanged = { enabled ->
-                                    if (enabled) overlayGesturePref.set(false)
-                                    regionGesturePref.set(enabled)
-                                },
-                            )
-                        },
-                    ),
-                    Preference.PreferenceItem.CustomPreference(
-                        title = stringResource(MR.strings.pref_ocr_two_finger_gesture),
-                        content = {
-                            SwitchPreferenceWidget(
-                                modifier = Modifier.alpha(if (regionGesture) .38f else 1f),
-                                title = stringResource(MR.strings.pref_ocr_two_finger_gesture),
-                                subtitle = stringResource(MR.strings.pref_ocr_two_finger_gesture_summary),
-                                checked = overlayGesture,
-                                onCheckedChanged = { enabled ->
-                                    if (enabled) regionGesturePref.set(false)
-                                    overlayGesturePref.set(enabled)
-                                },
-                            )
-                        },
-                    ),
-                    Preference.PreferenceItem.SwitchPreference(
-                        preference = readerPreferences.ocrAutoOnDownload(),
-                        title = stringResource(MR.strings.pref_ocr_auto_on_download),
-                        subtitle = stringResource(MR.strings.pref_ocr_auto_on_download_summary),
-                    ),
-                    Preference.PreferenceItem.SliderPreference(
-                        value = videoOcrAudioPadding,
-                        title = "Video OCR sentence audio padding",
-                        subtitle = "${videoOcrAudioPadding}s before and after the current video time",
-                        valueRange = 1..15,
-                        steps = 13,
-                        onValueChanged = { videoOcrAudioPaddingPref.set(it) },
-                    ),
-                    Preference.PreferenceItem.CustomPreference(
-                        title = stringResource(MR.strings.pref_subtitle_audio_padding),
-                        content = {
-                            val limit = SubtitlePreferences.AUDIO_PADDING_MAX_MILLIS
-                            var padding by remember(subtitleAudioBefore, subtitleAudioAfter) {
-                                mutableStateOf(
-                                    -subtitleAudioBefore.coerceIn(0, limit).toFloat()..
-                                        subtitleAudioAfter.coerceIn(0, limit).toFloat(),
-                                )
-                            }
-                            Column(
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Text(
-                                    text = stringResource(MR.strings.pref_subtitle_audio_padding),
-                                    style = MaterialTheme.typography.titleMedium,
-                                )
-                                Text(
-                                    text = stringResource(MR.strings.pref_subtitle_audio_padding_summary),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Text(stringResource(MR.strings.subtitle_audio_padding_before, (-padding.start).roundToInt()))
-                                    Text(stringResource(MR.strings.subtitle_audio_padding_after, padding.endInclusive.roundToInt()))
-                                }
-                                RangeSlider(
-                                    value = padding,
-                                    onValueChange = { padding = it.start.coerceAtMost(0f)..it.endInclusive.coerceAtLeast(0f) },
-                                    onValueChangeFinished = {
-                                        subtitleAudioBeforePref.set((-padding.start).roundToInt())
-                                        subtitleAudioAfterPref.set(padding.endInclusive.roundToInt())
+                preferenceItems = buildList<Preference.PreferenceItem<out Any, out Any>> {
+                    add(
+                        Preference.PreferenceItem.CustomPreference(
+                            title = stringResource(MR.strings.pref_ocr_two_finger_region),
+                            content = {
+                                SwitchPreferenceWidget(
+                                    modifier = Modifier.alpha(if (overlayGesture) .38f else 1f),
+                                    title = stringResource(MR.strings.pref_ocr_two_finger_region),
+                                    subtitle = stringResource(MR.strings.pref_ocr_two_finger_region_summary),
+                                    checked = regionGesture,
+                                    onCheckedChanged = { enabled ->
+                                        if (enabled) overlayGesturePref.set(false)
+                                        regionGesturePref.set(enabled)
                                     },
-                                    valueRange = -limit.toFloat()..limit.toFloat(),
-                                    steps = limit * 2 / 50 - 1,
                                 )
-                            }
-                        },
-                    ),
-                ),
+                            },
+                        ),
+                    )
+                    add(
+                        Preference.PreferenceItem.CustomPreference(
+                            title = stringResource(MR.strings.pref_ocr_two_finger_gesture),
+                            content = {
+                                SwitchPreferenceWidget(
+                                    modifier = Modifier.alpha(if (regionGesture) .38f else 1f),
+                                    title = stringResource(MR.strings.pref_ocr_two_finger_gesture),
+                                    subtitle = stringResource(MR.strings.pref_ocr_two_finger_gesture_summary),
+                                    checked = overlayGesture,
+                                    onCheckedChanged = { enabled ->
+                                        if (enabled) regionGesturePref.set(false)
+                                        overlayGesturePref.set(enabled)
+                                    },
+                                )
+                            },
+                        ),
+                    )
+                    add(
+                        Preference.PreferenceItem.SwitchPreference(
+                            preference = readerPreferences.ocrAutoOnDownload(),
+                            title = stringResource(MR.strings.pref_ocr_auto_on_download),
+                            subtitle = stringResource(MR.strings.pref_ocr_auto_on_download_summary),
+                        ),
+                    )
+                    add(
+                        Preference.PreferenceItem.SwitchPreference(
+                            preference = historyEnabledPref,
+                            title = stringResource(KMR.strings.pref_ocr_history_enabled),
+                            subtitle = stringResource(KMR.strings.pref_ocr_history_enabled_summary),
+                        ),
+                    )
+                    add(
+                        Preference.PreferenceItem.SliderPreference(
+                            value = historyLimit,
+                            title = stringResource(KMR.strings.pref_ocr_history_limit),
+                            subtitle = stringResource(KMR.strings.pref_ocr_history_limit_summary, historyLimit),
+                            valueRange = SCREEN_OCR_HISTORY_MIN_LIMIT..SCREEN_OCR_HISTORY_MAX_LIMIT,
+                            steps = (SCREEN_OCR_HISTORY_MAX_LIMIT - SCREEN_OCR_HISTORY_MIN_LIMIT) / 5 - 1,
+                            enabled = historyEnabled,
+                            onValueChanged = { historyLimitPref.set(it) },
+                        ),
+                    )
+                    add(
+                        Preference.PreferenceItem.SliderPreference(
+                            value = videoOcrAudioPadding,
+                            title = "Video OCR sentence audio padding",
+                            subtitle = "${videoOcrAudioPadding}s before and after the current video time",
+                            valueRange = 1..15,
+                            steps = 13,
+                            onValueChanged = { videoOcrAudioPaddingPref.set(it) },
+                        ),
+                    )
+                    add(
+                        Preference.PreferenceItem.CustomPreference(
+                            title = stringResource(MR.strings.pref_subtitle_audio_padding),
+                            content = {
+                                val limit = SubtitlePreferences.AUDIO_PADDING_MAX_MILLIS
+                                var padding by remember(subtitleAudioBefore, subtitleAudioAfter) {
+                                    mutableStateOf(
+                                        -subtitleAudioBefore.coerceIn(0, limit).toFloat()..subtitleAudioAfter.coerceIn(0, limit).toFloat(),
+                                    )
+                                }
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = stringResource(MR.strings.pref_subtitle_audio_padding),
+                                        style = MaterialTheme.typography.titleMedium,
+                                    )
+                                    Text(
+                                        text = stringResource(MR.strings.pref_subtitle_audio_padding_summary),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(stringResource(MR.strings.subtitle_audio_padding_before, (-padding.start).roundToInt()))
+                                        Text(stringResource(MR.strings.subtitle_audio_padding_after, padding.endInclusive.roundToInt()))
+                                    }
+                                    RangeSlider(
+                                        value = padding,
+                                        onValueChange = { padding = it.start.coerceAtMost(0f)..it.endInclusive.coerceAtLeast(0f) },
+                                        onValueChangeFinished = {
+                                            subtitleAudioBeforePref.set((-padding.start).roundToInt())
+                                            subtitleAudioAfterPref.set(padding.endInclusive.roundToInt())
+                                        },
+                                        valueRange = -limit.toFloat()..limit.toFloat(),
+                                        steps = limit * 2 / 50 - 1,
+                                    )
+                                }
+                            },
+                        ),
+                    )
+                }.toPersistentList(),
             ),
 
             // 5. Cache Storage

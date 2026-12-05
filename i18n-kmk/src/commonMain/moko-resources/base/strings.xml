@@ -321,6 +321,16 @@
     <string name="camera_ocr_unavailable">No camera app is available on this device.</string>
     <string name="camera_ocr_permission_denied">Camera permission was not granted.</string>
     <string name="camera_ocr_capture_failed">Could not capture the photo.</string>
+    <!-- Screen OCR history -->
+    <string name="pref_ocr_history_enabled">Enable OCR history</string>
+    <string name="pref_ocr_history_enabled_summary">Long-press the floating capture button to open recent results. Nothing is saved to disk.</string>
+    <string name="pref_ocr_history_limit">OCR history results</string>
+    <string name="pref_ocr_history_limit_summary">Keep the latest %1$d results</string>
+    <string name="screen_lookup_silent_capture_button">Capture screen silently to OCR history</string>
+    <string name="screen_ocr_history_title">Screen OCR history</string>
+    <string name="screen_ocr_history_empty">No OCR history yet</string>
+    <string name="screen_ocr_history_item">OCR result #%1$d</string>
+    <string name="screen_ocr_history_open_failed">Could not open the OCR history result.</string>
     <!-- Player subtitles -->
     <string name="player_pref_subtitle_downloaded_subs">Downloaded subtitles folder</string>
     <string name="player_pref_subtitle_downloaded_subs_summary">Create and use a _subs folder in anime download folders. Subtitle files are matched to episodes by position.</string>
