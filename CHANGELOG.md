@@ -4,6 +4,46 @@ All notable changes to Chimahon are documented here.
 
 The format follows a Keep a Changelog style and uses Semantic Versioning.
 
+## [v2.5.6]
+
+### Added
+
+- Long-press text selection panel in Screen Lookup, Camera OCR, and Video OCR
+- In-place text selection with drag handles in the native dictionary renderer (with Copy, Select all, Lookup, and `{popup-selection-text}` Anki support, plus an inline action bar in Screen Lookup)
+- Monolingual and bilingual Anki definition markers (`{monolingual-definition}`, `{bilingual-definition}`), per-profile dictionary categories, and dedicated dictionary collapse and categorization settings screens
+- In-memory Screen OCR history (long-press the floating capture button to browse and swipe past captures) with an optional silent capture button
+- Opt-in downloaded subtitles folder (`_subs`) in anime download directories, matched to episodes by position
+- Configurable top-area pause tap zone and long-press controls toggle in player gesture settings
+
+### Changed
+
+- Novel details chapter filter and sort now use the same tabbed bottom sheet as manga (with Downloaded filter and Reset)
+- Improved anime player subtitle side list with primary/secondary track switching, search (with ignore-whitespace and match count), jump-to-current, and long-press word lookup
+- Removed the OCR tap hint overlay in Screen Lookup, Video OCR, and Camera OCR
+
+### Fixed
+
+- Online novel reader chapter list repeating the first chapter's character count for all unloaded chapters
+- Online novel chapter transition screen showing no loading indicator while fetching the next chapter, and improved next-chapter preloading
+- Korean and other non-Japanese dictionary lookups returning "No results found" in the native reader popup
+- Anki `{sentence-furigana}` and `{sentence-furigana-plain}` attaching plain-form readings to conjugated or kana-only verbs and omitting required spaces before furigana blocks
+- Exported Anki dictionary glossary CSS breaking in cards due to comments and line breaks
+- Native dictionary renderer flattening JMnedict and other string-array glossaries onto one line without list bullets or separators
+- Inaccurate OCR word taps and highlights around icons and mixed-width text
+- Manga and Webtoon OCR taps always looking up the first word of a vertical column in Word scan mode
+- Vertical OCR lines misdetected as horizontal on tall Webtoon strips and screenshots
+- Local OCR hiding repeated short labels or dropping single-character text
+- Crash on Android 15+ when background download, OCR, or sync services reach the foreground service time limit
+- Screen Lookup Quick Settings tile keeping the full app in memory while idle
+- Native dictionary popup audio and Anki buttons giving no visual feedback when tapped or while exporting
+- Chapter images failing to load in online novel extensions
+- Tapping between characters in video subtitles opening the player controls instead of looking up the word
+- English words not being looked up when tapped inside the dictionary popup
+- Inflected words in Wiktionary/Kaikki dictionaries (such as Russian wty-ru-en) showing raw non-lemma entries instead of resolving to base lemma definitions
+- 5-second splash screen hang when starting the app on the Novels tab
+- Lapis Anki preset Sentence field not bolding the target word (`{sentence-bold}`)
+- Tapping another word in player subtitles dismissing the lookup popup instead of switching to the new word
+
 ## [v2.5.5]
 
 ### Added
