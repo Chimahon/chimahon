@@ -9,7 +9,6 @@ import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
-import android.app.Activity
 import android.os.Bundle
 import android.os.Looper
 import android.view.View
@@ -181,6 +180,46 @@ class MainActivity : BaseActivity() {
 
     private var navigator: Navigator? = null
 
+    private val controllerDispatcher by lazy { eu.kanade.tachiyomi.ui.controller.ControllerKeyDispatcher() }
+
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean =
+        controllerDispatcher.dispatch(event, eu.kanade.tachiyomi.ui.controller.ControllerContext.APP) { action, _ ->
+            onAppControllerAction(action)
+        } || super.dispatchKeyEvent(event)
+
+    /** App navigation with a controller or keyboard (bindings of the "App navigation" context). */
+    private fun onAppControllerAction(action: eu.kanade.tachiyomi.ui.controller.ControllerAction): Boolean {
+        return when (action) {
+            eu.kanade.tachiyomi.ui.controller.ControllerAction.GO_BACK -> {
+                onBackPressedDispatcher.onBackPressed()
+                true
+            }
+            eu.kanade.tachiyomi.ui.controller.ControllerAction.NEXT_TAB,
+            eu.kanade.tachiyomi.ui.controller.ControllerAction.PREVIOUS_TAB,
+            -> {
+                // Tabs only exist on the home screen; elsewhere the key keeps its default meaning.
+                if (navigator?.lastItem !is HomeScreen) return false
+                HomeScreen.switchTab(if (action == eu.kanade.tachiyomi.ui.controller.ControllerAction.NEXT_TAB) 1 else -1)
+                true
+            }
+            eu.kanade.tachiyomi.ui.controller.ControllerAction.ACTIVATE ->
+                pressKey(android.view.KeyEvent.KEYCODE_DPAD_CENTER)
+            eu.kanade.tachiyomi.ui.controller.ControllerAction.FOCUS_UP -> pressKey(android.view.KeyEvent.KEYCODE_DPAD_UP)
+            eu.kanade.tachiyomi.ui.controller.ControllerAction.FOCUS_DOWN -> pressKey(android.view.KeyEvent.KEYCODE_DPAD_DOWN)
+            eu.kanade.tachiyomi.ui.controller.ControllerAction.FOCUS_LEFT -> pressKey(android.view.KeyEvent.KEYCODE_DPAD_LEFT)
+            eu.kanade.tachiyomi.ui.controller.ControllerAction.FOCUS_RIGHT -> pressKey(android.view.KeyEvent.KEYCODE_DPAD_RIGHT)
+            else -> false
+        }
+    }
+
+    /** Sends a full press of [keyCode] through the normal key path (focus navigation, clicks). */
+    private fun pressKey(keyCode: Int): Boolean {
+        val now = android.os.SystemClock.uptimeMillis()
+        super.dispatchKeyEvent(android.view.KeyEvent(now, now, android.view.KeyEvent.ACTION_DOWN, keyCode, 0))
+        super.dispatchKeyEvent(android.view.KeyEvent(now, now, android.view.KeyEvent.ACTION_UP, keyCode, 0))
+        return true
+    }
+
     // AM (CONNECTIONS) -->
     private val connectionsPreferences: ConnectionsPreferences by injectLazy()
     // <-- AM (CONNECTIONS)
@@ -226,7 +265,7 @@ class MainActivity : BaseActivity() {
         externalPlayerResult = registerForActivityResult(
             ActivityResultContracts.StartActivityForResult(),
         ) { result ->
-            if (result.resultCode != Activity.RESULT_OK) return@registerForActivityResult
+            if (result.resultCode != RESULT_OK) return@registerForActivityResult
             val externalIntents = ExternalIntents.externalIntents
             // NonCancellable: the user can swipe the task away the instant the external player
             // closes, and a cancelled job would drop the position they just watched.

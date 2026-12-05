@@ -350,6 +350,21 @@ fun ReaderWebView(
                             }
                         }
                     }
+                    is WebViewCommand.CollectCursorGlyphs -> {
+                        v.evaluateJavascript(
+                            "(function() { try { return window.hoshiReader.collectCursorGlyphs(); } catch(e) { return []; } })()",
+                        ) { result ->
+                            val loc = IntArray(2)
+                            v.getLocationOnScreen(loc)
+                            command.onResult(result ?: "[]", v.cssScale(), loc[0], loc[1])
+                        }
+                    }
+                    is WebViewCommand.CursorLookup -> {
+                        v.evaluateJavascript(
+                            "if (window.hoshiReader && window.hoshiReader.cursorLookup) { window.hoshiReader.cursorLookup(${command.index}); }",
+                            null,
+                        )
+                    }
                     else -> {}
                 }
             }

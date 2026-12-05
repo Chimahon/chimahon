@@ -1,3 +1,4 @@
+import com.android.build.api.dsl.LibraryExtension
 import mihon.buildlogic.configureAndroid
 import mihon.buildlogic.configureTest
 
@@ -7,7 +8,8 @@ plugins {
     id("mihon.code.lint")
 }
 
-android {
+// See mihon.library.compose.gradle.kts (public DSL type while android.newDsl=false).
+extensions.configure<LibraryExtension> {
     configureAndroid(this)
     configureTest()
 }

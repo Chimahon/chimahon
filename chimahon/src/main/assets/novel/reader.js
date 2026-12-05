@@ -845,6 +845,15 @@ window.hoshiReader = {
             return false;
         }
 
+        return this.selectAtHit(hit, clientX, clientY);
+    },
+
+    /**
+     * Starts a lookup at a known character: builds the scan text up to the next sentence break,
+     * reports it with the sentence and the first character's box. Shared by taps and the
+     * controller cursor.
+     */
+    selectAtHit: function(hit, clientX, clientY) {
         const container = this.findParagraph(hit.node) || document.body;
         const walker = this.createWalker(container);
 
@@ -911,6 +920,68 @@ window.hoshiReader = {
             window.ReaderAndroid.onBackgroundTap(clientX, clientY);
         }
         return false;
+    },
+
+    /**
+     * Collects every visible, non-furigana character for the controller lookup cursor, in
+     * document (reading) order. Each entry is
+     * [char, x, y, width, height, vertical, lookupable, paragraph] in CSS pixels.
+     * The node references are kept so cursorLookup(index) can start a lookup without hit testing.
+     */
+    collectCursorGlyphs: function() {
+        var vw = window.innerWidth;
+        var vh = window.innerHeight;
+        var visible = function(r) {
+            return r && r.width > 0 && r.height > 0 && r.right > 0 && r.left < vw && r.bottom > 0 && r.top < vh;
+        };
+        var glyphs = [];
+        var out = [];
+        var paragraphs = new Map();
+        var walker = this.createWalker();
+        var node;
+        while (node = walker.nextNode()) {
+            var text = node.textContent;
+            if (!text || !text.trim()) continue;
+            var nodeRange = document.createRange();
+            nodeRange.selectNodeContents(node);
+            var nodeRects = nodeRange.getClientRects();
+            var nodeVisible = false;
+            for (var i = 0; i < nodeRects.length; i++) {
+                if (visible(nodeRects[i])) { nodeVisible = true; break; }
+            }
+            if (!nodeVisible) continue;
+            var parent = node.parentElement;
+            var vertical = parent ? getComputedStyle(parent).writingMode.indexOf('vertical') === 0 : this.isVertical();
+            var paragraph = this.findParagraph(node) || document.body;
+            if (!paragraphs.has(paragraph)) paragraphs.set(paragraph, paragraphs.size);
+            var group = paragraphs.get(paragraph);
+            var offset = 0;
+            while (offset < text.length) {
+                var ch = String.fromCodePoint(text.codePointAt(offset));
+                var next = offset + ch.length;
+                if (!/^[\s　]$/.test(ch)) {
+                    var range = document.createRange();
+                    range.setStart(node, offset);
+                    range.setEnd(node, next);
+                    var rect = this.getRect(range);
+                    if (visible(rect)) {
+                        glyphs.push({ node: node, offset: offset, x: rect.left, y: rect.top, w: rect.width, h: rect.height });
+                        out.push([ch, rect.left, rect.top, rect.width, rect.height, vertical ? 1 : 0,
+                            this.isScanBoundary(ch) ? 0 : 1, group]);
+                    }
+                }
+                offset = next;
+            }
+        }
+        this.cursorGlyphs = glyphs;
+        return out;
+    },
+
+    /** Looks up the text starting at glyph [index] of the last collectCursorGlyphs() result. */
+    cursorLookup: function(index) {
+        var glyph = this.cursorGlyphs && this.cursorGlyphs[index];
+        if (!glyph || !glyph.node.isConnected) return false;
+        return this.selectAtHit({ node: glyph.node, offset: glyph.offset }, glyph.x + glyph.w / 2, glyph.y + glyph.h / 2);
     },
 
     highlightSelection: function(charCount) {

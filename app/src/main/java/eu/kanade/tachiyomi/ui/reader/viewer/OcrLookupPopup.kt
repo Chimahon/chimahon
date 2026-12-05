@@ -5,6 +5,10 @@ import android.os.Build
 import android.util.Log
 import android.webkit.WebView
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import eu.kanade.tachiyomi.ui.controller.controllerKeyTarget
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -181,6 +185,8 @@ fun OcrLookupPopup(
     isRecursiveChild: Boolean = false,
     /** Registers the native entry navigator so hosts can route volume keys like the WebView key listener. */
     onNativeNavigateReady: (((Int) -> Unit)?) -> Unit = {},
+    /** Registers the native "mine the current entry" action for controller/keyboard hosts. */
+    onNativeMineReady: ((() -> Unit)?) -> Unit = {},
     modifier: Modifier = Modifier,
     titleId: String? = null,
 ) {
@@ -1345,6 +1351,44 @@ fun OcrLookupPopup(
             if (lookupStackState.activeIndex > 0) lookupStackState = lookupStackState.copy(activeIndex = lookupStackState.activeIndex - 1)
         }
     }
+    // Controller remote: lets controller hosts drive whichever popup is on top (this one or a
+    // recursive child) - entry navigation, mining, going back and the definition cursor.
+    val controllerRemote = remember { eu.kanade.tachiyomi.ui.controller.PopupRemote() }
+    androidx.compose.runtime.DisposableEffect(visible) {
+        if (visible) eu.kanade.tachiyomi.ui.controller.DictionaryPopupControls.register(controllerRemote)
+        onDispose { eu.kanade.tachiyomi.ui.controller.DictionaryPopupControls.unregister(controllerRemote) }
+    }
+    androidx.compose.runtime.SideEffect {
+        controllerRemote.webView = if (rendererMode == DictionaryPreferences.RENDERER_COMPOSE) null else webView
+        controllerRemote.back = {
+            when {
+                lookupStackState.activeIndex > 0 -> {
+                    onBack()
+                    true
+                }
+                isRecursiveChild -> {
+                    dismissPopup()
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+    val nativeNavigateReady: (((Int) -> Unit)?) -> Unit = remember {
+        { navigator ->
+            controllerRemote.navigate = navigator
+            onNativeNavigateReady(navigator)
+        }
+    }
+    val nativeMineReady: ((() -> Unit)?) -> Unit = remember {
+        { mine ->
+            controllerRemote.mine = mine
+            onNativeMineReady(mine)
+        }
+    }
+    val nativeScrollReady: (((Float) -> Unit)?) -> Unit = remember {
+        { scroll -> controllerRemote.scrollBy = scroll }
+    }
     // Same stability treatment for the ready callbacks crossing into both renderer branches:
     // all state reads happen at callback time, so the remembered instances always see fresh
     // data while the renderer itself can skip. The outer host callback goes through a ref so
@@ -1634,6 +1678,10 @@ fun OcrLookupPopup(
                     interactionSource = remember { MutableInteractionSource() },
                 ) {
                     // Consume taps on the popup itself to prevent them from falling through to the reader
+                }
+                // A focusable popup window owns the keys; keep controller bindings working.
+                .onPreviewKeyEvent { event ->
+                    context.controllerKeyTarget()?.dispatchControllerKey(event.nativeKeyEvent) == true
                 },
             shape = RoundedCornerShape(if (eInkMode) 0.dp else 8.dp),
             border = if (eInkMode) BorderStroke(1.dp, if (isDark) Color.White else Color.Black) else null,
@@ -1646,10 +1694,23 @@ fun OcrLookupPopup(
                 if (recursiveNavMode == "popup" && dismissOnOutsideTap) {
                     PopupCloseChrome()
                 }
+                val contentView = androidx.compose.ui.platform.LocalView.current
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .weight(1f),
+                        .weight(1f)
+                        .onGloballyPositioned { coordinates ->
+                            // Screen bounds of the dictionary content, for the definition cursor.
+                            val onScreen = IntArray(2).also(contentView::getLocationOnScreen)
+                            val inWindow = IntArray(2).also(contentView::getLocationInWindow)
+                            val bounds = coordinates.boundsInWindow()
+                            val dx = (onScreen[0] - inWindow[0]).toFloat()
+                            val dy = (onScreen[1] - inWindow[1]).toFloat()
+                            controllerRemote.rootView = contentView.rootView
+                            controllerRemote.contentBounds = eu.kanade.tachiyomi.ui.controller.CursorRect(
+                                bounds.left + dx, bounds.top + dy, bounds.right + dx, bounds.bottom + dy,
+                            )
+                        },
                 ) {
                     val nativeContent = rendererMode == DictionaryPreferences.RENDERER_COMPOSE
                     if (nativeContent && (!visible || currentFrame == null || !nativeFrameCurrent)) {
@@ -1707,7 +1768,9 @@ fun OcrLookupPopup(
                             resultsAreOrdered = true,
                             onContentReadyChange = composeContentReady,
                             onPlanReady = composePlanReady,
-                            onNavigateReady = onNativeNavigateReady,
+                            onNavigateReady = nativeNavigateReady,
+                            onMineReady = nativeMineReady,
+                            onScrollReady = nativeScrollReady,
                             requestFocusOnMount = true,
                             onTextSelectionActiveChange = { nativeTextSelectionActive = it },
                             modifier = Modifier.fillMaxSize(),
@@ -1758,6 +1821,11 @@ fun OcrLookupPopup(
                         text = errorMessage!!,
                         color = MaterialTheme.colorScheme.error,
                         modifier = Modifier.padding(16.dp).align(Alignment.Center)
+                    )
+                }
+                if (eu.kanade.tachiyomi.ui.controller.DictionaryPopupControls.isTop(controllerRemote)) {
+                    eu.kanade.tachiyomi.ui.controller.LookupCursorOverlay(
+                        eu.kanade.tachiyomi.ui.controller.DictionaryPopupControls.definitionCursorShape,
                     )
                 }
                 }

@@ -66,6 +66,18 @@ sealed interface WebViewCommand {
     data object ClearSelection : WebViewCommand
     data class HighlightSelection(val charCount: Int) : WebViewCommand
     data class GetSelectionRects(val charCount: Int, val startOffset: Int = 0) : WebViewCommand
+
+    /**
+     * Collects the visible characters for the controller lookup cursor. [onResult] receives the
+     * raw JSON array from `hoshiReader.collectCursorGlyphs()` (CSS pixels) plus the CSS-to-view
+     * scale and the WebView's screen offset to convert them to screen pixels.
+     */
+    class CollectCursorGlyphs(
+        val onResult: (json: String, scale: Float, screenX: Int, screenY: Int) -> Unit,
+    ) : WebViewCommand
+
+    /** Starts a lookup at glyph [index] of the last [CollectCursorGlyphs] snapshot. */
+    data class CursorLookup(val index: Int) : WebViewCommand
 }
 
 data class ReaderSettings(

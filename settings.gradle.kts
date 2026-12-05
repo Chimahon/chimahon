@@ -1,17 +1,6 @@
 pluginManagement {
-    buildscript {
-        repositories {
-            google()
-            mavenCentral()
-            maven("https://storage.googleapis.com/r8-releases/raw") {
-                content { includeModule("com.android.tools", "r8") }
-            }
-        }
-        dependencies {
-            // Kotlin 2.4 requires D8/R8 9.1.29 or newer.
-            classpath("com.android.tools:r8:9.1.29")
-        }
-    }
+    // No R8 pin: AGP 9.5 bundles an R8 new enough for Kotlin 2.4. Forcing an older one (the
+    // 9.1.29 pin needed with AGP 8.13) breaks AGP 9 with NoSuchMethodError in R8 retrace.
     resolutionStrategy {
         eachPlugin {
             val regex = "com.android.(library|application)".toRegex()

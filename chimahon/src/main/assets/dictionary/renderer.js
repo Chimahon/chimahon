@@ -1559,7 +1559,7 @@
       const isStringArray = content.every((item) => typeof item === 'string');
       const parentTag = parent && parent.tagName;
       const isBlockParent = parentTag === 'DIV' || parentTag === 'SECTION' || parentTag === 'ARTICLE' || !parentTag;
-      
+
       // Only auto-wrap in UL if we are in a block-level container.
       // If we are already in a list (UL/OL/LI) or an inline container (SPAN), just append.
       if (isStringArray && content.length > 1 && isBlockParent) {
@@ -1676,7 +1676,7 @@
     if (explicitSizeUnits) {
       link.dataset.sizeUnits = explicitSizeUnits;
     }
-    
+
     // Width is driven by the container (which uses em units with reduced font-size).
     // Do NOT set width on the link — let the container dictate sizing, matching Yomitan/Hoshi.
     link.style.maxWidth = '100%';
@@ -1850,7 +1850,7 @@
   function createHeadwordNode(expression, reading, termTags) {
     const headword = document.createElement('span');
     headword.className = 'headword';
-    
+
     const popularityClass = (() => {
         const t = termTags ? termTags.toLowerCase() : '';
         if (t.includes('popular') || t.includes(' p ')) return 'popular';
@@ -1991,17 +1991,17 @@
     audioBtn.title = 'Play Word Audio';
     audioBtn.dataset.expression = expression;
     audioBtn.dataset.reading = reading;
-    
+
     audioBtn.onclick = (e) => {
       e.stopPropagation();
       if (typeof WordAudioBridge !== 'undefined') {
         const callbackId = 'audio_' + Date.now();
         audioBtn.classList.add('loading');
-        
+
         window.DictionaryRenderer.onAudioResults = (id, results) => {
           if (id !== callbackId) return;
           audioBtn.classList.remove('loading');
-          
+
           if (results && results.length > 0) {
             WordAudioBridge.playAudio(results[0].url);
           } else {
@@ -2009,7 +2009,7 @@
             setTimeout(() => audioBtn.classList.remove('error'), 1000);
           }
         };
-        
+
         WordAudioBridge.fetchAudio(expression, reading, callbackId);
       }
     };
@@ -2098,7 +2098,7 @@
 
       const dictHeader = document.createElement('div');
       dictHeader.className = 'dictionary-header';
-      
+
       const arrow = document.createElement('span');
       arrow.className = 'dict-arrow';
       arrow.innerHTML = ICONS.expand_more;
@@ -2144,7 +2144,7 @@
       const cancelPress = () => { clearTimeout(_pressTimer); };
       dictHeader.addEventListener('pointerup', cancelPress);
       dictHeader.addEventListener('pointercancel', cancelPress);
-      
+
       dictSection.appendChild(dictHeader);
 
       const ol = document.createElement('ol');
@@ -2158,10 +2158,10 @@
         const li = document.createElement('li');
         li.className = 'definition-item';
         li.dataset.dictionary = dictName;
-        
+
         const content = document.createElement('div');
         content.className = 'definition-item-content';
-        
+
         let definitionTags = resolveDefinitionTags(gloss);
         if (compactDefinitionTags) {
           definitionTags = compactTagList(definitionTags, seenDefinitionTags);
@@ -2179,7 +2179,7 @@
         glossContainer.className = 'gloss-content';
         glossContainer.appendChild(buildGlossaryNode(String(gloss.glossary || ''), dictName, mediaMap));
         content.appendChild(glossContainer);
-        
+
         li.appendChild(content);
         ol.appendChild(li);
       });
@@ -2662,7 +2662,7 @@
     const article = document.createElement('article');
     article.className = 'entry';
     article.dataset.index = String(result.index || 0);
-    
+
     // Add data-dictionary attribute for scoped CSS only when this article
     // represents a single dictionary (groupTerms=false). When groupTerms=true
     // the article bundles glossaries from multiple dictionaries, so the
@@ -2810,7 +2810,7 @@
       container = document.createElement('div');
       container.id = 'floating-nav';
       container.className = 'floating-nav-container';
-      
+
       const upBtn = document.createElement('button');
       upBtn.className = 'floating-nav-btn';
       upBtn.innerHTML = ICONS.arrow_upward;
@@ -2849,7 +2849,7 @@
         console.error('[DictionaryRenderJS] render: invalid payload:', payload);
         return;
       }
-      
+
       const started = performance.now();
       const root = document.documentElement;
       _wordAudioEnabled = payload.wordAudioEnabled !== false;
@@ -2908,7 +2908,7 @@
         const oldTab = _tabs[oldActiveIndex];
         const currentY = window.scrollY || document.documentElement.scrollTop || 0;
         const scrollKey = (_navMode || 'tabs') + '-' + oldActiveIndex + '-' + oldTab.label;
-        
+
         // Only save if we have a non-zero scroll, or if it's the first time
         if (currentY > 0 || !_scrollPositions.has(scrollKey)) {
           _scrollPositions.set(scrollKey, currentY);
@@ -2919,11 +2919,11 @@
       // Update state
       _tabs = tabs;
       if (navMode) _navMode = navMode;
-      
+
       // Clear container but preserve the style nodes in head
       container.textContent = '';
-      
-      
+
+
       const mediaMap = payload.mediaDataUris || {};
       const results = Array.isArray(payload.results) ? payload.results : [];
 
@@ -2991,7 +2991,7 @@
           const scrollKey = (navMode || 'tabs') + '-' + activeIndex + '-' + activeTab.label;
           const savedScroll = _scrollPositions.get(scrollKey) || 0;
           debugLog('render.restoreScroll', {key: scrollKey, y: savedScroll});
-          
+
           if (savedScroll > 0) {
             _isJumping = true;
             requestAnimationFrame(() => {
@@ -3015,7 +3015,7 @@
 
       const elapsed = Math.round(performance.now() - started);
       postContentReady();
-      
+
       // Ensure recursive lookup tap listener is installed if enabled
       if (_lookupEnabled) {
         installTapListener();
@@ -3087,6 +3087,94 @@
     resolveRecursiveSelection,
     clearRecursiveSelection,
 
+    /**
+     * Controller definition cursor: the characters of the definitions within about a screen of the
+     * viewport, in document order. Returns {dpr, top, height, glyphs} where each glyph is
+     * [char, x, y, width, height, lookupable, group, id] in CSS pixels relative to the viewport.
+     * Ids stay stable while the content is unchanged so the cursor survives scrolling.
+     */
+    collectCursorGlyphs() {
+      const vh = window.innerHeight;
+      const vw = window.innerWidth;
+      const near = (r) => r && r.width > 0 && r.height > 0 && r.bottom > -vh && r.top < 2 * vh && r.right > 0 && r.left < vw;
+      const skip = 'button, .lookup-tabs, .entry-icon-group, .anki-add-btn, .anki-open-btn, .tag, .dictionary-header, ' +
+        'summary, .entry-deinflection-row, rt, rp, script, style, .recursive-lookup-highlight, .chima-controller-cursor';
+      const root = document.getElementById('entries') || document.body;
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+        acceptNode: (n) => {
+          const parent = n.parentElement;
+          if (!parent || parent.closest(skip)) return NodeFilter.FILTER_REJECT;
+          return (n.textContent || '').trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+        }
+      });
+      if (!this._cursorNodeIds) { this._cursorNodeIds = new WeakMap(); this._cursorNextId = 1; }
+      const groups = new Map();
+      const glyphs = [];
+      const out = [];
+      let node;
+      while ((node = walker.nextNode())) {
+        const nodeRange = document.createRange();
+        nodeRange.selectNodeContents(node);
+        const nodeRects = nodeRange.getClientRects();
+        let nodeNear = false;
+        for (let i = 0; i < nodeRects.length; i++) if (near(nodeRects[i])) { nodeNear = true; break; }
+        if (!nodeNear) continue;
+        let nodeId = this._cursorNodeIds.get(node);
+        if (!nodeId) { nodeId = this._cursorNextId++; this._cursorNodeIds.set(node, nodeId); }
+        const block = node.parentElement.closest('.definition-item, .gloss-content, li, .headword, .entry-body-section, .entry-body, .entry') || root;
+        if (!groups.has(block)) groups.set(block, groups.size);
+        const group = groups.get(block);
+        const text = node.textContent;
+        let offset = 0;
+        while (offset < text.length) {
+          const ch = String.fromCodePoint(text.codePointAt(offset));
+          const next = offset + ch.length;
+          if (!/^[\s　]$/.test(ch)) {
+            const range = document.createRange();
+            range.setStart(node, offset);
+            range.setEnd(node, next);
+            const rects = range.getClientRects();
+            const rect = rects.length ? rects[0] : range.getBoundingClientRect();
+            if (near(rect)) {
+              glyphs.push({ node, offset, length: ch.length });
+              out.push([ch, rect.left, rect.top, rect.width, rect.height,
+                (isWordChar(ch) && !isScanBoundary(ch)) ? 1 : 0, group, nodeId + ':' + offset]);
+            }
+          }
+          offset = next;
+        }
+      }
+      this._cursorGlyphs = glyphs;
+      const tabs = document.querySelector('.lookup-tabs');
+      const tabsBottom = tabs && getComputedStyle(tabs).position === 'fixed' ? Math.max(0, tabs.getBoundingClientRect().bottom) : 0;
+      return { dpr: window.devicePixelRatio || 1, top: tabsBottom, height: vh, glyphs: out };
+    },
+
+    /** Taps glyph [index] of the last collectCursorGlyphs() result, like a finger would. */
+    cursorLookup(index) {
+      const glyph = this._cursorGlyphs && this._cursorGlyphs[index];
+      if (!glyph || !glyph.node.isConnected) return false;
+      const range = document.createRange();
+      range.setStart(glyph.node, glyph.offset);
+      range.setEnd(glyph.node, glyph.offset + glyph.length);
+      const rect = range.getBoundingClientRect();
+      const x = rect.left + rect.width / 2;
+      const y = rect.top + rect.height / 2;
+      const target = document.elementFromPoint(x, y) || glyph.node.parentElement;
+      if (!target) return false;
+      const selection = window.getSelection();
+      if (selection) selection.removeAllRanges();
+      target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: x, clientY: y, view: window }));
+      return true;
+    },
+
+    /** Scrolls by [dy] CSS pixels immediately (controller cursor keeping itself in view). */
+    scrollByPx(dy) {
+      _isJumping = true;
+      window.scrollBy({ top: dy, behavior: 'instant' });
+      setTimeout(() => { _isJumping = false; }, 300);
+    },
+
     navigate(delta) {
       const groups = document.querySelectorAll('.entry');
       if (groups.length === 0) return;
@@ -3113,10 +3201,10 @@
         _isJumping = true;
         const scrollBehavior = document.documentElement.dataset.chimaScrollBehavior || 'smooth';
         groups[nextIndex].scrollIntoView({ behavior: scrollBehavior, block: 'start' });
-        
+
         // Reset after the scroll finishes
-        setTimeout(() => { 
-          _isJumping = false; 
+        setTimeout(() => {
+          _isJumping = false;
         }, 500);
       }
     },
@@ -3127,12 +3215,12 @@
           ? JSON.parse(existingExpressionsValue)
           : existingExpressionsValue;
         const existingSet = Array.isArray(existing) ? new Set(existing) : new Set();
-        
+
         const addButtons = document.querySelectorAll('.anki-add-btn');
         addButtons.forEach(btn => {
           const expr = btn.getAttribute('data-expression');
           const isAdded = existingSet.has(expr);
-          
+
           const shouldShowAdd = !isAdded || _lastAnkiDupAction !== 'prevent';
           btn.classList.toggle('anki-added', isAdded && shouldShowAdd);
           btn.innerHTML = isAdded && shouldShowAdd ? ICONS.check_circle : ICONS.add_circle;

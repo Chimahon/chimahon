@@ -340,6 +340,12 @@ class PlayerViewModel @JvmOverloads constructor(
     private val _pos = MutableStateFlow(0f)
     val pos = _pos.asStateFlow()
 
+    /**
+     * Controller/keyboard session published by the player controls (playback actions, subtitle
+     * lookup cursor, popup and definition cursor). Unbound keys keep their default behavior.
+     */
+    var controllerSession: eu.kanade.tachiyomi.ui.controller.ControllerSession<*>? = null
+
     private var castProgressJob: Job? = null
     private var youtubeLoadJob: Job? = null
 

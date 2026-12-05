@@ -126,7 +126,7 @@ import java.util.Calendar
 import kotlin.math.ceil
 import kotlin.math.floor
 
-class PlayerActivity : BaseActivity() {
+class PlayerActivity : BaseActivity(), eu.kanade.tachiyomi.ui.controller.ControllerKeyTarget {
     private val viewModel by viewModels<PlayerViewModel>(factoryProducer = { PlayerViewModelProviderFactory(this) })
     private val binding by lazy { PlayerLayoutBinding.inflate(layoutInflater) }
     private val playerObserver by lazy { PlayerObserver(this) }
@@ -1221,6 +1221,15 @@ class PlayerActivity : BaseActivity() {
             PlayerOrientation.ReverseLandscape -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
             PlayerOrientation.SensorLandscape -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         }
+    }
+
+    override fun dispatchControllerKey(event: KeyEvent): Boolean =
+        viewModel.controllerSession?.dispatch(event) == true
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        // Bound controller/keyboard keys drive playback and the subtitle lookup cursor; unbound
+        // keys (and bound ones that do not apply right now) keep their usual player meaning.
+        return dispatchControllerKey(event) || super.dispatchKeyEvent(event)
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {

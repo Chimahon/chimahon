@@ -32,6 +32,34 @@ import kotlin.math.hypot
 public val LocalNativeGlossaryDocuments = compositionLocalOf<Map<List<StructuredNode>, NativeGlossaryDocument>> { emptyMap() }
 public val LocalLookupProfilingId = compositionLocalOf { 0L }
 
+/** A character of a native glossary for controller cursors, in view-local pixels. */
+public class NativeControllerGlyph(
+    public val text: String,
+    public val left: Float,
+    public val top: Float,
+    public val right: Float,
+    public val bottom: Float,
+    /** Index of the text surface inside the document; words never span surfaces. */
+    public val surface: Int,
+    /** UTF-16 offset inside the surface's source text. */
+    public val offset: Int,
+)
+
+/** Glossary views currently attached to a window, for controller cursors. Main thread only. */
+public object NativeGlossaryViews {
+    private val attached = LinkedHashSet<NativeGlossaryView>()
+
+    internal fun add(view: NativeGlossaryView) {
+        attached.add(view)
+    }
+
+    internal fun remove(view: NativeGlossaryView) {
+        attached.remove(view)
+    }
+
+    public fun attachedViews(): List<NativeGlossaryView> = attached.toList()
+}
+
 public fun createNativeGlossaryView(context: Context, document: NativeGlossaryDocument): NativeGlossaryView =
     NativeRenderDiagnostics.section(document.profilingId, document.profilingPlanId, "document.view.create",
         "document=${System.identityHashCode(document)}") { NativeGlossaryView(context) }
@@ -108,6 +136,53 @@ public class NativeGlossaryView(context: Context) : View(context) {
     private var downX = 0f
     private var downY = 0f
     private var dragged = false
+    private var controllerGlyphCache: Pair<NativeGlossaryDocument, List<NativeControllerGlyph>>? = null
+
+    /** Identity of the bound document; changes when a recycled view shows another glossary. */
+    public val documentIdentity: Int get() = document?.let { System.identityHashCode(it) } ?: 0
+
+    /**
+     * Every selectable character of the bound document in reading order, for controller cursors.
+     * Geometry is view-local and only depends on the document, so it is computed once per document.
+     */
+    public fun controllerGlyphs(): List<NativeControllerGlyph> {
+        val value = document ?: return emptyList()
+        controllerGlyphCache?.let { (cached, glyphs) -> if (cached === value) return glyphs }
+        val glyphs = ArrayList<NativeControllerGlyph>()
+        value.items.forEachIndexed { surfaceIndex, item ->
+            if (item !is NativeCommandSurface) return@forEachIndexed
+            val bounds = item.sourceBounds()?.takeIf { it.size >= 2 } ?: return@forEachIndexed
+            var offset = bounds[0]
+            while (offset < bounds[1]) {
+                var length = 1
+                var text = item.rangeText(offset, offset + 1)
+                if (text.length == 1 && Character.isHighSurrogate(text[0]) && offset + 2 <= bounds[1]) {
+                    length = 2
+                    text = item.rangeText(offset, offset + 2)
+                }
+                if (text.isNotBlank()) {
+                    val rect = item.rangeRects(offset, offset + length).firstOrNull()
+                    if (rect != null && rect.width() > 0f && rect.height() > 0f) {
+                        glyphs += NativeControllerGlyph(text, rect.left, rect.top, rect.right, rect.bottom, surfaceIndex, offset)
+                    }
+                }
+                offset += length
+            }
+        }
+        controllerGlyphCache = value to glyphs
+        return glyphs
+    }
+
+    /** Performs a tap at view-local ([x], [y]), exactly like a finger would (recursive lookup, links...). */
+    public fun controllerTap(x: Float, y: Float) {
+        val now = android.os.SystemClock.uptimeMillis()
+        val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, x, y, 0)
+        dispatchTouchEvent(down)
+        down.recycle()
+        val up = MotionEvent.obtain(now, now + 40, MotionEvent.ACTION_UP, x, y, 0)
+        dispatchTouchEvent(up)
+        up.recycle()
+    }
 
     init {
         isClickable = true
@@ -188,6 +263,7 @@ public class NativeGlossaryView(context: Context) : View(context) {
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        NativeGlossaryViews.add(this)
         viewTreeObserver.addOnPreDrawListener(viewportListener)
         document?.let { mark(it, "document.attached") }
     }
@@ -595,6 +671,7 @@ public class NativeGlossaryView(context: Context) : View(context) {
     override fun performClick(): Boolean { super.performClick(); return true }
 
     override fun onDetachedFromWindow() {
+        NativeGlossaryViews.remove(this)
         removeCallbacks(longPress)
         clearTextSelection()
         if (viewTreeObserver.isAlive) viewTreeObserver.removeOnPreDrawListener(viewportListener)

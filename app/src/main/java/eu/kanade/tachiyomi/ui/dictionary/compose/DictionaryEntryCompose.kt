@@ -341,6 +341,10 @@ fun DictionaryEntryCompose(
     showNavigationButtons: Boolean = true,
     /** Receives the entry navigator so hosts can route volume keys like the WebView key listener. */
     onNavigateReady: (((Int) -> Unit)?) -> Unit = {},
+    /** Receives an action that mines the entry at the top of the list, for controller hosts. */
+    onMineReady: ((() -> Unit)?) -> Unit = {},
+    /** Receives a pixel scroller for the result list, for the controller definition cursor. */
+    onScrollReady: (((Float) -> Unit)?) -> Unit = {},
     /** Mirrors DictionaryEntryWebView's `requestFocusOnMount` (the popup WebView hosts set it). */
     requestFocusOnMount: Boolean = false,
     onTextSelectionActiveChange: ((Boolean) -> Unit)? = null,
@@ -590,6 +594,33 @@ fun DictionaryEntryCompose(
         DisposableEffect(entryNavigator, onNavigateReady) {
             onNavigateReady(entryNavigator)
             onDispose { onNavigateReady(null) }
+        }
+        /* Controller "Add to Anki": mines the card closest to the viewport top, i.e. the one the
+           entry navigator treats as current. Cards group results, so map back to the result. */
+        val latestNativeCards = rememberUpdatedState(effectivePlan.nativeCards)
+        val latestAnkiLookup = rememberUpdatedState(onAnkiLookup)
+        val mineCurrent: () -> Unit = remember(popupListState) {
+            {
+                val info = popupListState.layoutInfo
+                val current = info.visibleItemsInfo.minByOrNull { abs(it.offset) }?.index ?: 0
+                val cards = latestNativeCards.value
+                val card = cards.getOrNull(current) ?: cards.firstOrNull()
+                if (card != null) {
+                    val resultIndex = card.card.resultIndex.takeIf { it >= 0 } ?: current
+                    latestAnkiLookup.value?.invoke(resultIndex, null, null, null, false)
+                }
+            }
+        }
+        DisposableEffect(mineCurrent, onMineReady) {
+            onMineReady(mineCurrent)
+            onDispose { onMineReady(null) }
+        }
+        val scrollByPixels: (Float) -> Unit = remember(popupListState, scrollScope) {
+            { px -> scrollScope.launch { popupListState.scrollBy(px) } }
+        }
+        DisposableEffect(scrollByPixels, onScrollReady) {
+            onScrollReady(scrollByPixels)
+            onDispose { onScrollReady(null) }
         }
         /* renderer.js: while paginated, touchmove is cancelled (no free drag) and wheel events
            turn one page each; a swipe shorter than 15px is a tap and does nothing. */

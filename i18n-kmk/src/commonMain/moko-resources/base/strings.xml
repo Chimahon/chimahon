@@ -262,6 +262,8 @@
     <string name="pref_dictionary_popup_summary">Layout, theme, content</string>
     <string name="pref_category_anki">Anki</string>
     <string name="pref_anki_settings_summary">Deck, fields, export</string>
+    <string name="pref_category_controller">Controller and keyboard</string>
+    <string name="pref_controller_summary">Gamepad, page turner and keyboard lookups</string>
     <string name="pref_settings_section_media">Media</string>
     <string name="pref_settings_section_learning">Learning</string>
     <string name="pref_settings_section_sync">Sync</string>

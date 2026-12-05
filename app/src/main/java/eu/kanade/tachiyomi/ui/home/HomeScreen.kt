@@ -31,6 +31,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
@@ -86,6 +87,7 @@ object HomeScreen : Screen() {
     private val librarySearchEvent = Channel<String>()
     private val openTabEvent = Channel<Tab>()
     private val showBottomNavEvent = Channel<Boolean>()
+    private val switchTabEvent = Channel<Int>(Channel.CONFLATED)
 
     private const val TAB_FADE_DURATION = 200
     private const val TAB_NAVIGATOR_KEY = "HomeTabs"
@@ -200,7 +202,17 @@ object HomeScreen : Screen() {
                 onBack = goToStartTab,
             )
 
+            val currentNavbarTabs by rememberUpdatedState(navbarTabs)
             LaunchedEffect(Unit) {
+                launch {
+                    // Controller / keyboard tab switching, wrapping around the bottom bar.
+                    switchTabEvent.receiveAsFlow().collectLatest { delta ->
+                        val tabs = currentNavbarTabs
+                        if (tabs.isEmpty()) return@collectLatest
+                        val current = tabs.indexOfFirst { it::class == tabNavigator.current::class }.coerceAtLeast(0)
+                        tabNavigator.current = tabs[Math.floorMod(current + delta, tabs.size)]
+                    }
+                }
                 launch {
                     librarySearchEvent.receiveAsFlow().collectLatest {
                         tabNavigator.current = LibraryTab
@@ -489,6 +501,11 @@ object HomeScreen : Screen() {
 
     suspend fun showBottomNav(show: Boolean) {
         showBottomNavEvent.send(show)
+    }
+
+    /** Moves [delta] tabs along the bottom bar (wrapping), for controllers and keyboards. */
+    fun switchTab(delta: Int) {
+        switchTabEvent.trySend(delta)
     }
 
     sealed interface Tab {

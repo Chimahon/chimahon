@@ -452,7 +452,7 @@ class WebtoonViewer(
     /**
      * Scrolls up by [scrollDistance].
      */
-    private fun scrollUp() {
+    fun scrollUp() {
         if (config.usePageTransitions && !config.eInkMode) {
             recycler.smoothScrollBy(0, -scrollDistance)
         } else {
@@ -517,6 +517,16 @@ class WebtoonViewer(
     fun refreshOcr() {
         setOcrEnabled(false)
         setOcrEnabled(activity.viewModel.isOcrEnabled())
+    }
+
+    /** Page views intersecting the screen, top to bottom, for the controller lookup cursor. */
+    fun visiblePageImageViews(): List<eu.kanade.tachiyomi.ui.reader.viewer.ReaderPageImageView> {
+        val screen = android.graphics.Rect()
+        return (0 until recycler.childCount)
+            .mapNotNull { index -> recycler.getChildViewHolder(recycler.getChildAt(index)) as? WebtoonPageHolder }
+            .map { it.pageImageView }
+            .filter { it.getGlobalVisibleRect(screen) && screen.height() > 0 }
+            .sortedBy { view -> IntArray(2).also(view::getLocationOnScreen)[1] }
     }
 
     fun syncOcrSelection(origin: WebtoonPageHolder, sharedId: String?, charOffset: Int) {

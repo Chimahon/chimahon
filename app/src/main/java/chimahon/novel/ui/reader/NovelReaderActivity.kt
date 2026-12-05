@@ -70,6 +70,12 @@ open class NovelReaderActivity : ComponentActivity() {
     /** Called once the novel reader view model is available. */
     protected open fun onReaderViewModelReady(viewModel: ReaderViewModel) = Unit
 
+    /** Shows or hides the reader HUD and system bars, like the menu key. */
+    protected fun toggleHud() {
+        showHud = !showHud
+        setSystemBarsVisibility(showHud)
+    }
+
     override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent): Boolean {
         if (isPopupActive) return super.onKeyDown(keyCode, event)
 
