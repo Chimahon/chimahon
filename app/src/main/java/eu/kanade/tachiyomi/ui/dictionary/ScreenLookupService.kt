@@ -61,6 +61,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -86,6 +87,11 @@ private class HistoryViewer(
     var index: Int,
 )
 
+private data class SilentCaptureRequest(
+    val bitmap: Bitmap,
+    val generation: Int,
+)
+
 class ScreenLookupService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -107,6 +113,8 @@ class ScreenLookupService : Service() {
     private var historyPreferencesJob: Job? = null
     private var historyViewer: HistoryViewer? = null
     private var historyViewerJob: Job? = null
+    private val silentCaptureChannel = Channel<SilentCaptureRequest>(capacity = MAX_PENDING_SILENT_CAPTURES)
+    private var silentCaptureWorkerJob: Job? = null
     @Volatile private var historyEnabled = false
 
     /** Bumped when history is disabled, so captures already in flight are dropped. */
@@ -163,6 +171,7 @@ class ScreenLookupService : Service() {
                         historyStore.setLimit(historyLimit)
                     } else {
                         historyGeneration++
+                        clearPendingSilentCaptures()
                         historyViewerJob?.cancel()
                         historyViewer = null
                         historyStore.clear()
@@ -210,6 +219,8 @@ class ScreenLookupService : Service() {
         runCatching { getSystemService<DisplayManager>()?.unregisterDisplayListener(displayListener) }
         runCatching { unregisterReceiver(closeSystemDialogsReceiver) }
         captureJob?.cancel()
+        clearPendingSilentCaptures()
+        silentCaptureChannel.close()
         historyPreferencesJob?.cancel()
         historyPreferencesJob = null
         historyViewerJob?.cancel()
@@ -399,7 +410,33 @@ class ScreenLookupService : Service() {
                 }
                 return@launch
             }
-            scope.launch { saveSilentCapture(bitmap, generation) }
+            if (!historyEnabled || historyGeneration != generation) {
+                if (!bitmap.isRecycled) bitmap.recycle()
+                return@launch
+            }
+            ensureSilentCaptureWorker()
+            if (silentCaptureChannel.trySend(SilentCaptureRequest(bitmap, generation)).isFailure) {
+                if (!bitmap.isRecycled) bitmap.recycle()
+                logcat(LogPriority.WARN) { "Dropped silent screen lookup capture: OCR queue full" }
+            }
+        }
+    }
+
+    private fun ensureSilentCaptureWorker() {
+        if (silentCaptureWorkerJob?.isActive == true) return
+        silentCaptureWorkerJob = scope.launch {
+            for (request in silentCaptureChannel) {
+                saveSilentCapture(request.bitmap, request.generation)
+            }
+        }
+    }
+
+    private fun clearPendingSilentCaptures() {
+        silentCaptureWorkerJob?.cancel()
+        silentCaptureWorkerJob = null
+        while (true) {
+            val pending = silentCaptureChannel.tryReceive().getOrNull() ?: break
+            if (!pending.bitmap.isRecycled) pending.bitmap.recycle()
         }
     }
 
@@ -872,6 +909,7 @@ class ScreenLookupService : Service() {
         private const val SHADOW_INSET_DP = 16
         private const val IMAGE_TIMEOUT_MS = 1_500L
         private const val HIDE_BUTTON_DELAY_MS = 250L
+        private const val MAX_PENDING_SILENT_CAPTURES = 4
 
         fun start(context: Context, resultCode: Int, resultData: Intent) {
             val intent = Intent(context, ScreenLookupService::class.java)
