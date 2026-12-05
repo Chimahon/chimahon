@@ -26,6 +26,7 @@ import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toPersistentMap
 import tachiyomi.i18n.MR
+import tachiyomi.i18n.kmk.KMR
 import tachiyomi.presentation.core.components.WheelTextPicker
 import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.util.collectAsState
@@ -57,6 +58,10 @@ object PlayerSettingsGesturesScreen : SearchableSettings {
         val swapVol = gesturePreferences.swapVolumeBrightness()
         val subtitleSwipeControls by gesturePreferences.subtitleSwipeControls().collectAsState()
         val disableLongPressScr = playerPreferences.disableLongPressScreenshot()
+        val disableLongPressScrEnabled by disableLongPressScr.collectAsState()
+        val toggleControlsOnLongTap = playerPreferences.toggleControlsOnLongTap()
+        val tapTopAreaToPause by playerPreferences.tapTopAreaToPause().collectAsState()
+        val pauseAreaHeight by playerPreferences.pauseAreaHeight().collectAsState()
 
         return Preference.PreferenceGroup(
             title = stringResource(MR.strings.pref_category_player_sliders),
@@ -76,8 +81,25 @@ object PlayerSettingsGesturesScreen : SearchableSettings {
                     title = stringResource(MR.strings.pref_disable_long_press_screenshot),
                 ),
                 Preference.PreferenceItem.SwitchPreference(
-                    preference = playerPreferences.singleTapToPause(),
-                    title = stringResource(MR.strings.pref_single_tap_to_pause),
+                    preference = toggleControlsOnLongTap,
+                    title = stringResource(KMR.strings.pref_long_press_to_toggle_controls),
+                    enabled = disableLongPressScrEnabled,
+                ),
+                Preference.PreferenceItem.SwitchPreference(
+                    preference = playerPreferences.tapTopAreaToPause(),
+                    title = stringResource(KMR.strings.pref_tap_top_area_to_pause),
+                ),
+                Preference.PreferenceItem.SliderPreference(
+                    value = pauseAreaHeight,
+                    title = stringResource(KMR.strings.pref_pause_area_height),
+                    subtitle = stringResource(KMR.strings.pref_pause_area_height_summary),
+                    valueString = "$pauseAreaHeight%",
+                    valueRange = 10..100,
+                    steps = 17,
+                    enabled = tapTopAreaToPause,
+                    onValueChanged = {
+                        playerPreferences.pauseAreaHeight().set(it)
+                    },
                 ),
             ),
         )

@@ -314,6 +314,11 @@
     <!-- Search history -->
     <string name="pref_search_history">Search history</string>
     <string name="pref_search_history_summary">Remember recent searches across screens</string>
+    <!-- Player -->
+    <string name="pref_tap_top_area_to_pause">Tap top area to pause</string>
+    <string name="pref_pause_area_height">Pause area height</string>
+    <string name="pref_pause_area_height_summary">Double-tap gestures don\'t work inside this area</string>
+    <string name="pref_long_press_to_toggle_controls">Long-press to toggle controls</string>
     <!-- Camera OCR -->
     <string name="camera_ocr_title">Camera OCR</string>
     <string name="camera_ocr_capture">Take photo</string>
