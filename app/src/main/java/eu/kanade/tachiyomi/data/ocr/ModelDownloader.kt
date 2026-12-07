@@ -170,8 +170,8 @@ class ModelDownloader(
         if (isDownloaded && !force) return
         scope.launch {
             downloadWithNotifications(
-                progressText = "Downloading on-device OCR models...",
-                successText = "On-device OCR models downloaded successfully",
+                progressText = "Downloading Chrome AI OCR models...",
+                successText = "Chrome AI OCR models downloaded successfully",
             ) {
                 downloadAndExtract()
             }
@@ -242,7 +242,7 @@ class ModelDownloader(
     suspend fun updateInstalledModels(): Result<Unit> {
         if (hasLensUpdate) {
             val result = downloadWithNotifications(
-                "Updating on-device OCR models...", "On-device OCR models updated",
+                "Updating Chrome AI OCR models...", "Chrome AI OCR models updated",
             ) { downloadAndExtract() }
             if (result.isFailure) return result
         }
@@ -280,13 +280,7 @@ class ModelDownloader(
 
                 body.byteStream().use { input -> extractZip(input, bundle) }
             }
-            if (zipName == LENS_ZIP) {
-                installedLensVersion.set(version)
-                Injekt.get<LocalOcrBridge>().invalidateModels()
-            } else {
-                installedPaddleVersion.set(version)
-                Injekt.get<PaddleOcrBridge>().invalidateModels()
-            }
+            onBundleInstalled(bundle, version)
 
             return@withContext Result.success(Unit)
         } catch (e: Exception) {
@@ -298,22 +292,40 @@ class ModelDownloader(
         try {
             val source = UniFile.fromUri(context, uri)
                 ?: return@withContext Result.failure(RuntimeException("Could not open file"))
-            source.openInputStream().use { extractZip(it) }
+            val abi = supportedAbi() ?: error("Unsupported device architecture")
+            val bundle = source.openInputStream().use { input ->
+                ModelBundleInstaller.install(input, context.filesDir) { detectedBundle ->
+                    requiredRelativePaths(detectedBundle, abi)
+                }
+            }
             // A hand-imported archive is the pinned release unless the user
             // fetched it elsewhere; treat it as such rather than as unknown.
-            installedLensVersion.set(versionDownloadedFrom())
-            Injekt.get<LocalOcrBridge>().invalidateModels()
+            onBundleInstalled(bundle, versionDownloadedFrom())
             Result.success(Unit)
         } catch (e: Exception) {
             Result.failure(e)
         }
     }
 
-    private fun extractZip(input: InputStream, bundle: String = LENS_DIR) {
-        val abi = supportedAbi() ?: error("Unsupported device architecture")
+    private suspend fun onBundleInstalled(bundle: String, version: String) {
+        if (bundle == LENS_DIR) {
+            installedLensVersion.set(version)
+            Injekt.get<LocalOcrBridge>().invalidateModels()
+        } else {
+            installedPaddleVersion.set(version)
+            Injekt.get<PaddleOcrBridge>().invalidateModels()
+        }
+    }
+
+    private fun requiredRelativePaths(bundle: String, abi: String): List<String> {
         val bundleRoot = File(context.filesDir, bundle)
         val required = if (bundle == LENS_DIR) requiredLensFiles(abi) else requiredPaddleFiles(abi)
-        ModelBundleInstaller.install(input, context.filesDir, bundle, required.map { it.relativeTo(bundleRoot).path })
+        return required.map { it.relativeTo(bundleRoot).path }
+    }
+
+    private fun extractZip(input: InputStream, bundle: String) {
+        val abi = supportedAbi() ?: error("Unsupported device architecture")
+        ModelBundleInstaller.install(input, context.filesDir, bundle, requiredRelativePaths(bundle, abi))
     }
 
 }

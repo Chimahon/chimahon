@@ -18,22 +18,53 @@ internal object ModelBundleInstaller {
         }
     }
 
+    private val OCR_BUNDLES = setOf("screenai_models", "paddle_ocr")
+
     @Synchronized
     fun install(input: InputStream, filesDir: File, bundle: String, required: List<String>) {
-        require(bundle == "screenai_models" || bundle == "paddle_ocr")
+        require(bundle in OCR_BUNDLES)
+        installInternal(input, filesDir, expectedBundle = bundle) { required }
+    }
+
+    /**
+     * Installs either supported OCR model bundle by detecting its top-level directory
+     * (`screenai_models/` or `paddle_ocr/`) during extraction. Returns the installed bundle name.
+     */
+    @Synchronized
+    fun install(
+        input: InputStream,
+        filesDir: File,
+        requiredForBundle: (String) -> List<String>,
+    ): String = installInternal(input, filesDir, expectedBundle = null, requiredForBundle)
+
+    private fun installInternal(
+        input: InputStream,
+        filesDir: File,
+        expectedBundle: String?,
+        requiredForBundle: (String) -> List<String>,
+    ): String {
         filesDir.mkdirs()
-        recover(filesDir, bundle)
-        val staging = File.createTempFile(".$bundle-", ".staging", filesDir)
+        if (expectedBundle != null) {
+            recover(filesDir, expectedBundle)
+        }
+        val staging = File.createTempFile(".${expectedBundle ?: "ocr_bundle"}-", ".staging", filesDir)
         check(staging.delete() && staging.mkdir())
-        val candidate = File(staging, bundle).canonicalFile
+        var bundle = expectedBundle
+        var candidate = bundle?.let { File(staging, it).canonicalFile }
         try {
             ZipInputStream(input).use { zip ->
                 while (true) {
                     val entry = zip.nextEntry ?: break
                     val path = entry.name
+                    if (bundle == null) {
+                        bundle = OCR_BUNDLES.firstOrNull { path == "$it/" || path.startsWith("$it/") }
+                            ?: error("Unexpected model archive entry: $path")
+                        candidate = File(staging, bundle).canonicalFile
+                    }
                     check(path == "$bundle/" || path.startsWith("$bundle/")) { "Unexpected model archive entry: $path" }
+                    val root = candidate!!
                     val file = File(staging, path).canonicalFile
-                    check(file == candidate || file.path.startsWith(candidate.path + File.separator)) {
+                    check(file == root || file.path.startsWith(root.path + File.separator)) {
                         "Unsafe model archive entry: $path"
                     }
                     if (entry.isDirectory) {
@@ -45,7 +76,9 @@ internal object ModelBundleInstaller {
                     zip.closeEntry()
                 }
             }
-            replace(candidate, filesDir, bundle, required)
+            val resolvedBundle = bundle ?: error("The model archive is incomplete")
+            replace(candidate!!, filesDir, resolvedBundle, requiredForBundle(resolvedBundle))
+            return resolvedBundle
         } finally {
             staging.deleteRecursively()
         }

@@ -1970,7 +1970,7 @@ class ReaderViewModel @JvmOverloads constructor(
                 val models = Injekt.get<ModelDownloader>()
                 if (!models.isDownloaded) models.triggerDownload()
                 val bridge = Injekt.get<LocalOcrBridge>()
-                check(models.isDownloaded && bridge.isAvailable && bridge.init()) { "Local OCR is not ready" }
+                check(models.isDownloaded && bridge.isAvailable && bridge.init()) { "Chrome AI OCR is not ready" }
             }
             OcrEngineType.PADDLE -> {
                 val models = Injekt.get<ModelDownloader>()

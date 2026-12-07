@@ -69,6 +69,49 @@ class ModelBundleInstallerTest {
         assertFalse(File(installed, "obsolete.so").exists())
     }
 
+    @Test
+    fun autoDetectInstallSupportsBothLensAndPaddleBundles() {
+        val lensBundle = ModelBundleInstaller.install(
+            archive("screenai_models/lens.bin" to "lens"),
+            directory,
+        ) { bundle ->
+            assertEquals("screenai_models", bundle)
+            listOf("lens.bin")
+        }
+        assertEquals("screenai_models", lensBundle)
+        assertEquals("lens", File(directory, "screenai_models/lens.bin").readText())
+
+        val paddleBundle = ModelBundleInstaller.install(
+            archive("paddle_ocr/" to "", "paddle_ocr/paddle.bin" to "paddle"),
+            directory,
+        ) { bundle ->
+            assertEquals("paddle_ocr", bundle)
+            listOf("paddle.bin")
+        }
+        assertEquals("paddle_ocr", paddleBundle)
+        assertEquals("paddle", File(directory, "paddle_ocr/paddle.bin").readText())
+    }
+
+    @Test
+    fun autoDetectInstallRejectsMixedAndUnknownArchives() {
+        val installed = File(directory, "paddle_ocr").apply { mkdirs() }
+        File(installed, "paddle.bin").writeText("working")
+
+        assertThrows(IllegalStateException::class.java) {
+            ModelBundleInstaller.install(
+                archive("paddle_ocr/paddle.bin" to "new", "screenai_models/lens.bin" to "mixed"),
+                directory,
+            ) { listOf("paddle.bin") }
+        }
+        assertThrows(IllegalStateException::class.java) {
+            ModelBundleInstaller.install(
+                archive("unknown_dir/file.bin" to "bad"),
+                directory,
+            ) { listOf("file.bin") }
+        }
+        assertEquals("working", File(installed, "paddle.bin").readText())
+    }
+
     private fun archive(vararg entries: Pair<String, String>): ByteArrayInputStream {
         val output = ByteArrayOutputStream()
         ZipOutputStream(output).use { zip ->

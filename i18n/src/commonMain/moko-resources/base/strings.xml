@@ -467,10 +467,10 @@
     <string name="model_update_notification_action">Update</string>
     <string name="pref_downloaded_models">Downloaded models</string>
     <string name="model_selection">Models</string>
-    <string name="model_ocr_lens">On-device OCR (Lens)</string>
+    <string name="model_ocr_lens">Chrome AI OCR</string>
     <string name="model_ocr_paddle">Paddle OCR</string>
     <string name="model_panel_detection">Panel detection</string>
-    <string name="model_ocr_lens_version">On-device OCR (Lens) — v%1$s</string>
+    <string name="model_ocr_lens_version">Chrome AI OCR — v%1$s</string>
     <string name="model_ocr_paddle_version">Paddle OCR — v%1$s</string>
     <string name="model_panel_installed">Panel detection — installed</string>
     <string name="model_delete_selected">Delete selected models</string>

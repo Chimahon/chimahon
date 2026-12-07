@@ -151,7 +151,7 @@ object SettingsOcrScreen : SearchableSettings {
                             "cloud" to "Cloud (Google Lens)",
                             *if (eu.kanade.tachiyomi.BuildConfig.HAS_LOCAL_OCR) {
                                 arrayOf(
-                                    "local" to "Local (On-Device)",
+                                    "local" to "Chrome AI (On-Device)",
                                     "paddle" to "Paddle OCR (On-Device)",
                                 )
                             } else {
