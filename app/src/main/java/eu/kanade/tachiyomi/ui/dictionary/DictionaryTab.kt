@@ -1,6 +1,5 @@
 package eu.kanade.tachiyomi.ui.dictionary
 
-import android.webkit.WebView
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -226,7 +225,6 @@ data object DictionaryTab : Tab {
         var hasSearched by remember { mutableStateOf(false) }
         var shouldMountResults by remember { mutableStateOf(false) }
         var searchJob by remember { mutableStateOf<Job?>(null) }
-        var retainedWebView by remember { mutableStateOf<WebView?>(null) }
         val focusManager = LocalFocusManager.current
         val focusRequester = remember { FocusRequester() }
 
@@ -606,11 +604,6 @@ data object DictionaryTab : Tab {
                     it.cardPreparation?.cancel()
                     it.planSlot?.cancel()
                 }
-                retainedWebView?.runCatching {
-                    stopLoading()
-                    destroy()
-                }
-                retainedWebView = null
             }
         }
 
@@ -804,88 +797,48 @@ data object DictionaryTab : Tab {
             }
 
             if (shouldMountResults) {
-                val renderer by dictionaryPreferences.renderer().collectAsState()
-                if (renderer == DictionaryPreferences.RENDERER_COMPOSE) {
-                    DictionaryEntryCompose(
-                        results = results,
-                        styles = styles,
-                        mediaDataUris = mediaDataUris,
-                        placeholder = if (hasSearched) {
-                            stringResource(MR.strings.no_results_found)
-                        } else {
-                            stringResource(MR.strings.dictionary_search_placeholder)
-                        },
-                        fontSize = popupFontSizePref,
-                        showFrequencyHarmonic = showFreqHarmonic,
-                        showFrequencyAverage = showFreqAverage,
-                        groupTerms = groupTerms,
-                        showPitchDiagram = showPitchDiagram,
-                        showPitchNumber = showPitchNumber,
-                        showPitchText = showPitchText,
-                        activeProfile = activeProfile,
-                        existingExpressions = existingExpressions,
-                        pendingAnkiExpressions = pendingAnkiExpressions,
-                        entryJsons = entryJsons,
-                        customCss = customCss,
-                        eInkMode = eInkMode,
-                        recursiveNavMode = recursiveNavMode,
-                        tabs = buildTabs().map { GlossTab(it.label, it.active) },
-                        wordAudioEnabled = wordAudioEnabled,
-                        groupPitches = groupPitches,
-                        compactGlossary = compactGlossary,
-                        compactTags = compactTags,
-                        paginatedScrolling = paginatedScrolling,
-                        paginatedScrollStep = paginatedScrollStepSize,
-                        scrollBehavior = scrollBehavior,
-                        showNavigationButtons = showNavigationButtons,
-                        cardPreparation = currentFrame?.cardPreparation,
-                        planSlot = currentFrame?.planSlot,
-                        onAnkiLookup = onAnkiLookup,
-                        onRecursiveLookup = stableRecursiveLookup,
-                        onTabSelect = stableTabSelect,
-                        onBack = stableBack,
-                        isLoading = isLoading,
-                        resultsAreOrdered = true,
-                        modifier = Modifier.fillMaxWidth().weight(1f),
-                    )
-                } else {
-                    DictionaryEntryWebView(
-                        results = results,
-                        styles = styles,
-                        mediaDataUris = mediaDataUris,
-                        placeholder = if (hasSearched) {
-                            stringResource(MR.strings.no_results_found)
-                        } else {
-                            stringResource(MR.strings.dictionary_search_placeholder)
-                        },
-                        showFrequencyHarmonic = showFreqHarmonic,
-                        showFrequencyAverage = showFreqAverage,
-                        groupTerms = groupTerms,
-                        showPitchDiagram = showPitchDiagram,
-                        showPitchNumber = showPitchNumber,
-                        showPitchText = showPitchText,
-                        activeProfile = activeProfile,
-                        existingExpressions = existingExpressions,
-                        tabs = buildTabs(),
-                        recursiveNavMode = recursiveNavMode,
-                        fontSize = popupFontSizePref,
-                        customCss = customCss,
-                        wordAudioEnabled = wordAudioEnabled,
-                        entryJsons = entryJsons,
-                        webViewProvider = { context ->
-                            retainedWebView ?: WebView(context).also { retainedWebView = it }
-                        },
-                        onAnkiLookup = onAnkiLookup,
-                        onRecursiveLookup = stableRecursiveLookup,
-                        onTabSelect = stableTabSelect,
-                        onBack = stableBack,
-                        groupPitches = groupPitches,
-                        forceDefaultTheme = false,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                    )
-                }
+                DictionaryEntryCompose(
+                    results = results,
+                    styles = styles,
+                    mediaDataUris = mediaDataUris,
+                    placeholder = if (hasSearched) {
+                        stringResource(MR.strings.no_results_found)
+                    } else {
+                        stringResource(MR.strings.dictionary_search_placeholder)
+                    },
+                    fontSize = popupFontSizePref,
+                    showFrequencyHarmonic = showFreqHarmonic,
+                    showFrequencyAverage = showFreqAverage,
+                    groupTerms = groupTerms,
+                    showPitchDiagram = showPitchDiagram,
+                    showPitchNumber = showPitchNumber,
+                    showPitchText = showPitchText,
+                    activeProfile = activeProfile,
+                    existingExpressions = existingExpressions,
+                    pendingAnkiExpressions = pendingAnkiExpressions,
+                    entryJsons = entryJsons,
+                    customCss = customCss,
+                    eInkMode = eInkMode,
+                    recursiveNavMode = recursiveNavMode,
+                    tabs = buildTabs().map { GlossTab(it.label, it.active) },
+                    wordAudioEnabled = wordAudioEnabled,
+                    groupPitches = groupPitches,
+                    compactGlossary = compactGlossary,
+                    compactTags = compactTags,
+                    paginatedScrolling = paginatedScrolling,
+                    paginatedScrollStep = paginatedScrollStepSize,
+                    scrollBehavior = scrollBehavior,
+                    showNavigationButtons = showNavigationButtons,
+                    cardPreparation = currentFrame?.cardPreparation,
+                    planSlot = currentFrame?.planSlot,
+                    onAnkiLookup = onAnkiLookup,
+                    onRecursiveLookup = stableRecursiveLookup,
+                    onTabSelect = stableTabSelect,
+                    onBack = stableBack,
+                    isLoading = isLoading,
+                    resultsAreOrdered = true,
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                )
             } else {
                 Column(
                     modifier = Modifier

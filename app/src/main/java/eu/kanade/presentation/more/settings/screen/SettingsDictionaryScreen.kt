@@ -1222,7 +1222,6 @@ object SettingsDictionaryScreen : SearchableSettings {
         val popupSwipeThresholdPref = dictionaryPreferences.popupSwipeThreshold()
         val popupSwipeThreshold by popupSwipeThresholdPref.collectAsState()
         val popupSwipeToDismiss by dictionaryPreferences.popupSwipeToDismiss().collectAsState()
-        val renderer by dictionaryPreferences.renderer().collectAsState()
 
         val paginatedScrolling by dictionaryPreferences.paginatedScrolling().collectAsState()
         val paginatedScrollStepSizePref = dictionaryPreferences.paginatedScrollStepSize()
@@ -1306,17 +1305,6 @@ object SettingsDictionaryScreen : SearchableSettings {
                     valueRange = 0..48 step 2,
                     steps = 23,
                     onValueChanged = { popupGapPref.set(it) },
-                ),
-            )
-            add(
-                Preference.PreferenceItem.ListPreference(
-                    preference = dictionaryPreferences.renderer(),
-                    entries = persistentListOf(
-                        DictionaryPreferences.RENDERER_WEBVIEW to "WebView",
-                        DictionaryPreferences.RENDERER_COMPOSE to "Native",
-                    ).associate { it.first to it.second }.toPersistentMap(),
-                    title = "Renderer",
-                    subtitle = "Native draws entries without a WebView",
                 ),
             )
             add(

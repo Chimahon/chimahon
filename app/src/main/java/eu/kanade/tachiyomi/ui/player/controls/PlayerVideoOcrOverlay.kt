@@ -70,11 +70,11 @@ internal fun PlayerVideoOcrOverlay(
             sourceLang = source?.lang.orEmpty(),
         )
     }
-    val webView = eu.kanade.tachiyomi.ui.dictionary.rememberDictionaryPopupWebView(activeProfile.languageCode)
     val boxScaleX = dictionaryPreferences.ocrBoxScaleX().get()
     val boxScaleY = dictionaryPreferences.ocrBoxScaleY().get()
 
     LaunchedEffect(activeProfile) {
+        eu.kanade.tachiyomi.ui.dictionary.DictionaryNativeWarmup.warm(context)
         withContext(Dispatchers.IO) {
             repository.warmUp(getDictionaryPaths(context, activeProfile), activeProfile.id)
         }
@@ -216,7 +216,6 @@ internal fun PlayerVideoOcrOverlay(
                     fullText = selected.sentence,
                     charOffset = selected.sentenceOffset,
                     onDismiss = { selection = null },
-                    webView = webView,
                     repository = repository,
                     anchorX = selected.anchorX,
                     anchorY = selected.anchorY,

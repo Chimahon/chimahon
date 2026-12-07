@@ -92,9 +92,8 @@ class CameraOcrScreen : Screen() {
         val profileStore = dictionaryPreferences.profileStore
         val activeProfile = remember(rawProfiles, rawActiveProfileId) { profileStore.getActiveProfile() }
 
-        val webView = rememberDictionaryPopupWebView(activeProfile.languageCode)
-
         LaunchedEffect(activeProfile) {
+            DictionaryNativeWarmup.warm(context)
             withContext(Dispatchers.IO) {
                 repository.warmUp(getDictionaryPaths(context, activeProfile), activeProfile.id)
             }
@@ -372,7 +371,6 @@ class CameraOcrScreen : Screen() {
                                 fullText = selected.sentence,
                                 charOffset = selected.sentenceOffset,
                                 onDismiss = { selection = null },
-                                webView = webView,
                                 repository = repository,
                                 anchorX = selected.anchorX,
                                 anchorY = selected.anchorY,

@@ -1,0 +1,125 @@
+package eu.kanade.tachiyomi.ui.dictionary
+
+import android.content.Context
+import chimahon.KanjiEntry
+import chimahon.LookupResult
+import chimahon.anki.AnkiProfile
+import chimahon.dictionary.findDictionaryFolder
+import chimahon.dictionary.readDictionaryIndex
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.get
+import java.io.File
+
+/** Represents one entry in the scrollable lookup-history tab bar. */
+data class TabInfo(val label: String, val active: Boolean)
+
+internal fun orderLookupResultsForDisplay(
+    results: List<LookupResult>,
+    profile: AnkiProfile,
+    context: Context,
+): List<LookupResult> {
+    val priorityMap = dictionaryPriorityMap(profile, context)
+    if (priorityMap.isEmpty()) return results
+    if (results.size <= 1) return results.map { it.withOrderedDictionaries(priorityMap) }
+
+    return results
+        .map { it.withOrderedDictionaries(priorityMap) }
+        .withIndex()
+        .sortedWith(
+            compareByDescending<IndexedValue<LookupResult>> { it.value.matched.length }
+                .thenBy { dictionaryPriority(priorityMap, it.value.term.glossaries.firstOrNull()?.dictName) }
+                .thenBy { it.index },
+        )
+        .map { it.value }
+}
+
+private val dictionaryTitleCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, String>>()
+
+/** Invalidate the cached title for a single directory. Call when display name or index.json title changes. */
+internal fun invalidateDictionaryTitle(dirName: String) {
+    dictionaryTitleCache.remove(dirName)
+}
+
+internal fun getDictionaryTitle(context: Context, dirName: String): String {
+    return Injekt.get<DictionaryPreferences>().getDisplayName(dirName)
+        ?: getDictionarySourceTitle(context, dirName)
+}
+
+/** Native lookup, CSS, media and Anki all use the index title, never the display label. */
+internal fun getDictionarySourceTitle(context: Context, dirName: String): String {
+    val dictionariesDir = File(context.getExternalFilesDir(null), "dictionaries")
+    // Imports, updates and removals already touch this directory to refresh lookup paths.
+    val revision = dictionariesDir.lastModified()
+    dictionaryTitleCache[dirName]?.takeIf { it.first == revision }?.let { return it.second }
+    val title = findDictionaryFolder(dictionariesDir, dirName)
+        ?.let(::readDictionaryIndex)?.title?.takeIf { it.isNotBlank() } ?: dirName
+    dictionaryTitleCache[dirName] = revision to title
+    return title
+}
+
+private fun dictionaryPriorityMap(profile: AnkiProfile, context: Context): Map<String, Int> =
+    profile.dictionaryOrder
+        .map { getDictionarySourceTitle(context, it) }
+        .distinct()
+        .withIndex()
+        .associate { it.value to it.index }
+
+private fun dictionaryPriority(priorityMap: Map<String, Int>, dictName: String?): Int =
+    dictName?.let { priorityMap[it] } ?: Int.MAX_VALUE
+
+private fun LookupResult.withOrderedDictionaries(priorityMap: Map<String, Int>): LookupResult {
+    if (priorityMap.isEmpty()) return this
+    return copy(
+        term = term.copy(
+            glossaries = term.glossaries.sortedByDictionaryPriority(priorityMap) { it.dictName }.toTypedArray(),
+            frequencies = term.frequencies.sortedByDictionaryPriority(priorityMap) { it.dictName }.toTypedArray(),
+            pitches = term.pitches.sortedByDictionaryPriority(priorityMap) { it.dictName }.toTypedArray(),
+        ),
+    )
+}
+
+private inline fun <T> Array<T>.sortedByDictionaryPriority(
+    priorityMap: Map<String, Int>,
+    crossinline dictName: (T) -> String,
+): List<T> {
+    if (priorityMap.isEmpty() || size <= 1) return toList()
+    return withIndex()
+        .sortedWith(
+            compareBy<IndexedValue<T>> { dictionaryPriority(priorityMap, dictName(it.value)) }
+                .thenBy { it.index },
+        )
+        .map { it.value }
+}
+
+internal fun buildKanjiEntryJson(character: String, entry: KanjiEntry): JsonObject = buildJsonObject {
+    put("matched", character)
+    put("deinflected", character)
+    put("kanji", buildJsonObject {
+        put("character", character)
+        put("dictName", entry.dictName)
+        putJsonArray("onyomi") {
+            for (reading in entry.onyomi.split(",").map { it.trim() }.filter { it.isNotEmpty() }) {
+                add(JsonPrimitive(reading))
+            }
+        }
+        putJsonArray("kunyomi") {
+            for (reading in entry.kunyomi.split(",").map { it.trim() }.filter { it.isNotEmpty() }) {
+                add(JsonPrimitive(reading))
+            }
+        }
+        put("tags", entry.tags)
+        putJsonArray("definitions") {
+            for (def in entry.definitions) {
+                add(JsonPrimitive(def))
+            }
+        }
+        put("stats", buildJsonObject {
+            for ((key, value) in entry.stats) put(key, value)
+        })
+    })
+}

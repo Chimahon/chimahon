@@ -687,7 +687,6 @@ internal fun ScreenLookupOverlay(
                     fullText = selected.sentence,
                     charOffset = selected.sentenceOffset,
                     onDismiss = { selection = null },
-                    webView = rememberDictionaryPopupWebView(activeProfile.languageCode),
                     repository = repository,
                     anchorX = selected.anchorX,
                     anchorY = selected.anchorY,

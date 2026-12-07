@@ -130,6 +130,8 @@ public class NativeGlossaryView(context: Context) : View(context) {
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
     }
 
+    private val clearPressedFlash = Runnable { clearPressed() }
+
     private fun mark(value: NativeGlossaryDocument, phase: String, detail: String = "") {
         NativeRenderDiagnostics.mark(value.profilingId, value.profilingPlanId, phase,
             "document=${System.identityHashCode(value)} view=${System.identityHashCode(this)} $detail")
@@ -163,6 +165,7 @@ public class NativeGlossaryView(context: Context) : View(context) {
     }
 
     private fun clearPressed() {
+        removeCallbacks(clearPressedFlash)
         if (pressedRects.isNotEmpty() || pressedIsDisclosure || pressedAccentStripe) {
             pressedRects = emptyList()
             pressedIsDisclosure = false
@@ -271,7 +274,7 @@ public class NativeGlossaryView(context: Context) : View(context) {
                 val density = resources.displayMetrics.density
                 val baseColor = recursiveSelection?.color ?: value.secondary.toArgb()
                 val corner = (if (pressedIsDisclosure) 4f else 2f) * density
-                chromePaint.color = (baseColor and 0x00FFFFFF) or (if (pressedIsDisclosure) 0x24000000 else 0x26000000)
+                chromePaint.color = (baseColor and 0x00FFFFFF) or (if (pressedIsDisclosure) 0x30000000 else 0x28000000)
                 chromePaint.style = Paint.Style.FILL
                 for (rect in pressedRects) {
                     canvas.drawRoundRect(rect, corner, corner, chromePaint)
@@ -335,6 +338,7 @@ public class NativeGlossaryView(context: Context) : View(context) {
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                removeCallbacks(clearPressedFlash)
                 downX = event.x; downY = event.y; dragged = false; longPressed = false
                 val dragHandle = hitSelectionHandle(event.x, event.y)
                 if (dragHandle != 0) {
@@ -365,15 +369,20 @@ public class NativeGlossaryView(context: Context) : View(context) {
             }
             MotionEvent.ACTION_UP -> {
                 removeCallbacks(longPress)
-                clearPressed()
+                removeCallbacks(clearPressedFlash)
                 if (activeDragHandle != 0) {
+                    clearPressed()
                     activeDragHandle = 0
                     parent?.requestDisallowInterceptTouchEvent(false)
                     showSelectionActionMode()
                     return true
                 }
                 if (!dragged && !longPressed) {
+                    if (pressedRects.isNotEmpty()) {
+                        postDelayed(clearPressedFlash, 110L)
+                    }
                     if (textSelectionSurface != null) {
+                        clearPressed()
                         clearTextSelection()
                         performClick()
                         return true
@@ -394,11 +403,14 @@ public class NativeGlossaryView(context: Context) : View(context) {
                         } else if (hit.kanji && kanjiLookup != null) kanjiLookup?.invoke(it) else lookup?.invoke(it)
                     }
                     performClick()
+                } else {
+                    clearPressed()
                 }
                 return true
             }
             MotionEvent.ACTION_CANCEL -> {
                 removeCallbacks(longPress)
+                removeCallbacks(clearPressedFlash)
                 clearPressed()
                 if (activeDragHandle != 0) {
                     activeDragHandle = 0

@@ -906,10 +906,7 @@ internal fun rememberResolvedNativeChromeStyle(
                 appearance.accent, appearance.colorScheme.onPrimary,
             )
         } else {
-            val base = synchronized(parsedCssCache) {
-                parsedCssCache.base ?: context.assets.open("dictionary/base.css").bufferedReader().use { it.readText() }
-                    .also { parsedCssCache.base = it }
-            }
+            val base = preloadDictionaryBaseCss(context)
             val fullCss = nativeCoreStylesheet(base, customCss, appearance.variables)
             NativeChromeStyle.resolve(
                 css = fullCss,
@@ -969,8 +966,7 @@ internal fun buildParsedCssMap(styles: List<DictionaryStyle>, customCss: String,
         if (cached != null && parsedCssCache.styles === styles &&
             parsedCssCache.customCss == customCss && parsedCssCache.themeVars == themeVars) return cached
     }
-    val base = parsedCssCache.base ?: context.assets.open("dictionary/base.css").bufferedReader().use { it.readText() }
-        .also { parsedCssCache.base = it }
+    val base = preloadDictionaryBaseCss(context)
     val result = mutableMapOf("" to ParsedCss(nativeCoreStylesheet(base, customCss, themeVars)))
     for (sheet in styles) {
         val css = ParsedCss(nativeCoreStylesheet(base, sheet.styles + "\n" + customCss, themeVars))
@@ -986,6 +982,17 @@ internal fun buildParsedCssMap(styles: List<DictionaryStyle>, customCss: String,
         parsedCssCache.map = result
     }
     return result
+}
+
+internal fun preloadDictionaryBaseCss(context: Context): String {
+    synchronized(parsedCssCache) {
+        parsedCssCache.base?.let { return it }
+    }
+    val text = context.assets.open("dictionary/base.css").bufferedReader().use { it.readText() }
+    synchronized(parsedCssCache) {
+        parsedCssCache.base = text
+    }
+    return text
 }
 
 private object parsedCssCache {

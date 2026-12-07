@@ -238,18 +238,25 @@ internal class DictionaryPlanBuilder(
             val seen = IdentityHashMap<List<StructuredNode>, Boolean>()
             var glossCount = 0
             val cardCss = cssMap[""] ?: ParsedCss.EMPTY
-            val chromeStyle = NativeChromeStyle.resolve(
-                css = cardCss.nativeSourceCss,
-                fontSize = layout.style.fontSize.value * layout.density.fontScale,
-                dark = appearance.isDark,
-                eInk = appearance.eInk,
-                compactGlossary = layout.compactGlossary,
-                defaultFg = appearance.onBg,
-                defaultBg = appearance.bg,
-                defaultBorder = appearance.border,
-                defaultAccent = appearance.accent,
-                defaultOnAccent = appearance.colorScheme.onPrimary,
-            )
+            val chromeStyle = if (customCss.isBlank()) {
+                NativeChromeStyle.defaults(
+                    appearance.onBg, appearance.bg, appearance.border,
+                    appearance.accent, appearance.colorScheme.onPrimary,
+                )
+            } else {
+                NativeChromeStyle.resolve(
+                    css = cardCss.nativeSourceCss,
+                    fontSize = layout.style.fontSize.value * layout.density.fontScale,
+                    dark = appearance.isDark,
+                    eInk = appearance.eInk,
+                    compactGlossary = layout.compactGlossary,
+                    defaultFg = appearance.onBg,
+                    defaultBg = appearance.bg,
+                    defaultBorder = appearance.border,
+                    defaultAccent = appearance.accent,
+                    defaultOnAccent = appearance.colorScheme.onPrimary,
+                )
+            }
             NativeRenderDiagnostics.elapsed(id, planId, "plan.work.build") {
                 for (card in planCards) {
                     val built = buildCard(card, cssMap, layout, profile, cardCss, chromeStyle, cardOptions, resolveTitle)

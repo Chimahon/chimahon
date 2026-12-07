@@ -14,7 +14,12 @@ The format follows a Keep a Changelog style and uses Semantic Versioning.
 ### Changed
 
 - Consolidated the Dictionary tab onto the shared `DictionaryRepository` lookup, card preparation, and font-size pipeline used by the reader popup
+- Sped up the native dictionary renderer with a 64-entry MRU stylesheet cache, pre-filtered `::before`/`::after` selector scanning, zero-JNI default chrome resolution when custom CSS is empty, lightweight background native warmup, and removal of hidden offscreen popup shells
 - Renamed "Local OCR" / "On-device OCR (Lens)" labels in OCR settings and reader source selector to "Chrome AI"
+
+### Removed
+
+- Removed the legacy WebView dictionary renderer (`renderer.js`, `kanji-renderer.js`, `index.html`, WebView popup warmup/bridges, and the Renderer setting toggle); all dictionary tabs and popups now use the native renderer exclusively
 
 ### Fixed
 

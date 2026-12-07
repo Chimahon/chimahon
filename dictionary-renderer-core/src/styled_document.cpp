@@ -626,7 +626,14 @@ void compile(const lxb_css_rule_style_t* rule, Table& table, Rule& out) {
     out.supported = !out.parts.empty();
 }
 }
-struct GeneratedRule { size_t candidate; lxb_css_selector_list_t* list; };
+struct GeneratedRule {
+    size_t candidate;
+    lxb_css_selector_list_t* list;
+    std::vector<uint32_t> required_slots;
+    std::vector<lxb_css_selector_t> owner_selectors;
+    lxb_css_selector_list_t owner_list{};
+    bool before = false;
+};
 struct ParsedSheet {
     std::atomic<uint32_t> refs{1};
     lxb_css_parser_t* parser = nullptr;
@@ -710,7 +717,33 @@ ParsedSheet* parse_sheet(const dc_css_source& source) {
             const auto* pseudo=list->last;
             if(!pseudo || pseudo->type!=LXB_CSS_SELECTOR_TYPE_ATTRIBUTE)continue;
             const std::string_view name(reinterpret_cast<const char*>(pseudo->name.data),pseudo->name.length);
-            if(name=="data-dc-generated-before" || name=="data-dc-generated-after")parsed->generated.push_back({parsed->candidates.size(),list});
+            if(name=="data-dc-generated-before" || name=="data-dc-generated-after") {
+                GeneratedRule gr;
+                gr.candidate = parsed->candidates.size();
+                gr.list = list;
+                gr.before = (name == "data-dc-generated-before");
+                for(auto* selector=list->first;selector!=pseudo;selector=selector->next) {
+                    gr.owner_selectors.push_back(*selector);
+                    if(selector->ns.length)continue;
+                    fastmatch::Kind kind;
+                    if(selector->type==LXB_CSS_SELECTOR_TYPE_ELEMENT) kind=fastmatch::Kind::Tag;
+                    else if(selector->type==LXB_CSS_SELECTOR_TYPE_ATTRIBUTE) kind=fastmatch::Kind::Attr;
+                    else if(selector->type==LXB_CSS_SELECTOR_TYPE_CLASS) kind=fastmatch::Kind::Class;
+                    else if(selector->type==LXB_CSS_SELECTOR_TYPE_ID) kind=fastmatch::Kind::Id;
+                    else continue;
+                    std::string sname(reinterpret_cast<const char*>(selector->name.data),selector->name.length);
+                    if(selector->type==LXB_CSS_SELECTOR_TYPE_ELEMENT || selector->type==LXB_CSS_SELECTOR_TYPE_ATTRIBUTE)
+                        for(auto& c:sname)if(c>='A' && c<='Z')c=static_cast<char>(c+32);
+                    gr.required_slots.push_back(parsed->matcher.slot(kind, sname));
+                }
+                if(gr.owner_selectors.empty()) {
+                    gr.owner_selectors.push_back({});
+                    gr.owner_selectors.back().type = LXB_CSS_SELECTOR_TYPE_ANY;
+                }
+                gr.owner_list = *list;
+                gr.owner_list.next = gr.owner_list.prev = nullptr;
+                parsed->generated.push_back(std::move(gr));
+            }
         }
         std::vector<std::string> keys;
         bool general = false;
@@ -1696,16 +1729,15 @@ struct SourceCompiler {
         // Match pseudo-elements against their originating elements without adding
         // DOM children (which would change :empty and structural selectors).
         for(const auto& entry:generated_rules) {
+            bool possible = true;
+            for(const auto slot : entry.required_slots) {
+                if(index.resolved[slot] == MatchIndex::kNone) { possible = false; break; }
+            }
+            if(!possible) continue;
             const auto& candidate=candidates[entry.candidate];
             auto* list=entry.list;
-            const auto* pseudo=list->last;
-            const std::string_view pseudo_name(reinterpret_cast<const char*>(pseudo->name.data),pseudo->name.length);
-            std::vector<lxb_css_selector_t> selectors;
-            for(auto* selector=list->first;selector!=pseudo;selector=selector->next)selectors.push_back(*selector);
-            auto owner_list=*list;owner_list.next=owner_list.prev=nullptr;
-            if(selectors.empty()) {
-                selectors.push_back({});selectors.back().type=LXB_CSS_SELECTOR_TYPE_ANY;
-            }
+            std::vector<lxb_css_selector_t> selectors = entry.owner_selectors;
+            auto owner_list = entry.owner_list;
             for(size_t i=0;i<selectors.size();++i) {
                 selectors[i].prev=i?&selectors[i-1]:nullptr;
                 selectors[i].next=i+1<selectors.size()?&selectors[i+1]:nullptr;
@@ -1721,7 +1753,7 @@ struct SourceCompiler {
                 lxb_dom_interface_node(doc.value),&owner_list,callback,&matched),"Generated content matching failed");
             for(auto* dom:matched) {
                 const auto owner=element_index.at(dom);
-                const bool before=pseudo_name=="data-dc-generated-before";
+                const bool before=entry.before;
                 auto id=before?elements[owner].before:elements[owner].after;
                 if(id==none) {
                     id=checked_index(elements.size());
@@ -2196,16 +2228,23 @@ int dc_stylesheets_create(const dc_css_source* sources,size_t count,dc_styleshee
             ParsedSheet* parsed=nullptr;
             {
                 std::lock_guard<std::mutex> lock(sheet_cache().mutex);
-                for(auto& entry:sheet_cache().entries)if(entry.first==key) {
-                    parsed=entry.second;
+                auto& entries = sheet_cache().entries;
+                for(size_t idx = 0; idx < entries.size(); ++idx) if(entries[idx].first==key) {
+                    parsed=entries[idx].second;
                     ++parsed->refs;
+                    if(idx + 1 < entries.size()) {
+                        auto hit = entries[idx];
+                        entries.erase(entries.begin() + static_cast<ptrdiff_t>(idx));
+                        entries.push_back(hit);
+                    }
                     break;
                 }
             }
             if(!parsed) {
                 auto* fresh=parse_sheet(sources[i]);
                 std::lock_guard<std::mutex> lock(sheet_cache().mutex);
-                for(auto& entry:sheet_cache().entries)if(entry.first==key) {
+                auto& entries = sheet_cache().entries;
+                for(auto& entry:entries)if(entry.first==key) {
                     parsed=entry.second;
                     ++parsed->refs;
                     break;
@@ -2213,12 +2252,12 @@ int dc_stylesheets_create(const dc_css_source* sources,size_t count,dc_styleshee
                 if(parsed) release_parsed(fresh);
                 else {
                     parsed=fresh;
-                    if(sheet_cache().entries.size()>=16) {
-                        release_parsed(sheet_cache().entries.front().second);
-                        sheet_cache().entries.erase(sheet_cache().entries.begin());
+                    if(entries.size()>=64) {
+                        release_parsed(entries.front().second);
+                        entries.erase(entries.begin());
                     }
                     ++parsed->refs;
-                    sheet_cache().entries.emplace_back(key,parsed);
+                    entries.emplace_back(key,parsed);
                 }
             }
             result->sheets.push_back(parsed);

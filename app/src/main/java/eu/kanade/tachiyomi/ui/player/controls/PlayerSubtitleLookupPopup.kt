@@ -66,9 +66,8 @@ internal fun PlayerSubtitleLookupPopup(
             sourceLang = source?.lang.orEmpty(),
         )
     }
-    val webView = eu.kanade.tachiyomi.ui.dictionary.rememberDictionaryPopupWebView(activeProfile.languageCode)
-
     LaunchedEffect(activeProfile) {
+        eu.kanade.tachiyomi.ui.dictionary.DictionaryNativeWarmup.warm(context)
         withContext(Dispatchers.IO) {
             repository.warmUp(getDictionaryPaths(context, activeProfile), activeProfile.id)
         }
@@ -89,7 +88,6 @@ internal fun PlayerSubtitleLookupPopup(
         fullText = request?.fullText.orEmpty(),
         charOffset = request?.charOffset ?: 0,
         onDismiss = onDismiss,
-        webView = webView,
         repository = repository,
         anchorX = request?.anchorX ?: 0f,
         anchorY = request?.anchorY ?: 0f,

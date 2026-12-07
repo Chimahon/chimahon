@@ -7,7 +7,6 @@ import java.io.File
 import android.os.SystemClock
 import android.util.Log
 import chimahon.novel.data.BookStorage
-import android.webkit.WebView
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
@@ -46,7 +45,7 @@ import eu.kanade.domain.source.interactor.GetIncognitoState
 import eu.kanade.tachiyomi.data.connections.discord.DiscordRPCService
 import eu.kanade.tachiyomi.data.connections.discord.NovelData
 import eu.kanade.tachiyomi.data.ocr.recognizePage
-import eu.kanade.tachiyomi.ui.dictionary.DictionaryPopupWebViewWarmup
+import eu.kanade.tachiyomi.ui.dictionary.DictionaryNativeWarmup
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.dictionary.getDictionaryPaths
 import eu.kanade.tachiyomi.ui.reader.viewer.OcrLookupPopup
@@ -78,7 +77,6 @@ import uy.kohesive.injekt.injectLazy
 class ChimaReaderActivity : NovelReaderActivity() {
 
     private val readerPreferences: eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences by uy.kohesive.injekt.injectLazy()
-    private var popupWebView: WebView? = null
     /** Entry navigator published by the native dictionary popup, for volume-key parity. */
     private var popupNativeNavigate: ((Int) -> Unit)? = null
     private val novelReaderSettings by lazy { chimahon.novel.data.NovelReaderSettings(this, getSettingsNamespace()) }
@@ -153,7 +151,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
         val warmPaths = cachedTermPaths ?: getDictionaryPaths(this, activeProfile)
         cachedActiveProfile = activeProfile
         cachedTermPaths = warmPaths
-        DictionaryPopupWebViewWarmup.warm(this, activeProfile.languageCode)
+        DictionaryNativeWarmup.warm(this)
 
         lifecycleScope.launch(Dispatchers.Default) {
             Injekt.get<DictionaryRepository>().warmUp(warmPaths, activeProfile.id)
@@ -238,33 +236,15 @@ class ChimaReaderActivity : NovelReaderActivity() {
         }
     }
 
-    @android.annotation.SuppressLint("SetJavaScriptEnabled")
-    private fun ensurePopupWebView(): WebView {
-        return popupWebView ?: DictionaryPopupWebViewWarmup.acquire(
-            this,
-            getOrRefreshLookupPaths().first.languageCode,
-        ).also { popupWebView = it }
-    }
-
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
         if (isPopupActive && event.action == android.view.KeyEvent.ACTION_DOWN) {
-            val webViewRenderer = Injekt.get<DictionaryPreferences>().renderer().get() ==
-                DictionaryPreferences.RENDERER_WEBVIEW
             when (event.keyCode) {
                 android.view.KeyEvent.KEYCODE_VOLUME_UP -> {
-                    if (webViewRenderer) {
-                        popupWebView?.evaluateJavascript("window.DictionaryRenderer?.navigate(-1);", null)
-                    } else {
-                        popupNativeNavigate?.invoke(-1)
-                    }
+                    popupNativeNavigate?.invoke(-1)
                     return true
                 }
                 android.view.KeyEvent.KEYCODE_VOLUME_DOWN -> {
-                    if (webViewRenderer) {
-                        popupWebView?.evaluateJavascript("window.DictionaryRenderer?.navigate(1);", null)
-                    } else {
-                        popupNativeNavigate?.invoke(1)
-                    }
+                    popupNativeNavigate?.invoke(1)
                     return true
                 }
             }
@@ -487,9 +467,6 @@ class ChimaReaderActivity : NovelReaderActivity() {
      * Injected into the parent's `setContent {}` via the [PopupOverlay] hook.
      * Renders the lookup popup over the reader content when text is selected.
      * No screenshot / crop — those are OCR-only features.
-     *
-     * The popup mounts only after the first lookup. The WebView shell itself is
-     * warmed outside the reader hierarchy by [DictionaryPopupWebViewWarmup].
      */
     @Composable
     override fun PopupOverlay() {
@@ -514,10 +491,6 @@ class ChimaReaderActivity : NovelReaderActivity() {
             val state = lookupState
             if (state != null || popupVisible) {
                 val popupState = state ?: LookupState("", "", 0f, 0f, 0f, 0f, isVerticalWriting, chimahon.anki.AnkiProfile.EMPTY)
-                val renderer by remember { Injekt.get<DictionaryPreferences>() }.renderer().collectAsState()
-                val webView = if (renderer == DictionaryPreferences.RENDERER_WEBVIEW) {
-                    remember { ensurePopupWebView() }
-                } else null
 
                 OcrLookupPopup(
                     visible = popupVisible,
@@ -531,7 +504,6 @@ class ChimaReaderActivity : NovelReaderActivity() {
                         cancelActiveLookup()
                         isPopupActive = false
                     },
-                    webView = webView,
                     repository = repo,
                     anchorX = popupState.anchorX,
                     anchorY = popupState.anchorY,
@@ -642,8 +614,6 @@ class ChimaReaderActivity : NovelReaderActivity() {
         }
         super.onDestroy()
         cancelActiveLookup()
-        DictionaryPopupWebViewWarmup.recycle(this, popupWebView)
-        popupWebView = null
         lookupState = null
         selectionRects.clear()
         pendingLookupRects.clear()
