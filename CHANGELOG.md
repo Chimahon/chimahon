@@ -13,6 +13,7 @@ The format follows a Keep a Changelog style and uses Semantic Versioning.
 
 ### Changed
 
+- Consolidated the Dictionary tab onto the shared `DictionaryRepository` lookup, card preparation, and font-size pipeline used by the reader popup
 - Renamed "Local OCR" / "On-device OCR (Lens)" labels in OCR settings and reader source selector to "Chrome AI"
 
 ### Fixed
