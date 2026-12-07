@@ -1414,7 +1414,8 @@ fun OcrLookupPopup(
                 // A flush of the pre-result empty page also reports ready; only take the ready
                 // edge once a frame for the current lookup has actually been published.
                 val pub = lookupPublication
-                if (lookupStackState.currentFrame != null &&
+                if (visibleRef.value &&
+                    lookupStackState.currentFrame != null &&
                     pub != null &&
                     pub.generation == lookupGeneration &&
                     pub.input === lookupInputRef.value
@@ -1423,12 +1424,8 @@ fun OcrLookupPopup(
                     lastRenderedLookupGeneration = lookupGeneration
                 }
             } else {
-                // Hide stale content only when a new top-level lookup
-                // has started. Same-generation invalidations (e.g. Anki
-                // status patches) keep the current content visible.
-                if (lookupGeneration != lastRenderedLookupGeneration) {
-                    contentReady = false
-                }
+                contentReady = false
+                lastRenderedLookupGeneration = -1
             }
             contentReadyChangeRef.value?.invoke(ready)
         }
@@ -1443,6 +1440,17 @@ fun OcrLookupPopup(
         else -> recursiveTabs.size > 1
     }
 
+    val nativeChromeStyle = if (rendererMode == DictionaryPreferences.RENDERER_COMPOSE) {
+        eu.kanade.tachiyomi.ui.dictionary.compose.rememberResolvedNativeChromeStyle(
+            customCss = customCss,
+            fontSize = popupFontSizePref,
+            eInkMode = eInkMode,
+            compactGlossary = compactGlossary,
+        )
+    } else {
+        null
+    }
+
     @Composable
     fun RecursiveLookupChrome() {
         if (!showRecursiveChrome) return
@@ -1450,17 +1458,30 @@ fun OcrLookupPopup(
         val chromeBackground = if (eInkMode) {
             if (isDark) Color.Black else Color.White
         } else {
-            BgColor
+            nativeChromeStyle?.tabsBg ?: nativeChromeStyle?.bgColor ?: BgColor
         }
         val chromeText = if (eInkMode) {
             if (isDark) Color.White else Color.Black
         } else {
-            colorScheme.onSurface
+            nativeChromeStyle?.tabColor ?: nativeChromeStyle?.textColor ?: colorScheme.onSurface
         }
-        val chromeBorder = if (eInkMode) chromeText else colorScheme.outlineVariant
-        val chromeAccent = if (eInkMode) chromeText else colorScheme.primary
-        val chromeOnAccent = if (eInkMode) chromeBackground else colorScheme.onPrimary
-        val tabShape = RoundedCornerShape(if (eInkMode) 0.dp else 20.dp)
+        val chromeBorder = if (eInkMode) chromeText else (nativeChromeStyle?.tabsBorderColor ?: colorScheme.outlineVariant)
+        val tabBorder = if (eInkMode) chromeText else (nativeChromeStyle?.tabBorderColor ?: chromeBorder)
+        val tabBg = if (eInkMode) Color.Transparent else (nativeChromeStyle?.tabBg ?: Color.Transparent)
+        val chromeAccent = if (eInkMode) chromeText else (nativeChromeStyle?.tabActiveBg ?: colorScheme.primary)
+        val chromeActiveBorder = if (eInkMode) chromeText else (nativeChromeStyle?.tabActiveBorderColor ?: chromeAccent)
+        val chromeOnAccent = if (eInkMode) chromeBackground else (nativeChromeStyle?.tabActiveColor ?: colorScheme.onPrimary)
+        val tabShape = RoundedCornerShape(if (eInkMode) 0.dp else (nativeChromeStyle?.tabRadiusDp ?: 20f).dp)
+        val barPadH = (nativeChromeStyle?.tabsPadHDp ?: 12f).dp
+        val barPadV = (nativeChromeStyle?.tabsPadVDp ?: 8f).dp
+        val barGap = (nativeChromeStyle?.tabsGapDp ?: 6f).dp
+        val tabPadH = (nativeChromeStyle?.tabPadHDp ?: 12f).dp
+        val tabPadV = (nativeChromeStyle?.tabPadVDp ?: 5f).dp
+        val tabTextStyle = if (nativeChromeStyle?.tabBold == true) {
+            MaterialTheme.typography.labelMedium.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+        } else {
+            MaterialTheme.typography.labelMedium
+        }
 
         Surface(
             modifier = Modifier
@@ -1482,7 +1503,8 @@ fun OcrLookupPopup(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(scrollState)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = barPadH, vertical = barPadV),
+                horizontalArrangement = Arrangement.spacedBy(barGap),
             ) {
                 if (recursiveNavMode == "stack") {
                     Surface(
@@ -1492,16 +1514,16 @@ fun OcrLookupPopup(
                                 onBack()
                             },
                         shape = tabShape,
-                        color = chromeBackground,
+                        color = if (tabBg.alpha > 0f) tabBg else chromeBackground,
                         contentColor = chromeText,
-                        border = BorderStroke(1.dp, chromeBorder),
+                        border = BorderStroke(1.dp, tabBorder),
                     ) {
                         Text(
                             text = "\u2190 Back",
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.labelMedium,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                            style = tabTextStyle,
+                            modifier = Modifier.padding(horizontal = tabPadH, vertical = tabPadV),
                         )
                     }
                 } else {
@@ -1510,16 +1532,15 @@ fun OcrLookupPopup(
                         Surface(
                             modifier = Modifier
                                 .height(30.dp)
-                                .padding(end = 6.dp)
                                 .clickable(enabled = !active) {
                                     onTabSelect(index)
                                 },
                             shape = tabShape,
-                            color = if (active) chromeAccent else Color.Transparent,
+                            color = if (active) chromeAccent else tabBg,
                             contentColor = if (active) chromeOnAccent else chromeText,
                             border = BorderStroke(
                                 1.dp,
-                                if (active) chromeAccent else chromeBorder,
+                                if (active) chromeActiveBorder else tabBorder,
                             ),
                             shadowElevation = if (active && !eInkMode) 2.dp else 0.dp,
                         ) {
@@ -1527,8 +1548,8 @@ fun OcrLookupPopup(
                                 text = tab.label.take(20) + if (tab.label.length > 20) "\u2026" else "",
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.labelMedium,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                style = tabTextStyle,
+                                modifier = Modifier.padding(horizontal = tabPadH, vertical = tabPadV),
                             )
                         }
                     }
@@ -1542,14 +1563,14 @@ fun OcrLookupPopup(
         val chromeBackground = if (eInkMode) {
             if (isDark) Color.Black else Color.White
         } else {
-            BgColor
+            nativeChromeStyle?.bgColor ?: BgColor
         }
         val chromeText = if (eInkMode) {
             if (isDark) Color.White else Color.Black
         } else {
-            colorScheme.onSurface
+            nativeChromeStyle?.textColor ?: colorScheme.onSurface
         }
-        val chromeBorder = if (eInkMode) chromeText else colorScheme.outlineVariant
+        val chromeBorder = if (eInkMode) chromeText else (nativeChromeStyle?.tabsBorderColor ?: colorScheme.outlineVariant)
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1584,7 +1605,7 @@ fun OcrLookupPopup(
                     modifier = Modifier
                         .size(28.dp)
                         .clickable(
-                            indication = null,
+                            indication = if (eInkMode) null else androidx.compose.material3.ripple(bounded = true, color = chromeText),
                             interactionSource = remember { MutableInteractionSource() },
                         ) { dismissPopup() },
                     shape = RoundedCornerShape(if (eInkMode) 0.dp else 14.dp),
@@ -1663,9 +1684,9 @@ fun OcrLookupPopup(
                 ) {
                     // Consume taps on the popup itself to prevent them from falling through to the reader
                 },
-            shape = RoundedCornerShape(if (eInkMode) 0.dp else 8.dp),
+            shape = RoundedCornerShape(if (eInkMode) 0.dp else (nativeChromeStyle?.popupRadiusDp ?: 8f).dp),
             border = if (eInkMode) BorderStroke(1.dp, if (isDark) Color.White else Color.Black) else null,
-            color = BgColor,
+            color = if (eInkMode) BgColor else (nativeChromeStyle?.bgColor ?: BgColor),
             tonalElevation = 0.dp,
             shadowElevation = if (eInkMode) 0.dp else 6.dp,
         ) {

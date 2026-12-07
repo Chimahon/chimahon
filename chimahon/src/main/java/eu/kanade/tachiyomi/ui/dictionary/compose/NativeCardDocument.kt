@@ -37,7 +37,8 @@ private data class CardFill(override val x: Int, override val y: Int,
 
 /** One native placement pass; toggles reuse glyphs, CSS and measured glossary content. */
 public fun placeNativeCard(fragments: List<NativeCardFragment>, visible: BooleanArray,
-    width: Int, profilingId: Long, separator: Int = 0): NativeGlossaryDocument {
+    width: Int, profilingId: Long, separator: Int = 0,
+    separatorHeightPx: Int = 0, separatorMarginTopPx: Int = 0): NativeGlossaryDocument {
     require(fragments.isNotEmpty() && fragments.size == visible.size)
     val geometry = FloatArray(fragments.size * 6)
     fragments.forEachIndexed { i, fragment ->
@@ -47,14 +48,17 @@ public fun placeNativeCard(fragments: List<NativeCardFragment>, visible: Boolean
         geometry[at + 2] = fragment.left.toFloat()
         geometry[at + 3] = fragment.before.toFloat()
         geometry[at + 4] = fragment.after.toFloat()
-        geometry[at + 5] = if (visible[i]) 1f else 0f
+        geometry[at + 5] = if (visible[i] && fragment.document.height > 0) 1f else 0f
     }
     val placed = LookupProfiler.section(profilingId, "native.card.place") { DictionaryCore.placeCard(geometry) }
     val items = ArrayList<NativeGlossaryItem>()
-    if (separator ushr 24 != 0) items.add(CardFill(0, 0, width,
-        (2 * fragments.first().document.density.density).roundToInt().coerceAtLeast(1), separator))
+    if (separator ushr 24 != 0) {
+        val thickness = if (separatorHeightPx > 0) separatorHeightPx
+        else (2 * fragments.first().document.density.density).roundToInt().coerceAtLeast(1)
+        items.add(CardFill(0, separatorMarginTopPx.coerceAtLeast(0), width, thickness, separator))
+    }
     fragments.forEachIndexed { i, fragment ->
-        if (!visible[i]) return@forEachIndexed
+        if (!visible[i] || fragment.document.height <= 0) return@forEachIndexed
         val x = placed[i * 4].roundToInt()
         val y = placed[i * 4 + 1].roundToInt()
         if (fragment.background ushr 24 != 0) items.add(CardFill(x, y, fragment.document.width,

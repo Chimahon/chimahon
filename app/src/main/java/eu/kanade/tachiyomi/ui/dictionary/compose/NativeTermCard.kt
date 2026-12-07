@@ -38,12 +38,15 @@ internal data class NativeCardOptions(val harmonic: Boolean = false, val average
 
 internal class NativeCardPiece(val nodes: List<StructuredNode>, val css: ParsedCss, val width: Int,
     val dictionary: String = "", val group: Int = -1, val expanded: Boolean? = null,
-    val left: Int = 0, val before: Int = 0, val after: Int = 0, val action: String? = null)
+    val left: Int = 0, val before: Int = 0, val after: Int = 0, val action: String? = null,
+    val definitionIndex: Int = 0)
 
 internal class NativeTermCard(val card: TermCard, val pieces: List<NativeCardPiece>,
     val presentation: TermCardPresentation, val layout: NativeGlossaryLayoutContext,
     val documents: Map<List<StructuredNode>, NativeGlossaryDocument>, val profilingId: Long,
-    val appearance: DictionaryRenderAppearance, val index: Int) {
+    val appearance: DictionaryRenderAppearance, val index: Int,
+    val chromeStyle: NativeChromeStyle = NativeChromeStyle.defaults(
+        appearance.onBg, appearance.bg, appearance.border, appearance.accent, appearance.colorScheme.onPrimary)) {
     val initiallyOpen = card.dictGroups.indices.filter { presentation.groups[it].initiallyExpanded }.toSet()
     /* Only the visible card is ever shown, so flattening every card's pieces during plan assembly
        is wasted work; build it on first use instead. */
@@ -59,86 +62,67 @@ internal class NativeTermCard(val card: TermCard, val pieces: List<NativeCardPie
     fun assemble(ready: Map<List<StructuredNode>, NativeGlossaryDocument>, open: Set<Int>, details: Boolean,
         selected: String? = null,
         detailsDocuments: Map<Int, NativeGlossaryDocument> = emptyMap()): NativeGlossaryDocument {
-        val fragments = pieces.mapIndexedNotNull { pieceIndex, piece ->
+        val density = layout.density.density
+        val sepMarginTopPx = if (index > 0) ((chromeStyle.entrySepMarginTopDp ?: 2f) * density).roundToInt().coerceAtLeast(0) else 0
+        val sepHeightPx = if (index > 0) ((chromeStyle.entrySepWidthDp ?: 2f) * density).roundToInt().coerceAtLeast(0) else 0
+        val sepPadTopPx = if (index > 0) ((chromeStyle.entrySepPadTopDp ?: 10f) * density).roundToInt().coerceAtLeast(0) else 0
+        val firstCardTopPx = if (index == 0) ((chromeStyle.entryPadTopDp ?: 10f) * density).roundToInt().coerceAtLeast(0) else sepMarginTopPx + sepHeightPx + sepPadTopPx
+        val cardPadBottomPx = ((chromeStyle.entryPadBottomDp ?: 8f) * density).roundToInt().coerceAtLeast(0)
+        val padLeft = ((chromeStyle.entriesPadLeftDp ?: 4f) * density).roundToInt().coerceAtLeast(0)
+        val padRight = ((chromeStyle.entriesPadRightDp ?: 12f) * density).roundToInt().coerceAtLeast(0)
+        val contentWidth = (layout.viewportWidth - padLeft - padRight).coerceAtLeast(1)
+        val visiblePieces = pieces.mapIndexedNotNull { pieceIndex, piece ->
             if (!visible(piece, open, details)) return@mapIndexedNotNull null
             val document = detailsDocuments[pieceIndex] ?: checkNotNull(ready[piece.nodes])
+            Triple(pieceIndex, piece, document)
+        }
+        val fragments = visiblePieces.mapIndexed { idx, (pieceIndex, piece, document) ->
             val action = piece.action?.let { name -> StructuredNode.Element(StructuredTag.Summary,
                 listOf(StructuredNode.Text(if (piece.group >= 0) card.dictGroups[piece.group].title else card.expression)),
                 StructuredAttributes(properties = mapOf("cardAction" to name))) }
             val highlighted = piece.action?.startsWith("group:") == true && card.dictGroups[piece.group].dictName == selected
-            NativeCardFragment(document, piece.dictionary, piece.left, piece.before, piece.after, action,
+            val before = if (idx == 0) firstCardTopPx else piece.before
+            val after = if (idx == visiblePieces.lastIndex) piece.after + cardPadBottomPx else piece.after
+            NativeCardFragment(document, piece.dictionary, piece.left, before, after, action,
                 headword = if (piece === pieces.first()) card.expression else null,
                 background = if (highlighted) appearance.hover.toArgb() else 0,
                 stripe = if (highlighted) appearance.accent.toArgb() else 0,
                 tint = if (highlighted) appearance.accent.toArgb() else null,
                 pieceIndex = pieceIndex)
         }
-        return placeNativeCard(fragments, BooleanArray(fragments.size) { true },
-            (layout.viewportWidth - 16 * layout.density.density).roundToInt().coerceAtLeast(1), profilingId,
-            separator = if (index > 0) layout.border.toArgb() else 0)
+        if (fragments.isEmpty()) {
+            return NativeGlossaryDocument(emptyList(), ParsedCss.EMPTY, layout.style, emptyList(), layout.density,
+                layout.direction, layout.resolver, layout.secondary, layout.border, contentWidth, 1, emptyList(), profilingId)
+        }
+        return placeNativeCard(fragments, BooleanArray(fragments.size) { fragments[it].document.height > 0 },
+            contentWidth, profilingId,
+            separator = if (index > 0 && sepHeightPx > 0) chromeStyle.entrySepColor.toArgb() else 0,
+            separatorHeightPx = sepHeightPx,
+            separatorMarginTopPx = sepMarginTopPx)
     }
 }
 
-private fun Color.css(): String = "#" + Integer.toUnsignedString(Integer.rotateLeft(toArgb(), 8), 16).padStart(8, '0')
-
-/** Lookup-owned chrome rules. Repeated pieces carry classes, not fresh inline CSS. */
-internal class NativeCardTheme(appearance: DictionaryRenderAppearance) {
-    private val foreground: String = appearance.onBg.css()
-    private val secondary: String = appearance.secondary.css()
-    private val accent: String = appearance.accent.css()
-    // The WebView draws the pitch graph with --pronunciation-annotation-color, i.e. the
-    // foreground, not the accent.
-    val pitchColor: String = foreground.take(7)
-    /* Card chrome is compiled without base.css, so it has no root font size of its own. The
-       engine stamps --font-size-no-units from the popup preference; without this line every
-       card part stayed at the 16px default and the font-size setting looked ignored. */
-    val css: ParsedCss = ParsedCss("body{margin:0;line-height:1.4;font-size:calc(1px * var(--font-size-no-units, 16));color:$foreground}rt{font-size:55%;line-height:1}" +
-        (if (appearance.eInk)
-            ".chip{font-size:.75em;background:transparent;border:1px solid $foreground;border-radius:0;padding:0 4px;margin-right:3px}"
-        else
-            ".chip{font-size:.75em;background:${appearance.secondary.copy(alpha = .18f).css()};border-radius:4px;padding:2px 5px;margin-right:3px}") +
-        ".freq-label{font-size:.75em;background:${appearance.secondary.copy(alpha = .10f).css()};color:$secondary;border-radius:3px 0 0 3px;padding:1px 5px;font-weight:600;white-space:nowrap}" +
-        ".freq-body{font-size:.75em;background:${appearance.secondary.copy(alpha = .15f).css()};color:$secondary;border-radius:0 3px 3px 0;padding:1px 5px;margin-left:1px;font-weight:600}" +
-        (if (appearance.eInk)
-            ".freq-label,.freq-body{background:transparent;border:1px solid $foreground;border-radius:0;color:$foreground}"
-        else "") +
-        ".card-head{font-size:1.6em;font-weight:bold;white-space:nowrap;color:$foreground}" +
-        ".card-popular{color:$accent}.card-rare{color:${appearance.secondary.copy(alpha = .7f).css()}}" +
-        ".card-process{font-size:.8em;color:$secondary}" +
-        ".card-process-step{padding:7px 10px;margin-bottom:6px;background:${appearance.hover.css()};border:1px solid ${appearance.border.css()};border-radius:8px;font-size:.88em}" +
-        // The WebView lays sources out as a wrapping flex row (pronunciation-group-list).
-        // Real table cells give the same columns while the text has room; larger sizes fall
-        // back to the stacked list.
-        ".card-pitch-list{margin:2px 0 4px}" +
-        ".card-pitch-table{width:100%;border-collapse:collapse}" +
-        ".card-pitch-table td{border:none;padding:0 12px 4px 0;vertical-align:top}" +
-        ".card-pitch-entry{display:block;margin:2px 0}" +
-        ".card-pitch-name{display:block;color:$foreground}.card-pitch-number{color:$foreground}" +
-        ".card-pitch-row{display:inline}" +
-        // One source is compact in the WebView: its tag and pitch row share one line.
-        ".card-pitch-compact .card-pitch-entry{display:inline}" +
-        ".card-pitch-compact .card-pitch-name{display:inline;margin-right:.5em;white-space:nowrap}" +
-        ".card-pitch-mora{display:inline-block;position:relative;font-size:.9em;border-top:0;padding:0 1px}" +
-        ".card-pitch-high{border-top:1px solid $foreground}" +
-        // base.css gives the drop mark 0.4em at the top; a full-height right border on the
-        // whole mora made the downward mark much longer than the upward overline.
-        ".card-pitch-drop{padding-right:2px}" +
-        ".card-pitch-drop-bar{position:absolute;right:0;top:0;width:0;height:.4em;border-right:1px solid $foreground}" +
-        ".card-group{font-size:.94em;font-weight:600;color:$secondary;padding:4px 0 4px 12px}")
-}
+private fun Color.cssHex(): String = "#" + Integer.toUnsignedString(toArgb() and 0xFFFFFF, 16).padStart(6, '0')
 
 private val cardTagWhitespace = Regex("\\s+")
-private fun NativeCardBuilder.chip(value: String) { element("span", "chip") { text(value) } }
+private fun NativeCardBuilder.tagChip(value: String) {
+    element("span", "tag") {
+        element("span", "tag-label") { text(value) }
+    }
+}
 
 internal fun nativeCardPieces(card: TermCard, presentation: TermCardPresentation,
-    layout: NativeGlossaryLayoutContext, theme: NativeCardTheme,
+    layout: NativeGlossaryLayoutContext, cardCss: ParsedCss, chromeStyle: NativeChromeStyle,
     options: NativeCardOptions,
     resolveTitle: (String) -> String = { it }): List<NativeCardPiece> {
     val parts = ArrayList<NativeCardPiece>()
     val scale = layout.density.density
     fun px(dp: Int) = (dp * scale).roundToInt()
-    val width = (layout.viewportWidth - px(16)).coerceAtLeast(1)
-    val css = theme.css
+    val padLeft = ((chromeStyle.entriesPadLeftDp ?: 4f) * scale).roundToInt().coerceAtLeast(0)
+    val padRight = ((chromeStyle.entriesPadRightDp ?: 12f) * scale).roundToInt().coerceAtLeast(0)
+    val width = (layout.viewportWidth - padLeft - padRight).coerceAtLeast(1)
+    val css = cardCss
+    val pitchColor = chromeStyle.pitchGraphColor.cssHex()
     fun add(group: Int = -1, expanded: Boolean? = null, left: Int = 0,
         before: Int = 0, after: Int = 0, action: String? = null, assignedWidth: Int = width,
         content: NativeCardBuilder.() -> Unit) {
@@ -152,34 +136,51 @@ internal fun nativeCardPieces(card: TermCard, presentation: TermCardPresentation
     }
     val tags = card.termTags.split(cardTagWhitespace).filter { it.isNotBlank() }.distinct()
     val headClass = when {
-        tags.any { it.contains("popular", true) } -> "card-head card-popular"
-        tags.any { it.contains("rare", true) || it.contains("arch", true) || it.contains("obs", true) } -> "card-head card-rare"
-        else -> "card-head"
+        tags.any { it.contains("popular", true) } -> "headword-term popular"
+        tags.any { it.contains("rare", true) || it.contains("arch", true) || it.contains("obs", true) } -> "headword-term rare"
+        else -> "headword-term"
     }
+    val iconReserveDp = if (chromeStyle.iconGroupHidden || (chromeStyle.audioBtnHidden && chromeStyle.ankiAddHidden && chromeStyle.ankiOpenHidden)) 0 else 84
     addSource(headwordCardSource(card.expression, card.reading, headClass),
-        before = 10, after = 2, assignedWidth = (width - px(84)).coerceAtLeast(1))
-    if (tags.isNotEmpty()) add(before = 4) { element("div") { tags.take(8).forEach { chip(it) } } }
+        before = 0, after = 2, assignedWidth = (width - px(iconReserveDp)).coerceAtLeast(1))
+    if (tags.isNotEmpty()) add(before = 2) {
+        element("div", "headword-tag-list") { tags.take(8).forEach { tagChip(it) } }
+    }
     if (card.process.isNotEmpty() && card.process.map { it.name } != listOf(card.expression)) {
         if (card.process.all { it.description.isBlank() }) {
-            add(before = 4) {
-                element("div") {
+            add(before = 2) {
+                element("div", "entry-deinflection-row") {
                     card.process.forEach { step ->
-                        element("div", "card-process") { text(step.name) }
+                        element("div", "deinflection-label") { text(step.name) }
                     }
                 }
             }
         } else {
             val summary = card.process.asReversed().joinToString(" \u00bb ") { it.name }
-            for (expanded in listOf(false, true)) add(before = 4, action = "process", expanded = expanded) {
-                element("div", "card-process") { text(summary + if (expanded) " \u25be" else " \u25b8") }
+            for (expanded in listOf(false, true)) add(before = 2, action = "process", expanded = expanded) {
+                element("div", "entry-deinflection-row") {
+                    element("span", "deinflection-label") { text(summary + if (expanded) " \u25be" else " \u25b8") }
+                }
             }
             val rules = card.rules.split(cardTagWhitespace).filter { it.isNotBlank() }.distinct()
             add(before = 2, action = "process-details") {
-                element("div") {
-                    if (rules.isNotEmpty()) element("div") { rules.forEach { chip(it) } }
-                    card.process.asReversed().forEach { step ->
-                        element("div", "card-process-step") {
-                            text(if (step.description.isNotBlank()) "${step.name}: ${step.description}" else step.name)
+                element("div", "inflection-details") {
+                    if (rules.isNotEmpty()) element("div", "inflection-rules-row") {
+                        rules.forEach { rule ->
+                            element("span", "deinflection-tag tag") {
+                                element("span", "tag-label") { text(rule) }
+                            }
+                        }
+                    }
+                    card.process.asReversed().forEachIndexed { stepIdx, step ->
+                        element("div", "inflection-step-card") {
+                            element("div", "inflection-step-header") {
+                                element("span", "inflection-step-index") { text((stepIdx + 1).toString()) }
+                                element("span", "inflection-step-name") { text(step.name) }
+                            }
+                            if (step.description.isNotBlank()) {
+                                element("p", "inflection-step-desc") { text(step.description) }
+                            }
                         }
                     }
                 }
@@ -188,10 +189,23 @@ internal fun nativeCardPieces(card: TermCard, presentation: TermCardPresentation
     }
     val frequencies = buildFrequencyChips(card.frequencies, options.harmonic, options.average, resolveTitle)
     if (frequencies.isNotEmpty()) add(before = 4) {
-        element("div") { frequencies.forEach {
-            element("span", "freq-label") { text(it.label) }
-            if (!it.body.isNullOrBlank()) element("span", "freq-body") { text(it.body) }
-        } }
+        element("div", "entry-body-section frequency-top-section") {
+            attribute("data-section-type", "frequencies")
+            frequencies.forEach { chip ->
+                element("span", "tag frequency-group-item") {
+                    attribute("data-category", "frequency")
+                    val hasBody = !chip.body.isNullOrBlank()
+                    element("span", "tag-label") {
+                        element("span", "tag-label-content") { text(chip.label) }
+                    }
+                    if (hasBody) {
+                        element("span", "tag-body") {
+                            element("span", "tag-body-content") { text(chip.body!!) }
+                        }
+                    }
+                }
+            }
+        }
     }
     if (options.pitchDiagram || options.pitchNumber || options.pitchText) {
         val reading = card.reading.ifBlank { card.expression }
@@ -204,26 +218,63 @@ internal fun nativeCardPieces(card: TermCard, presentation: TermCardPresentation
             val columns = shown == 2 && layout.style.fontSize.value <= 22f
             fun NativeCardBuilder.pitchRow(position: Int) {
                 val high = DictionaryCore.moraHighFlags(reading, position)
-                element("span", "card-pitch-row") {
-                    if (options.pitchDiagram && morae.isNotEmpty()) pitchImage(morae, high, theme.pitchColor)
-                    if (options.pitchText) morae.forEachIndexed { i, mora ->
-                        val drop = high[i] && !high[i + 1]
-                        element("span", "card-pitch-mora" + (if (high[i]) " card-pitch-high" else "") +
-                            (if (drop) " card-pitch-drop" else "")) {
-                            text(mora)
-                            if (drop) element("span", "card-pitch-drop-bar") {}
+                element("span", "pronunciation-row") {
+                    if (options.pitchDiagram && morae.isNotEmpty()) pitchImage(morae, high, pitchColor)
+                    if (options.pitchText) {
+                        element("span", "pronunciation-text") {
+                            morae.forEachIndexed { i, mora ->
+                                val isHigh = high[i]
+                                val isNextHigh = high[i + 1]
+                                element("span", "pronunciation-mora") {
+                                    attribute("data-position", i.toString())
+                                    attribute("data-pitch", if (isHigh) "high" else "low")
+                                    attribute("data-pitch-next", if (isNextHigh) "high" else "low")
+                                    element("span", "pronunciation-character") { text(mora) }
+                                    element("span", "pronunciation-mora-line") {}
+                                }
+                            }
                         }
                     }
-                    if (options.pitchNumber) element("span", "card-pitch-number") { text(" [$position]") }
+                    if (options.pitchNumber) {
+                        element("span", "pitch-number") { text(" [$position]") }
+                    }
                 }
             }
-            if (columns) {
-                element("table", "card-pitch-table") {
-                    element("tr") {
+            element("div", "entry-body-section pitches-section") {
+                attribute("data-section-type", "pronunciations")
+                if (compact) attribute("data-compact", "true")
+                if (columns) {
+                    element("table") {
+                        attribute("style", "width:100%;border-collapse:collapse;margin:0")
+                        element("tr") {
+                            for ((name, positions) in pitches) {
+                                if (positions.isEmpty()) continue
+                                element("td") {
+                                    attribute("style", "border:none;padding:0 12px 4px 0;vertical-align:top")
+                                    if (name.isNotBlank()) {
+                                        element("div", "pitch-group-tag pronunciation-group-tag-list") { text(name) }
+                                    }
+                                    positions.forEachIndexed { index, position ->
+                                        if (index > 0) element("br") {}
+                                        pitchRow(position)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    element("ul", "pronunciation-group-list") {
+                        attribute("style", "list-style:none;padding:0;margin:0")
                         for ((name, positions) in pitches) {
                             if (positions.isEmpty()) continue
-                            element("td") {
-                                if (name.isNotBlank()) element("div", "card-pitch-name") { text(name) }
+                            element("li", "pitch-entry") {
+                                if (name.isNotBlank()) {
+                                    element("span", "pitch-group-tag pronunciation-group-tag-list") {
+                                        if (compact) attribute("style", "display:inline-block;margin-right:0.5em")
+                                        text(name)
+                                    }
+                                }
+                                if (!compact && name.isNotBlank()) element("br") {}
                                 positions.forEachIndexed { index, position ->
                                     if (index > 0) element("br") {}
                                     pitchRow(position)
@@ -232,44 +283,42 @@ internal fun nativeCardPieces(card: TermCard, presentation: TermCardPresentation
                         }
                     }
                 }
-            } else {
-                element("div", if (compact) "card-pitch-list card-pitch-compact" else "card-pitch-list") {
-                    for ((name, positions) in pitches) {
-                        if (positions.isEmpty()) continue
-                        element("span", "card-pitch-entry") {
-                            if (name.isNotBlank()) element("span", "card-pitch-name") { text(name) }
-                            positions.forEachIndexed { index, position ->
-                                if (index > 0) element("br") {}
-                                pitchRow(position)
-                            }
-                        }
-                    }
-                }
             }
         }
     }
     val compact = layout.compactGlossary
+    val multiDefIndentDp = (chromeStyle.defListPadLeftDp ?: 16f).roundToInt().coerceAtLeast(0)
     card.dictGroups.forEachIndexed { groupIndex, group ->
         for (expanded in listOf(true, false)) add(group = groupIndex, expanded = expanded,
             before = if (groupIndex == 0) 2 else 4, action = "group:$groupIndex") {
-            element("div", "card-group") { text((if (expanded) "\u25be  " else "\u25b8  ") + group.title) }
+            element("div", "dictionary-group") {
+                attribute("data-dictionary", group.dictName)
+                attribute("data-collapsed", if (expanded) "false" else "true")
+                element("div", "dictionary-header") {
+                    element("span", "dict-arrow") { text(if (expanded) "\u25be " else "\u25b8 ") }
+                    element("span", "dict-name-label") { text(group.title) }
+                }
+            }
         }
         if (compact) {
             val combined = compactGlossarySource(group.glosses, layout.compactTags)
             if (combined != null) {
                 parts.add(NativeCardPiece(nativeCoreSource(combined), presentation.groups[groupIndex].css,
-                    layout.glossaryWidth(false), group.dictName, groupIndex, true, 0, px(3), px(3)))
+                    width, group.dictName, groupIndex, true, 0, px(3), px(3), definitionIndex = 1))
                 return@forEachIndexed
             }
         }
         group.glosses.forEachIndexed { glossIndex, _ ->
             val defTags = presentation.groups[groupIndex].definitionTags[glossIndex]
-            val left = if (group.glosses.size == 1) 0 else 16
+            val left = if (group.glosses.size == 1) 0 else multiDefIndentDp
+            val glossWidth = (width - px(left)).coerceAtLeast(1)
             if (defTags.isNotEmpty()) add(group = groupIndex, expanded = true, left = left, before = 3, after = 2,
-                assignedWidth = layout.glossaryWidth(left != 0)) { element("div") { defTags.forEach { chip(it) } } }
+                assignedWidth = glossWidth) {
+                element("div", "definition-tag-list") { defTags.forEach { tagChip(it) } }
+            }
             parts.add(NativeCardPiece(group.parsedGlosses[glossIndex], presentation.groups[groupIndex].css,
-                layout.glossaryWidth(left != 0), group.dictName, groupIndex, true, px(left),
-                if (defTags.isEmpty()) px(3) else 0, px(3)))
+                glossWidth, group.dictName, groupIndex, true, px(left),
+                if (defTags.isEmpty()) px(3) else 0, px(3), definitionIndex = glossIndex + 1))
         }
     }
     return parts
@@ -373,7 +422,7 @@ private fun NativeCardBuilder.pitchImage(morae: List<String>, high: BooleanArray
         dots + "</svg>"
     element("img") {
         property("path", "data:image/svg+xml;base64," + Base64.encodeToString(svg.toByteArray(), Base64.NO_WRAP))
-        property("width", "2.4"); property("height", "1.2"); property("sizeUnits", "em")
+        property("width", (0.6 * (slots + 1)).toString()); property("height", "1.2"); property("sizeUnits", "em")
         text("")
     }
 }
@@ -417,9 +466,9 @@ internal fun NativeTermCardContent(model: NativeTermCard, profile: AnkiProfile,
             if (missing.isNotEmpty()) NativeCoreCompiler(model.layout.density, model.layout.direction, model.layout.resolver,
                 model.layout.secondary, model.layout.border, fontFiles = model.layout.fontFiles,
                 language = model.layout.language, compactGlossary = model.layout.compactGlossary,
-                defaultFontFamily = model.layout.defaultFontFamily).use { core ->
+                defaultFontFamily = model.layout.defaultFontFamily, eInkMode = model.layout.eInk).use { core ->
                 val prepared = core.prepareBatch(missing.map { NativeDrawingInput(nativeCoreRaw(it.nodes), it.css.nativeSourceCss,
-                    it.width, it.nodes, it.css) }, model.layout.style, dark = onBg.luminance() > .5f,
+                    it.width, it.nodes, it.css, it.definitionIndex) }, model.layout.style, dark = model.appearance.isDark,
                     checkCancellation = { caller.ensureActive() })
                 missing.forEachIndexed { i, part -> preparedDocuments[part.nodes] = prepared[i] }
             }
@@ -432,10 +481,10 @@ internal fun NativeTermCardContent(model: NativeTermCard, profile: AnkiProfile,
                     model.layout.secondary, model.layout.border, fontFiles = model.layout.fontFiles,
                     language = model.layout.language, compactGlossary = model.layout.compactGlossary,
                     openDetails = openSet.sorted().toIntArray(),
-                    defaultFontFamily = model.layout.defaultFontFamily).use { core ->
+                    defaultFontFamily = model.layout.defaultFontFamily, eInkMode = model.layout.eInk).use { core ->
                     val prepared = core.prepareBatch(listOf(NativeDrawingInput(nativeCoreRaw(piece.nodes),
-                        piece.css.nativeSourceCss, piece.width, piece.nodes, piece.css)), model.layout.style,
-                        dark = onBg.luminance() > .5f, checkCancellation = { caller.ensureActive() }).single()
+                        piece.css.nativeSourceCss, piece.width, piece.nodes, piece.css, piece.definitionIndex)), model.layout.style,
+                        dark = model.appearance.isDark, checkCancellation = { caller.ensureActive() }).single()
                     detailsCache[key] = prepared
                     detailsDocuments[pieceIndex] = prepared
                 }
@@ -479,15 +528,35 @@ internal fun NativeTermCardContent(model: NativeTermCard, profile: AnkiProfile,
             },
             onSelectionControllerChanged = onSelectionControllerChanged)
         val headHeight = with(model.layout.density) { model.documents.getValue(model.pieces.first().nodes).height.toDp() }
+        val chromeStyle = model.chromeStyle
+        val btnSize = (chromeStyle.actionBtnSizeDp ?: 28f).dp
+        val iconSize = (chromeStyle.actionIconSizeDp ?: 20f).dp
+        val btnGap = (chromeStyle.iconGroupGapDp ?: 2f).dp
+        val btnColor = chromeStyle.actionBtnColor ?: onBg
+        val topOffset = if (model.index == 0) {
+            (chromeStyle.entryPadTopDp ?: 10f).dp
+        } else {
+            ((chromeStyle.entrySepMarginTopDp ?: 2f) + (chromeStyle.entrySepWidthDp ?: 2f) + (chromeStyle.entrySepPadTopDp ?: 10f)).dp
+        }
         /* Chrome follows the drawing by one frame: the first composition of a card then only builds
            the native view, which is what the popup must show; the audio and Anki controls arrive on
            the next frame instead of delaying the first draw. */
         var chrome by remember(model) { mutableStateOf(false) }
         LaunchedEffect(model) { androidx.compose.runtime.withFrameNanos { }; chrome = true }
-        if (chrome) Row(Modifier.align(Alignment.TopEnd).offset(y = 10.dp + (headHeight - 28.dp) / 2)) {
-            if (audioEnabled) WordAudioButton(model.card.expression, model.card.reading, accent, onBg, autoplay, Modifier.size(28.dp))
-            if (onAnkiLookup != null) TermCardAnkiActions(model.card.resultIndex, model.card.expression,
-                selected, profile.ankiDupAction, onAnkiLookup, onBg, popupSelection = selectedText)
+        if (chrome && !chromeStyle.iconGroupHidden && headHeight > 0.dp) Row(
+            modifier = Modifier.align(Alignment.TopEnd).offset(y = topOffset + ((headHeight - btnSize) / 2).coerceAtLeast(0.dp)),
+            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(btnGap),
+        ) {
+            if (audioEnabled && !chromeStyle.audioBtnHidden) {
+                WordAudioButton(model.card.expression, model.card.reading, accent, btnColor, autoplay,
+                    Modifier.size(btnSize), iconSize = iconSize, buttonColor = chromeStyle.actionBtnColor)
+            }
+            if (onAnkiLookup != null && (!chromeStyle.ankiAddHidden || !chromeStyle.ankiOpenHidden)) {
+                TermCardAnkiActions(model.card.resultIndex, model.card.expression,
+                    selected, profile.ankiDupAction, onAnkiLookup, btnColor, popupSelection = selectedText,
+                    hideAdd = chromeStyle.ankiAddHidden, hideOpen = chromeStyle.ankiOpenHidden,
+                    buttonSize = btnSize, iconSize = iconSize, buttonColor = chromeStyle.actionBtnColor)
+            }
         }
     }
 }

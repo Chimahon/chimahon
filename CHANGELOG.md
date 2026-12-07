@@ -4,6 +4,25 @@ All notable changes to Chimahon are documented here.
 
 The format follows a Keep a Changelog style and uses Semantic Versioning.
 
+## [Unreleased]
+
+### Added
+
+- Full custom CSS parity in the native dictionary renderer, including `:root` / `var(...)` theme variables, `:is()` / `:has()` / `::before` counters, inline `<svg>` glossaries, and Lexbor-resolved styling/hiding for popup corners, tabs, headers, and action buttons
+- Visual press/hold and haptic feedback on native collapsible dictionary headers, links, floating navigation buttons, and popup close controls
+
+### Changed
+
+- Renamed "Local OCR" / "On-device OCR (Lens)" labels in OCR settings and reader source selector to "Chrome AI"
+
+### Fixed
+
+- Importing `paddle-ocr.zip` via "Import OCR models" failing when the archive contained the Paddle bundle
+- Native dictionary popup pitch accent lines not drawing downward drop bars
+- Native dictionary popup frequency badges touching without spacing or wrapping mid-badge
+- JMdict flag and icon emoji list markers clipping on the left edge in the native dictionary renderer
+- Headword furigana clipping at the top edge and `!important` being lost on `var(...)` CSS declarations in the native renderer
+
 ## [v2.5.6]
 
 ### Added

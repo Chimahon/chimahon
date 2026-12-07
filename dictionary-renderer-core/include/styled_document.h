@@ -18,6 +18,10 @@ typedef struct dc_compile_options {
     const uint32_t* open_details;
     size_t open_details_count;
     int open_details_set;
+    int e_ink_mode;
+    /* Optional 1-based definition index per source (0 = card chrome or default 1). */
+    const uint32_t* definition_indices;
+    size_t definition_indices_count;
 } dc_compile_options;
 typedef struct dc_text_run {
     uint32_t text_offset, text_bytes, style, role, ruby, paragraph;
@@ -86,6 +90,36 @@ DC_API int dc_compile_styled_configured(const dc_document*, dc_stylesheets*, con
 DC_API dc_prepared_view dc_prepared_document_view(const dc_prepared_document* document);
 DC_API uint64_t dc_prepared_document_digest(const dc_prepared_document* document);
 DC_API void dc_prepared_document_destroy(dc_prepared_document* document);
+
+/* Resolved Compose/popup chrome values from the same Lexbor CSS cascade (base + theme + customCss).
+ * Colors are ARGB (0 = unspecified/transparent); dimensions are CSS px (negative = unspecified). */
+typedef struct dc_chrome_style {
+    uint32_t bg_color;
+    uint32_t text_color;
+    float popup_radius;
+    float entries_pad_top, entries_pad_right, entries_pad_bottom, entries_pad_left;
+    float entry_pad_top, entry_pad_bottom;
+    float entry_sep_width, entry_sep_margin_top, entry_sep_pad_top;
+    uint32_t entry_sep_color;
+    int icon_group_hidden;
+    float icon_group_gap;
+    int audio_btn_hidden, anki_add_hidden, anki_open_hidden;
+    uint32_t action_btn_color, action_btn_bg;
+    float action_btn_size, action_btn_radius, action_icon_size;
+    uint32_t tabs_bg, tabs_border_color;
+    float tabs_gap, tabs_pad_v, tabs_pad_h;
+    uint32_t tab_bg, tab_border_color, tab_color;
+    float tab_radius, tab_pad_v, tab_pad_h;
+    int tab_bold;
+    uint32_t tab_active_bg, tab_active_border_color, tab_active_color;
+    uint32_t pitch_graph_color;
+    float def_list_pad_left;
+} dc_chrome_style;
+
+DC_API int dc_resolve_chrome_styles(dc_stylesheets* sheets, const dc_compile_options* options,
+                                    uint32_t default_fg, uint32_t default_bg, uint32_t default_border,
+                                    uint32_t default_accent, uint32_t default_on_accent,
+                                    dc_chrome_style* output, dc_error* error);
 #ifdef __cplusplus
 }
 #endif

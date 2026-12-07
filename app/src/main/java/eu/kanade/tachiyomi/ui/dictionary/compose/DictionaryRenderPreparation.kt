@@ -103,7 +103,7 @@ internal fun rememberDictionaryPlanBuilder(width: Int, fontSize: Int, eInkMode: 
         DictionaryPlanBuilder(context, appearance,
             NativeGlossaryLayoutContext(dictionaryBaseStyle(appearance.onBg, fontSize, customFamily), density, direction,
                 resolver, appearance.secondary, appearance.border, width, fontFiles, language, customFamily,
-                compactGlossary, compactTags, defaultFontFamily), customCss, profile, groupTerms, cardOptions) { name ->
+                compactGlossary, compactTags, defaultFontFamily, eInk = eInkMode), customCss, profile, groupTerms, cardOptions) { name ->
             if (environment == null) getDictionaryTitle(context, name) else environment.dictionaryTitles[name] ?: name
         }
     }
@@ -237,10 +237,22 @@ internal class DictionaryPlanBuilder(
             val workByCard = ArrayList<ArrayList<GlossaryLayoutWork>>(planCards.size)
             val seen = IdentityHashMap<List<StructuredNode>, Boolean>()
             var glossCount = 0
+            val cardCss = cssMap[""] ?: ParsedCss.EMPTY
+            val chromeStyle = NativeChromeStyle.resolve(
+                css = cardCss.nativeSourceCss,
+                fontSize = layout.style.fontSize.value * layout.density.fontScale,
+                dark = appearance.isDark,
+                eInk = appearance.eInk,
+                compactGlossary = layout.compactGlossary,
+                defaultFg = appearance.onBg,
+                defaultBg = appearance.bg,
+                defaultBorder = appearance.border,
+                defaultAccent = appearance.accent,
+                defaultOnAccent = appearance.colorScheme.onPrimary,
+            )
             NativeRenderDiagnostics.elapsed(id, planId, "plan.work.build") {
-                val cardTheme = NativeCardTheme(appearance)
                 for (card in planCards) {
-                    val built = buildCard(card, cssMap, layout, profile, cardTheme, cardOptions, resolveTitle)
+                    val built = buildCard(card, cssMap, layout, profile, cardCss, chromeStyle, cardOptions, resolveTitle)
                     presentation.add(built.shown)
                     cardPieces.add(built.pieces)
                     val items = ArrayList<GlossaryLayoutWork>()
@@ -250,7 +262,7 @@ internal class DictionaryPlanBuilder(
                         if (piece.group >= 0 && piece.expanded != null && piece.expanded != built.groups[piece.group].initiallyExpanded) continue
                         if (seen.put(piece.nodes, true) != null) continue
                         items.add(GlossaryLayoutWork(piece.nodes, piece.dictionary, nativeCoreSourceSize(piece.nodes),
-                            piece.css, piece.width, glossCount++))
+                            piece.css, piece.width, glossCount++, piece.definitionIndex))
                     }
                     workByCard.add(items)
                 }
@@ -258,7 +270,7 @@ internal class DictionaryPlanBuilder(
             fun nativeCardsFor(range: IntRange): List<NativeTermCard> = range.map { i ->
                 val own = IdentityHashMap<List<StructuredNode>, NativeGlossaryDocument>()
                 cardPieces[i].forEach { piece -> documents[piece.nodes]?.let { own[piece.nodes] = it } }
-                NativeTermCard(planCards[i], cardPieces[i], presentation[i], layout, own, id, appearance, i)
+                NativeTermCard(planCards[i], cardPieces[i], presentation[i], layout, own, id, appearance, i, chromeStyle)
             }
             fun planFor(count: Int, cards: List<NativeTermCard>): RenderPlan {
                 /* A published plan must own an immutable snapshot: the worker keeps filling
@@ -267,7 +279,7 @@ internal class DictionaryPlanBuilder(
                 snapshot.putAll(documents)
                 return RenderPlan(entryJsons?.mapNotNull { parseKanjiEntryJson(it) } ?: emptyList(), cssMap,
                     planCards.take(count), snapshot, presentation.take(count), layout,
-                    nativeCards = cards, profilingPlanId = planId)
+                    nativeCards = cards, profilingPlanId = planId, chromeStyle = chromeStyle)
             }
             val firstWork = workByCard.firstOrNull().orEmpty()
             if (planCards.isNotEmpty() && firstWork.isNotEmpty()) {
@@ -337,7 +349,7 @@ private class BuiltCard(
 /** One card's presentation and native pieces; independent of every other card. */
 private fun buildCard(card: TermCard, cssMap: Map<String, ParsedCss>,
     layout: NativeGlossaryLayoutContext, profile: AnkiProfile,
-    cardTheme: NativeCardTheme, cardOptions: NativeCardOptions,
+    cardCss: ParsedCss, chromeStyle: NativeChromeStyle, cardOptions: NativeCardOptions,
     resolveTitle: (String) -> String): BuiltCard {
     val customOpen = customOpenDictionaryNames(card, profile)
     val groups = ArrayList<GlossaryPresentation>(card.dictGroups.size)
@@ -360,5 +372,5 @@ private fun buildCard(card: TermCard, cssMap: Map<String, ParsedCss>,
         groups.add(GlossaryPresentation(css, width, expanded, definitionTags))
     }
     val shown = TermCardPresentation(customOpen, groups)
-    return BuiltCard(shown, groups, nativeCardPieces(card, shown, layout, cardTheme, cardOptions, resolveTitle))
+    return BuiltCard(shown, groups, nativeCardPieces(card, shown, layout, cardCss, chromeStyle, cardOptions, resolveTitle))
 }

@@ -74,7 +74,8 @@ extern "C" JNIEXPORT jlong JNICALL Java_chimahon_renderer_DictionaryCore_openBat
                                                                                    jboolean compact,
                                                                                    jstring language,
                                                                                    jintArray open_details,
-                                                                                   jstring default_font_family) {
+                                                                                   jstring default_font_family,
+                                                                                   jboolean e_ink_mode) {
     try {
         if (!css)
             throw std::invalid_argument("Null stylesheets");
@@ -105,7 +106,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_chimahon_renderer_DictionaryCore_openBat
         // first portable batch would otherwise pay it on the plan's critical path.
         dictionary_system_fonts(result->language.c_str(), result->default_font_family.c_str());
         // Match the unchanged Android WebView's default minimum text size.
-        result->options = {font, dark != 0, expanded != 0, 8.f, compact != 0, nullptr, 0, 0};
+        result->options = {font, dark != 0, expanded != 0, 8.f, compact != 0, nullptr, 0, 0, e_ink_mode != 0, nullptr, 0};
         if (open_details) {
             const auto count = env->GetArrayLength(open_details);
             result->open_details.resize(count);
@@ -132,9 +133,9 @@ extern "C" JNIEXPORT jlong JNICALL Java_chimahon_renderer_DictionaryCore_openBat
     return 0;
 }
 // Signature-qualified linkage rejects older hosts instead of misreading their batch arguments.
-extern "C" JNIEXPORT jlong JNICALL Java_chimahon_renderer_DictionaryCore_prepareDrawing__J_3Ljava_lang_String_2_3Ljava_nio_ByteBuffer_2_3I_3FII(
-    JNIEnv *env, jobject, jlong context, jobjectArray input, jobjectArray typed, jintArray indices, jfloatArray widths, jint foreground,
-    jint border) {
+extern "C" JNIEXPORT jlong JNICALL Java_chimahon_renderer_DictionaryCore_prepareDrawing__J_3Ljava_lang_String_2_3Ljava_nio_ByteBuffer_2_3I_3F_3III(
+    JNIEnv *env, jobject, jlong context, jobjectArray input, jobjectArray typed, jintArray indices, jfloatArray widths,
+    jintArray definition_indices, jint foreground, jint border) {
     try {
         if (!input || !typed || !indices || !widths)
             throw std::invalid_argument("Null drawing batch");
@@ -195,8 +196,19 @@ extern "C" JNIEXPORT jlong JNICALL Java_chimahon_renderer_DictionaryCore_prepare
         auto result = std::make_unique<Drawing>();
         result->language = c.language;
         result->default_font_family = c.default_font_family;
+        std::vector<uint32_t> def_indices;
+        dc_compile_options compile_options = c.options;
+        if (definition_indices) {
+            const auto def_count = env->GetArrayLength(definition_indices);
+            def_indices.resize(def_count);
+            if (def_count)
+                env->GetIntArrayRegion(definition_indices, 0, def_count, reinterpret_cast<jint *>(def_indices.data()));
+            if (env->ExceptionCheck()) return 0;
+            compile_options.definition_indices = def_indices.data();
+            compile_options.definition_indices_count = def_indices.size();
+        }
         dc_prepared_document *prepared = nullptr;
-        if (dc_compile_styled_configured(parsed, c.sheets.get(), mapping.data(), mapping.size(), &c.options, &prepared,
+        if (dc_compile_styled_configured(parsed, c.sheets.get(), mapping.data(), mapping.size(), &compile_options, &prepared,
                                          &error))
             throw std::runtime_error(error.message);
         const auto styled_at = clock();
@@ -217,6 +229,81 @@ extern "C" JNIEXPORT jlong JNICALL Java_chimahon_renderer_DictionaryCore_prepare
     }
     return 0;
 }
+extern "C" JNIEXPORT jintArray JNICALL Java_chimahon_renderer_DictionaryCore_resolveChromeStyles(
+    JNIEnv *env, jobject, jstring css, jfloat font_size, jboolean dark, jboolean e_ink, jboolean compact_glossary,
+    jint default_fg, jint default_bg, jint default_border, jint default_accent, jint default_on_accent) {
+    try {
+        std::string sheet_text = css ? utf8(env, css) : std::string{};
+        dc_css_source src{sheet_text.data(), sheet_text.size()};
+        dc_stylesheets *sheets = nullptr;
+        dc_error error{};
+        if (dc_stylesheets_create(&src, 1, &sheets, &error))
+            throw std::runtime_error(error.message);
+        Owned<dc_stylesheets, dc_stylesheets_destroy> owned_sheets(sheets, dc_stylesheets_destroy);
+        dc_compile_options opts{font_size, dark != 0, 0, 8.f, compact_glossary != 0, nullptr, 0, 0, e_ink != 0, nullptr, 0};
+        dc_chrome_style out{};
+        if (dc_resolve_chrome_styles(sheets, &opts, static_cast<uint32_t>(default_fg), static_cast<uint32_t>(default_bg),
+                                     static_cast<uint32_t>(default_border), static_cast<uint32_t>(default_accent),
+                                     static_cast<uint32_t>(default_on_accent), &out, &error))
+            throw std::runtime_error(error.message);
+        auto fbits = [](float v) -> jint {
+            jint bits = 0;
+            std::memcpy(&bits, &v, sizeof(bits));
+            return bits;
+        };
+        jint packed[37] = {
+            static_cast<jint>(out.bg_color),
+            static_cast<jint>(out.text_color),
+            fbits(out.popup_radius),
+            fbits(out.entries_pad_top),
+            fbits(out.entries_pad_right),
+            fbits(out.entries_pad_bottom),
+            fbits(out.entries_pad_left),
+            fbits(out.entry_pad_top),
+            fbits(out.entry_pad_bottom),
+            fbits(out.entry_sep_width),
+            fbits(out.entry_sep_margin_top),
+            fbits(out.entry_sep_pad_top),
+            static_cast<jint>(out.entry_sep_color),
+            out.icon_group_hidden,
+            fbits(out.icon_group_gap),
+            out.audio_btn_hidden,
+            out.anki_add_hidden,
+            out.anki_open_hidden,
+            static_cast<jint>(out.action_btn_color),
+            static_cast<jint>(out.action_btn_bg),
+            fbits(out.action_btn_size),
+            fbits(out.action_btn_radius),
+            fbits(out.action_icon_size),
+            static_cast<jint>(out.tabs_bg),
+            static_cast<jint>(out.tabs_border_color),
+            fbits(out.tabs_gap),
+            fbits(out.tabs_pad_v),
+            fbits(out.tabs_pad_h),
+            static_cast<jint>(out.tab_bg),
+            static_cast<jint>(out.tab_border_color),
+            static_cast<jint>(out.tab_color),
+            fbits(out.tab_radius),
+            fbits(out.tab_pad_v),
+            fbits(out.tab_pad_h),
+            out.tab_bold,
+            static_cast<jint>(out.tab_active_bg),
+            static_cast<jint>(out.tab_active_border_color),
+        };
+        jint full[40];
+        std::memcpy(full, packed, sizeof(packed));
+        full[37] = static_cast<jint>(out.tab_active_color);
+        full[38] = static_cast<jint>(out.pitch_graph_color);
+        full[39] = fbits(out.def_list_pad_left);
+        auto arr = env->NewIntArray(40);
+        if (arr) env->SetIntArrayRegion(arr, 0, 40, full);
+        return arr;
+    } catch (const std::exception &e) {
+        failure(env, e.what());
+    }
+    return nullptr;
+}
+
 extern "C" JNIEXPORT jintArray JNICALL Java_chimahon_renderer_DictionaryCore_drawingCounts(JNIEnv *env, jobject,
                                                                                            jlong handle) {
     try {

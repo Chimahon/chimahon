@@ -61,6 +61,7 @@ public data class NativeGlossaryHit(val lookup: String? = null, val disclosure: 
     val tapX: Float? = null, val tapY: Float? = null, val href: String? = null) {
     internal var surface: NativeCommandSurface? = null
     internal var textOffset: Int = 0
+    internal var pressBounds: android.graphics.RectF? = null
 }
 
 public class NativeGlossaryDocument(
@@ -93,8 +94,12 @@ public class NativeGlossaryDocument(
     fun hit(x: Float, y: Float): NativeGlossaryHit? {
         for (item in items.asReversed()) {
             if (x < item.x || y < item.y || x >= item.x + item.width || y >= item.y + item.height) continue
-            if (item is NativeGlossaryDetails) return NativeGlossaryHit(details = item)
-            if (item is NativeGlossaryDisclosure) return NativeGlossaryHit(disclosure = item.source)
+            if (item is NativeGlossaryDetails) return NativeGlossaryHit(details = item).also {
+                it.pressBounds = android.graphics.RectF(item.x.toFloat(), item.y.toFloat(), (item.x + item.width).toFloat(), (item.y + item.height).toFloat())
+            }
+            if (item is NativeGlossaryDisclosure) return NativeGlossaryHit(disclosure = item.source).also {
+                it.pressBounds = android.graphics.RectF(item.x.toFloat(), item.y.toFloat(), (item.x + item.width).toFloat(), (item.y + item.height).toFloat())
+            }
             if (item is NativeCommandSurface) item.hitAt(x, y)?.let { return it }
         }
         return null

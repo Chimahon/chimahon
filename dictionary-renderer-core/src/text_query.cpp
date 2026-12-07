@@ -439,26 +439,39 @@ int build_headword_tape(const uint16_t *expression, size_t expression_length, co
         return 1;
     std::string class_text;
     append_utf8(class_text, classes, classes_length);
+    if (class_text.empty()) class_text = "headword-term";
     tape.emit(0, tape.string("div"));
     tape.emit(1, tape.string("class"));
-    tape.emit(5, tape.string(class_text));
+    tape.emit(5, tape.string("entry-body-section entry-headword-row"));
+    tape.emit(0, tape.string("span"));
+    tape.emit(1, tape.string("class"));
+    tape.emit(5, tape.string("headword"));
     for (size_t i = 0; i < count; ++i) {
         const auto &unit = units[i];
         std::string text;
         append_utf8(text, expression + unit.text_offset, unit.text_length);
         if (unit.kind == 0 || unit.reading_length == 0) {
+            tape.emit(0, tape.string("span"));
+            tape.emit(1, tape.string("class"));
+            tape.emit(5, tape.string(class_text));
             tape.emit(3, tape.string(text));
+            tape.emit(4);
             continue;
         }
         std::string annotation;
         append_utf8(annotation, reading + unit.reading_offset, unit.reading_length);
         tape.emit(0, tape.string("ruby"));
+        tape.emit(1, tape.string("class"));
+        tape.emit(5, tape.string("headword-text-container " + class_text));
         tape.emit(3, tape.string(text));
         tape.emit(0, tape.string("rt"));
+        tape.emit(1, tape.string("class"));
+        tape.emit(5, tape.string("headword-furigana"));
         tape.emit(3, tape.string(annotation));
         tape.emit(4);
         tape.emit(4);
     }
+    tape.emit(4);
     tape.emit(4);
     dc_headword_units_destroy(units);
     return 0;

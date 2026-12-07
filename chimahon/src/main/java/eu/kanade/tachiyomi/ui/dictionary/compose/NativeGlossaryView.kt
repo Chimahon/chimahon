@@ -61,6 +61,9 @@ public class NativeGlossaryView(context: Context) : View(context) {
     private var recursiveLookup: ((NativeGlossaryHit) -> Unit)? = null
     private var recursiveSelection: NativeRecursiveSelection? = null
     private var selectionRects: List<RectF> = emptyList()
+    private var pressedRects: List<RectF> = emptyList()
+    private var pressedIsDisclosure = false
+    private var pressedAccentStripe = false
     private var textSelectionSurface: NativeCommandSurface? = null
     private var textSelectionStart = -1
     private var textSelectionEnd = -1
@@ -75,6 +78,8 @@ public class NativeGlossaryView(context: Context) : View(context) {
         val disclosure = hit?.disclosure
         if (disclosure != null && longAction != null) {
             longPressed = true
+            clearPressed()
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
             longAction?.invoke(disclosure)
             return@Runnable
         }
@@ -146,6 +151,7 @@ public class NativeGlossaryView(context: Context) : View(context) {
         recursiveSelection = selection
         dictionary = name
         if (document !== value) {
+            clearPressed()
             clearRecursiveSelection()
             clearTextSelection()
             val resized = document?.width != value.width || document?.height != value.height
@@ -154,6 +160,41 @@ public class NativeGlossaryView(context: Context) : View(context) {
             if (resized) requestLayout()
             invalidate()
         }
+    }
+
+    private fun clearPressed() {
+        if (pressedRects.isNotEmpty() || pressedIsDisclosure || pressedAccentStripe) {
+            pressedRects = emptyList()
+            pressedIsDisclosure = false
+            pressedAccentStripe = false
+            invalidate()
+        }
+    }
+
+    private fun updatePressedHighlight(x: Float, y: Float) {
+        val hit = document?.hit(x, y) ?: return
+        when {
+            hit.details != null -> {
+                pressedRects = listOfNotNull(hit.pressBounds)
+                pressedIsDisclosure = true
+                pressedAccentStripe = false
+            }
+            hit.disclosure != null -> {
+                pressedRects = listOfNotNull(hit.pressBounds)
+                pressedIsDisclosure = true
+                pressedAccentStripe = hit.disclosure.attributes.properties["cardAction"].orEmpty().startsWith("group:")
+            }
+            hit.href != null || !hit.lookup.isNullOrBlank() -> {
+                val surface = hit.surface ?: document?.surfaceAt(x, y) ?: return
+                val range = surface.nearestCharRange(x, y) ?: return
+                if (range.size < 2 || range[1] <= range[0]) return
+                pressedRects = surface.rangeRects(range[0], range[1])
+                pressedIsDisclosure = false
+                pressedAccentStripe = false
+            }
+            else -> return
+        }
+        if (pressedRects.isNotEmpty()) invalidate()
     }
 
     internal fun clearRecursiveSelection() {
@@ -224,6 +265,27 @@ public class NativeGlossaryView(context: Context) : View(context) {
                 if (item.y >= viewport.bottom || item.y + item.height <= viewport.top || item.x >= viewport.right || item.x + item.width <= viewport.left) continue
                 item.draw(canvas, chromePaint)
             }
+            if (pressedRects.isNotEmpty()) {
+                val previousColor = chromePaint.color
+                val previousStyle = chromePaint.style
+                val density = resources.displayMetrics.density
+                val baseColor = recursiveSelection?.color ?: value.secondary.toArgb()
+                val corner = (if (pressedIsDisclosure) 4f else 2f) * density
+                chromePaint.color = (baseColor and 0x00FFFFFF) or (if (pressedIsDisclosure) 0x24000000 else 0x26000000)
+                chromePaint.style = Paint.Style.FILL
+                for (rect in pressedRects) {
+                    canvas.drawRoundRect(rect, corner, corner, chromePaint)
+                }
+                if (pressedAccentStripe) {
+                    val stripeW = 4f * density
+                    chromePaint.color = (baseColor and 0x00FFFFFF) or 0x99000000.toInt()
+                    for (rect in pressedRects) {
+                        canvas.drawRect(rect.left, rect.top, minOf(rect.right, rect.left + stripeW), rect.bottom, chromePaint)
+                    }
+                }
+                chromePaint.color = previousColor
+                chromePaint.style = previousStyle
+            }
             if (textSelectionRects.isNotEmpty()) {
                 val previousColor = chromePaint.color
                 val previousStyle = chromePaint.style
@@ -283,6 +345,9 @@ public class NativeGlossaryView(context: Context) : View(context) {
                     }
                     return true
                 }
+                if (textSelectionSurface == null) {
+                    updatePressedHighlight(event.x, event.y)
+                }
                 postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
                 return true
             }
@@ -294,11 +359,13 @@ public class NativeGlossaryView(context: Context) : View(context) {
                 if (abs(event.x - downX) > touchSlop || abs(event.y - downY) > touchSlop) {
                     dragged = true
                     removeCallbacks(longPress)
+                    clearPressed()
                 }
                 return true
             }
             MotionEvent.ACTION_UP -> {
                 removeCallbacks(longPress)
+                clearPressed()
                 if (activeDragHandle != 0) {
                     activeDragHandle = 0
                     parent?.requestDisallowInterceptTouchEvent(false)
@@ -332,6 +399,7 @@ public class NativeGlossaryView(context: Context) : View(context) {
             }
             MotionEvent.ACTION_CANCEL -> {
                 removeCallbacks(longPress)
+                clearPressed()
                 if (activeDragHandle != 0) {
                     activeDragHandle = 0
                     parent?.requestDisallowInterceptTouchEvent(false)
@@ -647,6 +715,7 @@ public class NativeGlossaryView(context: Context) : View(context) {
 
     override fun onDetachedFromWindow() {
         removeCallbacks(longPress)
+        clearPressed()
         clearTextSelection()
         if (viewTreeObserver.isAlive) viewTreeObserver.removeOnPreDrawListener(viewportListener)
         document?.items?.filterIsInstance<NativeCommandSurface>()?.forEach { it.clearRaster() }

@@ -801,8 +801,11 @@ struct dc_prepared_document {
                 if(p.second.empty() || p.second=="none" || p.second=="transparent" || p.second=="auto" ||
                     p.second=="baseline")continue;
                 const bool box=p.first.starts_with("background") || p.first=="border" ||
-                    p.first=="border-width" || p.first=="border-radius" || p.first.starts_with("padding") ||
-                    p.first.starts_with("margin") || p.first=="vertical-align";
+                    p.first=="border-width" || p.first=="border-radius" ||
+                    ((p.first.starts_with("border-top") || p.first.starts_with("border-right") ||
+                      p.first.starts_with("border-bottom") || p.first.starts_with("border-left")) &&
+                     p.first.find("color")==p.first.npos && p.first.find("style")==p.first.npos) ||
+                    p.first.starts_with("padding") || p.first.starts_with("margin") || p.first=="vertical-align";
                 if(!box)continue;
                 // Universal zero spacing resets must not split every otherwise mergeable text run.
                 const auto numeric=CssNumeric(p.second,font,base>0?base:16.f,1).evaluate(false);
@@ -855,6 +858,7 @@ struct Element {
     bool disclosure_hidden = false;
     std::string marker;
     bool marker_used = false;
+    uint32_t marker_style = none;
     uint32_t image_container = none;
     bool sizing_only = false;
     float computed_font_size = 16;
@@ -1197,7 +1201,9 @@ struct SourceCompiler {
             if(marker_owner!=none) {
                 auto& owner=elements[marker_owner];
                 if(!owner.marker_used) {
-                    marker_offset=output.save(owner.marker);marker_bytes=checked_index(owner.marker.size());marker_style=owner.style;owner.marker_used=true;
+                    marker_offset=output.save(owner.marker);marker_bytes=checked_index(owner.marker.size());
+                    marker_style=owner.marker_style!=none?owner.marker_style:owner.style;
+                    owner.marker_used=true;
                 }
             }
             output.paragraphs.push_back({checked_index(output.runs.size()),0,source,cell,block_style,marker_offset,marker_bytes,marker_style,
@@ -1263,7 +1269,16 @@ struct SourceCompiler {
             signature.reserve(256);
             auto put=[&](size_t n) { auto r=std::to_chars(digits,digits+sizeof digits,n); signature.append(digits,r.ptr); };
             put(parent_style); signature.push_back(':'); signature.append(node.tag);
-            signature += node.sizing_only ? ":sizing;" : ";";
+            signature += node.sizing_only ? ":sizing" : "";
+            if (node.parent != none) {
+                const auto pdisp = output.info[elements[node.parent].style].display;
+                if (pdisp == "flex" || pdisp == "inline-flex") {
+                    for (auto* sib = lxb_dom_interface_node(node.dom)->next; sib; sib = sib->next) {
+                        if (sib->type == LXB_DOM_NODE_TYPE_ELEMENT) { signature += ":fn"; break; }
+                    }
+                }
+            }
+            signature.push_back(';');
             for (const auto& [name,decl] : collector.declarations)
             {
                 signature.append(decl.text);
@@ -1312,12 +1327,41 @@ struct SourceCompiler {
             if(!collector.contains("font-style") && (node.tag=="i" || node.tag=="em"))computed["font-style"]="italic";
             if(!collector.contains("text-decoration") && node.tag=="u")computed["text-decoration"]="underline";
             if(!computed.contains("display"))computed["display"]=default_display(node.tag);
-            if(!collector.contains("list-style-type") && (node.tag=="ul" || node.tag=="ol"))computed["list-style-type"]=node.tag=="ol"?"decimal":"disc";
-            if(node.tag=="summary" && !collector.contains("list-style-type"))computed["list-style-type"]="disclosure-closed";
+            if(auto ls=computed.find("list-style"); ls!=computed.end()) {
+                for(const auto& tok:css_words(ls->second)) {
+                    if(tok=="inside" || tok=="outside") {
+                        if(!collector.contains("list-style-position"))computed["list-style-position"]=tok;
+                    } else if(!tok.starts_with("url(")) {
+                        if(!collector.contains("list-style-type"))computed["list-style-type"]=tok;
+                    }
+                }
+            }
+            if(!collector.contains("list-style-type") && !collector.contains("list-style") && (node.tag=="ul" || node.tag=="ol"))computed["list-style-type"]=node.tag=="ol"?"decimal":"disc";
+            if(node.tag=="summary" && !collector.contains("list-style-type") && !collector.contains("list-style"))computed["list-style-type"]="disclosure-closed";
             if(node.tag=="summary" && !collector.contains("list-style-position"))computed["list-style-position"]="inside";
             for (auto& [name,value] : computed) if (!name.starts_with("--") && value.find("var(") != value.npos)
                 value = resolve_vars(value, computed, 0, output.unresolved);
             expand_spacing(computed,collector);
+            if (node.parent != none) {
+                const auto& pprops = output.computed[elements[node.parent].style];
+                const auto pdisp = property(pprops, "display");
+                const auto pdir = property(pprops, "flex-direction");
+                if ((pdisp == "flex" || pdisp == "inline-flex") && pdir != "column" && pdir != "column-reverse") {
+                    auto gap = property(pprops, "column-gap");
+                    if (gap.empty()) {
+                        const auto g = css_words(property(pprops, "gap"));
+                        if (g.size() >= 2) gap = g[1];
+                        else if (g.size() == 1) gap = g[0];
+                    }
+                    if (!gap.empty() && !computed.contains("margin-right")) {
+                        bool has_next_el = false;
+                        for (auto* sib = lxb_dom_interface_node(node.dom)->next; sib; sib = sib->next) {
+                            if (sib->type == LXB_DOM_NODE_TYPE_ELEMENT) { has_next_el = true; break; }
+                        }
+                        if (has_next_el) computed["margin-right"] = std::string(gap);
+                    }
+                }
+            }
             expand_borders(computed,collector);
             // Relative font sizes resolve only on the element that specifies them.
             float size = parent_size;
@@ -1376,10 +1420,13 @@ struct SourceCompiler {
         // desktop families, while the portable renderer receives the configured face list instead.
         // #entries and any rule naming an element still select a family normally.
         attribute(body,"style","font-size:"+std::to_string(options.font_size_px)+"px;font-family:inherit !important");
-        // Mirror the WebView ancestry of one glossary so custom CSS written against
-        // .gloss-content / .definition-item and their inherited properties resolves the same way.
-        // These wrappers exist for selector matching and inheritance only; the native flow starts at
-        // the structured-content root, so they add no layout box of their own.
+        auto* html = lxb_dom_document_element(lxb_dom_interface_document(doc.value));
+        if(options.dark_mode) attribute(html,"data-theme","dark");
+        else attribute(html,"data-theme","light");
+        if(options.e_ink_mode) attribute(html,"data-chima-eink-mode","true");
+        attribute(html,"data-compact-glossary",options.compact_glossary?"true":"false");
+        attribute(html,"data-glossary-layout-mode",options.compact_glossary?"compact":"default");
+        attribute(html,"style","--font-size-no-units:"+std::to_string(options.font_size_px));
         auto* entries = element(doc, "main");
         attribute(entries,"id","entries");
         attribute(entries,"class","entries");
@@ -1387,50 +1434,49 @@ struct SourceCompiler {
         attribute(article,"class","entry");
         auto* entry_body = element(doc, "div");
         attribute(entry_body,"class","entry-body");
-        auto* dictionary_group = element(doc, "div");
-        attribute(dictionary_group,"class","dictionary-group");
-        auto* definition_list = element(doc, "ol");
-        attribute(definition_list,"class","definition-list");
-        attribute(definition_list,"data-count","1");
-        auto* definition_item = element(doc, "li");
-        attribute(definition_item,"class","definition-item");
-        auto* definition_content = element(doc, "div");
-        attribute(definition_content,"class","definition-item-content");
-        auto* gloss_content = element(doc, "div");
-        attribute(gloss_content,"class","gloss-content");
-        auto* root = element(doc, "span");
-        // buildGlossaryNode() emits span.gloss-plain-text for a JSON-less glossary and
-        // span.structured-content for structured content; selectors on either name must match.
-        attribute(root, "class", range.json ? "structured-content" : "gloss-plain-text");
-        if(!range.json)attribute(root,"style","white-space:pre-wrap");
         append(lxb_dom_interface_node(body), lxb_dom_interface_node(entries));
         append(lxb_dom_interface_node(entries), lxb_dom_interface_node(article));
         append(lxb_dom_interface_node(article), lxb_dom_interface_node(entry_body));
-        append(lxb_dom_interface_node(entry_body), lxb_dom_interface_node(dictionary_group));
-        append(lxb_dom_interface_node(dictionary_group), lxb_dom_interface_node(definition_list));
-        append(lxb_dom_interface_node(definition_list), lxb_dom_interface_node(definition_item));
-        append(lxb_dom_interface_node(definition_item), lxb_dom_interface_node(definition_content));
-        append(lxb_dom_interface_node(definition_content), lxb_dom_interface_node(gloss_content));
-        append(lxb_dom_interface_node(gloss_content), lxb_dom_interface_node(root));
-        auto* html = lxb_dom_document_element(lxb_dom_interface_document(doc.value));
-        if(options.dark_mode) attribute(html,"data-theme","dark");
-        else attribute(html,"data-theme","light");
-        attribute(html,"data-compact-glossary",options.compact_glossary?"true":"false");
-        attribute(html,"data-glossary-layout-mode",options.compact_glossary?"compact":"default");
-        attribute(html,"style","--font-size-no-units:"+std::to_string(options.font_size_px));
         elements.push_back({html,none,none,0,"html"});
         elements.push_back({body,0,none,0,"body"});
         elements.push_back({entries,1,none,0,"main"});
         elements.push_back({article,2,none,0,"article"});
         elements.push_back({entry_body,3,none,0,"div"});
-        elements.push_back({dictionary_group,4,none,0,"div"});
-        elements.push_back({definition_list,5,none,0,"ol"});
-        elements.push_back({definition_item,6,none,0,"li"});
-        elements.push_back({definition_content,7,none,0,"div"});
-        elements.push_back({gloss_content,8,none,0,"div"});
-        elements.push_back({root,9,none,0,"span"});
-        static constexpr uint32_t kRootElement = 10;
-        std::vector<uint32_t> stack{kRootElement};
+        uint32_t root_element = 4;
+        if (!range.card) {
+            // Mirror the WebView ancestry of one glossary so custom CSS written against
+            // .gloss-content / .definition-item and their inherited properties resolves the same way.
+            auto* dictionary_group = element(doc, "div");
+            attribute(dictionary_group,"class","dictionary-group");
+            auto* definition_list = element(doc, "ol");
+            attribute(definition_list,"class","definition-list");
+            attribute(definition_list,"data-count","1");
+            auto* definition_item = element(doc, "li");
+            attribute(definition_item,"class","definition-item");
+            auto* definition_content = element(doc, "div");
+            attribute(definition_content,"class","definition-item-content");
+            auto* gloss_content = element(doc, "div");
+            attribute(gloss_content,"class","gloss-content");
+            auto* root = element(doc, "span");
+            // buildGlossaryNode() emits span.gloss-plain-text for a JSON-less glossary and
+            // span.structured-content for structured content; selectors on either name must match.
+            attribute(root, "class", range.json ? "structured-content" : "gloss-plain-text");
+            if(!range.json)attribute(root,"style","white-space:pre-wrap");
+            append(lxb_dom_interface_node(entry_body), lxb_dom_interface_node(dictionary_group));
+            append(lxb_dom_interface_node(dictionary_group), lxb_dom_interface_node(definition_list));
+            append(lxb_dom_interface_node(definition_list), lxb_dom_interface_node(definition_item));
+            append(lxb_dom_interface_node(definition_item), lxb_dom_interface_node(definition_content));
+            append(lxb_dom_interface_node(definition_content), lxb_dom_interface_node(gloss_content));
+            append(lxb_dom_interface_node(gloss_content), lxb_dom_interface_node(root));
+            elements.push_back({dictionary_group,4,none,0,"div"});
+            elements.push_back({definition_list,5,none,0,"ol"});
+            elements.push_back({definition_item,6,none,0,"li"});
+            elements.push_back({definition_content,7,none,0,"div"});
+            elements.push_back({gloss_content,8,none,0,"div"});
+            elements.push_back({root,9,none,0,"span"});
+            root_element = 10;
+        }
+        std::vector<uint32_t> stack{root_element};
         const size_t first = range.first_operation, last = range.end_operation;
         operation_elements.reserve(last - first);
         elements.reserve(last - first + 8);
@@ -1483,7 +1529,7 @@ struct SourceCompiler {
                 const float natural_width=numeric("width",100),natural_height=numeric("height",100);
                 const float preferred_width=numeric("preferredWidth",0),preferred_height=numeric("preferredHeight",0);
                 const float aspect=std::max(.01f,(preferred_height>0?preferred_height:natural_height)/
-                    std::max(1.f,preferred_width>0?preferred_width:natural_width));
+                    std::max(.01f,preferred_width>0?preferred_width:natural_width));
                 const float used_width=preferred_width>0?preferred_width:preferred_height>0?preferred_height/aspect:natural_width;
                 const auto units=field("sizeUnits");
                 if(!units.empty())attribute(elements[link].dom,"data-size-units",units);
@@ -1511,7 +1557,7 @@ struct SourceCompiler {
                 stack.push_back(wrapper_id);
             }
             auto* node = element(doc, link?"span":tag);
-            attribute(node, "class", link?"gloss-link gloss-sc-a":"gloss-sc-" + tag);
+            if (!range.card) attribute(node, "class", link?"gloss-link gloss-sc-a":"gloss-sc-" + tag);
             copy_attributes(input,op.token,node);
             const auto& parent = elements[stack.back()];
             uint32_t disclosure = none;
@@ -1701,7 +1747,112 @@ struct SourceCompiler {
         resolve_styles();
         dc_profile::close(styled_resolve);
         dc_profile::add("styled.resolve", styled_resolve.total);
-        auto generated=[&](uint32_t id) {
+        std::unordered_map<std::string, int> css_counters;
+        auto apply_counters = [&](uint32_t style_id, int initial_offset = 0) {
+            const auto& props = output.computed[style_id];
+            if (const auto reset = property(props, "counter-reset"); !reset.empty() && reset != "none") {
+                const auto tokens = css_words(reset);
+                for (size_t i = 0; i < tokens.size(); ++i) {
+                    int val = initial_offset;
+                    if (i + 1 < tokens.size()) {
+                        int parsed = 0;
+                        const auto& next = tokens[i + 1];
+                        auto r = std::from_chars(next.data(), next.data() + next.size(), parsed);
+                        if (r.ec == std::errc{} && r.ptr == next.data() + next.size()) {
+                            val = parsed + initial_offset;
+                            ++i;
+                        }
+                    }
+                    css_counters[tokens[i]] = val;
+                }
+            }
+            if (const auto inc = property(props, "counter-increment"); !inc.empty() && inc != "none") {
+                const auto tokens = css_words(inc);
+                for (size_t i = 0; i < tokens.size(); ++i) {
+                    int step = 1;
+                    if (i + 1 < tokens.size()) {
+                        int parsed = 0;
+                        const auto& next = tokens[i + 1];
+                        auto r = std::from_chars(next.data(), next.data() + next.size(), parsed);
+                        if (r.ec == std::errc{} && r.ptr == next.data() + next.size()) {
+                            step = parsed;
+                            ++i;
+                        }
+                    }
+                    css_counters[tokens[i]] += step;
+                }
+            }
+        };
+        auto base64_encode = [](std::string_view raw) {
+            static constexpr char tbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            std::string out;
+            out.reserve((raw.size() + 2) / 3 * 4);
+            size_t i = 0;
+            while (i + 2 < raw.size()) {
+                uint32_t v = (static_cast<uint8_t>(raw[i]) << 16) | (static_cast<uint8_t>(raw[i + 1]) << 8) | static_cast<uint8_t>(raw[i + 2]);
+                out.push_back(tbl[(v >> 18) & 63]); out.push_back(tbl[(v >> 12) & 63]);
+                out.push_back(tbl[(v >> 6) & 63]); out.push_back(tbl[v & 63]);
+                i += 3;
+            }
+            if (i < raw.size()) {
+                uint32_t v = static_cast<uint8_t>(raw[i]) << 16;
+                if (i + 1 < raw.size()) v |= static_cast<uint8_t>(raw[i + 1]) << 8;
+                out.push_back(tbl[(v >> 18) & 63]); out.push_back(tbl[(v >> 12) & 63]);
+                out.push_back(i + 1 < raw.size() ? tbl[(v >> 6) & 63] : '=');
+                out.push_back('=');
+            }
+            return out;
+        };
+        auto serialize_svg = [&](auto&& self, lxb_dom_node_t* n, std::string& out, bool root_svg) -> void {
+            if (!n) return;
+            if (n->type == LXB_DOM_NODE_TYPE_TEXT) {
+                const auto& d = lxb_dom_interface_character_data(n)->data;
+                out.append(reinterpret_cast<const char*>(d.data), d.length);
+                return;
+            }
+            if (n->type != LXB_DOM_NODE_TYPE_ELEMENT) return;
+            auto* el = lxb_dom_interface_element(n);
+            size_t len = 0;
+            const auto* local = lxb_dom_element_local_name(el, &len);
+            const std::string_view name(reinterpret_cast<const char*>(local), len);
+            out.push_back('<'); out.append(name);
+            bool has_xmlns = false;
+            for (auto* a = lxb_dom_element_first_attribute(el); a; a = lxb_dom_element_next_attribute(a)) {
+                size_t nl = 0, vl = 0;
+                const auto* an = lxb_dom_attr_local_name(a, &nl);
+                const auto* av = lxb_dom_attr_value(a, &vl);
+                std::string_view key(reinterpret_cast<const char*>(an), nl);
+                if (key == "xmlns") has_xmlns = true;
+                static constexpr std::pair<std::string_view, std::string_view> svg_case[] = {
+                    {"viewbox", "viewBox"}, {"preserveaspectratio", "preserveAspectRatio"},
+                    {"gradientunits", "gradientUnits"}, {"gradienttransform", "gradientTransform"},
+                    {"clippathunits", "clipPathUnits"}, {"patternunits", "patternUnits"},
+                    {"patterntransform", "patternTransform"}, {"spreadmethod", "spreadMethod"},
+                    {"stddeviation", "stdDeviation"}, {"markerwidth", "markerWidth"},
+                    {"markerheight", "markerHeight"}, {"markerunits", "markerUnits"},
+                    {"refx", "refX"}, {"refy", "refY"}, {"textlength", "textLength"},
+                    {"lengthadjust", "lengthAdjust"}, {"startoffset", "startOffset"},
+                    {"maskunits", "maskUnits"}, {"maskcontentunits", "maskContentUnits"},
+                };
+                for (const auto& [lo, camel] : svg_case) if (key == lo) { key = camel; break; }
+                out.push_back(' '); out.append(key); out.append("=\"");
+                if (av) {
+                    for (size_t k = 0; k < vl; ++k) {
+                        const char ch = static_cast<char>(av[k]);
+                        if (ch == '"') out.append("&quot;");
+                        else if (ch == '&') out.append("&amp;");
+                        else if (ch == '<') out.append("&lt;");
+                        else out.push_back(ch);
+                    }
+                }
+                out.push_back('"');
+            }
+            if (root_svg && !has_xmlns) out.append(" xmlns=\"http://www.w3.org/2000/svg\"");
+            out.push_back('>');
+            for (auto* ch = n->first_child; ch; ch = ch->next) self(self, ch, out, false);
+            out.append("</"); out.append(name); out.push_back('>');
+        };
+        auto generated=[&](uint32_t id, uint32_t owner_id = none) {
             if(id==none || elements[id].hidden)return;
             const auto& node=elements[id];const auto content=property(output.computed[node.style],"content");
             if(content.empty() || content=="none" || content=="normal")return;
@@ -1714,15 +1865,63 @@ struct SourceCompiler {
                 auto* token=lxb_css_syntax_token(raw);if(!token)throw std::runtime_error("Generated content tokenization failed");
                 if(token->type==LXB_CSS_SYNTAX_TOKEN__EOF)break;
                 if(token->type==LXB_CSS_SYNTAX_TOKEN_STRING)text.append(reinterpret_cast<const char*>(token->types.string.data),token->types.string.length);
+                else if(token->type==LXB_CSS_SYNTAX_TOKEN_FUNCTION) {
+                    std::string_view fn(reinterpret_cast<const char*>(token->types.function.data),token->types.function.length);
+                    if(fn=="counter") {
+                        lxb_css_syntax_token_consume(raw);
+                        std::string cname;
+                        for(;;) {
+                            auto* arg=lxb_css_syntax_token(raw);
+                            if(!arg || arg->type==LXB_CSS_SYNTAX_TOKEN__EOF || arg->type==LXB_CSS_SYNTAX_TOKEN_R_PARENTHESIS)break;
+                            if(cname.empty() && arg->type==LXB_CSS_SYNTAX_TOKEN_IDENT)
+                                cname.assign(reinterpret_cast<const char*>(arg->types.ident.data),arg->types.ident.length);
+                            lxb_css_syntax_token_consume(raw);
+                        }
+                        if(!cname.empty())text+=std::to_string(css_counters[cname]);
+                        auto* close=lxb_css_syntax_token(raw);
+                        if(close && close->type==LXB_CSS_SYNTAX_TOKEN_R_PARENTHESIS)lxb_css_syntax_token_consume(raw);
+                        continue;
+                    } else { ++output.unsupported; return; }
+                }
                 else if(token->type!=LXB_CSS_SYNTAX_TOKEN_WHITESPACE){++output.unsupported;return;}
                 lxb_css_syntax_token_consume(raw);
             }
+            if(text.empty())return;
+            if(owner_id!=none && property(output.computed[node.style],"position")=="absolute") {
+                // Emit as a zero-height marker paragraph when the owner is a block container
+                // (e.g. .definition-item::before) so nested list items with their own ::before
+                // markers never shadow the outer block's badge.
+                const auto owner_display = output.info[elements[owner_id].style].display;
+                const bool owner_is_block = owner_display != "inline" && owner_display != "inline-block" && owner_display != "inline-flex";
+                if (owner_is_block && owner_id == 7) {
+                    const auto moff = output.save(text);
+                    const auto mlen = checked_index(text.size());
+                    const auto pid = checked_index(output.paragraphs.size());
+                    output.paragraphs.push_back({checked_index(output.runs.size()), 0, source, cell, block_style,
+                        moff, mlen, node.style, disclosure_owner, disclosure_open});
+                    output.flow.push_back({0, pid, source, cell});
+                    return;
+                }
+                elements[owner_id].marker=std::move(text);
+                elements[owner_id].marker_style=node.style;
+                elements[owner_id].marker_used=false;
+                marker_owner=owner_id;
+                return;
+            }
+            const auto first_run=checked_index(output.runs.size());
+            const bool want_box=output.has_box_extra(node.style,output.base_font_size_px);
+            if(want_box)merge_barrier=true;
             add_text(text,node.style,ruby!=none?1:0);
+            if(want_box) {
+                const auto count=checked_index(output.runs.size())-first_run;
+                if(count){output.inline_boxes.push_back({first_run,count,node.style});merge_barrier=true;}
+            }
         };
         dc_profile::open(styled_hidden);
         std::vector<bool> block_descendants(elements.size(),false);
         for(size_t i=elements.size();i-->0;) {
             if(elements[i].hidden || elements[i].parent==none)continue;
+            if(property(output.computed[elements[i].style],"position")=="absolute")continue;
             const auto display=output.info[elements[i].style].display;
             const bool block=display!="inline" && display!="inline-block" && display!="inline-flex" &&
                 display!="flex" && display!="ruby" && display!="ruby-text" && display!="contents";
@@ -1730,16 +1929,38 @@ struct SourceCompiler {
         }
         dc_profile::close(styled_hidden);
         dc_profile::add("styled.hidden", styled_hidden.total);
-        block_style = elements[kRootElement].style;
+        if (elements[root_element].hidden) return;
+        bool wrap_definition_item = false;
+        if (!range.card && root_element == 10 && !options.compact_glossary) {
+            const uint32_t def_index = (options.definition_indices && source < options.definition_indices_count && options.definition_indices[source] > 0)
+                ? options.definition_indices[source] : 1u;
+            apply_counters(elements[6].style, static_cast<int>(def_index) - 1);
+            apply_counters(elements[7].style);
+            const auto& def_props = output.computed[elements[7].style];
+            const auto pad_left = property(def_props, "padding-left");
+            const auto pad_left_n = pad_left.empty() ? std::optional<float>{} : CssNumeric(pad_left, output.styles[elements[7].style].font_size_px, output.base_font_size_px, 0).evaluate(false);
+            if (elements[7].before != none || (pad_left_n && *pad_left_n > 0.01f)) {
+                wrap_definition_item = true;
+            }
+        }
+        block_style = wrap_definition_item ? elements[7].style : elements[root_element].style;
         output.flow.push_back({2,block_style,source,none});
+        if (wrap_definition_item) generated(elements[7].before, 7);
         dc_profile::open(styled_flow);
         struct Owners { uint32_t cell,row,table,ruby,block_style,marker_owner,first_run,disclosure,disclosure_open,href_offset,href_bytes; bool block,inline_box; };
         std::vector<Owners> owners;
         std::unordered_map<uint32_t,uint32_t> list_counters;
         uint32_t reading_start = none;
+        uint32_t svg_skip_depth = 0;
         for (size_t at = first; at < last; ++at) {
             const auto& op = input.operations[at];
-            auto& node = elements[operation_elements[at-first]];
+            if (svg_skip_depth > 0) {
+                if (op.kind == OpKind::open || op.kind == OpKind::reading_open) ++svg_skip_depth;
+                else if (op.kind == OpKind::close || op.kind == OpKind::reading_close) --svg_skip_depth;
+                continue;
+            }
+            const uint32_t elem_id = operation_elements[at-first];
+            auto& node = elements[elem_id];
             if (node.hidden) continue;
             if (op.kind == OpKind::text) {
                 size_t open_size=0;
@@ -1747,7 +1968,47 @@ struct SourceCompiler {
                 add_text(input.value(op.token),node.style,node.tag == "rt" || reading_start != none ? 2 : ruby != none ? 1 : 0);
                 continue;
             }
+            if ((op.kind == OpKind::open || op.kind == OpKind::reading_open) && node.tag == "svg") {
+                std::string svg_xml;
+                serialize_svg(serialize_svg, lxb_dom_interface_node(node.dom), svg_xml, true);
+                const std::string data_uri = "data:image/svg+xml;base64," + base64_encode(svg_xml);
+                add_text("\xef\xbf\xbc", node.style, 3);
+                const auto first_property = checked_index(output.properties.size());
+                auto push_prop = [&](std::string_view k, std::string_view v) {
+                    output.properties.push_back({output.save(k), checked_index(k.size()), output.save(v), checked_index(v.size())});
+                };
+                push_prop("path", data_uri);
+                size_t wl = 0, hl = 0, vbl = 0;
+                const auto* wa = lxb_dom_element_get_attribute(node.dom, bytes("width"), 5, &wl);
+                const auto* ha = lxb_dom_element_get_attribute(node.dom, bytes("height"), 6, &hl);
+                const auto* vba = lxb_dom_element_get_attribute(node.dom, bytes("viewbox"), 7, &vbl);
+                if (!vba) vba = lxb_dom_element_get_attribute(node.dom, bytes("viewBox"), 7, &vbl);
+                float sw = 24.f, sh = 24.f;
+                if (vba && vbl) {
+                    auto nums = css_words({reinterpret_cast<const char*>(vba), vbl});
+                    if (nums.size() >= 4) {
+                        sw = std::strtof(nums[2].c_str(), nullptr);
+                        sh = std::strtof(nums[3].c_str(), nullptr);
+                    }
+                }
+                if (wa && wl) {
+                    if (auto n = CssNumeric({reinterpret_cast<const char*>(wa), wl}, output.styles[node.style].font_size_px, output.base_font_size_px, 0).evaluate(true)) sw = *n;
+                }
+                if (ha && hl) {
+                    if (auto n = CssNumeric({reinterpret_cast<const char*>(ha), hl}, output.styles[node.style].font_size_px, output.base_font_size_px, 0).evaluate(true)) sh = *n;
+                }
+                push_prop("width", std::to_string(std::max(1.f, sw)));
+                push_prop("height", std::to_string(std::max(1.f, sh)));
+                output.images.push_back({checked_index(output.runs.size() - 1), first_property, checked_index(output.properties.size()) - first_property});
+                svg_skip_depth = 1;
+                continue;
+            }
             const auto display = output.info[node.style].display;
+            const bool parent_row_flex = node.parent != none &&
+                (output.info[elements[node.parent].style].display == "flex" ||
+                 output.info[elements[node.parent].style].display == "inline-flex") &&
+                property(output.computed[elements[node.parent].style], "flex-direction") != "column" &&
+                property(output.computed[elements[node.parent].style], "flex-direction") != "column-reverse";
             bool inline_flex=false;
             if(display=="flex") {
                 unsigned items=0;bool text_item=false;
@@ -1759,18 +2020,34 @@ struct SourceCompiler {
                         if(!trim(text).empty() && !text_item){++items;text_item=true;}
                     }
                 }
-                if(items==1)for(auto ancestor=node.parent;ancestor!=none;ancestor=elements[ancestor].parent) {
-                    const auto ancestor_display=output.info[elements[ancestor].style].display;
-                    if(ancestor_display=="inline-block" || ancestor_display=="inline-flex"){inline_flex=true;break;}
-                    if(ancestor_display!="inline" && ancestor_display!="ruby" && ancestor_display!="ruby-text")break;
+                if(items==1) {
+                    if (parent_row_flex) inline_flex = true;
+                    else for(auto ancestor=node.parent;ancestor!=none;ancestor=elements[ancestor].parent) {
+                        const auto ancestor_display=output.info[elements[ancestor].style].display;
+                        if(ancestor_display=="inline-block" || ancestor_display=="inline-flex"){inline_flex=true;break;}
+                        if(ancestor_display!="inline" && ancestor_display!="ruby" && ancestor_display!="ruby-text")break;
+                    }
                 }
             }
-            const bool container=display=="inline-block" && block_descendants[operation_elements[at-first]];
-            const bool block = !inline_flex && (container || (display != "inline" && display != "inline-block" && display != "inline-flex" && display != "ruby" && display != "ruby-text"));
+            const bool is_abs = property(output.computed[node.style],"position")=="absolute";
+            bool inside_inline_box = false;
+            if (is_abs) {
+                for (auto it = owners.rbegin(); it != owners.rend(); ++it) {
+                    if (it->block) break;
+                    if (it->inline_box) { inside_inline_box = true; break; }
+                }
+            }
+            const bool container=(display=="inline-block" || display=="inline-flex") && block_descendants[elem_id];
+            const bool flex_item_inline = parent_row_flex && !block_descendants[elem_id] &&
+                (display == "block" || display == "flex" || display == "inline-flex" || display == "inline-block" || display == "inline");
+            const bool block = !(is_abs && inside_inline_box) && !inline_flex && !flex_item_inline &&
+                (container || (display != "inline" && display != "inline-block" && display != "inline-flex" && display != "ruby" && display != "ruby-text"));
             if (op.kind == OpKind::open || op.kind == OpKind::reading_open) {
+                apply_counters(node.style);
                 if (display == "flex" || display == "grid") ++output.unsupported;
-                const bool inline_box=!block && (display=="inline" || display=="inline-block" || display=="inline-flex" || inline_flex) &&
-                    (display=="inline-block" || display=="inline-flex" || output.has_box_extra(node.style,output.base_font_size_px));
+                const bool abs_box = is_abs && inside_inline_box;
+                const bool inline_box=!block && (abs_box || ((display=="inline" || display=="inline-block" || display=="inline-flex" || inline_flex || flex_item_inline) &&
+                    (display=="inline-block" || display=="inline-flex" || flex_item_inline || output.has_box_extra(node.style,output.base_font_size_px))));
                 uint32_t href_offset = 0, href_bytes = 0;
                 if(node.tag=="a") {
                     size_t href_size=0;
@@ -1859,7 +2136,7 @@ struct SourceCompiler {
                     }
                     output.images.push_back({checked_index(output.runs.size()-1),first_property,checked_index(output.properties.size())-first_property});
                 }
-                generated(node.before);
+                generated(node.before, elem_id);
             } else {
                 generated(node.after);
                 if (node.tag == "rt" && ruby != none) { output.rubies[ruby].reading_run_count = checked_index(output.runs.size()) - reading_start; reading_start = none; }
@@ -1873,8 +2150,17 @@ struct SourceCompiler {
                 if(node.tag=="table")output.flow.push_back({3,elements[node.parent].style,source,restore.cell});
                 if(restore.inline_box) {
                     const auto count=checked_index(output.runs.size())-restore.first_run;
-                    if(count)output.inline_boxes.push_back({restore.first_run,count,node.style});
-                    merge_barrier=true;
+                    if(count) {
+                        output.inline_boxes.push_back({restore.first_run,count,node.style});
+                        merge_barrier=true;
+                    } else if(property(output.computed[node.style],"position")=="absolute") {
+                        for(auto it=owners.rbegin();it!=owners.rend();++it) {
+                            if(it->inline_box && checked_index(output.runs.size())>it->first_run) {
+                                output.inline_boxes.push_back({it->first_run,0,node.style});
+                                break;
+                            }
+                        }
+                    }
                 }
                 if(restore.href_bytes) {
                     const auto count=checked_index(output.runs.size())-restore.first_run;
@@ -1889,7 +2175,7 @@ struct SourceCompiler {
             }
         }
         flush();
-        output.flow.push_back({3,elements[kRootElement].style,source,none});
+        output.flow.push_back({3,wrap_definition_item ? elements[7].style : elements[root_element].style,source,none});
         dc_profile::close(styled_flow);
         dc_profile::add("styled.flow", styled_flow.total);
     }
@@ -2002,4 +2288,225 @@ const dictionary_core::ResolvedStyles &dictionary_core::resolved_styles(const dc
 }
 const dictionary_core::PreparedLinks &dictionary_core::prepared_links(const dc_prepared_document *document) {
     return document->links;
+}
+
+int dc_resolve_chrome_styles(dc_stylesheets* sheets, const dc_compile_options* options,
+                             uint32_t default_fg, uint32_t default_bg, uint32_t default_border,
+                             uint32_t default_accent, uint32_t default_on_accent,
+                             dc_chrome_style* output, dc_error* error) {
+    if (error) *error = {};
+    if (!output) return 1;
+    *output = {};
+    output->bg_color = default_bg;
+    output->text_color = default_fg;
+    output->popup_radius = -1.f;
+    output->entries_pad_top = -1.f; output->entries_pad_right = -1.f;
+    output->entries_pad_bottom = -1.f; output->entries_pad_left = -1.f;
+    output->entry_pad_top = -1.f; output->entry_pad_bottom = -1.f;
+    output->entry_sep_width = -1.f; output->entry_sep_margin_top = -1.f; output->entry_sep_pad_top = -1.f;
+    output->entry_sep_color = default_border;
+    output->icon_group_gap = -1.f;
+    output->action_btn_color = 0;
+    output->action_btn_bg = 0;
+    output->action_btn_size = -1.f;
+    output->action_btn_radius = -1.f;
+    output->action_icon_size = -1.f;
+    output->tabs_bg = 0;
+    output->tabs_border_color = 0;
+    output->tabs_gap = -1.f; output->tabs_pad_v = -1.f; output->tabs_pad_h = -1.f;
+    output->tab_bg = 0; output->tab_border_color = 0; output->tab_color = 0;
+    output->tab_radius = -1.f; output->tab_pad_v = -1.f; output->tab_pad_h = -1.f;
+    output->tab_active_bg = default_accent;
+    output->tab_active_border_color = default_accent;
+    output->tab_active_color = default_on_accent;
+    output->pitch_graph_color = default_fg;
+    output->def_list_pad_left = -1.f;
+    try {
+        if (!sheets || sheets->sheets.empty() || !options) return 0;
+        const auto* sheet = sheets->sheets[0];
+        Dom doc;
+        auto* html = lxb_dom_document_element(lxb_dom_interface_document(doc.value));
+        auto* body = lxb_dom_interface_element(lxb_html_document_body_element(doc.value));
+        if (options->dark_mode) attribute(html, "data-theme", "dark");
+        else attribute(html, "data-theme", "light");
+        if (options->e_ink_mode) attribute(html, "data-chima-eink-mode", "true");
+        attribute(html, "data-compact-glossary", options->compact_glossary ? "true" : "false");
+        attribute(html, "style", "--font-size-no-units:" + std::to_string(options->font_size_px));
+        attribute(body, "style", "font-size:" + std::to_string(options->font_size_px) + "px");
+        std::vector<Element> elems;
+        auto add_el = [&](uint32_t parent, std::string_view tag, std::string_view cls = {}, std::string_view id = {}) -> uint32_t {
+            auto* dom = element(doc, tag);
+            if (!cls.empty()) attribute(dom, "class", cls);
+            if (!id.empty()) attribute(dom, "id", id);
+            append(lxb_dom_interface_node(elems[parent].dom), lxb_dom_interface_node(dom));
+            const auto idx = checked_index(elems.size());
+            elems.push_back({dom, parent, none, 0, std::string(tag)});
+            return idx;
+        };
+        elems.push_back({html, none, none, 0, "html"});
+        elems.push_back({body, 0, none, 0, "body"});
+        const uint32_t popup = add_el(1, "div", "yomitan-popup popup-container popup", "yomitan-popup");
+        const uint32_t tabs = add_el(popup, "div", "lookup-tabs");
+        const uint32_t tab = add_el(tabs, "button", "lookup-tab");
+        const uint32_t tab_active = add_el(tabs, "button", "lookup-tab active");
+        const uint32_t entries = add_el(popup, "main", "entries", "entries");
+        const uint32_t entry1 = add_el(entries, "article", "entry");
+        const uint32_t entry2 = add_el(entries, "article", "entry");
+        const uint32_t entry_body = add_el(entry2, "div", "entry-body");
+        const uint32_t head_row = add_el(entry_body, "div", "entry-body-section entry-headword-row");
+        const uint32_t icon_group = add_el(head_row, "div", "entry-icon-group");
+        const uint32_t audio_btn = add_el(icon_group, "button", "word-audio-btn action-btn");
+        const uint32_t audio_svg = add_el(audio_btn, "svg");
+        const uint32_t anki_add = add_el(icon_group, "button", "anki-add-btn action-btn");
+        const uint32_t anki_open = add_el(icon_group, "button", "anki-open-btn action-btn");
+        const uint32_t pitches = add_el(entry_body, "div", "entry-body-section pitches-section");
+        const uint32_t pitch_line = add_el(pitches, "span", "pronunciation-graph-line");
+        const uint32_t dict_group = add_el(entry_body, "div", "dictionary-group");
+        const uint32_t def_list = add_el(dict_group, "ol", "definition-list");
+
+        auto* css_doc = lxb_dom_interface_document(doc.value);
+        require_status(lxb_dom_document_css_init(css_doc, false), "Chrome CSS init failed");
+        std::unordered_map<lxb_dom_element_t*, uint32_t> idx_map;
+        for (uint32_t i = 0; i < elems.size(); ++i) idx_map.emplace(elems[i].dom, i);
+        struct ProbeFlat { uint32_t el; const lxb_css_rule_declaration_t* val; lxb_css_selector_specificity_t sp; };
+        std::vector<ProbeFlat> flats;
+        struct ProbeCtx { std::vector<ProbeFlat>* flats; lxb_dom_document_t* doc; const lxb_css_rule_style_t* rule; const std::unordered_map<lxb_dom_element_t*, uint32_t>* map; };
+        auto cb = [](lxb_dom_node_t* n, lxb_css_selector_specificity_t sp, void* raw) -> lxb_status_t {
+            auto& ctx = *static_cast<ProbeCtx*>(raw);
+            if (!ctx.rule->declarations) return LXB_STATUS_OK;
+            auto it = ctx.map->find(lxb_dom_interface_element(n));
+            if (it == ctx.map->end()) return LXB_STATUS_OK;
+            for (auto* item = ctx.rule->declarations->first; item; item = item->next) {
+                if (item->type != LXB_CSS_RULE_DECLARATION) continue;
+                auto* val = lxb_css_rule_declaration(item);
+                auto score = sp;
+                lxb_css_selector_sp_set_i(score, val->important);
+                ctx.flats->push_back({it->second, val, score});
+            }
+            return LXB_STATUS_OK;
+        };
+        for (const auto& candidate : sheet->candidates) {
+            ProbeCtx ctx{&flats, css_doc, candidate.rule, &idx_map};
+            require_status(lxb_selectors_find(css_doc->css->selectors, lxb_dom_interface_node(doc.value),
+                candidate.rule->selector, cb, &ctx), "Chrome CSS match failed");
+        }
+        std::sort(flats.begin(), flats.end(), [](const ProbeFlat& a, const ProbeFlat& b) { return a.el < b.el; });
+        std::vector<Properties> computed(elems.size());
+        std::vector<float> sizes(elems.size(), options->font_size_px);
+        DeclarationTexts inline_cache;
+        uint64_t unresolved = 0;
+        size_t flat_at = 0;
+        for (uint32_t i = 0; i < elems.size(); ++i) {
+            DeclarationCollector collector{{}, inline_cache, sheet->declaration_texts};
+            if (elems[i].dom->style)
+                require_status(lxb_dom_element_style_walk(elems[i].dom, declaration, &collector, false), "Chrome style walk failed");
+            while (flat_at < flats.size() && flats[flat_at].el == i) {
+                require_status(declaration(elems[i].dom, flats[flat_at].val, &collector, flats[flat_at].sp, false), "Chrome decl failed");
+                ++flat_at;
+            }
+            std::sort(collector.declarations.begin(), collector.declarations.end(),
+                [](const auto& a, const auto& b) {
+                    if (a.first != b.first) return a.first < b.first;
+                    return std::pair{a.second.specificity, a.second.offset} < std::pair{b.second.specificity, b.second.offset};
+                });
+            size_t kept = 0;
+            for (size_t k = 0; k < collector.declarations.size(); ++k) {
+                if (k + 1 < collector.declarations.size() && collector.declarations[k + 1].first == collector.declarations[k].first) continue;
+                collector.declarations[kept++] = collector.declarations[k];
+            }
+            collector.declarations.resize(kept);
+            float parent_size = options->font_size_px;
+            if (elems[i].parent != none) {
+                parent_size = sizes[elems[i].parent];
+                for (const auto& [name, val] : computed[elems[i].parent]) if (inherited(name)) computed[i][name] = val;
+            }
+            for (const auto& [name, decl] : collector.declarations) {
+                if (decl.value == "inherit") {
+                    if (elems[i].parent != none) {
+                        if (auto f = computed[elems[i].parent].find(name); f != computed[elems[i].parent].end()) computed[i][std::string(name)] = f->second;
+                    }
+                    continue;
+                }
+                if (decl.value == "initial" || decl.value == "unset") { if (auto f = computed[i].find(name); f != computed[i].end()) computed[i].erase(f); continue; }
+                computed[i][std::string(name)] = decl.value;
+            }
+            for (auto& [name, val] : computed[i]) if (!name.starts_with("--") && val.find("var(") != val.npos)
+                val = resolve_vars(val, computed[i], 0, unresolved);
+            expand_spacing(computed[i], collector);
+            expand_borders(computed[i], collector);
+            float sz = parent_size;
+            if (collector.contains("font-size")) sz = font_size(property(computed[i], "font-size"), parent_size, options->font_size_px, unresolved);
+            sizes[i] = sz;
+        }
+        auto num = [&](uint32_t el, std::string_view name, float fallback = -1.f) -> float {
+            const auto v = property(computed[el], name);
+            if (v.empty() || v == "auto" || v == "none") return fallback;
+            const auto words = css_words(v);
+            if (words.empty()) return fallback;
+            return CssNumeric(words[0], sizes[el], options->font_size_px, 0).evaluate(false).value_or(fallback);
+        };
+        auto col = [&](uint32_t el, std::string_view name, uint32_t fallback) -> uint32_t {
+            return dictionary_core::css_color(property(computed[el], name), fallback);
+        };
+        auto bg = [&](uint32_t el, uint32_t fallback) -> uint32_t {
+            const auto bc = property(computed[el], "background-color");
+            if (!bc.empty()) return dictionary_core::css_color(bc, fallback);
+            const auto b = property(computed[el], "background");
+            if (!b.empty()) {
+                for (const auto& tok : css_words(b)) {
+                    const auto c = dictionary_core::css_color(tok, 0x01000001u);
+                    if (c != 0x01000001u) return c;
+                }
+            }
+            return fallback;
+        };
+        auto is_hidden = [&](uint32_t el) -> bool {
+            for (uint32_t cur = el; cur != none; cur = elems[cur].parent)
+                if (property(computed[cur], "display") == "none") return true;
+            return false;
+        };
+        output->bg_color = bg(1, bg(0, default_bg));
+        output->text_color = col(1, "color", col(0, "color", default_fg));
+        output->popup_radius = num(popup, "border-radius", -1.f);
+        output->entries_pad_top = num(entries, "padding-top", -1.f);
+        output->entries_pad_right = num(entries, "padding-right", -1.f);
+        output->entries_pad_bottom = num(entries, "padding-bottom", -1.f);
+        output->entries_pad_left = num(entries, "padding-left", -1.f);
+        output->entry_pad_top = num(entry1, "padding-top", -1.f);
+        output->entry_pad_bottom = num(entry1, "padding-bottom", -1.f);
+        output->entry_sep_width = num(entry2, "border-top-width", -1.f);
+        output->entry_sep_margin_top = num(entry2, "margin-top", -1.f);
+        output->entry_sep_pad_top = num(entry2, "padding-top", -1.f);
+        output->entry_sep_color = col(entry2, "border-top-color", default_border);
+        output->icon_group_hidden = is_hidden(icon_group) ? 1 : 0;
+        output->icon_group_gap = num(icon_group, "gap", -1.f);
+        output->audio_btn_hidden = is_hidden(audio_btn) ? 1 : 0;
+        output->anki_add_hidden = is_hidden(anki_add) ? 1 : 0;
+        output->anki_open_hidden = is_hidden(anki_open) ? 1 : 0;
+        output->action_btn_color = col(audio_btn, "color", 0);
+        output->action_btn_bg = bg(audio_btn, 0);
+        output->action_btn_size = num(audio_btn, "width", num(audio_btn, "height", -1.f));
+        output->action_btn_radius = num(audio_btn, "border-radius", -1.f);
+        output->action_icon_size = num(audio_svg, "width", num(audio_svg, "height", -1.f));
+        output->tabs_bg = bg(tabs, output->bg_color);
+        output->tabs_border_color = col(tabs, "border-bottom-color", default_border);
+        output->tabs_gap = num(tabs, "gap", -1.f);
+        output->tabs_pad_v = num(tabs, "padding-top", -1.f);
+        output->tabs_pad_h = num(tabs, "padding-left", -1.f);
+        output->tab_bg = bg(tab, 0);
+        output->tab_border_color = col(tab, "border-top-color", default_border);
+        output->tab_color = col(tab, "color", output->text_color);
+        output->tab_radius = num(tab, "border-radius", -1.f);
+        output->tab_pad_v = num(tab, "padding-top", -1.f);
+        output->tab_pad_h = num(tab, "padding-left", -1.f);
+        const auto tw = property(computed[tab], "font-weight");
+        output->tab_bold = (tw == "bold" || tw == "bolder" || std::strtof(std::string(tw).c_str(), nullptr) >= 600.f) ? 1 : 0;
+        output->tab_active_bg = bg(tab_active, default_accent);
+        output->tab_active_border_color = col(tab_active, "border-top-color", output->tab_active_bg);
+        output->tab_active_color = col(tab_active, "color", default_on_accent);
+        output->pitch_graph_color = col(pitch_line, "stroke", col(pitch_line, "color", col(pitches, "color", output->text_color)));
+        output->def_list_pad_left = num(def_list, "padding-left", -1.f);
+        return 0;
+    } catch (const std::exception& e) { failure(error, e); return 1; }
+    catch (...) { if (error) std::snprintf(error->message, sizeof(error->message), "Chrome style resolution failed"); return 1; }
 }

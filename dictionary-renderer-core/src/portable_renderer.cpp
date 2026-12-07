@@ -810,7 +810,12 @@ struct dc_portable_document {
                     fill(line, text_color ? *text_color : c.border ? c.border : c.color);
                 }
             } else if (c.kind == 1) {
-                agg::rounded_rect outer(c.x, c.y, c.x + c.width, c.y + c.height, c.radius);
+                const float r_tl = (c.flags & 0x1000) ? 0.f : c.radius;
+                const float r_tr = (c.flags & 0x2000) ? 0.f : c.radius;
+                const float r_br = (c.flags & 0x4000) ? 0.f : c.radius;
+                const float r_bl = (c.flags & 0x8000) ? 0.f : c.radius;
+                agg::rounded_rect outer(c.x, c.y, c.x + c.width, c.y + c.height, 0);
+                outer.radius(r_tl, r_tl, r_tr, r_tr, r_br, r_br, r_bl, r_bl);
                 outer.normalize_radius();
                 if (c.color >> 24) fill(outer, c.color);
                 if (c.stroke > 0 && c.border >> 24) {
@@ -821,10 +826,10 @@ struct dc_portable_document {
                     border.concat_path(outer);
                     if (c.width > l + r && c.height > t + b) {
                         agg::rounded_rect inner(c.x + l, c.y + t, c.x + c.width - r, c.y + c.height - b, 0);
-                        inner.radius(std::max(0.f, c.radius - l), std::max(0.f, c.radius - t),
-                            std::max(0.f, c.radius - r), std::max(0.f, c.radius - t),
-                            std::max(0.f, c.radius - r), std::max(0.f, c.radius - b),
-                            std::max(0.f, c.radius - l), std::max(0.f, c.radius - b));
+                        inner.radius(std::max(0.f, r_tl - l), std::max(0.f, r_tl - t),
+                            std::max(0.f, r_tr - r), std::max(0.f, r_tr - t),
+                            std::max(0.f, r_br - r), std::max(0.f, r_br - b),
+                            std::max(0.f, r_bl - l), std::max(0.f, r_bl - b));
                         inner.normalize_radius(); border.concat_path(inner);
                     }
                     fill(border, c.border, true);

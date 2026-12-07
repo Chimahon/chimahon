@@ -21,7 +21,7 @@ struct Token {
 };
 enum class OpKind : uint8_t { open, close, text, reading_open, reading_close };
 struct Operation { OpKind kind; uint8_t reserved[3]{}; uint32_t token; };
-struct SourceRange { uint32_t first, end; bool json; uint32_t first_operation, end_operation; };
+struct SourceRange { uint32_t first, end; bool json; uint32_t first_operation, end_operation; bool card = false; };
 
 inline uint32_t checked_index(size_t size) {
     if (size >= UINT32_MAX) throw std::length_error("Document exceeds 32-bit storage limit");

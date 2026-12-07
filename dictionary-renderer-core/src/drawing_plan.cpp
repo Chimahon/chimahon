@@ -104,6 +104,7 @@ struct dc_drawing_plan {
     std::vector<TextSpacing> text_spacing;
     struct Border {std::array<float,4> widths{};std::array<uint32_t,4> colors{};};
     std::vector<Border> borders;
+    std::vector<uint32_t> corner_flags;
     struct Gradient {uint32_t inner=0,outer=0;float from=0,to=1;bool radial=false,circle=false;};
     std::vector<Gradient> gradients;
     std::string names;
@@ -121,7 +122,8 @@ struct dc_drawing_plan {
     std::vector<uint32_t> run_requests, image_by_run;
     std::vector<uint32_t> request_runs;
     std::vector<uint32_t> atomic_run_end;
-    std::vector<float> run_left, run_right, request_shift;
+    std::vector<uint8_t> run_nowrap, run_atomic_end;
+    std::vector<float> run_left, run_right, run_top, run_bottom, request_shift;
     std::vector<std::vector<uint32_t>> paragraph_boxes;
     std::vector<Paragraph> paragraphs;
     std::vector<float> block_padding;
@@ -150,6 +152,7 @@ struct dc_drawing_plan {
         decorations.resize(v.style_count);
         text_spacing.resize(v.style_count);
         borders.resize(v.style_count);
+        corner_flags.resize(v.style_count);
         gradients.resize(v.style_count);
         for (uint32_t i = 0; i < v.style_count; ++i) {
             auto &f = fonts[i];
@@ -279,7 +282,29 @@ struct dc_drawing_plan {
                         f.border = color(token, f.border);
                 }
             }
-            f.radius = length(prop("border-radius"), i, f.size);
+            {
+                const auto br_raw = prop("border-radius");
+                std::array<float, 4> corners{0, 0, 0, 0};
+                unsigned cnt = 0;
+                size_t at = 0;
+                while (at < br_raw.size() && cnt < 4) {
+                    while (at < br_raw.size() && (br_raw[at] == ' ' || br_raw[at] == '\t')) ++at;
+                    const size_t start = at;
+                    while (at < br_raw.size() && br_raw[at] != ' ' && br_raw[at] != '\t' && br_raw[at] != '/') ++at;
+                    if (at > start) corners[cnt++] = std::max(0.f, length(br_raw.substr(start, at - start), i, f.size));
+                    if (at < br_raw.size() && br_raw[at] == '/') break;
+                }
+                if (cnt == 1) corners[1] = corners[2] = corners[3] = corners[0];
+                else if (cnt == 2) { corners[2] = corners[0]; corners[3] = corners[1]; }
+                else if (cnt == 3) { corners[3] = corners[1]; }
+                const float max_r = std::max({corners[0], corners[1], corners[2], corners[3]});
+                f.radius = max_r;
+                uint32_t cflags = 0;
+                if (max_r > 0) {
+                    for (unsigned k = 0; k < 4; ++k) if (corners[k] <= 0.01f) cflags |= 1u << (12 + k);
+                }
+                corner_flags[i] = cflags;
+            }
             constexpr std::string_view sides[]{"top","right","bottom","left"};
             auto& b=borders[i];
             for(int side=0;side<4;++side) {
@@ -385,26 +410,48 @@ struct dc_drawing_plan {
         prepare_font_facts();
         run_left.resize(v.run_count);
         run_right.resize(v.run_count);
+        run_top.resize(v.run_count);
+        run_bottom.resize(v.run_count);
         request_shift.resize(requests.size());
         request_runs.resize(requests.size(),none);
         for(uint32_t r=0;r<v.run_count;++r)if(run_requests[r]!=none)request_runs[run_requests[r]]=r;
         for (uint32_t q=0;q<requests.size();++q)request_shift[q]=fonts[requests[q].style].baseline_shift;
         paragraph_boxes.resize(v.paragraph_count);
         atomic_run_end.resize(v.run_count);
+        run_nowrap.resize(v.run_count);
+        run_atomic_end.resize(v.run_count);
         for (size_t i=0;i<v.inline_box_count;++i) {
             const auto& b=v.inline_boxes[i];const auto& f=fonts[b.style];
+            if (b.run_count == 0) {
+                if (b.first_run < v.run_count) {
+                    const uint32_t para = v.runs[b.first_run].paragraph;
+                    if (para < paragraph_boxes.size()) paragraph_boxes[para].push_back(index(i));
+                }
+                continue;
+            }
             const auto display=property(v,b.style,"display");
             if(display=="inline-block" || display=="inline-flex") {
                 const auto end=b.first_run+b.run_count;
                 bool text_only=true;
                 for(uint32_t r=b.first_run;r<end;++r)
                     if(v.runs[r].paragraph!=v.runs[b.first_run].paragraph || v.runs[r].role!=0){text_only=false;break;}
-                if(text_only)atomic_run_end[b.first_run]=std::max(atomic_run_end[b.first_run],end);
+                if(text_only) {
+                    if(b.run_count==1) atomic_run_end[b.first_run]=std::max(atomic_run_end[b.first_run],end);
+                    else {
+                        for(uint32_t r=b.first_run;r<end;++r) run_nowrap[r]=1;
+                        run_atomic_end[end-1]=1;
+                    }
+                }
             }
             run_left[b.first_run]+=f.padding_left+borders[b.style].widths[3]+length(property(v,b.style,"margin-left"),b.style,0);
             run_right[b.first_run+b.run_count-1]+=f.padding_right+borders[b.style].widths[1]+length(property(v,b.style,"margin-right"),b.style,0);
+            const bool is_ib = display == "inline-block" || display == "inline-flex";
+            const float box_top = f.padding_top + borders[b.style].widths[0] + (is_ib ? std::max(0.f, length(property(v, b.style, "margin-top"), b.style, 0)) : 0.f);
+            const float box_bottom = f.padding_bottom + borders[b.style].widths[2] + (is_ib ? std::max(0.f, length(property(v, b.style, "margin-bottom"), b.style, 0)) : 0.f);
             uint32_t previous=none;
             for(uint32_t r=b.first_run;r<b.first_run+b.run_count;++r) {
+                if (box_top > 0) run_top[r] += box_top;
+                if (box_bottom > 0) run_bottom[r] += box_bottom;
                 if(v.runs[r].paragraph!=previous) {
                     previous=v.runs[r].paragraph;
                     paragraph_boxes[previous].push_back(index(i));
@@ -465,8 +512,9 @@ struct dc_drawing_plan {
         unsigned edge_count=0,last_edge=0;
         for(unsigned i=0;i<4;++i)if(b.widths[i]>0 && b.colors[i]>>24){++edge_count;last_edge=i;}
         if(!edge_count && gradient.radial)return;
+        if(command.style<corner_flags.size()) command.flags |= corner_flags[command.style];
         if(edge_count==1 && command.radius>0) {
-            command.stroke=b.widths[last_edge];command.border=b.colors[last_edge];command.flags=1u<<(8+last_edge);
+            command.stroke=b.widths[last_edge];command.border=b.colors[last_edge];command.flags=(command.flags & ~0xf00u) | (1u<<(8+last_edge));
             commands.push_back(command);return;
         }
         bool uniform=true;
@@ -506,10 +554,13 @@ struct dc_drawing_plan {
             const auto &f = fonts[requests[piece.request].style];
             const auto &m = metrics[piece.request];
             float half = f.line_height > 0 ? (f.line_height - (m.descent - m.ascent)) / 2 : 0;
+            const auto run_id = request_runs[piece.request];
+            const float pad_t = run_id < run_top.size() ? run_top[run_id] : 0.f;
+            const float pad_b = run_id < run_bottom.size() ? run_bottom[run_id] : 0.f;
             base_width += piece.width;
-            above = std::max(above, -m.ascent + half + request_shift[piece.request]);
+            above = std::max(above, std::max(-m.ascent + half, -m.ascent + pad_t) + request_shift[piece.request]);
             a.unshifted_above=std::max(a.unshifted_above,-m.ascent+half+std::min(0.f,request_shift[piece.request]));
-            below = std::max(below, m.descent + half - request_shift[piece.request]);
+            below = std::max(below, std::max(m.descent + half, m.descent + pad_b) - request_shift[piece.request]);
             base_em_ascent=std::max(base_em_ascent,m.em_ascent+request_shift[piece.request]);
             base_font_ascent=std::max(base_font_ascent,-m.ascent);
             base_font_descent=std::max(base_font_descent,m.descent);
@@ -530,7 +581,7 @@ struct dc_drawing_plan {
         const auto &base_font = fonts[requests[p.pieces[a.first].request].style];
         const bool compact_ruby = a.reading_count && a.count && base_font.size >= 16.f &&
             base_font.size < 17.f && base_font.line_height >= base_font.size * 1.35f;
-        a.above = a.reading_count ? std::max(above, base_em_ascent + reading_height) : above;
+        a.above = a.reading_count ? std::max({above, base_em_ascent + reading_height, base_em_ascent + reading_em_descent + reading_ascent}) : above;
         a.compact_ruby = compact_ruby;
         a.compact_above = compact_ruby ? above + reading_size * .25f : a.above;
         a.base_above = above;
@@ -600,8 +651,8 @@ struct dc_drawing_plan {
                 a.right = run_right[r];
                 a.width = image_width + a.left + a.right;
                 a.above = container.empty()?length(property(v, run.style, "height"), run.style, 0,
-                                 image_width * natural_h / std::max(1.f, natural_w)):
-                    image_width * natural_h / std::max(1.f,natural_w);
+                                 image_width * natural_h / std::max(.01f, natural_w)):
+                    image_width * natural_h / std::max(.01f,natural_w);
                 a.legal = true;
                 p.atoms.push_back(a);
                 ++r;
@@ -649,7 +700,8 @@ struct dc_drawing_plan {
                 Atom a;
                 a.first = k;
                 a.count = 1;
-                a.legal = (breaks[piece.start + piece.count - 1] & 1) != 0;
+                a.legal = run_nowrap[r] ? (run_atomic_end[r] != 0 && k + 1 == run_end)
+                                        : ((breaks[piece.start + piece.count - 1] & 1) != 0);
                 a.forced = text[piece.start] == '\n' || text[piece.start] == '\r';
                 a.space = text[piece.start] == ' ' || text[piece.start] == '\t';
                 const auto &f = fonts[run.style];
@@ -767,6 +819,15 @@ struct dc_drawing_plan {
         p.commands.clear();
         p.hits.clear();
         const auto &input = v.paragraphs[id];
+        if (p.atoms.empty()) {
+            if (p.marker != none && property(v, input.marker_style, "position") == "absolute") {
+                const auto &r = requests[p.marker];
+                float w = 0;
+                for (uint32_t j = r.start; j < r.start + r.count; ++j) w += advances[j];
+                emit_text(p, {p.marker, r.start, r.count, w}, 0, 0, input.source, false);
+            }
+            return {width, 0, 0};
+        }
         const auto &f = fonts[input.style];
         float y = 0, pending_extra = 0, previous_height = 0;
         bool previous_ruby = false;
@@ -832,7 +893,7 @@ struct dc_drawing_plan {
                 const auto& atom=p.atoms[i];
                 const bool first_source=!id || v.paragraphs[id-1].source!=input.source;
                 const bool first_cell_ruby=!line_count && atom.reading_count &&
-                    (input.cell!=none || (first_source && (f.flags&512)));
+                    (input.cell!=none || (first_source && (f.flags&512) && property(v,input.style,"display")=="inline"));
                 // The body capture starts at its first base line; raised header ink
                 // may overhang that edge instead of translating the entire document.
                 const bool first_source_shift=input.cell==none && !line_count && !atom.reading_count && atom.image==none &&
@@ -912,7 +973,8 @@ struct dc_drawing_plan {
                 float w = 0;
                 for (uint32_t j = r.start; j < r.start + r.count; ++j)
                     w += advances[j];
-                emit_text(p, {p.marker, r.start, r.count, w}, line_start - w - (inside_marker ? 0 : 4),
+                const bool trailing_space = r.count > 0 && text[r.start + r.count - 1] == ' ';
+                emit_text(p, {p.marker, r.start, r.count, w}, line_start - w - (inside_marker || trailing_space ? 0 : 4),
                           baseline, input.source, false);
             }
             float line_height = above + below + leading * 2;
@@ -934,9 +996,20 @@ struct dc_drawing_plan {
     }
 };
 namespace {
-int prepare(void *ptr, const dc_prepared_view *, uint32_t id, uint32_t, dc_text_measurement *out, dc_error *) {
+int prepare(void *ptr, const dc_prepared_view *v, uint32_t id, uint32_t, dc_text_measurement *out, dc_error *) {
     auto &d = *static_cast<dc_drawing_plan *>(ptr);
-    *out = {id, d.paragraphs[id].min_width, d.paragraphs[id].max_width};
+    float marker_width = 0;
+    const auto &p = d.paragraphs[id];
+    if (p.marker != none && d.property(*v, v->paragraphs[id].marker_style, "list-style-position") != "inside" &&
+        d.property(*v, v->paragraphs[id].marker_style, "position") != "absolute") {
+        const auto &r = d.requests[p.marker];
+        float w = 0;
+        for (uint32_t j = r.start; j < r.start + r.count; ++j)
+            w += d.advances[j];
+        const bool trailing_space = r.count > 0 && d.text[r.start + r.count - 1] == ' ';
+        if (w > 0) marker_width = w + (trailing_space ? 0.f : 4.f) + 1.f;
+    }
+    *out = {id, p.min_width, p.max_width, marker_width};
     return 0;
 }
 int wrap(void *ptr, uint64_t id, float width, dc_text_geometry *out, dc_error *e) {
@@ -1106,17 +1179,57 @@ int dc_drawing_finish(dc_drawing_plan *d, dc_error *error) {
                         left, position.y, std::max(right - left, 1.f), position.height});
                 }
                 // Paint ancestor fragments behind descendants, retaining independent padding/borders.
+                struct PlacedInlineBox { uint32_t first_run, run_count; float x, y, width, height; };
+                std::vector<PlacedInlineBox> placed_boxes;
                 const auto& boxes=d->paragraph_boxes[position.paragraph];
                 for(auto it=boxes.rbegin();it!=boxes.rend();++it) {
                     const auto& box=d->v.inline_boxes[*it];const auto& f=d->fonts[box.style];
-                    if(!f.background && !f.stroke)continue;
+                    if(box.run_count==0) {
+                        if(!f.background && !f.stroke)continue;
+                        if(d->property(d->v,box.style,"position")!="absolute")continue;
+                        const PlacedInlineBox* anchor=nullptr;
+                        for(auto pt=placed_boxes.rbegin();pt!=placed_boxes.rend();++pt) {
+                            if(box.first_run>=pt->first_run && box.first_run<pt->first_run+pt->run_count){anchor=&*pt;break;}
+                        }
+                        if(!anchor)continue;
+                        const auto& br=d->borders[box.style];
+                        const auto top_str=d->property(d->v,box.style,"top");
+                        const auto right_str=d->property(d->v,box.style,"right");
+                        const auto left_str=d->property(d->v,box.style,"left");
+                        const auto bottom_str=d->property(d->v,box.style,"bottom");
+                        const auto width_str=d->property(d->v,box.style,"width");
+                        const auto height_str=d->property(d->v,box.style,"height");
+                        float bw=d->length(width_str,box.style,anchor->width,0)+br.widths[1]+br.widths[3]+f.padding_left+f.padding_right;
+                        float bh=anchor->height;
+                        if(!height_str.empty() && height_str!="auto") {
+                            const float hval=d->length(height_str,box.style,anchor->height,0);
+                            bh = hval<=0.001f ? (br.widths[0]+br.widths[2]+f.padding_top+f.padding_bottom)
+                                              : std::max(br.widths[0]+br.widths[2], hval+f.padding_top+f.padding_bottom);
+                        } else {
+                            bh = anchor->height+br.widths[0]+br.widths[2]+f.padding_top+f.padding_bottom;
+                        }
+                        if(width_str.empty() && !left_str.empty() && !right_str.empty()) {
+                            bw=std::max(0.f,anchor->width-d->length(left_str,box.style,anchor->width,0)-d->length(right_str,box.style,anchor->width,0));
+                        }
+                        float bx=anchor->x;
+                        if(!left_str.empty() && left_str!="auto") bx=anchor->x+d->length(left_str,box.style,anchor->width,0);
+                        else if(!right_str.empty() && right_str!="auto") bx=anchor->x+anchor->width-bw-d->length(right_str,box.style,anchor->width,0);
+                        float by=anchor->y;
+                        if(!top_str.empty() && top_str!="auto") by=anchor->y+d->length(top_str,box.style,anchor->height,0);
+                        else if(!bottom_str.empty() && bottom_str!="auto") by=anchor->y+anchor->height-bh-d->length(bottom_str,box.style,anchor->height,0);
+                        if(bw>0 && bh>0) d->emit_box({1,s,0,0,0,box.style,bx,by,bw,bh,0,f.background,f.border,f.stroke,f.radius,0});
+                        continue;
+                    }
                     float left=0,right=0,baseline=std::numeric_limits<float>::quiet_NaN(),top=0,bottom=0;
                     auto emit=[&]() {
                         if(!std::isfinite(baseline))return;
-                        d->emit_box({1,s,0,0,0,box.style,left-f.padding_left-d->borders[box.style].widths[3]+position.x,
-                            top-f.padding_top-d->borders[box.style].widths[0]+position.y,
-                            right-left+f.padding_left+f.padding_right+d->borders[box.style].widths[3]+d->borders[box.style].widths[1],
-                            bottom-top+f.padding_top+f.padding_bottom+d->borders[box.style].widths[0]+d->borders[box.style].widths[2],0,f.background,f.border,f.stroke,f.radius,0});
+                        const float bx=left-f.padding_left-d->borders[box.style].widths[3]+position.x;
+                        const float by=top-f.padding_top-d->borders[box.style].widths[0]+position.y;
+                        const float bw=right-left+f.padding_left+f.padding_right+d->borders[box.style].widths[3]+d->borders[box.style].widths[1];
+                        const float bh=bottom-top+f.padding_top+f.padding_bottom+d->borders[box.style].widths[0]+d->borders[box.style].widths[2];
+                        placed_boxes.push_back({box.first_run,box.run_count,bx,by,bw,bh});
+                        if(f.background || f.stroke)
+                            d->emit_box({1,s,0,0,0,box.style,bx,by,bw,bh,0,f.background,f.border,f.stroke,f.radius,0});
                     };
                     for(const auto& c:paragraph.commands) {
                         if(c.kind!=0 || c.flags&2)continue;
@@ -1134,6 +1247,41 @@ int dc_drawing_finish(dc_drawing_plan *d, dc_error *error) {
                     emit();
                 }
                 for (auto command : paragraph.commands) {
+                    if (command.kind == 0 && command.resource == paragraph.marker &&
+                        d->property(d->v, paragraphInput.marker_style, "position") == "absolute") {
+                        const uint32_t mstyle = paragraphInput.marker_style;
+                        const auto &mf = d->fonts[mstyle];
+                        const auto left_str = d->property(d->v, mstyle, "left");
+                        const auto top_str = d->property(d->v, mstyle, "top");
+                        const auto width_str = d->property(d->v, mstyle, "width");
+                        const auto height_str = d->property(d->v, mstyle, "height");
+                        const float mx = position.marker_x + d->length(left_str, mstyle, position.width, 0);
+                        const bool has_top = !top_str.empty() && top_str != "auto";
+                        if (mf.background || mf.stroke || (!width_str.empty() && width_str != "auto") || (!height_str.empty() && height_str != "auto")) {
+                            const float mw = d->length(width_str, mstyle, position.width, command.width + mf.padding_left + mf.padding_right);
+                            const float mh = d->length(height_str, mstyle, position.height, command.height + mf.padding_top + mf.padding_bottom);
+                            const float my = has_top ? (position.y + d->length(top_str, mstyle, position.height, 0)) : (position.y + command.y);
+                            if (mw > 0 && mh > 0 && (mf.background || mf.stroke)) {
+                                d->emit_box({1, s, 0, 0, 0, mstyle, mx, my, mw, mh, 0, mf.background, mf.border, mf.stroke, mf.radius, 0});
+                            }
+                            const auto &mm = d->metrics[command.resource];
+                            command.x = mx + std::max(0.f, (mw - command.width) * 0.5f);
+                            command.baseline = my + mh * 0.5f - (mm.ascent + mm.descent) * 0.5f;
+                            command.y = command.baseline + mm.ascent;
+                        } else {
+                            command.x = mx;
+                            if (has_top) {
+                                const auto &mm = d->metrics[command.resource];
+                                command.y = position.y + d->length(top_str, mstyle, position.height, 0);
+                                command.baseline = command.y - mm.ascent;
+                            } else {
+                                command.y += position.y;
+                                command.baseline += position.y;
+                            }
+                        }
+                        d->commands.push_back(command);
+                        continue;
+                    }
                     command.x += position.x;
                     if(command.kind==0 && command.resource==paragraph.marker)command.x+=position.marker_x-position.x;
                     command.y += position.y;

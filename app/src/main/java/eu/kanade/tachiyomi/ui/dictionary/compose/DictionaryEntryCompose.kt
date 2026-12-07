@@ -229,6 +229,7 @@ internal class GlossaryLayoutWork(
     val css: ParsedCss,
     val width: Int,
     val index: Int,
+    val definitionIndex: Int = 0,
 )
 
 
@@ -263,9 +264,9 @@ internal suspend fun prepareGlossaryBatch(profilingId: Long, nextWork: () -> Glo
         val out = IdentityHashMap<List<StructuredNode>, NativeGlossaryDocument>()
         NativeCoreCompiler(layout.density, layout.direction, layout.resolver, layout.secondary, layout.border, stats,
             profilingId, planId, workerId, layout.fontFiles, layout.language, layout.compactGlossary,
-            defaultFontFamily = layout.defaultFontFamily).use { core ->
+            defaultFontFamily = layout.defaultFontFamily, eInkMode = layout.eInk).use { core ->
             val documents = core.prepareBatch(pending.map { item ->
-                NativeDrawingInput(nativeCoreRaw(item.nodes), item.css.nativeSourceCss, item.width, item.nodes, item.css)
+                NativeDrawingInput(nativeCoreRaw(item.nodes), item.css.nativeSourceCss, item.width, item.nodes, item.css, item.definitionIndex)
             }, layout.style, dark = layout.style.color.luminance() > 0.5f, checkCancellation = { caller.ensureActive() })
             documents.forEachIndexed { index, document -> out[pending[index].nodes] = document }
             if (profilingId != 0L) NativeRenderDiagnostics.mark(profilingId, planId, "plan.native.batch",
@@ -358,8 +359,14 @@ fun DictionaryEntryCompose(
 ) {
     val context = LocalContext.current
     val appearance = rememberDictionaryRenderAppearance(eInkMode)
-    val bgColor = appearance.bg
-    val onBg = appearance.onBg
+    val resolvedChrome = rememberResolvedNativeChromeStyle(
+        appearance = appearance,
+        customCss = customCss,
+        fontSize = fontSize,
+        compactGlossary = compactGlossary,
+    )
+    val bgColor = if (eInkMode) appearance.bg else resolvedChrome.bgColor
+    val onBg = if (eInkMode) appearance.onBg else resolvedChrome.textColor
     val accent = appearance.accent
     val secondary = appearance.secondary
     val border = appearance.border
@@ -548,6 +555,7 @@ fun DictionaryEntryCompose(
                 accent = accent,
                 fontSize = fontSize,
                 fontFamily = builder.layout.fontFamily,
+                chromeStyle = if (eInkMode) null else resolvedChrome,
                 onTabSelect = onTabSelect,
                 onBack = onBack,
             )
@@ -718,11 +726,17 @@ fun DictionaryEntryCompose(
                     }
                 }
                 else -> {
+                    val activeChrome = effectivePlan.chromeStyle ?: resolvedChrome
                     LazyColumn(
                         modifier = Modifier.fillMaxSize().then(listInputModifier),
                         state = popupListState,
                         userScrollEnabled = !paginatedScrolling,
-                        contentPadding = PaddingValues(start = 4.dp, end = 12.dp, top = 4.dp, bottom = 12.dp),
+                        contentPadding = PaddingValues(
+                            start = (activeChrome.entriesPadLeftDp ?: 4f).dp,
+                            end = (activeChrome.entriesPadRightDp ?: 12f).dp,
+                            top = (activeChrome.entriesPadTopDp ?: 4f).dp,
+                            bottom = (activeChrome.entriesPadBottomDp ?: 12f).dp,
+                        ),
                     ) {
                         items(count = effectivePlan.nativeCards.size, key = { "native-card-$it" },
                             contentType = { "native-card" }) { index ->
@@ -773,7 +787,7 @@ private fun DictionaryViewport(modifier: Modifier, widthPx: Int?, content: @Comp
     }
 }
 
-/** One WebView floating navigation button: 40dp, opacity .4, 24dp arrow, no ripple. */
+/** One WebView floating navigation button: 40dp, opacity .4 (.9 on press/hover), 24dp arrow. */
 @Composable
 private fun FloatingNavButton(
     up: Boolean,
@@ -786,11 +800,21 @@ private fun FloatingNavButton(
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val hovered by interactionSource.collectIsHoveredAsState()
-    val animatedScale by animateFloatAsState(if (pressed) 0.95f else 1f, tween(durationMillis = 100), label = "floatingNavScale")
-    val animatedAlpha by animateFloatAsState(if (hovered) 0.9f else 0.4f, tween(durationMillis = 200), label = "floatingNavAlpha")
+    var tapNonce by remember { mutableIntStateOf(0) }
+    var tapFlash by remember { mutableStateOf(false) }
+    LaunchedEffect(tapNonce) {
+        if (tapNonce > 0) {
+            tapFlash = true
+            delay(180L)
+            tapFlash = false
+        }
+    }
+    val active = pressed || hovered || tapFlash
+    val animatedScale by animateFloatAsState(if (pressed) 0.90f else 1f, tween(durationMillis = 90), label = "floatingNavScale")
+    val animatedAlpha by animateFloatAsState(if (active) 0.92f else 0.4f, tween(durationMillis = 140), label = "floatingNavAlpha")
     // base.css disables all transitions and :active transforms in E-Ink mode.
     val scale = if (eInkMode) 1f else animatedScale
-    val alpha = if (eInkMode) { if (hovered) 0.9f else 0.4f } else animatedAlpha
+    val alpha = if (eInkMode) { if (active) 0.92f else 0.4f } else animatedAlpha
     Box(
         modifier = Modifier
             .size(40.dp)
@@ -801,7 +825,7 @@ private fun FloatingNavButton(
             }
             .then(
                 if (eInkMode) {
-                    Modifier
+                    if (active) Modifier.border(1.dp, contentColor, shape) else Modifier
                 } else {
                     Modifier.shadow(
                         elevation = 4.dp,
@@ -815,8 +839,11 @@ private fun FloatingNavButton(
             .background(bgColor)
             .clickable(
                 interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick,
+                indication = if (eInkMode) null else ripple(bounded = true, color = contentColor),
+                onClick = {
+                    tapNonce++
+                    onClick()
+                },
             ),
         contentAlignment = Alignment.Center,
     ) {
@@ -844,9 +871,59 @@ internal class RenderPlan(
     val layoutContext: NativeGlossaryLayoutContext? = null,
     val nativeCards: List<NativeTermCard> = emptyList(),
     val profilingPlanId: Long = 0L,
+    val chromeStyle: NativeChromeStyle? = null,
 ) {
     companion object {
         val Empty = RenderPlan(emptyList(), emptyMap(), emptyList())
+    }
+}
+
+@Composable
+fun rememberResolvedNativeChromeStyle(
+    customCss: String,
+    fontSize: Int,
+    eInkMode: Boolean,
+    compactGlossary: Boolean = false,
+): NativeChromeStyle {
+    val appearance = rememberDictionaryRenderAppearance(eInkMode)
+    return rememberResolvedNativeChromeStyle(appearance, customCss, fontSize, compactGlossary)
+}
+
+@Composable
+internal fun rememberResolvedNativeChromeStyle(
+    appearance: DictionaryRenderAppearance,
+    customCss: String,
+    fontSize: Int,
+    compactGlossary: Boolean = false,
+): NativeChromeStyle {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val fontScale = density.fontScale
+    return remember(context, appearance, customCss, fontSize, fontScale, compactGlossary) {
+        if (customCss.isBlank()) {
+            NativeChromeStyle.defaults(
+                appearance.onBg, appearance.bg, appearance.border,
+                appearance.accent, appearance.colorScheme.onPrimary,
+            )
+        } else {
+            val base = synchronized(parsedCssCache) {
+                parsedCssCache.base ?: context.assets.open("dictionary/base.css").bufferedReader().use { it.readText() }
+                    .also { parsedCssCache.base = it }
+            }
+            val fullCss = nativeCoreStylesheet(base, customCss, appearance.variables)
+            NativeChromeStyle.resolve(
+                css = fullCss,
+                fontSize = fontSize * fontScale,
+                dark = appearance.isDark,
+                eInk = appearance.eInk,
+                compactGlossary = compactGlossary,
+                defaultFg = appearance.onBg,
+                defaultBg = appearance.bg,
+                defaultBorder = appearance.border,
+                defaultAccent = appearance.accent,
+                defaultOnAccent = appearance.colorScheme.onPrimary,
+            )
+        }
     }
 }
 
@@ -1093,26 +1170,33 @@ internal fun TermCardAnkiActions(
     onAnkiLookup: (Int, Int?, String?, String?, Boolean) -> Unit,
     onBg: Color,
     popupSelection: String? = null,
+    hideAdd: Boolean = false,
+    hideOpen: Boolean = false,
+    buttonSize: androidx.compose.ui.unit.Dp = 28.dp,
+    iconSize: androidx.compose.ui.unit.Dp = 20.dp,
+    buttonColor: Color? = null,
 ) {
     val alreadyAdded = expression in LocalExistingExpressions.current
     val pending = expression in LocalPendingAnkiExpressions.current
-    val showAdd = !alreadyAdded || dupAction != "prevent"
+    val showAdd = !hideAdd && (!alreadyAdded || dupAction != "prevent")
     val addAction = rememberUpdatedState { onAnkiLookup(resultIndex, null, selectedDict, popupSelection, false) }
     val openAction = rememberUpdatedState { onAnkiLookup(resultIndex, null, selectedDict, popupSelection, true) }
     val onAdd = remember { { addAction.value() } }
     val onOpen = remember { { openAction.value() } }
+    val restingTint = buttonColor ?: onBg.copy(alpha = 0.6f)
     if (showAdd) {
         PopupActionButton(
             onClick = onAdd,
             enabled = !pending,
             active = pending,
             onBg = onBg,
+            modifier = Modifier.size(buttonSize),
         ) { highlighted ->
             val iconTint by animateColorAsState(
                 targetValue = when {
                     alreadyAdded -> Color(0xFF4CAF50)
                     highlighted -> onBg
-                    else -> onBg.copy(alpha = 0.6f)
+                    else -> restingTint
                 },
                 animationSpec = tween(durationMillis = 180),
                 label = "ankiAddTint",
@@ -1136,18 +1220,19 @@ internal fun TermCardAnkiActions(
                 contentDescription = null,
                 tint = iconTint,
                 modifier = Modifier
-                    .size(20.dp)
+                    .size(iconSize)
                     .alpha(pulseAlpha),
             )
         }
     }
-    if (alreadyAdded) {
+    if (alreadyAdded && !hideOpen) {
         PopupActionButton(
             onClick = onOpen,
             onBg = onBg,
+            modifier = Modifier.size(buttonSize),
         ) { highlighted ->
             val iconTint by animateColorAsState(
-                targetValue = if (highlighted) onBg else onBg.copy(alpha = 0.6f),
+                targetValue = if (highlighted) onBg else restingTint,
                 animationSpec = tween(durationMillis = 180),
                 label = "ankiOpenTint",
             )
@@ -1155,7 +1240,7 @@ internal fun TermCardAnkiActions(
                 imageVector = Icons.Outlined.MenuBook,
                 contentDescription = null,
                 tint = iconTint,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(iconSize),
             )
         }
     }
@@ -1262,6 +1347,8 @@ internal fun WordAudioButton(
     onBg: Color,
     autoplay: Boolean,
     modifier: Modifier = Modifier,
+    iconSize: androidx.compose.ui.unit.Dp = 20.dp,
+    buttonColor: Color? = null,
 ) {
     val scope = rememberCoroutineScope()
     var playing by remember(expression, reading) { mutableStateOf(false) }
@@ -1284,6 +1371,7 @@ internal fun WordAudioButton(
         if (url != null) WordAudioPlayer.playUrl(url)
     }
 
+    val restingTint = buttonColor ?: onBg.copy(alpha = 0.6f)
     PopupActionButton(
         onClick = {
             playbackRequest?.cancel()
@@ -1313,7 +1401,7 @@ internal fun WordAudioButton(
                 error -> Color(0xFFE57373)
                 playing -> accent
                 highlighted -> onBg
-                else -> onBg.copy(alpha = 0.6f)
+                else -> restingTint
             },
             animationSpec = tween(durationMillis = 180),
             label = "wordAudioTint",
@@ -1322,7 +1410,7 @@ internal fun WordAudioButton(
             imageVector = Icons.Outlined.VolumeUp,
             contentDescription = null,
             tint = iconTint,
-            modifier = Modifier.size(20.dp),
+            modifier = Modifier.size(iconSize),
         )
     }
 }
@@ -1532,53 +1620,73 @@ private fun RecursiveNavBar(
     accent: Color,
     fontSize: Int,
     fontFamily: FontFamily? = null,
+    chromeStyle: NativeChromeStyle? = null,
     onTabSelect: ((Int) -> Unit)?,
     onBack: (() -> Unit)?,
 ) {
     val activeIndex = tabs.indexOfFirst { it.active }.takeIf { it >= 0 } ?: 0
+    val barBg = chromeStyle?.tabsBg ?: hoverBg
+    val barBorder = chromeStyle?.tabsBorderColor ?: border
+    val barGap = (chromeStyle?.tabsGapDp ?: 6f).dp
+    val barPadH = (chromeStyle?.tabsPadHDp ?: 10f).dp
+    val barPadV = (chromeStyle?.tabsPadVDp ?: 6f).dp
+    val chipRadius = (chromeStyle?.tabRadiusDp ?: 6f).dp
+    val chipPadH = (chromeStyle?.tabPadHDp ?: 10f).dp
+    val chipPadV = (chromeStyle?.tabPadVDp ?: 4f).dp
+    val chipShape = RoundedCornerShape(chipRadius)
     Column {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(hoverBg)
-                .padding(horizontal = 6.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                .background(barBg)
+                .padding(horizontal = barPadH, vertical = barPadV),
+            horizontalArrangement = Arrangement.spacedBy(barGap),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (showTabs) {
                 tabs.forEachIndexed { index, tab ->
                     val selected = index == activeIndex
+                    val chipBg = if (selected) (chromeStyle?.tabActiveBg ?: onBg.copy(alpha = 0.10f))
+                    else (chromeStyle?.tabBg ?: Color.Transparent)
+                    val chipBorder = if (selected) (chromeStyle?.tabActiveBorderColor ?: Color.Transparent)
+                    else (chromeStyle?.tabBorderColor ?: Color.Transparent)
+                    val chipText = if (selected) (chromeStyle?.tabActiveColor ?: accent)
+                    else (chromeStyle?.tabColor ?: secondary)
+                    val chipWeight = if (selected || chromeStyle?.tabBold == true) FontWeight.Bold else FontWeight.Normal
                     Text(
                         text = tab.label,
-                        color = if (selected) accent else secondary,
+                        color = chipText,
                         fontSize = (fontSize - 3).sp,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        fontWeight = chipWeight,
                         fontFamily = fontFamily,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(if (selected) onBg.copy(alpha = 0.10f) else Color.Transparent)
+                            .clip(chipShape)
+                            .background(chipBg)
+                            .then(if (chipBorder.alpha > 0f) Modifier.border(1.dp, chipBorder, chipShape) else Modifier)
                             .clickable(enabled = !selected) { onTabSelect?.invoke(index) }
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                            .padding(horizontal = chipPadH, vertical = chipPadV),
                     )
                 }
             } else {
                 val previous = tabs.getOrNull(activeIndex - 1) ?: tabs.first()
                 Text(
                     text = "← " + previous.label,
-                    color = accent,
+                    color = chromeStyle?.tabColor ?: accent,
                     fontSize = (fontSize - 3).sp,
+                    fontWeight = if (chromeStyle?.tabBold == true) FontWeight.Bold else FontWeight.Normal,
                     fontFamily = fontFamily,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(chipShape)
+                        .background(chromeStyle?.tabBg ?: Color.Transparent)
                         .clickable { onBack?.invoke() }
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                        .padding(horizontal = chipPadH, vertical = chipPadV),
                 )
             }
         }
-        HorizontalDivider(color = border)
+        HorizontalDivider(color = barBorder)
     }
 }

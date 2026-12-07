@@ -112,7 +112,7 @@ class Placement {
     }
     float place_flow(const Flow& flow,uint32_t source,float x,float y,float width,unsigned depth,bool crop_outer=false,uint32_t containing_style=none) {
         if(depth>128)throw std::runtime_error("Native layout nesting limit");
-        struct Frame{float x,width,bottom_padding,bottom_margin,content_x,top_padding;uint32_t block,style;};std::vector<Frame> stack;
+        struct Frame{float x,width,bottom_padding,bottom_margin,content_x,top_padding,padding_box_x;uint32_t block,style;};std::vector<Frame> stack;
         const float top=y;float pending_margin=0;bool at_start=crop_outer;
         for(size_t at=0;at<flow.size();++at) {
             const auto& f=flow[at];
@@ -138,11 +138,12 @@ class Placement {
                 // margin is the free one, so the border box sits on the inline-end
                 // edge. Margins stay physical.
                 const auto parent_style=stack.empty()?(containing_style==none?f.index:containing_style):stack.back().style;
-                const float block_x=x+margin.left+(property(parent_style,"direction")=="rtl"?available-box_width:0);
+                float block_x=x+margin.left+(property(parent_style,"direction")=="rtl"?available-box_width:0);
+                if(stack.empty() && block_x<0)block_x=0;
                 const auto block=static_cast<uint32_t>(out.blocks.size());
                 out.blocks.push_back({f.index,source,f.cell,block_x,y+(at_start?0:pending_margin),box_width,0});
                 if(padding.top!=0) {if(!at_start)y+=pending_margin;y+=padding.top;pending_margin=0;at_start=false;}
-                stack.push_back({x,width,padding.bottom,margin.bottom,block_x+padding.left,padding.top,block,f.index});
+                stack.push_back({x,width,padding.bottom,margin.bottom,block_x+padding.left,padding.top,block_x+b.left,block,f.index});
                 x=block_x+padding.left;width=std::max(1.f,box_width-padding.left-padding.right);
             } else if(f.kind==3) {
                 if(stack.empty())throw std::runtime_error("Unbalanced native block flow");
@@ -165,13 +166,29 @@ class Placement {
                             stack.empty()?0.f:stack.back().top_padding;
                         out.engine.block_padding(out.engine.context,f.index,block_padding);
                     }
-                    if(out.engine.wrap(out.engine.context,measured.handle,width,&geometry,error))throw std::runtime_error(error?error->message:"Text wrapping failed");
-                    if(!std::isfinite(geometry.height) || geometry.height<0)throw std::runtime_error("Invalid text geometry");
                     float marker_x=x;
-                    if(v.paragraphs[f.index].marker_bytes)
-                        for(auto frame=stack.rbegin();frame!=stack.rend();++frame)
-                            if(frame->style==v.paragraphs[f.index].marker_style){marker_x=frame->content_x;break;}
-                    ++out.wraps;out.paragraphs.push_back({f.index,source,measured.handle,x,y,width,geometry.height,geometry.lines,marker_x});y+=geometry.height;
+                    if(v.paragraphs[f.index].marker_bytes) {
+                        const uint32_t mstyle=v.paragraphs[f.index].marker_style;
+                        if(property(mstyle,"position")=="absolute") {
+                            bool found=false;
+                            for(auto frame=stack.rbegin();frame!=stack.rend();++frame)
+                                if(property(frame->style,"position")=="relative"){marker_x=frame->padding_box_x;found=true;break;}
+                            if(!found && !stack.empty())marker_x=stack.back().padding_box_x;
+                        } else {
+                            for(auto frame=stack.rbegin();frame!=stack.rend();++frame)
+                                if(frame->style==mstyle){marker_x=frame->content_x;break;}
+                        }
+                    }
+                    float para_x=x, para_width=width;
+                    if(measured.marker_width>0 && marker_x<measured.marker_width) {
+                        const float shift=measured.marker_width-marker_x;
+                        para_x+=shift;
+                        para_width=std::max(1.f,para_width-shift);
+                        marker_x+=shift;
+                    }
+                    if(out.engine.wrap(out.engine.context,measured.handle,para_width,&geometry,error))throw std::runtime_error(error?error->message:"Text wrapping failed");
+                    if(!std::isfinite(geometry.height) || geometry.height<0)throw std::runtime_error("Invalid text geometry");
+                    ++out.wraps;out.paragraphs.push_back({f.index,source,measured.handle,para_x,y,para_width,geometry.height,geometry.lines,marker_x});y+=geometry.height;
                 } else if(f.kind==1) {
                     const auto style=v.tables[f.index].style;
                     const auto margin=edges(style,EdgeKind::margin,width);

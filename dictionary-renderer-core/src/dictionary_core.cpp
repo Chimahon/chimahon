@@ -167,7 +167,7 @@ void typed_source(Storage &storage, dc_typed_source input) {
     while (cursor < count) node(node, 0);
     storage.end(root);
     storage.sources.push_back({root, checked_index(storage.tokens.size()), true,
-        first_operation, checked_index(storage.operations.size())});
+        first_operation, checked_index(storage.operations.size()), true});
 }
 }
 

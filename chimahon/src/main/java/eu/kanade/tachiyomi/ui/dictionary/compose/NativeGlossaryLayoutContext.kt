@@ -40,6 +40,8 @@ public class NativeGlossaryLayoutContext(
     val compactTags: Boolean = false,
     /** Generic platform font family ("sans-serif" or "serif") matching the WebView base font. */
     val defaultFontFamily: String = "sans-serif",
+    /** E-Ink mode flag mirrored onto html[data-chima-eink-mode="true"]. */
+    val eInk: Boolean = false,
 ) {
     init { require(viewportWidth >= 0 && viewportWidth != Constraints.Infinity) }
 

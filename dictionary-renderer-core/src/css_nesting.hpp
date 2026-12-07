@@ -94,7 +94,17 @@ inline void flatten_css(lxb_css_rule_list_t* list,const std::string& parent,std:
         const auto resolved=generated_selector(nested_selector(selector,parent));
         if(declarations && declarations->first) {
             output+=resolved+"{";
-            css_require(lxb_css_rule_declaration_list_serialize(declarations,css_append,&output));output+="}\n";
+            for(auto* item=declarations->first;item;item=item->next) {
+                css_require(lxb_css_rule_serialize(item,css_append,&output));
+                if(item->type==LXB_CSS_RULE_DECLARATION) {
+                    auto* decl=lxb_css_rule_declaration(item);
+                    // Lexbor's rule serializer omits !important for LXB_CSS_PROPERTY__UNDEF
+                    // (which includes var(), color-mix(), calc(), etc.); preserve it here.
+                    if(decl->important && decl->type==LXB_CSS_PROPERTY__UNDEF) output+=" !important";
+                }
+                output+=';';
+            }
+            output+="}\n";
         }
         if(child)flatten_css(child,resolved,output,depth+1);
     }

@@ -5,7 +5,7 @@
 extern "C" {
 #endif
 typedef struct dc_layout_document dc_layout_document;
-typedef struct dc_text_measurement { uint64_t handle; float min_width, max_width; } dc_text_measurement;
+typedef struct dc_text_measurement { uint64_t handle; float min_width, max_width, marker_width; } dc_text_measurement;
 typedef struct dc_text_geometry { float width, height; uint32_t lines; } dc_text_geometry;
 /* One prepared handle per paragraph. Intrinsic widths and allocated wrapping use
  * the SAME handle; no JSON, selector matching, or semantic lowering in callbacks.
