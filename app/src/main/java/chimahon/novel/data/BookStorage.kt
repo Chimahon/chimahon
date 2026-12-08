@@ -1,10 +1,17 @@
 package chimahon.novel.data
 
+import chimahon.novel.audio.AudioStore
 import chimahon.novel.data.epub.EpubBook
 import chimahon.novel.data.epub.EpubParseException
 import chimahon.novel.data.epub.EpubParser
 import chimahon.novel.source.LocalNovelFiles
+import chimahon.novel.source.NovelLocalSource
+import chimahon.novel.ui.detail.SourceChapterBookBuilder
 import eu.kanade.tachiyomi.util.lang.Hash
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import tachiyomi.domain.novel.model.Novel
 import tachiyomi.domain.novel.repository.NovelRepository
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
@@ -28,8 +35,10 @@ object BookStorage {
         return EpubParser.parse(directory)
     }
 
+    internal fun isSourceBook(bookId: String) = bookId.startsWith("src_")
+
     fun getBookDirectory(context: android.content.Context, bookId: String): File {
-        if (bookId.startsWith("src_")) return File(getBooksDirectory(context), bookId)
+        if (isSourceBook(bookId)) return File(getBooksDirectory(context), bookId)
         localBooksRoot?.let { root ->
             val pub = File(root, bookId)
             if (pub.isDirectory) return pub
@@ -194,6 +203,10 @@ object BookStorage {
     fun firstReadableDir(vararg candidates: File): File? =
         candidates.firstOrNull { hasImportedBookContent(it) }
 
+    private fun containsBook(directory: File): Boolean =
+        directory.listFiles()?.any { it.isFile && it.extension.equals("epub", ignoreCase = true) } == true ||
+            hasImportedBookContent(directory)
+
     /**
      * Single readability verdict shared by the badge and the tap handler's
      * gate: extracted content anywhere, a loose `.epub` waiting in a public
@@ -203,12 +216,7 @@ object BookStorage {
     fun hasReadableBookContent(context: android.content.Context, bookId: String): Boolean {
         if (bookId.isBlank()) return false
         val dir = getBookDirectory(context, bookId)
-        if (hasImportedBookContent(dir)) return true
-        if (dir.isDirectory && dir.listFiles()
-            ?.any { it.isFile && it.extension.equals("epub", ignoreCase = true) } == true
-        ) {
-            return true
-        }
+        if (containsBook(dir)) return true
         if (LocalNovelFiles.hasPublicBookEpub(context, bookId)) return true
         if (hasImportedBookContent(LocalNovelFiles.extractedCacheDir(context, bookId))) return true
         return false
@@ -238,12 +246,21 @@ object BookStorage {
         }
     }
 
-    fun deleteBook(context: android.content.Context, bookId: String): Boolean {        var deletedAny = false
+    suspend fun deleteBook(context: android.content.Context, bookId: String): Boolean = withContext(Dispatchers.IO) {
+        LocalNovelFiles.mutationLock.withLock { deleteBookFiles(context, bookId) }
+    }
+
+    private suspend fun deleteBookFiles(context: android.content.Context, bookId: String): Boolean {
+        val deleted = mutableSetOf<String>()
+        val failed = mutableSetOf<String>()
+        fun recordDeletion(key: String, success: Boolean) {
+            if (success) deleted.add(key) else failed.add(key)
+        }
         // Public original first, UniFile-first (one path for file and tree
         // schemes alike).
         runCatching { LocalNovelFiles.publicRootUni(context)?.findFile(bookId) }
             .getOrNull()?.takeIf { it.isDirectory }?.let { uni ->
-                if (runCatching { uni.delete() }.getOrDefault(false)) deletedAny = true
+                recordDeletion(bookId, runCatching { uni.delete() }.getOrDefault(false))
             }
         // Private/File copies. getBookDirectory is extraction-aware, but a
         // File-public hit shadows the extracted cache, so it goes explicitly below.
@@ -258,12 +275,22 @@ object BookStorage {
                 .map { getBookDirectory(context, it.id) }
         }.getOrNull().orEmpty()
 
-        (duplicateDirs + bookDir).distinctBy { it.absolutePath }
-            .filter { it.exists() }
-            .forEach { if (delete(it)) deletedAny = true }
-        LocalNovelFiles.extractedCacheDir(context, bookId).takeIf { it.exists() }?.let {
-            if (delete(it)) deletedAny = true
+        val cache = LocalNovelFiles.extractedCacheDir(context, bookId)
+        // A cache may still be present while the provider holding the original is unavailable.
+        var deletedAny = deleted.isNotEmpty()
+        for (dir in (duplicateDirs + bookDir + cache).distinct()) {
+            if (!dir.exists()) continue
+            val ownsBook = dir.parentFile != cache.parentFile && containsBook(dir)
+            val success = delete(dir)
+            if (success) deletedAny = true
+            if (!success || ownsBook) recordDeletion(dir.name, success)
         }
+        val removed = deleted - failed
+        // Older local-source detail screens opened the same EPUB under a source reader key.
+        val oldSourceKeys = removed.map { folder ->
+            SourceChapterBookBuilder.bookId(Novel.LOCAL_SOURCE_ID, NovelLocalSource.novelUrl(folder))
+        }
+        AudioStore.delete(context, removed + oldSourceKeys)
         if (deletedAny) {
             chimahon.widget.ImmersionWidgetSignals.notifyNovelsChanged()
         }

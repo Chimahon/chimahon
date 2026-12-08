@@ -48,7 +48,7 @@ internal fun Uri.resolveUri(context: Context): String? {
 
 internal fun Uri.getFileName(context: Context): String? {
     return try {
-        context.contentResolver.query(this, null, null, null, null)?.use { cursor ->
+        context.contentResolver.query(this, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
             val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
             if (nameIndex != -1 && cursor.moveToFirst()) {
                 cursor.getString(nameIndex)

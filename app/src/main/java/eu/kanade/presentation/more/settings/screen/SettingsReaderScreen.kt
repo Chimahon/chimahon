@@ -28,6 +28,8 @@ import logcat.LogPriority
 import tachiyomi.core.common.util.lang.launchNonCancellable
 import tachiyomi.core.common.util.lang.withUIContext
 import tachiyomi.core.common.util.system.logcat
+import tachiyomi.domain.library.service.AutomaticListening
+import tachiyomi.domain.library.service.NovelLibraryPreferences
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.kmk.KMR
 import tachiyomi.i18n.sy.SYMR
@@ -49,6 +51,7 @@ object SettingsReaderScreen : SearchableSettings {
     @Composable
     override fun getPreferences(): List<Preference> {
         val readerPref = remember { Injekt.get<ReaderPreferences>() }
+        val novelPreferences = remember { Injekt.get<NovelLibraryPreferences>() }
         // SY -->
         val forceHorizontalSeekbar by readerPref.forceHorizontalSeekbar().collectAsState()
         // SY <--
@@ -112,6 +115,34 @@ object SettingsReaderScreen : SearchableSettings {
             SY <-- */
             getDisplayGroup(readerPreferences = readerPref),
             getEInkGroup(readerPreferences = readerPref),
+            Preference.PreferenceGroup(
+                title = stringResource(MR.strings.pref_listening),
+                preferenceItems = persistentListOf(
+                    Preference.PreferenceItem.ListPreference(
+                        preference = novelPreferences.automaticListening(),
+                        title = stringResource(MR.strings.pref_automatic_listening),
+                        entries = persistentMapOf(
+                            AutomaticListening.NEVER to stringResource(MR.strings.lock_never),
+                            AutomaticListening.ALWAYS to stringResource(MR.strings.lock_always),
+                            AutomaticListening.REMEMBER to stringResource(MR.strings.listening_remember),
+                        ),
+                        subtitleProvider = { value, _ ->
+                            stringResource(
+                                when (value) {
+                                    AutomaticListening.NEVER -> MR.strings.listening_never_summary
+                                    AutomaticListening.ALWAYS -> MR.strings.listening_always_summary
+                                    AutomaticListening.REMEMBER -> MR.strings.listening_remember_summary
+                                },
+                            )
+                        },
+                    ),
+                    Preference.PreferenceItem.SwitchPreference(
+                        preference = novelPreferences.copyAudioFiles(),
+                        title = stringResource(MR.strings.pref_copy_novel_audio),
+                        subtitle = stringResource(MR.strings.pref_copy_novel_audio_summary),
+                    ),
+                ),
+            ),
             getReadingGroup(readerPreferences = readerPref),
             getPagedGroup(readerPreferences = readerPref),
             getWebtoonGroup(readerPreferences = readerPref),

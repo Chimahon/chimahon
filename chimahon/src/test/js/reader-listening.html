@@ -1,0 +1,42 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Listening cue regressions</title>
+<script src="../../main/assets/novel/reader.js"></script>
+<body>
+<script>
+(async () => {
+    const reader = window.hoshiReader;
+    function check(condition, message) {
+        if (!condition) throw new Error(message);
+    }
+    function chapter(html) {
+        document.body.innerHTML = html;
+        reader.audioCursor = null;
+        reader.audioIndex = null;
+    }
+    for (const [html, cue, expected] of [
+        ['<p>the<em>atre</em></p>', 'the', null],
+        ['<p>the<em>atre</em></p>', 'atre', null],
+        ['<p>the<em>atre</em></p>', 'theatre', 0],
+        ['<p>the <em>stage</em></p>', 'the', 0],
+        ['<p>the<br>stage</p>', 'the', 0],
+        ['<p>the</p><p>stage</p>', 'the', 0],
+    ]) {
+        chapter(html);
+        check(reader.visibleAudioCue([cue], 0) === expected, html + ' / ' + cue);
+    }
+
+    chapter('<p>First chapter line.</p><p>Next chapter line.</p>');
+    reader.continuousMode = true;
+    reader.followCue('First chapter line', 0);
+    await reader.restoreProgress(0, false);
+    reader.followCue('First chapter line', 0);
+    const [node] = reader.audioTextIndex().offsets[reader.audioCursor.start];
+    check(node.isConnected && node.data.startsWith('First'), 'restored cue points outside the chapter');
+    document.title = 'PASS';
+})().catch(error => {
+    document.title = 'FAIL';
+    document.body.textContent = error.message;
+    throw error;
+});
+</script>

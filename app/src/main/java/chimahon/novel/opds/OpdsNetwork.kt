@@ -4,8 +4,6 @@ import eu.kanade.tachiyomi.network.NetworkHelper
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import okhttp3.Call
 import okhttp3.OkHttpClient
@@ -14,8 +12,6 @@ import okhttp3.logging.HttpLoggingInterceptor
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import eu.kanade.tachiyomi.network.awaitSuccess
-import java.io.ByteArrayOutputStream
-import java.io.InputStream
 
 /** Keep private OPDS feed keys out of optional HTTP request logging. */
 internal object OpdsNetwork {
@@ -35,18 +31,5 @@ internal object OpdsNetwork {
         } finally {
             cancellation.cancel()
         }
-    }
-
-    suspend fun readLimited(input: InputStream, limit: Int): ByteArray {
-        val output = ByteArrayOutputStream()
-        val buffer = ByteArray(8192)
-        while (true) {
-            currentCoroutineContext().ensureActive()
-            val count = input.read(buffer)
-            if (count < 0) break
-            require(output.size() + count <= limit) { "OPDS response is too large" }
-            output.write(buffer, 0, count)
-        }
-        return output.toByteArray()
     }
 }

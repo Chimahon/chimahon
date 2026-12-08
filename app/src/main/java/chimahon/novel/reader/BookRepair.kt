@@ -5,6 +5,8 @@ import chimahon.novel.data.epub.EpubBook
 import chimahon.novel.data.epub.EpubParser
 import chimahon.novel.data.epub.SpineItemType
 import chimahon.novel.source.LocalNovelFiles
+import com.hippo.unifile.UniFile
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 
 /**
@@ -70,7 +72,7 @@ suspend fun cleanBrokenBookFiles(
     context: Context,
     bookId: String,
     rootDir: File,
-): BookCleanReport {
+): BookCleanReport = LocalNovelFiles.mutationLock.withLock {
     var cacheDropped = false
     var treePruned = false
 
@@ -83,39 +85,28 @@ suspend fun cleanBrokenBookFiles(
     }
 
     val fileHasEpub = rootDir.isDirectory && runCatching {
-        rootDir.listFiles()?.any { it.isFile && it.extension.equals("epub", ignoreCase = true) } == true
+        val files = UniFile.fromFile(rootDir)?.listFiles().orEmpty()
+        LocalNovelFiles.eligibleEpubs(files.asList()).any()
     }.getOrDefault(false)
     val uniHasEpub = LocalNovelFiles.hasPublicBookEpub(context, bookId)
     val sourceEpubPresent = fileHasEpub || uniHasEpub
 
     if (rootDir.isDirectory && fileHasEpub) {
         treePruned = runCatching {
-            var pruned = false
-            rootDir.listFiles()
-                ?.filterNot { it.isFile && it.extension.equals("epub", ignoreCase = true) }
-                ?.forEach {
-                    if (runCatching { if (it.isDirectory) it.deleteRecursively() else it.delete() }.getOrDefault(false)) {
-                        pruned = true
-                    }
-                }
-            pruned
+            LocalNovelFiles.pruneExtractedFiles(checkNotNull(UniFile.fromFile(rootDir)))
         }.getOrDefault(false)
     }
 
     if (!fileHasEpub) {
         runCatching {
             val uniDir = LocalNovelFiles.publicRootUni(context)?.findFile(bookId)
-            val uniHasEpub = uniDir?.takeIf { it.isDirectory }?.let { dir ->
-                runCatching { dir.listFiles() }.getOrNull()
-                    ?.any { it.isFile && it.name?.endsWith(".epub", ignoreCase = true) == true } == true
-            } == true
             if (uniHasEpub && uniDir != null && uniDir.isDirectory) {
-                if (LocalNovelFiles.pruneUniDirToEpubs(uniDir)) treePruned = true
+                if (LocalNovelFiles.pruneExtractedFiles(uniDir, context = context)) treePruned = true
             }
         }
     }
 
-    return BookCleanReport(
+    BookCleanReport(
         cacheDropped = cacheDropped,
         treePruned = treePruned,
         sourceEpubPresent = sourceEpubPresent,

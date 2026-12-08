@@ -63,9 +63,20 @@ sealed interface WebViewCommand {
     data class ApplySettings(val settings: ReaderSettings) : WebViewCommand
     data class ChangeFocusMode(val focusMode: Boolean) : WebViewCommand
     data class Paginate(val forward: Boolean) : WebViewCommand
+    data class FindVisibleAudioLine(val lines: List<String>, val active: Int, val ahead: Boolean, val onResult: (Int?) -> Unit) : WebViewCommand
+    enum class CueNavigation { HIGHLIGHT, ADVANCE, REVEAL }
+    data class FollowCue(
+        val text: String?,
+        val index: Int,
+        val before: String,
+        val after: String,
+        val navigation: CueNavigation = CueNavigation.HIGHLIGHT,
+        val targetUrl: String? = null,
+        val onChapterNeeded: ((Boolean) -> Unit)? = null,
+    ) : WebViewCommand
     data object ClearSelection : WebViewCommand
     data class HighlightSelection(val charCount: Int) : WebViewCommand
-    data class GetSelectionRects(val charCount: Int, val startOffset: Int = 0) : WebViewCommand
+    data class GetSelectionRects(val charCount: Int, val startOffset: Int, val onResult: (String) -> Unit) : WebViewCommand
 }
 
 data class ReaderSettings(
@@ -85,6 +96,7 @@ data class ReaderSettings(
     val avoidPageBreak: Boolean = true,
     val hideFurigana: Boolean = false,
     val layoutAdvanced: Boolean = false,
+    val eInkMode: Boolean = false,
     val tapZonePercent: Int = 20,
     val continuousMode: Boolean = false,
 )
@@ -1272,11 +1284,13 @@ class ReaderViewModel(
      * file books resolve to their real path, virtual books to the stable
      * package-shaped URL the view, dedupe and link matching all share.
      */
-    private fun chapterFileUrl(spineIndex: Int): String? {
+    internal fun chapterFileUrl(spineIndex: Int): String? {
         val href = document.getChapterHref(spineIndex) ?: return null
         val baseDir = document.extractedDir ?: rootUrl
         return "file://${File(baseDir, href).absolutePath.replace("\\", "/")}"
     }
+
+    internal fun cachedChapterHtml(index: Int): String? = document.contentOverride[index] ?: readPackageFile(index)
 
     private fun sendChapter(html: String) {
         // Throw (don't silently drop): callers map failure to the error card,

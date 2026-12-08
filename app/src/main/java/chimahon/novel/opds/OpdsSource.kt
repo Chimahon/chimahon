@@ -2,6 +2,7 @@ package chimahon.novel.opds
 
 import android.content.Context
 import androidx.preference.PreferenceScreen
+import chimahon.novel.data.readLimited
 import eu.kanade.tachiyomi.network.NetworkHelper
 import eu.kanade.tachiyomi.network.NetworkPreferences
 import eu.kanade.tachiyomi.source.model.FilterList
@@ -77,7 +78,7 @@ class OpdsSource(
         OpdsNetwork.read(client.newCall(request.build())) { response ->
             val body = response.body
             require(body.contentLength() <= MAX_FEED_BYTES) { "OPDS catalog is too large" }
-            val bytes = body.byteStream().use { OpdsNetwork.readLimited(it, MAX_FEED_BYTES) }
+            val bytes = body.byteStream().use { it.readLimited(MAX_FEED_BYTES, "OPDS response is too large") }
             bytes.toString(Charsets.UTF_8) to response.request.url.toString()
         }
     }
@@ -116,7 +117,7 @@ class OpdsSource(
                 try {
                     OpdsNetwork.read(client.newCall(request.build())) { response ->
                         require(response.body.contentLength() <= MAX_FEED_BYTES)
-                        val bytes = response.body.byteStream().use { OpdsNetwork.readLimited(it, MAX_FEED_BYTES) }
+                        val bytes = response.body.byteStream().use { it.readLimited(MAX_FEED_BYTES, "OPDS response is too large") }
                         temporary.writeBytes(bytes)
                     }
                     check(temporary.length() > 0 && temporary.renameTo(target))

@@ -51,9 +51,11 @@ object SourceChapterBookBuilder {
         .replace(">", "%3E")
         .replace("\"", "%22")
 
-    fun bookId(source: NovelSource, novel: SNNovel): String {
-        val key = "${source.id}:${novel.url.ifBlank { novel.title }}"
-        return "src_${source.id}_${key.sha256().take(16)}"
+    fun bookId(source: NovelSource, novel: SNNovel) = bookId(source.id, novel.url.ifBlank { novel.title })
+
+    internal fun bookId(sourceId: Long, urlOrTitle: String): String {
+        val key = "$sourceId:$urlOrTitle"
+        return "src_${sourceId}_${key.sha256().take(16)}"
     }
 
     internal fun chapterContentToXhtml(content: ChapterContent, baseUrl: String = ""): String = when (content) {

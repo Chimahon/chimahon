@@ -11,10 +11,13 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Modifier
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.core.graphics.ColorUtils
 import androidx.core.view.WindowCompat
+import chimahon.novel.audio.BookListening
 import chimahon.novel.data.BookMetadata
 import chimahon.novel.data.BookStorage
 import chimahon.novel.data.NovelReaderSettings
@@ -22,12 +25,11 @@ import chimahon.novel.sync.ttu.ReaderLifecycleAutoSyncEvent
 import chimahon.novel.sync.ttu.readerLifecycleAutoSyncPlan
 import chimahon.ocr.OcrLanguage
 import chimahon.ocr.OcrResult
-import androidx.core.graphics.ColorUtils
-import uy.kohesive.injekt.Injekt
-import uy.kohesive.injekt.api.get
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import tachiyomi.domain.novel.repository.NovelRepository
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.get
 import java.io.File
 
 open class NovelReaderActivity : ComponentActivity() {
@@ -136,23 +138,10 @@ open class NovelReaderActivity : ComponentActivity() {
     }
 
     /** Override in subclass to receive text selection events from the reader. */
-    protected open fun onLookupRequested(word: String, sentence: String, x: Float, y: Float, w: Float, h: Float) = Unit
+    protected open fun onLookupRequested(lookup: ReaderLookup) = Unit
 
     /** Override in the app host so interactive OCR follows the configured engine. */
     protected open suspend fun recognizeImage(bitmap: Bitmap, language: OcrLanguage): List<OcrResult> = emptyList()
-
-    /** Override to open a lookup backed by an OCR image for Anki screenshot fields. */
-    protected open fun onImageOcrLookupRequested(
-        word: String,
-        sentence: String,
-        sentenceOffset: Int,
-        x: Float,
-        y: Float,
-        w: Float,
-        h: Float,
-        vertical: Boolean,
-        bitmap: Bitmap,
-    ) = onLookupRequested(word, sentence, x, y, w, h)
 
     /** Override in subclass to receive the sentence context after onLookupRequested. */
     protected open fun onSentenceReady(sentence: String) = Unit
@@ -172,9 +161,6 @@ open class NovelReaderActivity : ComponentActivity() {
 
     /** Subclasses can override to pass a profile ID for per-profile settings. */
     protected open fun getSettingsNamespace(): String? = null
-
-    /** Override to receive selection rects from JS for native highlight overlay. */
-    protected open fun getSelectionRectsCallback(): ((String) -> Unit)? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -236,7 +222,7 @@ open class NovelReaderActivity : ComponentActivity() {
                         setSystemBarsVisibility(visible)
                     },
                     onThemeChanged = { bgColor -> updateSystemBarsTheme(bgColor) },
-                    onLookupRequested = { word, sentence, x, y, w, h -> onLookupRequested(word, sentence, x, y, w, h) },
+                    onLookupRequested = ::onLookupRequested,
                     onSentenceReady = { sentence -> onSentenceReady(sentence) },
                     onDismissPopupRequested = { onDismissPopupRequested() },
                     isPopupActive = isPopupActive,
@@ -244,13 +230,13 @@ open class NovelReaderActivity : ComponentActivity() {
                         readerViewModel = viewModel
                         viewModel?.let { onReaderViewModelReady(it) }
                     },
+                    listening = remember(readerViewModel) {
+                        readerViewModel?.let { BookListening.forBook(this@NovelReaderActivity, root.name, it.isLocalBook) }
+                    },
                     additionalSettings = { AdditionalAppearanceSettings() },
                     settingsNamespace = getSettingsNamespace(),
-                    onSelectionRectsReceived = getSelectionRectsCallback(),
                     recognizeImage = { bitmap, language -> recognizeImage(bitmap, language) },
-                    onImageOcrLookupRequested = { word, sentence, sentenceOffset, x, y, w, h, vertical, bitmap ->
-                        onImageOcrLookupRequested(word, sentence, sentenceOffset, x, y, w, h, vertical, bitmap)
-                    },
+
                 )
                 PopupOverlay()
             }

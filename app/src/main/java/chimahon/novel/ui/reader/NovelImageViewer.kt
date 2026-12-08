@@ -95,17 +95,6 @@ private data class NovelOcrLine(
     val rotation: Float,
 )
 
-private data class NovelOcrLookup(
-    val lookupText: String,
-    val sentence: String,
-    val sentenceOffset: Int,
-    val x: Float,
-    val y: Float,
-    val width: Float,
-    val height: Float,
-    val vertical: Boolean,
-)
-
 private data class NovelOcrLineTarget(
     val block: NovelOcrBlock,
     val line: NovelOcrLine,
@@ -131,7 +120,7 @@ fun NovelImageViewer(
     ocrLanguage: OcrLanguage = OcrLanguage.JAPANESE,
     ocrScanResolution: String = "",
     recognizeImage: suspend (Bitmap, OcrLanguage) -> List<OcrResult> = { _, _ -> emptyList() },
-    onOcrLookupRequested: (String, String, Int, Float, Float, Float, Float, Boolean, Bitmap) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
+    onOcrLookupRequested: (ReaderLookup) -> Unit = {},
     isPopupActive: Boolean = false,
     onDismissPopupRequested: () -> Unit = {},
     onDismiss: () -> Unit,
@@ -343,7 +332,7 @@ private class NovelImageView(context: Context) : FrameLayout(context) {
     var onViewClicked: (() -> Unit)? = null
     var onLoadComplete: ((Boolean) -> Unit)? = null
     var onImageLongPressed: ((Float, Float) -> Unit)? = null
-    var onOcrLookup: ((String, String, Int, Float, Float, Float, Float, Boolean, Bitmap) -> Unit)? = null
+    var onOcrLookup: ((ReaderLookup) -> Unit)? = null
     var scanWholeWord: Boolean = false
         set(value) {
             field = value
@@ -403,17 +392,7 @@ private class NovelImageView(context: Context) : FrameLayout(context) {
             val lookup = ssiv.getOcrLookup(event.x, event.y)
             val bitmap = loadedBitmap
             if (lookup != null && bitmap != null) {
-                onOcrLookup?.invoke(
-                    lookup.lookupText,
-                    lookup.sentence,
-                    lookup.sentenceOffset,
-                    lookup.x,
-                    lookup.y,
-                    lookup.width,
-                    lookup.height,
-                    lookup.vertical,
-                    bitmap,
-                )
+                onOcrLookup?.invoke(lookup.copy(screenshot = bitmap))
             } else if (isPopupActive) {
                 onDismissPopup?.invoke()
             } else if (isOutsideImage(event.x, event.y)) {
@@ -486,7 +465,7 @@ private class NovelSubsamplingImageView(context: Context) : SubsamplingScaleImag
         invalidate()
     }
 
-    fun getOcrLookup(viewX: Float, viewY: Float): NovelOcrLookup? {
+    fun getOcrLookup(viewX: Float, viewY: Float): ReaderLookup? {
         if (!isReady || ocrBlocks.isEmpty()) return null
         val lines = ocrBlocks.flatMap { block ->
             if (block.lines.isEmpty()) {
@@ -542,7 +521,7 @@ private class NovelSubsamplingImageView(context: Context) : SubsamplingScaleImag
         val location = IntArray(2)
         getLocationOnScreen(location)
 
-        return NovelOcrLookup(
+        return ReaderLookup(
             lookupText = lookupText,
             sentence = target.block.displayText,
             sentenceOffset = hit.textOffset,

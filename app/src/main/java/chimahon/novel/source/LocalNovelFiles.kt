@@ -5,10 +5,12 @@ import android.content.Context
 import chimahon.novel.data.BookImporter
 import chimahon.novel.data.BookStorage
 import com.hippo.unifile.UniFile
+import kotlinx.coroutines.sync.Mutex
 import tachiyomi.domain.storage.service.StorageManager
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.File
+import java.util.UUID
 
 /**
  * Public local-novels folder (`<base>/localnovel/`, manga `<base>/local/`
@@ -17,12 +19,13 @@ import java.io.File
  *
  * SAF (manga/anime parity): the storage base is a document tree that often
  * has no raw file path, so every File-based lookup has a UniFile twin.
- * Public books are `.epub`-only; extraction always lives in the private
+ * Public book folders hold the EPUB and optional audio files. Extraction lives in the private
  * cache (see [ensureExtracted]), so the whole File-based engine (parser,
  * reader, downloads) keeps working unchanged on any scheme. Cache dirs are
  * named by stableId, keeping DB/URL identity intact.
  */
 object LocalNovelFiles {
+    internal val mutationLock = Mutex()
 
     fun publicRoot(context: Context): File? = runCatching {
         val manager: StorageManager = Injekt.get()
@@ -50,17 +53,31 @@ object LocalNovelFiles {
         File(extractedCacheDir(context, stableId), EXTRACT_MARKER).isFile
 
     /**
-     * The book's top-level `.epub` in the public tree, any scheme. Public
-     * books are epub-only; extraction always lives in the private cache, so
+     * The book's top-level `.epub` in the public tree, any scheme.
+     * Extraction always lives in the private cache, so
      * even file-scheme books extract from here.
      */
     fun findSourceEpub(context: Context, stableId: String): UniFile? {
         if (stableId.isBlank()) return null
         val bookUni = publicRootUni(context)?.findFile(stableId)
             ?.takeIf { it.isDirectory } ?: return null
-        return bookUni.listFiles()
-            ?.filter { it.isFile && it.name?.endsWith(".epub", ignoreCase = true) == true }
-            ?.maxByOrNull { it.length() }
+        return sourceEpub(bookUni.listFiles().orEmpty().asList())
+    }
+
+    internal fun importMarker(name: String) = ".chimahon-import-${UUID.nameUUIDFromBytes(name.encodeToByteArray())}.part"
+
+    internal fun sourceEpub(files: List<UniFile>): UniFile? = eligibleEpubs(files).maxByOrNull { it.length() }
+
+    internal fun eligibleEpubs(files: List<UniFile>): Sequence<UniFile> {
+        val markers = files.filter { it.name?.startsWith(".chimahon-import-") == true }.associateBy { it.name }
+        // Older builds could leave an incomplete EPUB beside its import marker.
+        return files.asSequence()
+            .filter { it.isFile && it.name?.endsWith(".epub", ignoreCase = true) == true }
+            .filter { file ->
+                if (markers.isEmpty()) return@filter true
+                val marker = markers[importMarker(file.name.orEmpty())]
+                marker == null || marker.openInputStream().use { it.read() == 1 }
+            }
     }
 
     /** A public book folder exists (any scheme) — light check, never extracts. */
@@ -72,24 +89,24 @@ object LocalNovelFiles {
     /** A public book folder holding a top-level `.epub` — light check, never extracts. */
     fun hasPublicBookEpub(context: Context, stableId: String): Boolean {
         if (stableId.isBlank()) return false
-        val bookUni = publicRootUni(context)?.findFile(stableId)?.takeIf { it.isDirectory } ?: return false
-        return runCatching { bookUni.listFiles() }.getOrNull()
-            ?.any { it.isFile && it.name?.endsWith(".epub", ignoreCase = true) == true } == true
+        val book = publicRootUni(context)?.findFile(stableId)?.takeIf { it.isDirectory } ?: return false
+        return runCatching { eligibleEpubs(book.listFiles().orEmpty().asList()).any() }.getOrDefault(false)
     }
 
     /**
-     * Deletes everything inside a document-tree book dir except top-level
-     * `.epub` files. Best-effort per entry; true when anything was removed.
+     * Removes extracted content while preserving top-level EPUB and audio files. Best-effort per entry; true when anything was removed.
      */
-    fun pruneUniDirToEpubs(dir: UniFile): Boolean = runCatching {
+    internal fun pruneExtractedFiles(dir: UniFile, context: Context? = null): Boolean {
         var pruned = false
-        dir.listFiles()
-            ?.filterNot { it.isFile && it.name?.endsWith(".epub", ignoreCase = true) == true }
-            ?.forEach {
-                if (runCatching { it.delete() }.getOrDefault(false)) pruned = true
+        for ((name, file) in dir.recoverOverwrites(context)) {
+            val keepEpub = name.endsWith(".epub", true)
+            if (keepEpub || isAudioOrSubtitleFile(name) || name.startsWith(".chimahon-import-")) continue
+            if (runCatching { file.delete() }.getOrDefault(false)) {
+                pruned = true
             }
-        pruned
-    }.getOrDefault(false)
+        }
+        return pruned
+    }
 
     /**
      * Readable File dir for a book: directly-readable extracted content wins
@@ -148,9 +165,7 @@ object LocalNovelFiles {
         return runCatching { uniRoot.listFiles() }.getOrNull()
             ?.filter { it.isDirectory }
             ?.filter { dir ->
-                runCatching { dir.listFiles() }.getOrNull()?.any { f ->
-                    f.isFile && f.name?.endsWith(".epub", ignoreCase = true) == true
-                } == true
+                runCatching { eligibleEpubs(dir.listFiles().orEmpty().asList()).any() }.getOrDefault(false)
             }
             ?.mapNotNull { it.name }
             .orEmpty()

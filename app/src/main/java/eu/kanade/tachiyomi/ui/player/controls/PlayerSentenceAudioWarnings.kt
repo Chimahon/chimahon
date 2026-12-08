@@ -54,7 +54,7 @@ internal fun AnkiMediaWarning.toPlayerSentenceAudioWarningKey(): PlayerSentenceA
         AnkiSentenceAudioFailure.AUDIO_PROBE_FAILED -> when (diagnostic?.inputSource) {
             AnkiSentenceAudioInputSource.ORIGINAL_VIDEO -> PlayerSentenceAudioWarningKey.PROBE_FAILED_ORIGINAL
             AnkiSentenceAudioInputSource.MPV_PLAYABLE_VIDEO -> PlayerSentenceAudioWarningKey.PROBE_FAILED_PLAYABLE
-            AnkiSentenceAudioInputSource.MPV_EXTERNAL_AUDIO, null -> PlayerSentenceAudioWarningKey.PROBE_FAILED
+            AnkiSentenceAudioInputSource.NOVEL_AUDIO, AnkiSentenceAudioInputSource.MPV_EXTERNAL_AUDIO, null -> PlayerSentenceAudioWarningKey.PROBE_FAILED
         }
         AnkiSentenceAudioFailure.AUDIO_STREAMS_NOT_FOUND -> when (diagnostic?.inputSource) {
             AnkiSentenceAudioInputSource.ORIGINAL_VIDEO -> when (diagnostic?.playableFallback) {
@@ -64,13 +64,13 @@ internal fun AnkiMediaWarning.toPlayerSentenceAudioWarningKey(): PlayerSentenceA
                 null -> PlayerSentenceAudioWarningKey.STREAMS_NOT_FOUND_ORIGINAL
             }
             AnkiSentenceAudioInputSource.MPV_PLAYABLE_VIDEO -> PlayerSentenceAudioWarningKey.STREAMS_NOT_FOUND_PLAYABLE
-            AnkiSentenceAudioInputSource.MPV_EXTERNAL_AUDIO -> PlayerSentenceAudioWarningKey.STREAMS_NOT_FOUND_EXTERNAL
+            AnkiSentenceAudioInputSource.NOVEL_AUDIO, AnkiSentenceAudioInputSource.MPV_EXTERNAL_AUDIO -> PlayerSentenceAudioWarningKey.STREAMS_NOT_FOUND_EXTERNAL
             null -> PlayerSentenceAudioWarningKey.STREAMS_NOT_FOUND
         }
         AnkiSentenceAudioFailure.AUDIO_CODEC_RESTRICTED -> when (diagnostic?.inputSource) {
             AnkiSentenceAudioInputSource.ORIGINAL_VIDEO -> PlayerSentenceAudioWarningKey.CODEC_RESTRICTED_ORIGINAL
             AnkiSentenceAudioInputSource.MPV_PLAYABLE_VIDEO -> PlayerSentenceAudioWarningKey.CODEC_RESTRICTED_PLAYABLE
-            AnkiSentenceAudioInputSource.MPV_EXTERNAL_AUDIO -> PlayerSentenceAudioWarningKey.CODEC_RESTRICTED_EXTERNAL
+            AnkiSentenceAudioInputSource.NOVEL_AUDIO, AnkiSentenceAudioInputSource.MPV_EXTERNAL_AUDIO -> PlayerSentenceAudioWarningKey.CODEC_RESTRICTED_EXTERNAL
             null -> PlayerSentenceAudioWarningKey.CODEC_RESTRICTED
         }
         AnkiSentenceAudioFailure.AUDIO_STREAM_INDEX_UNAVAILABLE -> PlayerSentenceAudioWarningKey.STREAM_INDEX_UNAVAILABLE
@@ -84,7 +84,7 @@ internal fun AnkiMediaWarning.toPlayerSentenceAudioWarningKey(): PlayerSentenceA
         AnkiSentenceAudioFailure.EXTRACTION_SOURCE_READ_FAILED -> when (diagnostic?.inputSource) {
             AnkiSentenceAudioInputSource.ORIGINAL_VIDEO -> PlayerSentenceAudioWarningKey.EXTRACTION_SOURCE_READ_FAILED_ORIGINAL
             AnkiSentenceAudioInputSource.MPV_PLAYABLE_VIDEO -> PlayerSentenceAudioWarningKey.EXTRACTION_SOURCE_READ_FAILED_PLAYABLE
-            AnkiSentenceAudioInputSource.MPV_EXTERNAL_AUDIO, null -> PlayerSentenceAudioWarningKey.EXTRACTION_SOURCE_READ_FAILED
+            AnkiSentenceAudioInputSource.NOVEL_AUDIO, AnkiSentenceAudioInputSource.MPV_EXTERNAL_AUDIO, null -> PlayerSentenceAudioWarningKey.EXTRACTION_SOURCE_READ_FAILED
         }
         AnkiSentenceAudioFailure.EXTRACTION_SEEK_FAILED -> PlayerSentenceAudioWarningKey.EXTRACTION_SEEK_FAILED
         AnkiSentenceAudioFailure.EXTRACTION_OUTPUT_WRITE_FAILED -> PlayerSentenceAudioWarningKey.EXTRACTION_OUTPUT_WRITE_FAILED

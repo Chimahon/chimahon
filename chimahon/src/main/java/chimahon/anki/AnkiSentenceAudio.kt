@@ -59,6 +59,7 @@ enum class AnkiSentenceAudioInputSource {
     ORIGINAL_VIDEO,
     MPV_PLAYABLE_VIDEO,
     MPV_EXTERNAL_AUDIO,
+    NOVEL_AUDIO,
 }
 
 enum class AnkiSentenceAudioPlayableFallback {

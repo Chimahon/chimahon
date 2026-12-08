@@ -6,7 +6,13 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Log
 import chimahon.novel.data.epub.EpubParser
+import chimahon.novel.source.LocalNovelFiles
+import chimahon.novel.source.isAudioOrSubtitleFile
+import chimahon.novel.source.recoverOverwrites
+import chimahon.novel.source.userAttachments
+import com.hippo.unifile.UniFile
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.zip.ZipFile
@@ -79,44 +85,28 @@ object BookImporter {
 
             if (stableFolderId != null) {
                 require(stableFolderId.matches(Regex("opds_[0-9a-f]{32}"))) { "Invalid book folder identity" }
-                return@withContext importStableBook(
-                    context, stableFolderId, workFile, workDir, title, author,
-                    extractedBook.language, categoryIds.orEmpty(), targetRoot, targetRootUni,
-                )
+                return@withContext LocalNovelFiles.mutationLock.withLock {
+                    importStableBook(
+                        context, stableFolderId, workFile, workDir, title, author,
+                        extractedBook.language, categoryIds.orEmpty(), targetRoot, targetRootUni,
+                    )
+                }
             }
 
             // UniFile-first: one copy path for file and tree schemes alike.
-            // Public holds ONLY the .epub (extraction always lives in the
+            // Public holds the EPUB and optional attachments (extraction lives in the
             // private cache); cover stays null here and resolves from the
             // EPUB at read time.
             if (targetRootUni != null) {
                 val uniDir = chimahon.novel.source.LocalNovelFiles.uniqueTitleDirUni(
                     targetRootUni, title,
                 ) ?: return@withContext ImportResult(error = "Could not create book folder")
-                // Reimports replace files (DB carries resume/history/stats).
-                runCatching { uniDir.listFiles() }.getOrNull()
-                    ?.forEach { runCatching { it.delete() } }
-                val epubName = "${uniDir.name ?: title}.epub"
-                val epubOk = runCatching {
-                    val epubOut = uniDir.createFile(epubName)
-                        ?: error("createFile returned null")
-                    workFile.inputStream().use { input ->
-                        epubOut.openOutputStream()?.use { output -> input.copyTo(output) }
-                            ?: error("openOutputStream returned null")
-                    }
-                    uniDir.findFile(epubName) != null
-                }.getOrDefault(false)
-                workFile.delete()
-                workDir.deleteRecursively()
-                tempFile = null
-                tempExtractDir = null
-                // Never report success on an empty dir — that phantom is
-                // exactly the "nothing happened" confusion.
-                if (!epubOk) {
-                    runCatching { uniDir.delete() }
-                    return@withContext ImportResult(error = "Could not write EPUB file")
-                }
                 val dirName = uniDir.name ?: title
+                LocalNovelFiles.mutationLock.withLock {
+                    if (!importPublicEpub(uniDir, "$dirName.epub", workFile, context)) {
+                        return@withContext ImportResult(error = "Could not write EPUB file")
+                    }
+                }
                 return@withContext ImportResult(
                     metadata = BookMetadata(
                         id = dirName,
@@ -143,32 +133,7 @@ object BookImporter {
 
             Log.d(TAG, "Import folder: ${bookDir.absolutePath} ($title | $author)")
 
-            // Reimports replace files; resume/history/stats live in the DB,
-            // never in sidecars — nothing to preserve here.
-            if (bookDir.exists()) {
-                bookDir.deleteRecursively()
-            }
-            // renameTo fails silently (returns false) across filesystems —
-            // fall back to copy, and never report success on an empty dir.
-            val moved = workDir.renameTo(bookDir) || runCatching {
-                workDir.copyRecursively(bookDir, overwrite = true)
-                workDir.deleteRecursively()
-                true
-            }.getOrDefault(false)
-            if (!moved || !BookStorage.hasImportedBookContent(bookDir)) {
-                runCatching { bookDir.deleteRecursively() }
-                return@withContext ImportResult(error = "Could not write book files")
-            }
-
-            // Keep the original EPUB next to the extraction, named after the novel.
-            runCatching {
-                workFile.copyTo(File(bookDir, "${bookDir.name}.epub"), overwrite = true)
-            }
-
-            workFile.delete()
-            // workDir moved above; null the vars so `finally` skips them.
-            tempFile = null
-            tempExtractDir = null
+            LocalNovelFiles.mutationLock.withLock { replaceLocalBook(bookDir, workDir, workFile) }
 
             Log.d(TAG, "Extracted to: ${bookDir.absolutePath}")
             val extractedFiles = bookDir.walkTopDown().take(20).map { it.relativeTo(bookDir).path }.toList()
@@ -220,64 +185,129 @@ object BookImporter {
         targetRoot: File?,
         publicRoot: com.hippo.unifile.UniFile?,
     ): ImportResult {
-        val transaction = java.util.UUID.randomUUID().toString()
         if (publicRoot != null) {
             val directory = publicRoot.findFile(id)?.takeIf { it.isDirectory }
                 ?: publicRoot.createDirectory(id) ?: error("Could not create book folder")
-            val name = "$id.epub"
-            val staged = directory.createFile("$transaction.part") ?: error("Could not stage book")
-            val previous = directory.findFile(name)
-            var backedUp = false
-            var committed = false
-            try {
-                epub.inputStream().use { input ->
-                    staged.openOutputStream()?.use { output -> input.copyTo(output) }
-                        ?: error("Could not write EPUB")
-                }
-                check(staged.length() == epub.length()) { "Incomplete EPUB copy" }
-                if (previous != null) {
-                    check(previous.renameTo("$transaction.backup")) { "Could not preserve previous EPUB" }
-                    backedUp = true
-                }
-                check(staged.renameTo(name)) { "Could not finish EPUB import" }
-                committed = true
-                if (backedUp) previous?.delete()
-                // Source timestamps can have low resolution; force a fresh extraction after replacement.
-                File(chimahon.novel.source.LocalNovelFiles.extractedCacheDir(context, id), ".staged").delete()
-            } catch (error: Throwable) {
-                if (!committed && backedUp) previous?.renameTo(name)
-                throw error
-            } finally {
-                // After rename, the UniFile points to the final EPUB; delete only a remaining staging file.
-                directory.findFile("$transaction.part")?.delete()
-            }
+            replaceCatalogEpub(directory, id, epub)
+            File(LocalNovelFiles.extractedCacheDir(context, id), ".staged").delete()
         } else {
             val root = targetRoot ?: BookStorage.getBooksDirectory(context).apply { mkdirs() }
             val destination = File(root, id)
-            val staged = File(root, ".$id.$transaction.part")
-            val backup = File(root, ".$id.$transaction.backup")
-            var backedUp = false
-            var committed = false
-            try {
-                extracted.copyRecursively(staged, overwrite = false)
-                epub.copyTo(File(staged, "$id.epub"))
-                check(BookStorage.hasImportedBookContent(staged)) { "Incomplete extracted EPUB" }
-                if (destination.exists()) {
-                    check(destination.renameTo(backup)) { "Could not preserve previous book" }
-                    backedUp = true
-                }
-                check(staged.renameTo(destination)) { "Could not finish EPUB import" }
-                committed = true
-            } finally {
-                staged.deleteRecursively()
-                if (!committed && backedUp) backup.renameTo(destination)
-                if (committed) backup.deleteRecursively()
-            }
+            replaceStagedBook(destination, extracted, epub, attachmentsIn(destination))
         }
         return ImportResult(metadata = BookMetadata(
             id = id, title = title, author = author, folder = id,
             hash = id, lang = language, categoryIds = categories,
         ))
+    }
+
+    internal fun importPublicEpub(directory: UniFile, name: String, epub: File, context: Context? = null): Boolean {
+        directory.recoverOverwrites(context)
+        val files = checkNotNull(directory.listFiles())
+        files.filterNot { it.isFile && isAudioOrSubtitleFile(it.name) }.forEach { runCatching { it.delete() } }
+        val written = runCatching {
+            val output = directory.createFile(name) ?: error("Could not create EPUB")
+            epub.inputStream().use { input -> output.openOutputStream().use { input.copyTo(it) } }
+            directory.findFile(name) != null
+        }.getOrDefault(false)
+        if (!written) {
+            directory.findFile(name)?.delete()
+            if (directory.listFiles()?.isEmpty() == true) directory.delete()
+        }
+        return written
+    }
+
+    internal fun replaceCatalogEpub(directory: UniFile, id: String, epub: File) {
+        val transaction = java.util.UUID.randomUUID()
+        val name = "$id.epub"
+        val staged = directory.createFile("$transaction.part") ?: error("Could not stage book")
+        val previous = directory.findFile(name)
+        var backedUp = false
+        var committed = false
+        try {
+            epub.inputStream().use { input ->
+                staged.openOutputStream()?.use { output -> input.copyTo(output) }
+                    ?: error("Could not write EPUB")
+            }
+            check(staged.length() == epub.length()) { "Incomplete EPUB copy" }
+            if (previous != null) {
+                check(previous.renameTo("$transaction.backup")) { "Could not preserve previous EPUB" }
+                backedUp = true
+            }
+            check(staged.renameTo(name)) { "Could not finish EPUB import" }
+            committed = true
+            if (backedUp) previous?.delete()
+        } catch (error: Throwable) {
+            if (!committed && backedUp) previous?.renameTo(name)
+            throw error
+        } finally {
+            // After rename, the UniFile points to the final EPUB; delete only a remaining staging file.
+            directory.findFile("$transaction.part")?.delete()
+        }
+        // Older fork releases could leave a marker hiding this filename.
+        directory.findFile(LocalNovelFiles.importMarker(name))?.delete()
+    }
+
+    internal fun replaceLocalBook(destination: File, extracted: File, epub: File) {
+        val attachments = attachmentsIn(destination)
+        if (attachments.isNotEmpty()) {
+            replaceStagedBook(destination, extracted, epub, attachments)
+            return
+        }
+        if (destination.exists()) destination.deleteRecursively()
+        val moved = extracted.renameTo(destination) || runCatching {
+            extracted.copyRecursively(destination, overwrite = true)
+            extracted.deleteRecursively()
+            true
+        }.getOrDefault(false)
+        if (!moved || !BookStorage.hasImportedBookContent(destination)) {
+            destination.deleteRecursively()
+            error("Could not write book files")
+        }
+        runCatching { epub.copyTo(File(destination, "${destination.name}.epub"), overwrite = true) }
+    }
+
+    private fun attachmentsIn(directory: File): List<File> {
+        if (directory.isDirectory) checkNotNull(UniFile.fromFile(directory)).recoverOverwrites()
+        return directory.userAttachments()
+    }
+
+    private fun replaceStagedBook(destination: File, extracted: File, epub: File, attachments: List<File>) {
+        val transaction = java.util.UUID.randomUUID()
+        val root = destination.parentFile
+        val id = destination.name
+        val staged = File(root, ".$id.$transaction.part")
+        val backup = File(root, ".$id.$transaction.backup")
+        var backedUp = false
+        var committed = false
+        try {
+            extracted.copyRecursively(staged, overwrite = false)
+            attachments.forEach {
+                val target = File(staged, it.name)
+                if (target.exists()) {
+                    val identical = it.length() == target.length() && it.inputStream().use { existing ->
+                        target.inputStream().use { incoming -> sameContent(existing, incoming) }
+                    }
+                    check(identical) {
+                        "EPUB content conflicts with the existing audio file ${it.name}"
+                    }
+                } else {
+                    it.copyTo(target)
+                }
+            }
+            epub.copyTo(File(staged, "$id.epub"))
+            check(BookStorage.hasImportedBookContent(staged)) { "Incomplete extracted EPUB" }
+            if (destination.exists()) {
+                check(destination.renameTo(backup)) { "Could not preserve previous book" }
+                backedUp = true
+            }
+            check(staged.renameTo(destination)) { "Could not finish EPUB import" }
+            committed = true
+        } finally {
+            staged.deleteRecursively()
+            if (!committed && backedUp) backup.renameTo(destination)
+            if (committed) backup.deleteRecursively()
+        }
     }
 
     /**

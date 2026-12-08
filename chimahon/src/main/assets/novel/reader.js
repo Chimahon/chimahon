@@ -9,6 +9,198 @@ window.hoshiReader = {
     // Added \p{Script=Hangul} to support Korean and clarified the CJK ideograph property.
     ttuRegexNegated: /[^0-9A-Za-z○◯々-〇〻ぁ-ゖゝ-ゞァ-ヺー０-９Ａ-Ｚａ-ｚｦ-ﾝ\p{Radical}\p{Unified_Ideograph}\p{Script=Hangul}]+/gimu,
 
+    audioTextIndex: function() {
+        // Map normalized chapter text back to DOM ranges for matching and highlighting.
+        if (!this.audioIndex) {
+            const walker = this.createWalker();
+            const offsets = [];
+            const characters = [];
+            let node;
+            while ((node = walker.nextNode())) {
+                if (node.parentElement?.closest('script,style,rt,rp')) continue;
+                for (let i = 0; i < node.length; i++) {
+                    if (/[\s\p{P}]/u.test(node.data[i])) continue;
+                    characters.push(node.data[i]);
+                    offsets.push([node, i]);
+                }
+            }
+            this.audioIndex = { text: characters.join(''), offsets };
+        }
+        return this.audioIndex;
+    },
+
+    audioRangeVisible: function(range) {
+        return Array.from(range.getClientRects()).some(r => r.width > 0 && r.height > 0 &&
+            r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight);
+    },
+
+    visibleAudioCue: function(lines, active, ahead = false) {
+        const { text, offsets } = this.audioTextIndex();
+        if (!offsets.length) return null;
+        const range = document.createRange();
+        // Find the first and last visible character in reading order, including split columns.
+        const edge = (lo, hi, last) => {
+            const [firstNode, firstOffset] = offsets[lo];
+            const [lastNode, lastOffset] = offsets[hi];
+            range.setStart(firstNode, firstOffset);
+            range.setEnd(lastNode, lastOffset + 1);
+            if (!this.audioRangeVisible(range)) return -1;
+            if (lo === hi) return lo;
+            const mid = Math.floor((lo + hi) / 2);
+            const found = last ? edge(mid + 1, hi, true) : edge(lo, mid, false);
+            if (found >= 0) return found;
+            return last ? edge(lo, mid, true) : edge(mid + 1, hi, false);
+        };
+        let first = edge(0, offsets.length - 1, false);
+        let end = offsets.length;
+        if (first >= 0) {
+            const visibleEnd = edge(first, end - 1, true) + 1;
+            if (ahead) first = visibleEnd;
+            else end = visibleEnd;
+        } else if (ahead) {
+            // An illustration may fill the viewport. Start at the first character beyond it.
+            const vertical = this.isVertical();
+            first = offsets.findIndex(([node, offset]) => {
+                range.setStart(node, offset);
+                range.setEnd(node, offset + 1);
+                const r = range.getBoundingClientRect();
+                if (!r.width || !r.height) return false;
+                if (this.continuousMode) return vertical ? r.right <= 0 : r.top >= innerHeight;
+                return vertical ? r.top >= innerHeight : r.left >= innerWidth;
+            });
+        }
+        if (first < 0 || first >= end) return null;
+        const keys = lines.map(line => line.replace(/[\s\p{P}]/gu, ''));
+        const longest = keys.reduce((max, key) => Math.max(max, key.length), 0);
+        const base = ahead ? first : Math.max(0, first - longest + 1);
+        const page = text.slice(base, end + longest - 1);
+        // At an inline-element edge, inspect the actual gap: normalized offsets
+        // alone cannot distinguish "the<em>atre" from "the <em>atre".
+        const adjacentLetter = (index, direction) => {
+            const [node, offset] = offsets[index];
+            const local = node.data.charAt(offset + direction);
+            if (local) return local;
+            const adjacent = offsets[index + direction];
+            if (!adjacent) return '';
+            const [other, pos] = adjacent;
+            const block = 'p,div,section,article,li,td,th,blockquote,pre,h1,h2,h3,h4,h5,h6';
+            if (node.parentElement.closest(block) !== other.parentElement.closest(block)) return '';
+            const gap = document.createRange();
+            if (direction > 0) {
+                gap.setStart(node, offset + 1);
+                gap.setEnd(other, pos);
+            } else {
+                gap.setStart(other, pos + 1);
+                gap.setEnd(node, offset);
+            }
+            const fragment = gap.cloneContents();
+            fragment.querySelectorAll('rt,rp,script,style').forEach(el => el.remove());
+            return fragment.textContent || fragment.querySelector('br') ? '' : other.data.charAt(pos);
+        };
+        const matches = new Map();
+        keys.forEach((key, index) => {
+            if (!key) return;
+            for (let at = page.indexOf(key); at >= 0; at = page.indexOf(key, at + 1)) {
+                const start = base + at;
+                if (start >= end || start + key.length <= first) continue;
+                const before = keys[index - 1], after = keys[index + 1];
+                const score = Number(!!before && text.endsWith(before, start)) +
+                    Number(!!after && text.startsWith(after, start + key.length));
+                // A short word inside a longer passage is weak evidence on its own.
+                if (!score) {
+                    const [node] = offsets[start];
+                    const word = /[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{Nd}]/u;
+                    if ((word.test(key[0]) && word.test(adjacentLetter(start, -1))) ||
+                        (word.test(key[key.length - 1]) && word.test(adjacentLetter(start + key.length - 1, 1)))) continue;
+                    if (key.length < 3 && node.data.replace(/[\s\p{P}]/gu, '') !== key) continue;
+                }
+                const old = matches.get(start);
+                // Adjacent lines distinguish repeated dialogue. Leave tied recordings ambiguous.
+                if (!old || score > old.score || (score === old.score && key.length > old.length)) {
+                    matches.set(start, { start, index, score, length: key.length });
+                } else if (score === old.score && key.length === old.length) {
+                    old.index = -1;
+                }
+            }
+        });
+        const candidates = Array.from(matches.values()).filter(match => match.index >= 0);
+        candidates.sort((a, b) => (ahead ? 0 : Number(b.index === active) - Number(a.index === active)) || a.start - b.start);
+        const match = candidates[0];
+        if (!match) return null;
+        this.audioCursor = { index: match.index, start: match.start };
+        return match.index;
+    },
+
+    followCue: function(text, index, before = '', after = '', navigation = 'HIGHLIGHT') {
+        this.audioRange = null;
+        this.setTextHighlight('audio');
+        if (!text) {
+            this.audioCursor = null;
+            return false;
+        }
+
+        const needle = text.replace(/[\s\p{P}]/gu, '');
+        if (!needle) return false;
+        const chapter = this.audioTextIndex();
+        const previous = this.audioCursor;
+        let start = previous && index < previous.index
+            ? chapter.text.lastIndexOf(needle, previous.start - 1)
+            : chapter.text.indexOf(needle, previous ? previous.start + Number(index > previous.index) : 0);
+        const range = document.createRange();
+        const passageVisible = (start, end = start) => {
+            const [first, from] = chapter.offsets[start];
+            const [last, to] = chapter.offsets[end];
+            range.setStart(first, from);
+            range.setEnd(last, to + 1);
+            return this.audioRangeVisible(range);
+        };
+        const advancing = navigation === 'ADVANCE' && previous?.index === index - 1 &&
+            previous.end !== undefined && passageVisible(previous.start, previous.end);
+        // Forward narration must not wrap to earlier dialogue in this chapter.
+        if (start < 0 && !advancing) start = chapter.text.indexOf(needle);
+        if (start < 0) {
+            this.audioCursor = null;
+            return navigation === 'REVEAL' || (advancing && passageVisible(chapter.offsets.length - 1)) ? 'chapter' : false;
+        }
+        // A restored cue or a jump can land on dialogue that occurs several times.
+        // Use the adjacent subtitles to distinguish occurrences in this chapter.
+        if (!previous || Math.abs(index - previous.index) > 1) {
+            const left = before.replace(/[\s\p{P}]/gu, '');
+            const right = after.replace(/[\s\p{P}]/gu, '');
+            let best = 0;
+            for (let at = chapter.text.indexOf(needle); at >= 0; at = chapter.text.indexOf(needle, at + 1)) {
+                let l = 0, r = 0;
+                while (l < left.length && chapter.text[at - l - 1] === left[left.length - l - 1]) l++;
+                while (r < right.length && chapter.text[at + needle.length + r] === right[r]) r++;
+                if (l + r > best) {
+                    best = l + r;
+                    start = at;
+                }
+            }
+        }
+        this.audioCursor = { start, index, end: start + needle.length - 1 };
+        const first = chapter.offsets[start];
+        const last = chapter.offsets[start + needle.length - 1];
+        range.setStart(first[0], first[1]);
+        range.setEnd(last[0], last[1] + 1);
+        this.audioRange = range;
+        this.paintAudioHighlight();
+        if (navigation !== 'REVEAL' && (!advancing || start <= previous.start || this.audioRangeVisible(range))) return false;
+        const rect = this.getRect(range);
+        if (this.continuousMode) {
+            const el = document.scrollingElement;
+            first[0].parentElement.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+            const target = this.getRect(range);
+            el.scrollBy(this.isVertical() ? target.left - innerWidth / 2 : 0,
+                this.isVertical() ? 0 : target.top - innerHeight / 3);
+        } else {
+            const context = this.getScrollContext();
+            const offset = this.getPagePosition(context) + (context.vertical ? rect.top : rect.left);
+            this.registerSnapScroll(this.setPagePosition(context, this.alignToPage(context, offset)));
+        }
+        return true;
+    },
+
     isVertical: function() {
         return window.getComputedStyle(document.body).writingMode === "vertical-rl";
     },
@@ -493,6 +685,8 @@ window.hoshiReader = {
                 var parent = marker.parentNode;
                 marker.remove();
                 if (parent && parent.normalize) parent.normalize();
+                this.audioIndex = null;
+                this.audioCursor = null;
             }
         }
 
@@ -733,7 +927,8 @@ window.hoshiReader = {
             start = 0;
         }
 
-        return (partsBefore.reverse().join('') + partsAfter.join('')).trim();
+        const before = partsBefore.reverse().join('');
+        return { sentence: (before + partsAfter.join('')).trim(), offset: before.trimStart().length };
     },
 
     findImageElement: function(el) {
@@ -879,7 +1074,7 @@ window.hoshiReader = {
             this.selectionStartNode = hit.node;
             this.selectionStartOffset = hit.offset;
             this.selectionRanges = ranges;
-            const sentence = this.getSentence(hit.node, hit.offset);
+            const { sentence, offset: sentenceOffset } = this.getSentence(hit.node, hit.offset);
 
             // Use Hoshi's approach: calculate bounding box based ONLY on the first character
             // This prevents the popup from jumping far away when a long phrase is selected.
@@ -901,7 +1096,7 @@ window.hoshiReader = {
             }
 
             if (window.ReaderAndroid && window.ReaderAndroid.onTextSelected) {
-                window.ReaderAndroid.onTextSelected(word, sentence, minX, minY, maxX - minX, maxY - minY);
+                window.ReaderAndroid.onTextSelected(word, sentence, sentenceOffset, minX, minY, maxX - minX, maxY - minY);
                 return true;
             }
         }
@@ -911,6 +1106,37 @@ window.hoshiReader = {
             window.ReaderAndroid.onBackgroundTap(clientX, clientY);
         }
         return false;
+    },
+
+    setTextHighlight: function(name, ...ranges) {
+        const highlights = window.CSS?.highlights;
+        if (!highlights) return;
+        if (ranges.length) highlights.set(name, new Highlight(...ranges));
+        else highlights.delete(name);
+    },
+
+    paintAudioHighlight: function() {
+        const cue = this.audioRange;
+        if (!cue) return;
+        const word = this.lookupRange;
+        if (!word || cue.comparePoint(word.startContainer, word.startOffset) > 0 ||
+            cue.comparePoint(word.endContainer, word.endOffset) < 0) {
+            this.setTextHighlight('audio', cue);
+            return;
+        }
+        // Let the native lookup overlay paint the word once, even as the cue moves.
+        const parts = [];
+        if (word.comparePoint(cue.startContainer, cue.startOffset) < 0) {
+            const before = cue.cloneRange();
+            before.setEnd(word.startContainer, word.startOffset);
+            parts.push(before);
+        }
+        if (word.comparePoint(cue.endContainer, cue.endOffset) > 0) {
+            const after = cue.cloneRange();
+            after.setStart(word.endContainer, word.endOffset);
+            parts.push(after);
+        }
+        this.setTextHighlight('audio', ...parts);
     },
 
     highlightSelection: function(charCount) {
@@ -931,7 +1157,7 @@ window.hoshiReader = {
             range.setEnd(r.node, end);
             highlights.push(range);
         }
-        CSS.highlights.set('hoshi-selection', new Highlight(...highlights));
+        this.setTextHighlight('hoshi-selection', ...highlights);
     },
 
     /**
@@ -978,6 +1204,12 @@ window.hoshiReader = {
             ranges.push(range);
         }
 
+        if (ranges.length) {
+            this.lookupRange = ranges[0].cloneRange();
+            const last = ranges[ranges.length - 1];
+            this.lookupRange.setEnd(last.endContainer, last.endOffset);
+            this.paintAudioHighlight();
+        }
         var rects = [];
         for (var ri = 0; ri < ranges.length; ri++) {
             var clientRects = ranges[ri].getClientRects();
@@ -991,9 +1223,9 @@ window.hoshiReader = {
     },
 
     clearSelection: function() {
-        if (CSS.highlights && CSS.highlights.has('hoshi-selection')) {
-            CSS.highlights.get('hoshi-selection').clear();
-        }
+        this.lookupRange = null;
+        this.paintAudioHighlight();
+        this.setTextHighlight('hoshi-selection');
         this.selectionRanges = null;
         this.selectionStartNode = null;
         this.selectionStartOffset = null;

@@ -32,6 +32,8 @@ fun TextPreferenceWidget(
     // KMK <--
     iconTint: Color = MaterialTheme.colorScheme.primary,
     widget: @Composable (() -> Unit)? = null,
+    onLongClickLabel: String? = null,
+    onLongClick: (() -> Unit)? = null,
     onPreferenceClick: (() -> Unit)? = null,
 ) {
     BasePreferenceWidget(
@@ -82,6 +84,8 @@ fun TextPreferenceWidget(
             }
         },
         onClick = onPreferenceClick,
+        onLongClickLabel = onLongClickLabel,
+        onLongClick = onLongClick,
         widget = widget,
     )
 }

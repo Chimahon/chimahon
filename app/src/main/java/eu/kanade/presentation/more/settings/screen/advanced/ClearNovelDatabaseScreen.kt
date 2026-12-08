@@ -1,5 +1,6 @@
 package eu.kanade.presentation.more.settings.screen.advanced
 
+import android.content.Context
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -35,7 +36,9 @@ import cafe.adriel.voyager.core.model.rememberScreenModel
 import cafe.adriel.voyager.core.model.screenModelScope
 import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
+import chimahon.novel.audio.AudioStore
 import chimahon.novel.manager.NovelSourceManager
+import chimahon.novel.ui.detail.SourceChapterBookBuilder
 import eu.kanade.presentation.browse.novel.components.NovelSourceIcon
 import eu.kanade.presentation.components.AppBar
 import eu.kanade.presentation.components.AppBarActions
@@ -46,6 +49,7 @@ import kotlinx.coroutines.flow.update
 import tachiyomi.core.common.util.lang.launchIO
 import tachiyomi.core.common.util.lang.launchUI
 import tachiyomi.core.common.util.lang.withNonCancellableContext
+import tachiyomi.domain.novel.model.Novel
 import tachiyomi.domain.novel.repository.NovelRepository
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.components.LazyColumnWithAction
@@ -108,7 +112,7 @@ class ClearNovelDatabaseScreen : Screen() {
                             TextButton(
                                 onClick = {
                                     scope.launchUI {
-                                        model.removeNovelsBySourceId(keepReadNovels)
+                                        model.removeNovelsBySourceId(context, keepReadNovels)
                                         model.clearSelection()
                                         model.hideConfirmation()
                                         context.toast(MR.strings.clear_database_completed)
@@ -170,7 +174,7 @@ class ClearNovelDatabaseScreen : Screen() {
                                     name = sourceWithNovels.displayName,
                                     lang = sourceWithNovels.lang,
                                     isStub = sourceWithNovels.isStub,
-                                    count = sourceWithNovels.ids.size.toLong(),
+                                    count = sourceWithNovels.novels.size.toLong(),
                                     isSelected = s.selection.contains(sourceWithNovels.id),
                                     onClickSelect = { model.toggleSelection(sourceWithNovels.id) },
                                 )
@@ -224,7 +228,7 @@ private data class NovelSourceWithNovels(
     val displayName: String,
     val lang: String,
     val isStub: Boolean,
-    val ids: List<Long>,
+    val novels: List<Novel>,
 )
 
 private class ClearNovelDatabaseScreenModel : StateScreenModel<ClearNovelDatabaseScreenModel.State>(
@@ -237,10 +241,9 @@ private class ClearNovelDatabaseScreenModel : StateScreenModel<ClearNovelDatabas
         reload()
     }
 
-    private fun reload() {
+    private fun reload(remaining: List<Novel>? = null) {
         screenModelScope.launchIO {
-            val nonLibrary = runCatching { novelRepository.getAll() }
-                .getOrNull().orEmpty()
+            val nonLibrary = (remaining ?: runCatching { novelRepository.getAll() }.getOrNull().orEmpty())
                 .filter { !it.favorite }
             val items = nonLibrary
                 .groupBy { it.source }
@@ -252,7 +255,7 @@ private class ClearNovelDatabaseScreenModel : StateScreenModel<ClearNovelDatabas
                         displayName = display.name.ifBlank { sourceId.toString() },
                         lang = display.lang,
                         isStub = live == null,
-                        ids = novels.map { it.id },
+                        novels = novels,
                     )
                 }
                 .sortedBy { it.displayName.lowercase() }
@@ -260,13 +263,19 @@ private class ClearNovelDatabaseScreenModel : StateScreenModel<ClearNovelDatabas
         }
     }
 
-    suspend fun removeNovelsBySourceId(keepReadNovels: Boolean) = withNonCancellableContext {
+    suspend fun removeNovelsBySourceId(context: Context, keepReadNovels: Boolean) = withNonCancellableContext {
         val state = state.value as? State.Ready ?: return@withNonCancellableContext
-        val ids = state.items
+        val selected = state.items
             .filter { it.id in state.selection }
-            .flatMap { it.ids }
-        novelRepository.deleteNonLibraryNovelsByIds(ids, keepReadNovels)
-        reload()
+            .flatMap { it.novels }
+        novelRepository.deleteNonLibraryNovelsByIds(selected.map { it.id }, keepReadNovels)
+        val remaining = novelRepository.getAll()
+        val remainingIds = remaining.mapTo(mutableSetOf()) { it.id }
+        // Local EPUBs outlive their database rows. Source books are owned by the source entry.
+        val removedSourceBooks = selected.filter { it.source != Novel.LOCAL_SOURCE_ID && it.id !in remainingIds }
+            .mapTo(mutableSetOf()) { SourceChapterBookBuilder.bookId(it.source, it.url.ifBlank { it.title }) }
+        AudioStore.delete(context, removedSourceBooks)
+        reload(remaining)
     }
 
     fun toggleSelection(sourceId: Long) = mutableState.update { state ->

@@ -21,6 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import com.google.common.io.Files.append
@@ -48,15 +49,16 @@ fun ReaderWebView(
     swipeThreshold: Int = 96,
     tapZonePx: Int = 100,
     isPopupActive: Boolean = false,
-    onTextSelected: (word: String, sentence: String, x: Float, y: Float, w: Float, h: Float) -> Unit = { _, _, _, _, _, _ -> },
+    onTextSelected: (ReaderLookup) -> Unit = {},
     onSentenceReady: (sentence: String) -> Unit = {},
     onDismissPopupRequested: () -> Unit = {},
     onInternalLinkClicked: (url: String) -> Unit = {},
-    onSelectionRectsReceived: ((String) -> Unit)? = null,
     onPageTurned: () -> Unit = {},
     onScrollMoved: () -> Unit = {},
     onImageTapped: (imageUrl: String) -> Unit = {},
 ) {
+    val currentLookup = rememberUpdatedState(onTextSelected)
+    val currentTopTap = rememberUpdatedState(onTapTop)
     val pendingCommands = remember(bridge) { bridge.pendingCommands }
 
     LaunchedEffect(bridge.chapterUrl) {
@@ -106,12 +108,12 @@ fun ReaderWebView(
                 onProgressChanged = onProgressChanged,
                 onLoadFailed = onLoadFailed,
                 onTap = onTap,
-                onTapTop = { if (!isPopupActive) onTapTop() },
+                onTapTop = { currentTopTap.value() },
                 onTapBottom = { if (!isPopupActive) onTapBottom() },
                 swipeThreshold = swipeThreshold,
                 tapZonePx = tapZonePx,
                 isPopupActive = isPopupActive,
-                onTextSelectedCallback = onTextSelected,
+                onTextSelectedCallback = { currentLookup.value(it) },
                 onSentenceReadyCallback = onSentenceReady,
                 onDismissPopupRequested = onDismissPopupRequested,
                 onInternalLinkClicked = onInternalLinkClicked,
@@ -119,7 +121,6 @@ fun ReaderWebView(
                 onScrollMoved = onScrollMoved,
                 onImageTappedCallback = onImageTapped,
             ).apply {
-                setSelectionRectsCallback(onSelectionRectsReceived)
                 settings.allowFileAccess = true
                 settings.allowContentAccess = true
                 settings.allowFileAccessFromFileURLs = true
@@ -260,7 +261,6 @@ fun ReaderWebView(
             v.readerSettings = readerSettings
             v.focusMode = focusMode
             v.isPopupActive = isPopupActive
-            v.setSelectionRectsCallback(onSelectionRectsReceived)
             v.setBackgroundColor(readerSettings.backgroundColor)
 
             if (pendingCommands.isEmpty()) return@AndroidView
@@ -323,6 +323,20 @@ fun ReaderWebView(
                     is WebViewCommand.JumpToFragment -> {
                         v.jumpToFragment(command.fragment)
                     }
+                    is WebViewCommand.FindVisibleAudioLine -> {
+                        if (v.visibility != View.VISIBLE || v.isImageOnly) {
+                            command.onResult(null)
+                            return@forEach
+                        }
+                        val chapter = v.currentUrl
+                        val args = "${JSONArray(command.lines)}, ${command.active}, ${command.ahead}"
+                        v.evaluateJavascript("window.hoshiReader?.visibleAudioCue?.($args)") { result ->
+                            if (v.isAttachedToWindow && v.currentUrl == chapter) command.onResult(result?.toIntOrNull())
+                        }
+                    }
+                    is WebViewCommand.FollowCue -> {
+                        v.followCue(command)
+                    }
                     is WebViewCommand.ClearSelection -> {
                         v.evaluateJavascript("if(window.hoshiReader && window.hoshiReader.clearSelection) { window.hoshiReader.clearSelection(); }", null)
                     }
@@ -344,9 +358,9 @@ fun ReaderWebView(
                                     obj.put("width", obj.getDouble("width") * scale)
                                     obj.put("height", obj.getDouble("height") * scale)
                                 }
-                                onSelectionRectsReceived?.invoke(arr.toString())
+                                command.onResult(arr.toString())
                             } catch (_: Exception) {
-                                onSelectionRectsReceived?.invoke(json)
+                                command.onResult(json)
                             }
                         }
                     }
@@ -374,7 +388,7 @@ private class ReaderAndroidWebView(
     private val swipeThreshold: Int = 96,
     private val tapZonePx: Int = 100,
     var isPopupActive: Boolean = false,
-    private val onTextSelectedCallback: (word: String, sentence: String, x: Float, y: Float, w: Float, h: Float) -> Unit = { _, _, _, _, _, _ -> },
+    private val onTextSelectedCallback: (ReaderLookup) -> Unit = {},
     private val onSentenceReadyCallback: (sentence: String) -> Unit = {},
     private val onDismissPopupRequested: () -> Unit = {},
     internal val onInternalLinkClicked: (url: String) -> Unit = {},
@@ -386,6 +400,35 @@ private class ReaderAndroidWebView(
     private var touchStartX = 0f
     private var touchStartY = 0f
     private var totalMovement = 0f
+
+    private var audioCue: WebViewCommand.FollowCue? = null
+
+    fun followCue(command: WebViewCommand.FollowCue) {
+        audioCue = command.takeIf { it.text != null }
+        if (command.targetUrl != null && command.targetUrl != currentUrl) return
+        val text = command.text?.let(::jsString) ?: "null"
+        val chapter = currentUrl
+        val args = "$text, ${command.index}, ${jsString(command.before)}, ${jsString(command.after)}"
+        val script = """
+            (() => {
+                const result = window.hoshiReader?.followCue?.($args, '${command.navigation.name}');
+                return result === true ? window.hoshiReader.calculateProgress() : result;
+            })()
+        """.trimIndent()
+        evaluateJavascript(script) { result ->
+            val current = audioCue === command && currentUrl == chapter
+            val needsChapter = result == "\"chapter\"" || (isImageOnly && command.navigation == WebViewCommand.CueNavigation.REVEAL)
+            command.onChapterNeeded?.invoke(current && needsChapter)
+            if (current) {
+                // A normal chapter load or rotation may restore the highlight, never a spent navigation action.
+                audioCue = command.copy(navigation = WebViewCommand.CueNavigation.HIGHLIGHT, targetUrl = chapter, onChapterNeeded = null)
+                result?.toDoubleOrNull()?.let { progress ->
+                    pendingProgress = progress
+                    onProgressChanged(progress)
+                }
+            }
+        }
+    }
 
     var currentUrl: String? = null
     var pendingProgress: Double = 0.0
@@ -474,6 +517,7 @@ private class ReaderAndroidWebView(
         onRestoreCompleted = { epoch ->
             post {
                 if (epoch == restoreEpoch || epoch == 0) {
+                    audioCue?.let(::followCue)
                     alpha = 0f
                     visibility = View.VISIBLE
                     animate().cancel()
@@ -481,12 +525,12 @@ private class ReaderAndroidWebView(
                 }
             }
         },
-        onTextSelectedCallback = { word, sentence, x, y, w, h ->
+        onTextSelectedCallback = { word, sentence, offset, x, y, w, h ->
             post {
                 val viewScale = cssScale()
                 val loc = IntArray(2)
                 getLocationOnScreen(loc)
-                onTextSelectedCallback(word, sentence, x * viewScale + loc[0], y * viewScale + loc[1], w * viewScale, h * viewScale)
+                onTextSelectedCallback(ReaderLookup(word, sentence, offset, x * viewScale + loc[0], y * viewScale + loc[1], w * viewScale, h * viewScale, fromWebView = true))
             }
         },
         onBackgroundTap = { x, y ->
@@ -531,11 +575,6 @@ private class ReaderAndroidWebView(
             lastLoadedHeight = h
             post { applySettings(readerSettings) }
         }
-    }
-
-    /** Set callback for selection rects from JS (used by Compose highlight overlay). */
-    fun setSelectionRectsCallback(callback: ((String) -> Unit)?) {
-        jsBridge.onSelectionRectsCallback = callback
     }
 
     fun loadChapter(url: String) {
@@ -694,6 +733,12 @@ private class ReaderAndroidWebView(
         appendLine("p, div, span, a, li, td, th, blockquote, h1, h2, h3, h4, h5, h6 { overflow-wrap: anywhere !important; word-wrap: break-word !important; }")
         appendLine("pre, code { white-space: pre-wrap !important; overflow-wrap: anywhere !important; }")
         appendLine("table { table-layout: fixed !important; inline-size: 100% !important; }")
+        val audioStyle = if (readerSettings.eInkMode) {
+            "background-color: rgba(160, 160, 160, 0.50);"
+        } else {
+            "background-color: #ffe082; color: #212121;"
+        }
+        appendLine("::highlight(audio) { $audioStyle }")
         appendLine("::highlight(hoshi-selection) { background-color: rgba(130, 150, 200, 0.4); color: inherit; }")
         appendLine("p { margin-block-start: 0 !important; margin-block-end: ${readerSettings.paragraphSpacing}em !important; }")
         appendLine("body * { font-family: inherit !important; }")
@@ -1370,9 +1415,10 @@ private class ReaderAndroidWebView(
 
                 ${fontJS(settings, "b")}
 
-                b.style.setProperty('background-color', '$bg', 'important');
-                b.style.setProperty('color', '$tc', 'important');
-                document.documentElement.style.setProperty('background-color', '$bg', 'important');
+                var baseStyle = document.getElementById('hoshi-style');
+                var css = ${jsString(buildBaseCSS())};
+                if (baseStyle && baseStyle.textContent !== css) baseStyle.textContent = css;
+                ${themeJS(bg, tc)}
 
                 ${furiganaJS(settings)}
 
@@ -1523,13 +1569,11 @@ private class ReaderAndroidWebView(
 
 private class ReaderJavascriptBridge(
     private val onRestoreCompleted: (Int) -> Unit,
-    private val onTextSelectedCallback: (word: String, sentence: String, x: Float, y: Float, w: Float, h: Float) -> Unit = { _, _, _, _, _, _ -> },
+    private val onTextSelectedCallback: (word: String, sentence: String, offset: Int, x: Float, y: Float, w: Float, h: Float) -> Unit = { _, _, _, _, _, _, _ -> },
     private val onBackgroundTap: (x: Float, y: Float) -> Unit = { _, _ -> },
     private val onSentenceReadyCallback: (sentence: String) -> Unit = {},
     private val onImageTappedCallback: (imageUrl: String) -> Unit = {},
 ) {
-    /** Callback for selection rects from JS. Set by the hosting Activity. */
-    var onSelectionRectsCallback: ((String) -> Unit)? = null
 
     @JavascriptInterface
     fun restoreCompleted(epoch: Int = 0) {
@@ -1537,8 +1581,8 @@ private class ReaderJavascriptBridge(
     }
 
     @JavascriptInterface
-    fun onTextSelected(word: String, sentence: String, x: Float, y: Float, w: Float, h: Float) {
-        if (word.isNotBlank()) onTextSelectedCallback.invoke(word, sentence, x, y, w, h)
+    fun onTextSelected(word: String, sentence: String, offset: Int, x: Float, y: Float, w: Float, h: Float) {
+        if (word.isNotBlank()) onTextSelectedCallback.invoke(word, sentence, offset, x, y, w, h)
     }
 
     @JavascriptInterface
@@ -1549,11 +1593,6 @@ private class ReaderJavascriptBridge(
     @JavascriptInterface
     fun onSentenceReady(sentence: String) {
         onSentenceReadyCallback.invoke(sentence)
-    }
-
-    @JavascriptInterface
-    fun onSelectionRects(json: String) {
-        onSelectionRectsCallback?.invoke(json)
     }
 
     @JavascriptInterface

@@ -75,14 +75,64 @@ import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
+internal fun ReaderSettingsChoice(
+    title: String,
+    labels: List<String>,
+    selectedIndex: Int,
+    description: String? = null,
+    onSelect: (Int) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+            labels.forEachIndexed { index, label ->
+                SegmentedButton(
+                    selected = index == selectedIndex,
+                    onClick = { onSelect(index) },
+                    shape = SegmentedButtonDefaults.itemShape(index, labels.size),
+                ) { Text(label) }
+            }
+        }
+        if (description != null) Text(description, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ReaderSettingsSheet(title: String, onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false),
+        containerColor = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp)
+                .padding(bottom = 32.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(24.dp),
+        ) {
+            Text(
+                title,
+                style = MaterialTheme.typography.headlineSmall,
+                modifier = Modifier.padding(top = 16.dp),
+            )
+            content()
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
 fun AppearanceSheet(
     viewModel: ReaderViewModel,
     additionalSettings: @Composable ColumnScope.() -> Unit = {},
+    leadingSettings: @Composable () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
-    val scrollState = rememberScrollState()
     val scope = rememberCoroutineScope()
 
     var importedFonts by remember { mutableStateOf(FontManager.getImportedFonts(context)) }
@@ -115,27 +165,13 @@ fun AppearanceSheet(
         }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp)
-                .padding(bottom = 32.dp)
-                .verticalScroll(scrollState),
-            verticalArrangement = Arrangement.spacedBy(24.dp),
-        ) {
-            Text(
-                "Appearance",
-                style = MaterialTheme.typography.headlineSmall,
-                modifier = Modifier.padding(top = 16.dp),
-            )
+    ReaderSettingsSheet(
+        title = "Appearance",
+        onDismiss = onDismiss,
+        content = {
+            leadingSettings()
 
-            // Theme (moved to top)
+            // Theme
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Theme", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                 val currentCustomTheme = viewModel.customThemes.find { it.backgroundColor == viewModel.customBackgroundColor && it.textColor == viewModel.customTextColor }
@@ -214,25 +250,8 @@ fun AppearanceSheet(
                 }
             }
 
-            // Layout Mode
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Mode", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    SegmentedButton(
-                        selected = !viewModel.continuousMode,
-                        onClick = { viewModel.updateContinuousMode(false) },
-                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                    ) {
-                        Text("Paginated")
-                    }
-                    SegmentedButton(
-                        selected = viewModel.continuousMode,
-                        onClick = { viewModel.updateContinuousMode(true) },
-                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                    ) {
-                        Text("Continuous")
-                    }
-                }
+            ReaderSettingsChoice("Mode", listOf("Paginated", "Continuous"), if (viewModel.continuousMode) 1 else 0) {
+                viewModel.updateContinuousMode(it == 1)
             }
 
             // Typography
@@ -539,21 +558,7 @@ fun AppearanceSheet(
 
             // E-Ink
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { einkExpanded = !einkExpanded }
-                        .padding(vertical = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                ) {
-                    Text("E-Ink", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                    Icon(
-                        imageVector = if (einkExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                        contentDescription = if (einkExpanded) "Collapse" else "Expand",
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
-                }
+                ReaderSettingsDisclosure("E-Ink", einkExpanded) { einkExpanded = !einkExpanded }
 
                 if (einkExpanded) {
                     Column(
@@ -708,8 +713,8 @@ fun AppearanceSheet(
 
             // Additional app-side settings (like volume buttons)
             additionalSettings()
-        }
-    }
+        },
+    )
 
     if (showCustomThemeDialog) {
         CustomThemeDialog(
@@ -1162,4 +1167,23 @@ private fun CustomThemeDialog(
             }
         },
     )
+}
+
+@Composable
+internal fun ReaderSettingsDisclosure(title: String, expanded: Boolean, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+    ) {
+        Text(title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+        Icon(
+            imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+            contentDescription = if (expanded) "Collapse" else "Expand",
+            tint = MaterialTheme.colorScheme.primary,
+        )
+    }
 }

@@ -84,7 +84,8 @@ import chimahon.novel.download.NovelDownloadManager
 import chimahon.novel.ui.browse.BrowseNovelSourceScreen
 import chimahon.novel.ui.browse.BrowseNovelSourceScreenModel
 import chimahon.novel.ui.browse.NovelWebViewScreen
-import chimahon.novel.data.BookStorage
+import chimahon.novel.source.LocalNovelFiles
+import chimahon.novel.source.NovelLocalSource
 import chimahon.novel.ui.reader.NovelReaderActivity
 import eu.kanade.domain.ui.UiPreferences
 import eu.kanade.presentation.category.components.ChangeCategoryDialog
@@ -581,7 +582,7 @@ data class NovelDetailScreen(
                                                 val folder = (state.fileDownload as? FileDownloadState.Done)?.folder
                                                 if (folder != null) {
                                                     scope.launch(Dispatchers.IO) {
-                                                        val directory = chimahon.novel.source.LocalNovelFiles.ensureReadableDir(context, folder)
+                                                        val directory = LocalNovelFiles.ensureReadableDir(context, folder)
                                                         if (directory != null) withContext(Dispatchers.Main) {
                                                             NovelReaderActivity.launch(context, directory)
                                                         }
@@ -833,10 +834,12 @@ private fun openChapter(
             // The reader takes identity + target from the row.
             val openNovelId = screenModel.state.value.dbNovel?.id
             val bookDir = withContext(Dispatchers.IO) {
-                SourceChapterBookBuilder.ensureBookDir(
-                    context,
-                    SourceChapterBookBuilder.bookId(source, novel),
-                )
+                if (source.id == Novel.LOCAL_SOURCE_ID) {
+                    val folder = NovelLocalSource.stableIdOf(novel.url)
+                    requireNotNull(LocalNovelFiles.ensureReadableDir(context, folder)) { "Could not open book" }
+                } else {
+                    SourceChapterBookBuilder.ensureBookDir(context, SourceChapterBookBuilder.bookId(source, novel))
+                }
             }
             // Tapped chapter fills in-reader; fetching here too would only contend on the book lock.
             withContext(Dispatchers.Main) {
