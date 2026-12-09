@@ -629,7 +629,7 @@ class NovelLibraryScreenModel(
             val count = when {
                 !showCount -> null
                 !showTabs && category != null -> getItemCountForCategory(category)
-                else -> books.size + sourceNovels.size
+                else -> index.totalItemCount
             }
             return LibraryToolbarTitle(title, count)
         }

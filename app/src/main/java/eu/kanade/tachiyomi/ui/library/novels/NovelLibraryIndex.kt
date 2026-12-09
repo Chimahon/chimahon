@@ -13,6 +13,7 @@ import tachiyomi.domain.novel.model.Novel
 data class NovelLibraryIndex(
     val displayedCategories: List<NovelCategory>,
     private val itemsByCategoryId: Map<String, List<NovelLibraryItem>>,
+    val totalItemCount: Int = 0,
 ) {
     fun itemsFor(category: NovelCategory): List<NovelLibraryItem> {
         return itemsByCategoryId[category.id].orEmpty()
@@ -95,7 +96,7 @@ internal fun buildNovelLibraryIndex(input: NovelLibraryIndexInput): NovelLibrary
         .filterNot { it.isSystemCategory && itemsByCategoryId[it.id].isNullOrEmpty() }
         .filterNot { it.hidden && !input.showHiddenCategories }
 
-    return NovelLibraryIndex(displayedCategories, itemsByCategoryId)
+    return NovelLibraryIndex(displayedCategories, itemsByCategoryId, allItems.size)
 }
 
 private fun NovelLibraryItem.isInCategory(
