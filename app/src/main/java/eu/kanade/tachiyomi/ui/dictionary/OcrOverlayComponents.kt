@@ -1,6 +1,8 @@
 package eu.kanade.tachiyomi.ui.dictionary
 
 import android.graphics.Bitmap
+import android.util.TypedValue
+import android.widget.TextView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -20,7 +22,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -37,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
@@ -47,6 +49,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
 import chimahon.ocr.OcrHitTester
 import chimahon.ocr.OcrNormalizedBounds
@@ -374,18 +377,36 @@ fun BoxScope.OcrSelectionPanel(
             shadowElevation = 8.dp,
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
-                SelectionContainer(
+                val textColorArgb = MaterialTheme.colorScheme.onSurface.toArgb()
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f, fill = false)
                         .verticalScroll(rememberScrollState())
                         .padding(14.dp),
                 ) {
-                    Text(
-                        text = state.text,
-                        fontSize = 18.sp,
-                        lineHeight = 22.sp,
-                        color = MaterialTheme.colorScheme.onSurface,
+                    // Use a native selectable TextView so Android's platform FloatingActionMode
+                    // preserves ACTION_PROCESS_TEXT items (e.g. Translate) even after "Select All".
+                    AndroidView(
+                        modifier = Modifier.fillMaxWidth(),
+                        factory = { ctx ->
+                            TextView(ctx).apply {
+                                setTextIsSelectable(true)
+                                setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+                                setLineSpacing(
+                                    TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 4f, resources.displayMetrics),
+                                    1f,
+                                )
+                                setTextColor(textColorArgb)
+                                text = state.text
+                            }
+                        },
+                        update = { tv ->
+                            tv.setTextColor(textColorArgb)
+                            if (tv.text.toString() != state.text) {
+                                tv.text = state.text
+                            }
+                        },
                     )
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
