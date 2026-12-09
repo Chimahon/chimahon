@@ -10,7 +10,7 @@ set(DC_PORTABLE_RENDERER ON CACHE BOOL "" FORCE)
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../../../dictionary-renderer-core" dictionary-renderer-core)
 # Android supplies font files and bitmap storage; the renderer remains portable.
 target_sources(dictionary_core PRIVATE dictionary_core_jni.cpp android_dictionary_fonts.cpp)
-target_link_libraries(dictionary_core PRIVATE android jnigraphics dl)
+target_link_libraries(dictionary_core PRIVATE android jnigraphics dl log)
 
 add_subdirectory(hoshidicts)
 
@@ -20,14 +20,6 @@ add_subdirectory(hoshidicts)
 target_sources(dictionary_core PRIVATE hoshidicts_jni.cpp)
 target_include_directories(dictionary_core PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(dictionary_core PRIVATE hoshidicts)
-
-# DICT_PROFILE: remove this block with the temporary profiling header/call sites.
-target_include_directories(hoshidicts PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-if(ANDROID)
-    find_library(profile-android-lib android REQUIRED)
-    find_library(profile-log-lib log REQUIRED)
-    target_link_libraries(hoshidicts PUBLIC ${profile-android-lib} ${profile-log-lib})
-endif()
 
 # ─── SQLite amalgamation as a private static lib ─────────────────────────
 add_library(sqlite_amalgamation STATIC

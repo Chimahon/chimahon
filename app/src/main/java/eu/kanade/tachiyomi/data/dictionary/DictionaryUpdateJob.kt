@@ -121,8 +121,9 @@ class DictionaryUpdateJob(context: Context, workerParams: WorkerParameters) :
             )
 
             if (!hoshiResult.success) {
-                Log.e(TAG, "Import failed for $dictName")
-                notifier.showError(dictName, "Import failed")
+                val errorMsg = hoshiResult.title.takeIf { it.isNotBlank() } ?: "Import failed"
+                Log.e(TAG, "Import failed for $dictName: $errorMsg")
+                notifier.showError(dictName, errorMsg)
                 return@withContext UpdateResult(false, null, null)
             }
 

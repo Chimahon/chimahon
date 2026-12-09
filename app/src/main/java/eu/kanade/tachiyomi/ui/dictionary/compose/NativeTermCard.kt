@@ -210,8 +210,16 @@ internal fun nativeCardPieces(card: TermCard, presentation: TermCardPresentation
     if (options.pitchDiagram || options.pitchNumber || options.pitchText) {
         val reading = card.reading.ifBlank { card.expression }
         val morae = if (reading.isNotBlank()) DictionaryCore.splitMorae(reading).toList() else emptyList()
-        val pitches = if (options.groupPitches) listOf(card.pitches.joinToString(", ") { it.dictName } to
-            card.pitches.flatMap { it.pitchPositions.toList() }.distinct()) else card.pitches.map { it.dictName to it.pitchPositions.toList().distinct() }
+        val nonEmptyPitches = card.pitches.filter { it.pitchPositions.isNotEmpty() }
+        val pitches = if (options.groupPitches) {
+            if (nonEmptyPitches.isEmpty()) emptyList()
+            else listOf(
+                nonEmptyPitches.joinToString(", ") { it.dictName } to
+                    nonEmptyPitches.flatMap { it.pitchPositions.toList() }.distinct(),
+            )
+        } else {
+            nonEmptyPitches.map { it.dictName to it.pitchPositions.toList().distinct() }
+        }
         if (pitches.any { it.second.isNotEmpty() }) add(before = 2) {
             val shown = pitches.count { it.second.isNotEmpty() }
             val compact = shown == 1

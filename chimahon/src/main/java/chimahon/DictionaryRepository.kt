@@ -247,6 +247,52 @@ class DictionaryRepository(
      * preceding identical lookup instead of repeating the native query. Only the latest
      * successful result is retained, and a hit is consumed rather than cached indefinitely.
      */
+    /**
+     * Returns the longest matched code-point length at the start of [query] without materializing
+     * glossaries, frequencies, pitches, or overwriting the active lookup / coalesced cache.
+     */
+    fun matchLength(
+        query: String,
+        paths: DictionaryPaths,
+        languageCode: String = "",
+        scanLength: Int = 16,
+    ): Int {
+        if (query.isEmpty() || scanLength <= 0 || paths.termPaths.isEmpty()) return 0
+        warmUp(paths)
+        return readLocked {
+            val activeSession = session ?: return@readLocked 0
+            val effectiveLang = languageCode.lowercase()
+            val genericDeinflector = if (effectiveLang == "ja") null else {
+                if (effectiveLang == "ko" && koreanParserMode() == KoreanParserMode.Analyzer) {
+                    KoreanAnalyzerDeinflector
+                } else {
+                    chimahon.dictionary.DeinflectorRegistry.get(effectiveLang)
+                }
+            }
+            if (effectiveLang == "ja" || genericDeinflector == null) {
+                HoshiDicts.matchLength(activeSession, query, scanLength)
+            } else {
+                val maxCp = minOf(scanLength, query.codePointCount(0, query.length))
+                var endIdx = query.offsetByCodePoints(0, maxCp)
+                for (cpCount in maxCp downTo 1) {
+                    val substring = query.substring(0, endIdx)
+                    val seen = HashSet<String>()
+                    for (preprocessed in genericDeinflector.preProcess(substring)) {
+                        for (deinflected in genericDeinflector.deinflect(preprocessed, effectiveLang)) {
+                            if (seen.add(deinflected.text) && HoshiDicts.hasTerm(activeSession, deinflected.text)) {
+                                return@readLocked cpCount
+                            }
+                        }
+                    }
+                    if (cpCount > 1) {
+                        endIdx = query.offsetByCodePoints(endIdx, -1)
+                    }
+                }
+                0
+            }
+        }
+    }
+
     fun lookupWithSearchResolution(
         query: String,
         paths: DictionaryPaths,
@@ -489,8 +535,8 @@ class DictionaryRepository(
          */
         private fun migrateSingleFlatDictionary(flatDir: File, dictionariesDir: File) {
             val dictName = flatDir.name
-            if (!File(flatDir, "hash.table").isFile) {
-                Log.w("DictMigration", "Skipping '$dictName' — no hash.table")
+            if (!File(flatDir, "hash.table").isFile && !File(flatDir, "phf.table").isFile) {
+                Log.w("DictMigration", "Skipping '$dictName' — no hash.table or phf.table")
                 return
             }
             try {

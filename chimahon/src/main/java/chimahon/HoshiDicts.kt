@@ -110,6 +110,12 @@ object HoshiDicts {
     // DICT_PROFILE: used only by explicitly enabled captures.
     external fun lookupProfiled(session: Long, text: String, maxResults: Int, scanLength: Int, requestId: Long): Array<LookupResult>
 
+    /** Longest matched code-point length without materializing glossaries, frequencies, or pitches. */
+    external fun matchLength(session: Long, text: String, scanLength: Int = 16): Int
+
+    /** Fast existence probe in loaded term dictionaries without materializing any entry data. */
+    external fun hasTerm(session: Long, text: String): Boolean
+
     /** Groups the session's last lookup into cards in C++; returns the binary blob. */
     external fun cards(session: Long, groupTerms: Boolean): ByteArray
     external fun query(session: Long, text: String): Array<TermResult>

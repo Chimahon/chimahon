@@ -66,17 +66,53 @@ fun ImportResult.detectedTypes(): List<DictionaryType> = DictionaryType.all.filt
     }
 }
 
+@Serializable
+private data class IndexItemCount(
+    val total: Long = 0,
+)
+
+@Serializable
+private data class IndexCounts(
+    val terms: IndexItemCount = IndexItemCount(),
+    val termMeta: Map<String, Long> = emptyMap(),
+    val kanji: IndexItemCount = IndexItemCount(),
+)
+
+@Serializable
+private data class IndexSummaryCounts(
+    val counts: IndexCounts? = null,
+)
+
+private fun readTypesFromIndexCounts(dictDir: File): List<DictionaryType>? {
+    val indexFile = File(dictDir, "index.json")
+    if (!indexFile.isFile) return null
+    val counts = try {
+        typeRecordJson.decodeFromString<IndexSummaryCounts>(indexFile.readText()).counts
+    } catch (_: Exception) {
+        null
+    } ?: return null
+    return DictionaryType.all.filter { type ->
+        when (type) {
+            DictionaryType.TERM -> counts.terms.total > 0
+            DictionaryType.FREQUENCY -> (counts.termMeta["freq"] ?: 0L) > 0
+            DictionaryType.PITCH -> (counts.termMeta["pitch"] ?: 0L) > 0
+            DictionaryType.KANJI -> counts.kanji.total > 0
+        }
+    }.takeIf { it.isNotEmpty() }
+}
+
 /**
- * The types an existing folder serves, counted from its hash table and blobs through [probe] (the
- * native engine by default). Empty when the folder cannot be read or holds no recognizable entries.
- *
- * This is a full scan of the folder's data, so it is only run when a folder's types are not already
- * recorded, by the committer and the one-time type pass.
+ * The types an existing folder serves, read from `index.json` summary counts when present or
+ * counted from its table and blobs through [probe] (the native engine by default). Empty when
+ * the folder cannot be read or holds no recognizable entries.
  */
 fun probeDictionaryTypes(
     dictDir: File,
     probe: (String) -> LongArray = HoshiDicts::probeEntryTypes,
 ): List<DictionaryType> {
+    if (probe == HoshiDicts::probeEntryTypes) {
+        readTypesFromIndexCounts(dictDir)?.let { return it }
+    }
     val counts = try {
         probe(dictDir.absolutePath)
     } catch (e: Throwable) {

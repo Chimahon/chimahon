@@ -278,9 +278,8 @@ internal suspend fun prepareGlossaryBatch(profilingId: Long, nextWork: () -> Glo
 }
 
 /**
- * Native Compose dictionary renderer for the reader popup — a drop-in for
- * [eu.kanade.tachiyomi.ui.dictionary.DictionaryEntryWebView]. Renders the same
- * underlying [chimahon.LookupResult] model directly, without the JSON/JS round-trip.
+ * Native Compose dictionary renderer for the reader popup and dictionary tab. Renders the
+ * [chimahon.LookupResult] model directly without a WebView round-trip.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -352,7 +351,7 @@ fun DictionaryEntryCompose(
     showNavigationButtons: Boolean = true,
     /** Receives the entry navigator so hosts can route volume keys like the WebView key listener. */
     onNavigateReady: (((Int) -> Unit)?) -> Unit = {},
-    /** Mirrors DictionaryEntryWebView's `requestFocusOnMount` (the popup WebView hosts set it). */
+    /** Requests focus when mounted so hardware/volume keys reach the popup navigation handler. */
     requestFocusOnMount: Boolean = false,
     onTextSelectionActiveChange: ((Boolean) -> Unit)? = null,
     onSelectionControllerChanged: ((NativeSelectionController?) -> Unit)? = null,
@@ -394,9 +393,7 @@ fun DictionaryEntryCompose(
         onContentReadyChange?.invoke(!isLoading)
     }
 
-    // Theme variable values for CSS `var()` resolution: byte-identical formulas to the WebView's
-    // `dynamicThemeCss` injection ([DictionaryBootstrapHtml]), so both engines resolve the same
-    // names to the same colors in every mode and seed. Remembered: the map is rebuilt only when
+    // Theme variable values for CSS `var()` resolution. Remembered: the map is rebuilt only when
     // the theme actually changes, and it joins the plan keys below for the same reason.
     val themeVars = appearance.variables
     DictionaryViewport(modifier, viewportWidthPx) { popupWidthPx ->
@@ -936,11 +933,9 @@ internal fun rememberResolvedNativeChromeStyle(
 }
 
 /**
- * Theme-driven CSS variable values for `var()` resolution, computed with byte-identical formulas
- * to the WebView's `dynamicThemeCss` injection ([DictionaryBootstrapHtml.getDictionaryColorScheme]
- * inputs → same hexes) from the same color scheme - so both engines resolve the same names to
- * the same colors in every mode, seed and AMOLED setting. Keys omit the `--` prefix, matching
- * [parseCssVariables]. 8-digit hexes are RRGGBBAA order, which is what [parseCssColor2] reads.
+ * Theme-driven CSS variable values for `var()` resolution from the active Material color scheme
+ * across light, dark, and AMOLED themes. Keys omit the `--` prefix, matching [parseCssVariables].
+ * 8-digit hexes are RRGGBBAA order, which is what [parseCssColor2] reads.
  */
 internal fun dictionaryThemeVars(
     colorScheme: ColorScheme,

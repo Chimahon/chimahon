@@ -668,7 +668,7 @@ fun OcrLookupPopup(
             ?.takeIf { it >= 0 }
             ?: (miningFrame?.sentenceOffset ?: charOffset)
 
-        // Local helper to update the state, which triggers the optimized JS call via DictionaryEntryWebView
+        // Local helper to update the active lookup frame's Anki status immediately.
         fun updateStatus(expression: String, noteId: Long? = null) {
             val frame = currentFrame ?: return
             val stack = lookupStackState.stack.toMutableList()
