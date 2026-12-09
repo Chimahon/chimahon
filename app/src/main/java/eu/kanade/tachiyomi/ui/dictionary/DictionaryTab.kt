@@ -442,7 +442,14 @@ data object DictionaryTab : Tab {
             { idx -> if (idx in lookupStack.indices) activeTabIndex = idx }
         }
         val stableBack: () -> Unit = remember {
-            { if (activeTabIndex > 0) activeTabIndex-- }
+            {
+                if (activeTabIndex > 0) {
+                    val removed = lookupStack.removeAt(activeTabIndex)
+                    removed.cardPreparation?.cancel()
+                    removed.planSlot?.cancel()
+                    activeTabIndex--
+                }
+            }
         }
 
         fun saveDictionaryHistory(targetQuery: String) {
@@ -821,7 +828,10 @@ data object DictionaryTab : Tab {
                     entryJsons = entryJsons,
                     customCss = customCss,
                     eInkMode = eInkMode,
-                    recursiveNavMode = recursiveNavMode,
+                    // DictionaryTab always pushes recursive lookups onto its in-tab stack rather
+                    // than spawning child popups, so normalize "popup" mode to "tabs" so navigation
+                    // chrome remains visible.
+                    recursiveNavMode = if (recursiveNavMode == "stack") "stack" else "tabs",
                     tabs = buildTabs().map { GlossTab(it.label, it.active) },
                     wordAudioEnabled = wordAudioEnabled,
                     groupPitches = groupPitches,

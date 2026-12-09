@@ -17,6 +17,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -36,6 +37,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -520,8 +522,9 @@ fun DictionaryEntryCompose(
     val stableMedia = remember(mediaDataUris) { mediaDataUris.toImmutableMap() }
 
     // `popup` is handled by the host, which opens a child popup instead of pushing a frame here.
+    val activeTabIndex = tabs.indexOfFirst { it.active }.takeIf { it >= 0 } ?: 0
     val showTabStrip = recursiveNavMode == "tabs" && tabs.size > 1
-    val showBackChip = recursiveNavMode == "stack" && tabs.size > 1
+    val showBackChip = recursiveNavMode == "stack" && activeTabIndex > 0
 
     CompositionLocalProvider(
         LocalLookupProfilingId provides profilingId,
@@ -1652,6 +1655,7 @@ private fun RecursiveNavBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(barBg)
+                .horizontalScroll(rememberScrollState())
                 .padding(horizontal = barPadH, vertical = barPadV),
             horizontalArrangement = Arrangement.spacedBy(barGap),
             verticalAlignment = Alignment.CenterVertically,
