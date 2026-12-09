@@ -456,7 +456,10 @@ struct dc_drawing_plan {
                     previous=v.runs[r].paragraph;
                     paragraph_boxes[previous].push_back(index(i));
                 }
-                if(run_requests[r]!=none && v.runs[r].style!=b.style)request_shift[run_requests[r]]+=f.baseline_shift;
+                const bool shared_ruby_ancestor = v.runs[r].role == 2 && v.runs[r].ruby < v.ruby_count &&
+                    b.first_run <= v.rubies[v.runs[r].ruby].first_base_run;
+                if(run_requests[r]!=none && v.runs[r].style!=b.style && !shared_ruby_ancestor)
+                    request_shift[run_requests[r]]+=f.baseline_shift;
             }
         }
     }

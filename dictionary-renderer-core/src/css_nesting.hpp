@@ -27,7 +27,7 @@ inline std::string generated_selector(const std::string& selector) {
         else {
             const std::string_view name=token->type==LXB_CSS_SYNTAX_TOKEN_IDENT?
                 std::string_view(reinterpret_cast<const char*>(token->types.ident.data),token->types.ident.length):std::string_view{};
-            if((colons==1 || colons==2) && (name=="before" || name=="after"))result+="[data-dc-generated-"+std::string(name)+"]";
+            if((colons==1 || colons==2) && (name=="before" || name=="after" || name=="marker"))result+="[data-dc-generated-"+std::string(name)+"]";
             else {
                 result.append(colons,':');
                 if(token->type!=LXB_CSS_SYNTAX_TOKEN__EOF)css_require(lxb_css_syntax_token_serialize(token,css_append,&result));

@@ -134,7 +134,7 @@ uint32_t positive(const Storage& s, uint32_t object, std::string_view name) {
 std::string inline_css(const Storage& s, uint32_t object) {
     const auto data = s.fields(object)[static_cast<uint8_t>(Field::style)];
     if (data == none || s.tokens[data].kind != Kind::object) return {};
-    constexpr std::string_view supported = "|font-style|font-weight|color|background|background-color|text-decoration-style|text-decoration-color|text-decoration|text-decoration-line|border-color|border-style|border-radius|border-width|clip-path|vertical-align|text-align|text-emphasis|text-shadow|margin|padding|padding-top|padding-left|padding-right|padding-bottom|white-space|word-break|cursor|list-style-type|";
+    constexpr std::string_view supported = "|font-style|font-weight|color|background|background-color|text-decoration-style|text-decoration-color|text-decoration|text-decoration-line|border-color|border-style|border-radius|border-width|clip-path|vertical-align|text-align|text-emphasis|text-shadow|margin|padding|padding-top|padding-left|padding-right|padding-bottom|white-space|word-break|cursor|list-style-type|filter|-webkit-filter|";
     std::string result;
     for (auto at = data + 1; at < s.tokens[data].end;) {
         const auto key = at++;
@@ -632,7 +632,7 @@ struct GeneratedRule {
     std::vector<uint32_t> required_slots;
     std::vector<lxb_css_selector_t> owner_selectors;
     lxb_css_selector_list_t owner_list{};
-    bool before = false;
+    uint8_t kind = 0; // 0=after, 1=before, 2=marker
 };
 struct ParsedSheet {
     std::atomic<uint32_t> refs{1};
@@ -717,11 +717,11 @@ ParsedSheet* parse_sheet(const dc_css_source& source) {
             const auto* pseudo=list->last;
             if(!pseudo || pseudo->type!=LXB_CSS_SELECTOR_TYPE_ATTRIBUTE)continue;
             const std::string_view name(reinterpret_cast<const char*>(pseudo->name.data),pseudo->name.length);
-            if(name=="data-dc-generated-before" || name=="data-dc-generated-after") {
+            if(name=="data-dc-generated-before" || name=="data-dc-generated-after" || name=="data-dc-generated-marker") {
                 GeneratedRule gr;
                 gr.candidate = parsed->candidates.size();
                 gr.list = list;
-                gr.before = (name == "data-dc-generated-before");
+                gr.kind = (name == "data-dc-generated-before") ? 1 : (name == "data-dc-generated-marker") ? 2 : 0;
                 for(auto* selector=list->first;selector!=pseudo;selector=selector->next) {
                     gr.owner_selectors.push_back(*selector);
                     if(selector->ns.length)continue;
@@ -895,7 +895,7 @@ struct Element {
     uint32_t image_container = none;
     bool sizing_only = false;
     float computed_font_size = 16;
-    uint32_t before = none, after = none;
+    uint32_t before = none, after = none, marker_pseudo = none;
     uint32_t disclosure = none;
 };
 struct SourceCompiler {
@@ -1753,12 +1753,14 @@ struct SourceCompiler {
                 lxb_dom_interface_node(doc.value),&owner_list,callback,&matched),"Generated content matching failed");
             for(auto* dom:matched) {
                 const auto owner=element_index.at(dom);
-                const bool before=entry.before;
-                auto id=before?elements[owner].before:elements[owner].after;
+                auto& slot = entry.kind == 1 ? elements[owner].before
+                    : entry.kind == 2 ? elements[owner].marker_pseudo
+                    : elements[owner].after;
+                auto id = slot;
                 if(id==none) {
                     id=checked_index(elements.size());
                     elements.push_back({element(doc,"span"),owner,none,0,"span"});
-                    if(before)elements[owner].before=id;else elements[owner].after=id;
+                    slot=id;
                 }
                 auto specificity=list->specificity;
                 lxb_css_selector_sp_set_b(specificity,lxb_css_selector_sp_b(specificity)-1);
@@ -2079,6 +2081,7 @@ struct SourceCompiler {
                 if (display == "flex" || display == "grid") ++output.unsupported;
                 const bool abs_box = is_abs && inside_inline_box;
                 const bool inline_box=!block && (abs_box || ((display=="inline" || display=="inline-block" || display=="inline-flex" || inline_flex || flex_item_inline) &&
+                    !(display=="inline" && block_descendants[elem_id]) &&
                     (display=="inline-block" || display=="inline-flex" || flex_item_inline || output.has_box_extra(node.style,output.base_font_size_px))));
                 uint32_t href_offset = 0, href_bytes = 0;
                 if(node.tag=="a") {
@@ -2118,6 +2121,17 @@ struct SourceCompiler {
                             node.marker=type.substr(1,type.size()-2);
                         else if(type.empty() || type=="disc")node.marker="\xe2\x80\xa2";
                         else ++output.unsupported;
+                    }
+                    if(node.marker_pseudo!=none) {
+                        const auto& mnode = elements[node.marker_pseudo];
+                        const auto mcontent = property(output.computed[mnode.style], "content");
+                        if(mnode.hidden || mcontent=="none" || mcontent=="\"\"" || mcontent=="''") {
+                            node.marker.clear();
+                        } else if(!mcontent.empty() && mcontent!="normal") {
+                            if(mcontent.size()>=2 && (mcontent.front()=='\"' || mcontent.front()=='\'') && mcontent.back()==mcontent.front())
+                                node.marker = mcontent.substr(1, mcontent.size()-2);
+                        }
+                        if(!node.marker.empty()) node.marker_style = mnode.style;
                     }
                     if(!node.marker.empty())marker_owner=operation_elements[at-first];
                     else if(marker_owner!=none && elements[marker_owner].marker_used)marker_owner=none;
@@ -2165,6 +2179,20 @@ struct SourceCompiler {
                     if (current != none) {
                         const std::string name="dc-current-color", value=dictionary_core::css_color_text(current);
                         output.properties.push_back({output.save(name),checked_index(name.size()),output.save(value),checked_index(value.size())});
+                    }
+                    std::string filter_chain;
+                    for (uint32_t cur = elem_id; cur != none && cur >= root_element; cur = elements[cur].parent) {
+                        const auto& cprops = output.computed[elements[cur].style];
+                        auto fv = property(cprops, "filter");
+                        if (fv.empty()) fv = property(cprops, "-webkit-filter");
+                        if (!fv.empty() && fv != "none") {
+                            if (!filter_chain.empty()) filter_chain.push_back(' ');
+                            filter_chain.append(fv);
+                        }
+                    }
+                    if (!filter_chain.empty()) {
+                        const std::string name="dc-css-filter";
+                        output.properties.push_back({output.save(name),checked_index(name.size()),output.save(filter_chain),checked_index(filter_chain.size())});
                     }
                     output.images.push_back({checked_index(output.runs.size()-1),first_property,checked_index(output.properties.size())-first_property});
                 }
