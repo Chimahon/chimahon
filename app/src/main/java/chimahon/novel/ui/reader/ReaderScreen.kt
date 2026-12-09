@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.*
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import eu.kanade.presentation.theme.TachiyomiTheme
 import chimahon.novel.audio.BookListening
 import chimahon.novel.data.BookImporter
 import chimahon.novel.data.BookMetadata
@@ -460,7 +461,7 @@ internal fun ReaderScreen(
                     .windowInsetsPadding(WindowInsets.navigationBars),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                if (listening?.active == true) ReaderThemedArea(currentSettings) {
+                if (listening?.active == true) TachiyomiTheme {
                     listening.Transport(readyVm)
                 }
                 AnimatedVisibility(
@@ -498,7 +499,7 @@ internal fun ReaderScreen(
                             ActiveSheet.Appearance -> AppearanceSheet(
                                 viewModel = viewModel,
                                 additionalSettings = additionalSettings,
-                                leadingSettings = { listening?.Settings { activeSheet = null } },
+                                leadingSettings = { TachiyomiTheme { listening?.Settings { activeSheet = null } } },
                                 onDismiss = { activeSheet = null },
                             )
                             ActiveSheet.Chapters -> ChapterListSheet(viewModel) { activeSheet = null }
@@ -618,7 +619,7 @@ private fun ReaderBottomBar(
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             CompositionLocalProvider(LocalContentColor provides Color(contentColor)) {
-                listening?.ListeningToggle()
+                TachiyomiTheme { listening?.ListeningToggle() }
             }
             IconButton(onClick = onOpenChapters) {
                 Icon(

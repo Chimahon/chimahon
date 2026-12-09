@@ -67,6 +67,7 @@ class AudioController(
     val hasFiles: Boolean
         get() = state.audioUri != null && state.srtUri != null
 
+    internal var mediaInfo: ListeningMediaInfo? = null
     private var player: ListeningPlayer? = null
     private var loadJob: Job? = null
     private var pollJob: Job? = null
@@ -187,12 +188,14 @@ class AudioController(
     }
 
     fun changeFiles() {
+        ListeningService.close(context, this)
         pause()
         draft = if (ready) state else discovered?.let(state::withFilesFrom) ?: state
         error = null
     }
 
     fun leavePlayback() {
+        ListeningService.close(context, this)
         playbackActive = false
         following = false
         if (!ready) cancelChanges()
@@ -416,11 +419,18 @@ class AudioController(
         audioManager.abandonAudioFocusRequest(request)
     }
 
+    private fun beginPlayback(): Boolean {
+        if (!requestAudioFocus()) return false
+        if (ListeningService.open(context, this)) return true
+        abandonAudioFocus()
+        return false
+    }
+
     private fun playLine(index: Int, positionMs: Long? = null) {
         val mp = player ?: return
         val line = lines.getOrNull(index) ?: return
         pausePlayer()
-        if (!requestAudioFocus()) return
+        if (!beginPlayback()) return
         currentEndMs = line.endMs + TAIL_MS
         val start = positionMs?.takeIf {
             it >= line.startMs && it < (lines.getOrNull(index + 1)?.startMs ?: mp.duration.toLong())
@@ -543,7 +553,7 @@ class AudioController(
             persist()
             playLine(index)
         } else if (resumeOnPlay) {
-            if (!requestAudioFocus()) return
+            if (!beginPlayback()) return
             resumeOnPlay = false
             startPlayer(mp)
         } else {
@@ -621,6 +631,7 @@ class AudioController(
     }
 
     private fun releasePlayer() {
+        ListeningService.close(context, this)
         abandonAudioFocus()
         pollJob?.cancel()
         watchdogJob?.cancel()

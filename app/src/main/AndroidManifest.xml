@@ -33,6 +33,7 @@
         tools:ignore="SelectedPhotoAccess" />
 
     <!-- For background jobs -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
@@ -197,6 +198,11 @@
             android:name=".ui.library.novels.ChimaReaderActivity"
             android:exported="false"
             android:theme="@style/Theme.Tachiyomi" />
+
+        <service
+            android:name="chimahon.novel.audio.ListeningService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
 
         <activity
             android:name="chimahon.novel.ui.reader.NovelReaderActivity"

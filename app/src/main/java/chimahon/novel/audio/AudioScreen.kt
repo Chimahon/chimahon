@@ -3,6 +3,7 @@ package chimahon.novel.audio
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -39,6 +40,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
@@ -196,7 +198,7 @@ internal fun AudioSettings(
 internal fun AudioPlaybackPill(controller: AudioController, onPlayPause: () -> Unit) {
     Surface(
         shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.84f),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
         contentColor = MaterialTheme.colorScheme.onSurface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
@@ -210,6 +212,8 @@ internal fun AudioPlaybackPill(controller: AudioController, onPlayPause: () -> U
             Box(
                 modifier = Modifier
                     .size(48.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primaryContainer)
                     .combinedClickable(
                         enabled = controller.ready,
                         role = Role.Button,
@@ -224,6 +228,7 @@ internal fun AudioPlaybackPill(controller: AudioController, onPlayPause: () -> U
                     if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                     if (playing) stringResource(MR.strings.action_pause) else "Play line",
                     Modifier.size(20.dp),
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
                 )
             }
             IconButton(enabled = controller.ready, onClick = {

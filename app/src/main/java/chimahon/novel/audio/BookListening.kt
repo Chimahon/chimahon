@@ -1,6 +1,8 @@
 package chimahon.novel.audio
 
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.compose.material.icons.Icons
@@ -25,9 +27,11 @@ import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import chimahon.novel.data.BookMetadata
 import chimahon.novel.ui.reader.ReaderLookup
 import chimahon.novel.ui.reader.ReaderViewModel
 import chimahon.novel.ui.reader.WebViewCommand
+import eu.kanade.presentation.theme.TachiyomiTheme
 import tachiyomi.domain.library.service.NovelLibraryPreferences
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
@@ -205,9 +209,11 @@ internal class BookListening private constructor(
                     updateEntry(Entry.OFF)
                 }
             } else {
-                AudioFilesSheet(audio) {
-                    audio.cancelChanges()
-                    if (!audio.ready) updateEntry(Entry.OFF)
+                TachiyomiTheme {
+                    AudioFilesSheet(audio) {
+                        audio.cancelChanges()
+                        if (!audio.ready) updateEntry(Entry.OFF)
+                    }
                 }
             }
         }
@@ -216,9 +222,19 @@ internal class BookListening private constructor(
     override fun onCleared() = audio.release()
 
     companion object {
-        fun forBook(activity: ComponentActivity, key: String, local: Boolean): BookListening {
+        fun forBook(activity: ComponentActivity, key: String, local: Boolean, book: BookMetadata): BookListening {
             val factory = viewModelFactory {
-                initializer { BookListening(activity.applicationContext, key, local, createSavedStateHandle()) }
+                initializer {
+                    BookListening(activity.applicationContext, key, local, createSavedStateHandle()).apply {
+                        audio.mediaInfo = ListeningMediaInfo(
+                            book.title ?: key, book.cover,
+                            PendingIntent.getActivity(
+                                activity, key.hashCode(), Intent(activity.intent).setFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                            ),
+                        )
+                    }
+                }
             }
             return ViewModelProvider(activity, factory)[key, BookListening::class.java]
         }

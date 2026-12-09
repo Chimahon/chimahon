@@ -42,6 +42,7 @@ internal class ListeningPlayer(
         withContext(dispatcher) {
             val mp = MediaPlayer()
             media = mp
+            mp.setWakeMode(context, android.os.PowerManager.PARTIAL_WAKE_LOCK)
             mp.setAudioAttributes(attributes)
             context.openRecording(uri).use { source ->
                 if (source.declaredLength < 0) {

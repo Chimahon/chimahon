@@ -231,7 +231,7 @@ open class NovelReaderActivity : ComponentActivity() {
                         viewModel?.let { onReaderViewModelReady(it) }
                     },
                     listening = remember(readerViewModel) {
-                        readerViewModel?.let { BookListening.forBook(this@NovelReaderActivity, root.name, it.isLocalBook) }
+                        readerViewModel?.let { BookListening.forBook(this@NovelReaderActivity, root.name, it.isLocalBook, metadata) }
                     },
                     additionalSettings = { AdditionalAppearanceSettings() },
                     settingsNamespace = getSettingsNamespace(),
