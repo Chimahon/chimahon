@@ -1,7 +1,10 @@
 package eu.kanade.tachiyomi.ui.library.novels
 
+import android.app.Activity
+import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import java.io.File
 import android.os.SystemClock
@@ -40,20 +43,30 @@ import chimahon.ocr.OcrLanguage
 import chimahon.ocr.OcrResult
 import chimahon.novel.ui.reader.NovelReaderActivity
 import chimahon.novel.ui.reader.ReaderViewModel
+import eu.kanade.domain.base.BasePreferences
 import eu.kanade.domain.connections.service.ConnectionsPreferences
 import eu.kanade.domain.source.interactor.GetIncognitoState
+import eu.kanade.tachiyomi.core.security.SecurityPreferences
+import eu.kanade.tachiyomi.data.cache.CoverCache
 import eu.kanade.tachiyomi.data.connections.discord.DiscordRPCService
 import eu.kanade.tachiyomi.data.connections.discord.NovelData
 import eu.kanade.tachiyomi.data.ocr.recognizePage
+import eu.kanade.tachiyomi.ui.base.delegate.SecureActivityDelegate
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryNativeWarmup
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.dictionary.getDictionaryPaths
 import eu.kanade.tachiyomi.ui.reader.viewer.OcrLookupPopup
+import eu.kanade.tachiyomi.ui.security.UnlockActivity
+import eu.kanade.tachiyomi.util.system.AuthenticatorUtil.isAuthenticationSupported
+import eu.kanade.tachiyomi.util.view.setSecureScreen
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -77,12 +90,15 @@ import uy.kohesive.injekt.injectLazy
 class ChimaReaderActivity : NovelReaderActivity() {
 
     private val readerPreferences: eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences by uy.kohesive.injekt.injectLazy()
+    private val basePreferences: BasePreferences by injectLazy()
+    private val securityPreferences: SecurityPreferences by injectLazy()
     /** Entry navigator published by the native dictionary popup, for volume-key parity. */
     private var popupNativeNavigate: ((Int) -> Unit)? = null
     private val novelReaderSettings by lazy { chimahon.novel.data.NovelReaderSettings(this, getSettingsNamespace()) }
 
     private var cachedActiveProfile: chimahon.anki.AnkiProfile? = null
     private var cachedTermPaths: chimahon.DictionaryPaths? = null
+    private var cachedNovelRow: tachiyomi.domain.novel.model.Novel? = null
     private val connectionsPreferences: ConnectionsPreferences by injectLazy()
     private var discordRpcJob: Job? = null
     private var discordRpcSession = 0L
@@ -130,6 +146,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
                     }.getOrNull()
                 }
                 if (row != null) {
+                    cachedNovelRow = row
                     // Novel override > source default > book lang, else
                     // source lang > global. Keys stay folder-based so
                     // existing overrides keep working.
@@ -146,6 +163,17 @@ class ChimaReaderActivity : NovelReaderActivity() {
         }
 
         super.onCreate(savedInstanceState)
+
+        // Enforce FLAG_SECURE in the novel reader matching SecureActivityDelegateImpl.
+        combine(
+            securityPreferences.secureScreen().changes(),
+            basePreferences.incognitoMode().changes(),
+        ) { secureScreen, incognitoMode ->
+            secureScreen == SecurityPreferences.SecureScreenMode.ALWAYS ||
+                (secureScreen == SecurityPreferences.SecureScreenMode.INCOGNITO && incognitoMode)
+        }
+            .onEach(window::setSecureScreen)
+            .launchIn(lifecycleScope)
 
         val activeProfile = cachedActiveProfile ?: getOrRefreshLookupPaths().first
         val warmPaths = cachedTermPaths ?: getDictionaryPaths(this, activeProfile)
@@ -520,20 +548,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
                     },
                     onRequestCover = {
                         withContext(Dispatchers.IO) {
-                            val cover = bookMetadata?.cover?.takeIf { it.isNotBlank() }
-                            val rawFile = cover?.removePrefix("file://")?.let { path ->
-                                val f = File(path)
-                                if (f.isAbsolute) f else intent.getStringExtra("extra_book_dir")?.let { File(it, path) }
-                            }
-                            if (rawFile != null && rawFile.isFile) {
-                                runCatching { rawFile.readBytes() }.getOrNull()
-                            } else if (cover != null && cover.startsWith("content://")) {
-                                runCatching {
-                                    contentResolver.openInputStream(Uri.parse(cover))?.use { it.readBytes() }
-                                }.getOrNull()
-                            } else {
-                                null
-                            }
+                            resolveNovelCoverBytes()
                         }
                     },
                     onCropTriggered = null,
@@ -565,6 +580,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
 
     override fun onResume() {
         super.onResume()
+        enforceAppLock()
         readerViewModel?.let { viewModel ->
             lifecycleScope.launch { updateNovelDiscordRPC(viewModel) }
         }
@@ -607,6 +623,22 @@ class ChimaReaderActivity : NovelReaderActivity() {
         }
     }
 
+    private fun enforceAppLock() {
+        if (!securityPreferences.useAuthenticator().get()) return
+        if (isAuthenticationSupported()) {
+            if (!SecureActivityDelegate.requireUnlock) return
+            startActivity(Intent(this, UnlockActivity::class.java))
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                overrideActivityTransition(Activity.OVERRIDE_TRANSITION_OPEN, 0, 0)
+            } else {
+                @Suppress("DEPRECATION")
+                overridePendingTransition(0, 0)
+            }
+        } else {
+            securityPreferences.useAuthenticator().set(false)
+        }
+    }
+
     override fun onDestroy() {
         discordRpcJob?.cancel()
         if (connectionsPreferences.enableDiscordRPC().get()) {
@@ -617,6 +649,76 @@ class ChimaReaderActivity : NovelReaderActivity() {
         lookupState = null
         selectionRects.clear()
         pendingLookupRects.clear()
+    }
+
+    private suspend fun resolveNovelCoverBytes(): ByteArray? {
+        val coverCache = Injekt.get<CoverCache>()
+        val book = bookMetadata
+        val novelRow = cachedNovelRow ?: run {
+            val novelId = intent.getLongExtra("extra_novel_id", -1L).takeIf { it >= 0L }
+            val folder = intent.getStringExtra("extra_book_dir")?.let { File(it).name } ?: book?.folder
+            runCatching {
+                val repo = Injekt.get<tachiyomi.domain.novel.repository.NovelRepository>()
+                when {
+                    novelId != null -> repo.getNovelById(novelId)
+                    !folder.isNullOrBlank() -> repo.getNovelByLocalFolder(folder)
+                    else -> null
+                }
+            }.getOrNull()?.also { cachedNovelRow = it }
+        }
+
+        // 1. Check custom covers already stored by the app's CoverCache (same keys as NovelLibraryScreen).
+        val customCoverIds = buildList {
+            book?.id?.takeIf { it.isNotBlank() }?.let { add(it.hashCode().toLong()) }
+            novelRow?.id?.let {
+                add(sourceNovelLibraryItemId(it).hashCode().toLong())
+                add(it)
+            }
+        }.distinct()
+        for (id in customCoverIds) {
+            val customFile = coverCache.getCustomCoverFile(id).takeIf { it.isFile }
+            if (customFile != null) {
+                runCatching { customFile.readBytes() }.getOrNull()?.let { return it }
+            }
+        }
+
+        // 2. Check cached cover files fetched by the app's cover fetcher (CoverCache & Coil disk cache).
+        val coverUrls = listOfNotNull(
+            book?.cover?.takeIf { it.isNotBlank() },
+            novelRow?.thumbnailUrl?.takeIf { it.isNotBlank() },
+        ).distinct()
+        for (url in coverUrls) {
+            coverCache.getCoverFile(url)?.takeIf { it.isFile }?.let { file ->
+                runCatching { file.readBytes() }.getOrNull()?.let { return it }
+            }
+            val coilDiskCache = coil3.SingletonImageLoader.get(this).diskCache
+            if (coilDiskCache != null) {
+                val bytes = runCatching {
+                    coilDiskCache.openSnapshot(url)?.use { snapshot ->
+                        snapshot.data.toFile().takeIf { it.isFile }?.readBytes()
+                    }
+                }.getOrNull()
+                if (bytes != null) return bytes
+            }
+        }
+
+        // 3. Local file / content URI fallbacks for imported EPUBs.
+        val bookDir = intent.getStringExtra("extra_book_dir")?.let { File(it) }
+            ?: book?.folder?.takeIf { it.isNotBlank() }?.let { BookStorage.getBookDirectory(this, it) }
+        for (cover in coverUrls) {
+            if (cover.startsWith("content://")) {
+                runCatching {
+                    contentResolver.openInputStream(Uri.parse(cover))?.use { it.readBytes() }
+                }.getOrNull()?.let { return it }
+            } else if (!UrlUtils.isOnlineUrl(cover)) {
+                val path = cover.removePrefix("file://")
+                val f = File(path).let { if (it.isAbsolute) it else bookDir?.let { dir -> File(dir, path) } }
+                if (f != null && f.isFile) {
+                    runCatching { f.readBytes() }.getOrNull()?.let { return it }
+                }
+            }
+        }
+        return null
     }
 
     /**
