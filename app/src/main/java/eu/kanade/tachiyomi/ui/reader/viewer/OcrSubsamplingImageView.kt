@@ -383,6 +383,21 @@ class OcrSubsamplingImageView(
                 }
                 currentOffset = lineEnd
             }
+        } else {
+            val blockGeo = OcrLineGeometry(block.xmin, block.ymin, block.xmax, block.ymax)
+            val totalLen = block.fullText.length
+            if (totalLen > 0) {
+                val fallbackRect = getLineSubstringRect(
+                    block.fullText,
+                    blockGeo,
+                    startOffset.coerceIn(0, totalLen),
+                    (startOffset + count).coerceIn(0, totalLen),
+                    scaleX,
+                    scaleY,
+                    block.vertical,
+                )
+                if (fallbackRect != null) rects.add(fallbackRect)
+            }
         }
 
         if (rects.isEmpty()) return null

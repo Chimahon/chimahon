@@ -869,15 +869,7 @@ class ReaderActivity : BaseActivity() {
                 onTermMatched = { charCount, _ ->
                     val viewer = viewModel.state.value.viewer
                     val anchorRect: android.graphics.RectF? = if (viewer is WebtoonViewer) {
-                        var rect: android.graphics.RectF? = null
-                        for (i in 0 until viewer.recycler.childCount) {
-                            val h = viewer.recycler.getChildViewHolder(viewer.recycler.getChildAt(i)) as? WebtoonPageHolder
-                            if (h?.hasActiveOcrBlock == true) {
-                                rect = h.refineActiveOcrBlock(charCount)
-                                break
-                            }
-                        }
-                        rect
+                        viewer.refineActiveOcrBlock(charCount)
                     } else if (viewer is PagerViewer) {
                         var rect: android.graphics.RectF? = null
                         for (i in 0 until viewer.pager.childCount) {
