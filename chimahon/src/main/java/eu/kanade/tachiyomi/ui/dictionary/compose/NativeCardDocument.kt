@@ -120,12 +120,32 @@ public fun NativeDocumentContent(document: NativeGlossaryDocument, dictionary: S
         })
         document.images.forEach { image ->
             val props = image.source.attributes.properties
-            AsyncImage(model = resolveMediaUri2(props["cardDictionary"] ?: dictionary, props["path"].orEmpty(), media),
+            val cssFilter = props["dc-css-filter"]
+            val monochromeTint = if (props["appearance"] == "monochrome") {
+                ColorFilter.tint(
+                    nativeInheritedColor(props["dc-current-color"]) ?: document.style.color,
+                    BlendMode.SrcIn,
+                )
+            } else {
+                null
+            }
+            val useRenderEffect = !cssFilter.isNullOrBlank() && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
+            val imageModifier = if (useRenderEffect) {
+                CssFilterSupport.applyToModifier(Modifier, cssFilter)
+            } else {
+                Modifier
+            }
+            val effectiveColorFilter = when {
+                monochromeTint != null -> monochromeTint
+                !cssFilter.isNullOrBlank() && !useRenderEffect -> CssFilterSupport.colorFilterForApiBelow31(cssFilter)
+                else -> null
+            }
+            AsyncImage(
+                model = resolveMediaUri2(props["cardDictionary"] ?: dictionary, props["path"].orEmpty(), media),
                 contentDescription = props["title"],
-                colorFilter = if (props["appearance"] == "monochrome") {
-                    ColorFilter.tint(nativeInheritedColor(props["dc-current-color"]) ?: document.style.color,
-                        BlendMode.SrcIn)
-                } else null)
+                modifier = imageModifier,
+                colorFilter = effectiveColorFilter,
+            )
         }
     }) { children, bounds ->
         val body = children.first().measure(Constraints.fixed(document.width, document.height))

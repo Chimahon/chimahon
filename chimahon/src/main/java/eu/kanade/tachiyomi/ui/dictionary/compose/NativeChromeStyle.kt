@@ -66,11 +66,10 @@ public data class NativeChromeStyle(
             val onAccent: Int,
         )
 
-        @Volatile
-        private var cachedKey: CacheKey? = null
-
-        @Volatile
-        private var cachedValue: NativeChromeStyle? = null
+        private val cacheLock = Any()
+        private val lruCache = object : LinkedHashMap<CacheKey, NativeChromeStyle>(12, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<CacheKey, NativeChromeStyle>?): Boolean = size > 8
+        }
 
         public fun defaults(
             defaultFg: Color,
@@ -138,7 +137,9 @@ public data class NativeChromeStyle(
             val accent = defaultAccent.toArgb()
             val onAccent = defaultOnAccent.toArgb()
             val key = CacheKey(css, fontSize, dark, eInk, compactGlossary, fg, bg, border, accent, onAccent)
-            if (cachedKey == key) cachedValue?.let { return it }
+            synchronized(cacheLock) {
+                lruCache[key]?.let { return it }
+            }
 
             val packed = runCatching {
                 DictionaryCore.resolveChromeStyles(
@@ -195,8 +196,9 @@ public data class NativeChromeStyle(
                 pitchGraphColor = Color(packed[38]),
                 defListPadLeftDp = dp(39),
             ).also {
-                cachedKey = key
-                cachedValue = it
+                synchronized(cacheLock) {
+                    lruCache[key] = it
+                }
             }
         }
     }

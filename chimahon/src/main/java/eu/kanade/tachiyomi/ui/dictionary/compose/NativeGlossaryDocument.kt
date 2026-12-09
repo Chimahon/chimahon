@@ -117,6 +117,20 @@ public class NativeGlossaryDocument(
         return null
     }
 
+    public fun preRasterize(maxHeightPx: Int): Int {
+        var remaining = maxHeightPx
+        var rendered = 0
+        for (item in items) {
+            if (remaining <= 0) break
+            if (item is NativeCommandSurface) {
+                val h = item.preRasterize(remaining)
+                rendered += h
+                remaining -= h
+            }
+        }
+        return rendered
+    }
+
     fun matches(nodes: List<StructuredNode>, css: ParsedCss, style: TextStyle, ancestors: List<CssAncestor>,
         density: Density, direction: LayoutDirection, resolver: FontFamily.Resolver, secondary: Color,
         border: Color, width: Int): Boolean =

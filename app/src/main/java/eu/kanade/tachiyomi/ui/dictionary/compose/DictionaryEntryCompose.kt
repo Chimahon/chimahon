@@ -447,15 +447,22 @@ fun DictionaryEntryCompose(
                 planState.value = partial
             }
         }
-        val preparedPlan = suppliedPlan?.await() ?: if (planSlot != null && resultsAreOrdered) {
-            planSlot.start(builder, results, styles, profilingId, snapshotCardPreparation, entryJsons,
-                onPartial = publishPartial, firstFrame = firstFrame).await()
-        } else withContext(Dispatchers.Default) {
-            val planId = NativeRenderDiagnostics.nextPlanId()
-            NativeRenderDiagnostics.mark(profilingId, planId, "plan.queued", "origin=renderer")
-            val shown = if (resultsAreOrdered) results else orderLookupResultsForDisplay(results, activeProfile, context)
-            builder.prepare(shown, styles, profilingId, snapshotCardPreparation, entryJsons, planId,
-                onPartial = publishPartial, firstFrame = firstFrame)
+        val preparedPlan = try {
+            suppliedPlan?.await() ?: if (planSlot != null && resultsAreOrdered) {
+                planSlot.start(builder, results, styles, profilingId, snapshotCardPreparation, entryJsons,
+                    onPartial = publishPartial, firstFrame = firstFrame).await()
+            } else withContext(Dispatchers.Default) {
+                val planId = NativeRenderDiagnostics.nextPlanId()
+                NativeRenderDiagnostics.mark(profilingId, planId, "plan.queued", "origin=renderer")
+                val shown = if (resultsAreOrdered) results else orderLookupResultsForDisplay(results, activeProfile, context)
+                builder.prepare(shown, styles, profilingId, snapshotCardPreparation, entryJsons, planId,
+                    onPartial = publishPartial, firstFrame = firstFrame)
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.e("DictionaryEntryCompose", "Failed to prepare dictionary render plan", e)
+            RenderPlan.Empty
         }
         NativeRenderDiagnostics.mark(profilingId, preparedPlan.profilingPlanId, "plan.ui.resume")
         preparationFinished.set(true)
@@ -562,7 +569,7 @@ fun DictionaryEntryCompose(
         }
         // Bounded popup, opens at top: no item ahead to prefetch. Zero window removes the 2.1-2.3s
         // of off-screen card composition the default did on open (compose:lazy:prefetch:idle_frame).
-        val popupListState = historyScrollState ?: androidx.compose.runtime.key(effectivePlan) {
+        val popupListState = historyScrollState ?: androidx.compose.runtime.key(results, entryJsons) {
             rememberLazyListState(cacheWindow = LazyLayoutCacheWindow(ahead = 0.dp, behind = 0.dp))
         }
         val recursiveSelection = LocalNativeRecursiveSelection.current
@@ -783,7 +790,11 @@ private fun DictionaryViewport(modifier: Modifier, widthPx: Int?, content: @Comp
         require(widthPx >= 0 && widthPx != androidx.compose.ui.unit.Constraints.Infinity)
         Box(modifier) { content(widthPx) }
     } else {
-        BoxWithConstraints(modifier) { content(constraints.maxWidth) }
+        BoxWithConstraints(modifier) {
+            if (constraints.maxWidth > 0 && constraints.maxWidth != androidx.compose.ui.unit.Constraints.Infinity) {
+                content(constraints.maxWidth)
+            }
+        }
     }
 }
 
@@ -963,7 +974,7 @@ internal fun buildParsedCssMap(styles: List<DictionaryStyle>, customCss: String,
     // function of (styles, customCss, themeVars), so keep the last result.
     synchronized(parsedCssCache) {
         val cached = parsedCssCache.map
-        if (cached != null && parsedCssCache.styles === styles &&
+        if (cached != null && parsedCssCache.styles == styles &&
             parsedCssCache.customCss == customCss && parsedCssCache.themeVars == themeVars) return cached
     }
     val base = preloadDictionaryBaseCss(context)

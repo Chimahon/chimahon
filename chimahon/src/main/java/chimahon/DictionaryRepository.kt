@@ -460,7 +460,7 @@ class DictionaryRepository(
     )
 
     companion object {
-        private const val MAX_PRELOADED_MEDIA_ITEMS = 20
+        private const val MAX_PRELOADED_MEDIA_ITEMS = 100
         private const val MAX_PRELOADED_MEDIA_BYTES = 256 * 1024
 
         /** Type directories a dictionary folder can live in, in primary order. */

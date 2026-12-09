@@ -290,6 +290,15 @@ data object DictionaryTab : Tab {
             TabInfo(label = frame.query.take(16), active = i == activeTabIndex)
         }
 
+        fun clearLookupStack() {
+            lookupStack.forEach {
+                it.cardPreparation?.cancel()
+                it.planSlot?.cancel()
+            }
+            lookupStack.clear()
+            activeTabIndex = 0
+        }
+
         /** Push a lookup onto the stack; cancels any in-flight search first. */
         fun stackLookup(rawQuery: String, type: String? = null) {
             searchJob?.cancel()
@@ -462,16 +471,14 @@ data object DictionaryTab : Tab {
             val trimmed = query.trim()
             if (trimmed.isEmpty()) {
                 if (hasSearched) {
-                    lookupStack.clear()
-                    activeTabIndex = 0
+                    clearLookupStack()
                     hasSearched = false
                 }
                 return@LaunchedEffect
             }
 
             if (currentFrame?.query != trimmed) {
-                lookupStack.clear()
-                activeTabIndex = 0
+                clearLookupStack()
                 stackLookup(trimmed)
             }
         }
@@ -479,8 +486,7 @@ data object DictionaryTab : Tab {
         LaunchedEffect(activeProfile) {
             val trimmed = query.trim()
             if (trimmed.isNotEmpty() && hasSearched) {
-                lookupStack.clear()
-                activeTabIndex = 0
+                clearLookupStack()
                 stackLookup(trimmed)
             }
         }
@@ -670,8 +676,7 @@ data object DictionaryTab : Tab {
                             val trimmed = query.trim()
                             if (trimmed.isNotEmpty()) {
                                 saveDictionaryHistory(trimmed)
-                                lookupStack.clear()
-                                activeTabIndex = 0
+                                clearLookupStack()
                                 stackLookup(trimmed)
                                 focusManager.clearFocus()
                             }
@@ -683,14 +688,12 @@ data object DictionaryTab : Tab {
                     onClick = {
                         val trimmedQuery = query.trim()
                         if (trimmedQuery.isEmpty()) {
-                            lookupStack.clear()
-                            activeTabIndex = 0
+                            clearLookupStack()
                             errorMessage = null
                             hasSearched = true
                         } else {
                             saveDictionaryHistory(trimmedQuery)
-                            lookupStack.clear()
-                            activeTabIndex = 0
+                            clearLookupStack()
                             stackLookup(trimmedQuery)
                         }
                         focusManager.clearFocus()
@@ -767,8 +770,7 @@ data object DictionaryTab : Tab {
                             text = selectedQuery,
                             selection = TextRange(selectedQuery.length),
                         )
-                        lookupStack.clear()
-                        activeTabIndex = 0
+                        clearLookupStack()
                         stackLookup(selectedQuery)
                         focusManager.clearFocus()
                     },

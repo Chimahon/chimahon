@@ -288,47 +288,78 @@ internal class DictionaryPlanBuilder(
                     planCards.take(count), snapshot, presentation.take(count), layout,
                     nativeCards = cards, profilingPlanId = planId, chromeStyle = chromeStyle)
             }
+            suspend fun prepareWorkParallel(work: List<GlossaryLayoutWork>): List<IdentityHashMap<List<StructuredNode>, NativeGlossaryDocument>> {
+                if (work.isEmpty()) return emptyList()
+                if (work.size == 1 || glossaryWorkerCount <= 1) {
+                    val iterator = work.iterator()
+                    return listOf(prepareGlossaryBatch(id, { if (iterator.hasNext()) iterator.next() else null }, layout, planId))
+                }
+                return coroutineScope {
+                    val count = minOf(glossaryWorkerCount, work.size).coerceAtLeast(1)
+                    // Balance text, not DOM size. A markup-heavy gloss has a large sourceWeight
+                    // with almost no text (124 utf16), while a bucket of small glosses costs far
+                    // more; text plus a per-document constant tracks the measured cost.
+                    val buckets = List(count) { ArrayList<GlossaryLayoutWork>(work.size / count + 1) }
+                    val weights = LongArray(count)
+                    for (item in work.sortedByDescending { it.sourceLength }) {
+                        val worker = weights.indices.minBy { weights[it] }
+                        buckets[worker].add(item)
+                        weights[worker] += nativeCoreTextSize(item.nodes) + 1024
+                    }
+                    buckets.mapIndexed { worker, bucket ->
+                        val queued = NativeRenderDiagnostics.now()
+                        async(glossaryPreparationDispatcher) {
+                            NativeRenderDiagnostics.queueStarted(id, planId, worker, queued)
+                            val iterator = bucket.iterator()
+                            prepareGlossaryBatch(id, { if (iterator.hasNext()) iterator.next() else null }, layout, planId, worker)
+                        }
+                    }.awaitAll()
+                }
+            }
             val firstWork = workByCard.firstOrNull().orEmpty()
             if (planCards.isNotEmpty() && firstWork.isNotEmpty()) {
-                val firstIndex = java.util.concurrent.atomic.AtomicInteger()
-                val firstDocuments = NativeRenderDiagnostics.elapsed(id, planId, "plan.first.batch") {
-                    prepareGlossaryBatch(id, { firstWork.getOrNull(firstIndex.getAndIncrement()) }, layout, planId)
+                val firstBatches = NativeRenderDiagnostics.elapsed(id, planId, "plan.first.batch") {
+                    prepareWorkParallel(firstWork)
                 }
-                documents.putAll(firstDocuments)
-                NativeRenderDiagnostics.mark(id, planId, "plan.first.ready", "documents=${firstDocuments.size}")
-                onPartial(planFor(1, nativeCardsFor(0..0)))
+                for (batch in firstBatches) documents.putAll(batch)
+                // Pre-rasterize Card 0's top visible viewport band on workers so UI-thread onDraw
+                // is a pure bitmap blit instead of synchronous software rasterization.
+                val preRasterBudget = (layout.viewportWidth * 1.6f).toInt().coerceIn(800, 1800)
+                val firstVisibleDocs = ArrayList<Pair<NativeGlossaryDocument, Int>>()
+                var budgetLeft = preRasterBudget
+                for (item in firstWork) {
+                    if (budgetLeft <= 0) break
+                    val doc = documents[item.nodes] ?: continue
+                    val slice = minOf(doc.height, budgetLeft)
+                    if (slice > 0) {
+                        firstVisibleDocs.add(doc to slice)
+                        budgetLeft -= slice
+                    }
+                }
+                if (firstVisibleDocs.isNotEmpty()) {
+                    NativeRenderDiagnostics.elapsed(id, planId, "plan.first.preraster") {
+                        coroutineScope {
+                            firstVisibleDocs.map { (doc, slice) ->
+                                async(glossaryPreparationDispatcher) { doc.preRasterize(slice) }
+                            }.awaitAll()
+                        }
+                    }
+                }
+                NativeRenderDiagnostics.mark(id, planId, "plan.first.ready", "documents=${documents.size}")
+                val partialPlan = planFor(1, nativeCardsFor(0..0))
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+                    onPartial(partialPlan)
+                }
                 /* Let the first card reach the screen before saturating the workers again: the
                    remaining batches otherwise compete with the render thread and stretch the
                    frame that shows that card. */
                 if (workByCard.drop(1).sumOf { it.size } >= 8 && firstFrame.count > 0)
                     firstFrame.await(150, java.util.concurrent.TimeUnit.MILLISECONDS)
             }
-            val remaining = workByCard.drop(1).flatten().sortedByDescending { it.sourceLength }
-            val next = java.util.concurrent.atomic.AtomicInteger()
-            val nextWork = { remaining.getOrNull(next.getAndIncrement()) }
+            val remaining = workByCard.drop(1).flatten()
             val batches = if (remaining.isEmpty()) emptyList() else
                 NativeRenderDiagnostics.elapsed(id, planId, "plan.batches.await") {
-                    if (remaining.size > 1) coroutineScope {
-                        val count = minOf(glossaryWorkerCount, remaining.size).coerceAtLeast(1)
-                        // Balance text, not DOM size. A markup-heavy gloss has a large sourceWeight
-                        // with almost no text (124 utf16), while a bucket of small glosses costs far
-                        // more; text plus a per-document constant tracks the measured cost.
-                        val buckets = List(count) { ArrayList<GlossaryLayoutWork>(remaining.size / count + 1) }
-                        val weights = LongArray(count)
-                        for (item in remaining) {
-                            val worker = weights.indices.minBy { weights[it] }
-                            buckets[worker].add(item)
-                            weights[worker] += nativeCoreTextSize(item.nodes) + 1024
-                        }
-                        buckets.mapIndexed { worker, bucket ->
-                            val queued = NativeRenderDiagnostics.now()
-                            async(glossaryPreparationDispatcher) {
-                                NativeRenderDiagnostics.queueStarted(id, planId, worker, queued)
-                                val iterator = bucket.iterator()
-                                prepareGlossaryBatch(id, { if (iterator.hasNext()) iterator.next() else null }, layout, planId, worker)
-                            }
-                        }.awaitAll()
-                    } else listOf(prepareGlossaryBatch(id, nextWork, layout, planId))
+                    prepareWorkParallel(remaining)
                 }
             NativeRenderDiagnostics.section(id, planId, "plan.documents.merge") {
                 for (batch in batches) documents.putAll(batch)

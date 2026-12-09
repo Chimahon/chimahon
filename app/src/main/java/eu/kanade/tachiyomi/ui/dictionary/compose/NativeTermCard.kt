@@ -547,15 +547,15 @@ internal fun NativeTermCardContent(model: NativeTermCard, profile: AnkiProfile,
             modifier = Modifier.align(Alignment.TopEnd).offset(y = topOffset + ((headHeight - btnSize) / 2).coerceAtLeast(0.dp)),
             horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(btnGap),
         ) {
-            if (audioEnabled && !chromeStyle.audioBtnHidden) {
-                WordAudioButton(model.card.expression, model.card.reading, accent, btnColor, autoplay,
-                    Modifier.size(btnSize), iconSize = iconSize, buttonColor = chromeStyle.actionBtnColor)
-            }
             if (onAnkiLookup != null && (!chromeStyle.ankiAddHidden || !chromeStyle.ankiOpenHidden)) {
                 TermCardAnkiActions(model.card.resultIndex, model.card.expression,
                     selected, profile.ankiDupAction, onAnkiLookup, btnColor, popupSelection = selectedText,
                     hideAdd = chromeStyle.ankiAddHidden, hideOpen = chromeStyle.ankiOpenHidden,
                     buttonSize = btnSize, iconSize = iconSize, buttonColor = chromeStyle.actionBtnColor)
+            }
+            if (audioEnabled && !chromeStyle.audioBtnHidden) {
+                WordAudioButton(model.card.expression, model.card.reading, accent, btnColor, autoplay,
+                    Modifier.size(btnSize), iconSize = iconSize, buttonColor = chromeStyle.actionBtnColor)
             }
         }
     }
