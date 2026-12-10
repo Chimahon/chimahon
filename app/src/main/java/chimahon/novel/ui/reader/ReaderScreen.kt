@@ -286,22 +286,8 @@ fun ReaderScreen(
     ) {
         Log.d("ReaderScreen", "BoxWithConstraints: maxHeight=$maxHeight, maxWidth=$maxWidth")
 
-        // Capture initial height once, then use requiredHeight to override parent constraints
-        var readerHeightDp by remember { mutableStateOf<Dp?>(null) }
-        val density = LocalDensity.current
-
-        val heightModifier = if (readerHeightDp != null) {
-            Modifier.requiredHeight(readerHeightDp!!)
-        } else {
-            Modifier
-                .fillMaxSize()
-                .onSizeChanged { size ->
-                    if (readerHeightDp == null && size.height > 0) {
-                        readerHeightDp = with(density) { size.height.toDp() }
-                        Log.d("ReaderScreen", "Captured fixed height: $readerHeightDp")
-                    }
-                }
-        }
+        // The native reader sizes itself from the viewport; no fixed-height
+        // capture is needed (that hack existed to stop the WebView resizing).
 
         ReaderThemedArea(currentSettings) {
             when (val state = loadState) {
@@ -350,7 +336,7 @@ fun ReaderScreen(
                     // WebView fallback anymore.
                     if (viewModel.isCurrentChapterImageOnly) {
                         NativeImageChapterView(
-                            modifier = Modifier.fillMaxWidth().then(heightModifier),
+                            modifier = Modifier.fillMaxWidth(),
                             imageUrl = viewModel.currentImageUrl,
                             backgroundColor = viewModel.getReaderSettings(context).backgroundColor,
                             verticalWriting = viewModel.verticalWriting,
@@ -369,7 +355,7 @@ fun ReaderScreen(
                         )
                     } else {
                         NativeReaderView(
-                            modifier = Modifier.fillMaxWidth().then(heightModifier),
+                            modifier = Modifier.fillMaxWidth(),
                             bridge = viewModel.bridge,
                             viewModel = viewModel,
                             readerSettings = viewModel.getReaderSettings(context),

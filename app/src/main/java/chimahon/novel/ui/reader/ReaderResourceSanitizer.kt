@@ -1,11 +1,5 @@
 package chimahon.novel.ui.reader
 
-internal fun sanitizeReaderResource(mediaType: String, bytes: ByteArray): ByteArray {
-    if (!mediaType.substringBefore(';').trim().equals("text/css", ignoreCase = true)) {
-        return bytes
-    }
-    return sanitizeReaderCss(bytes.toString(Charsets.UTF_8)).toByteArray(Charsets.UTF_8)
-}
 
 /**
  * Preserves publisher styling while removing EPUB layout declarations that
