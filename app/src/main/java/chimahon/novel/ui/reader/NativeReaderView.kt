@@ -261,6 +261,8 @@ private class NativeReaderSession(private val appContext: Context) {
             override fun onSelectionHandle(handle: Int, x: Float, y: Float) = selectionHandle(handle, x, y)
             override fun onSelectionCleared() = clearSelection()
         }
+        page.verticalWriting = settings.verticalWriting
+        page.flingThresholdPx = swipeThresholdPx
         page.tapListener = object : NativePageView.TapListener {
             override fun onTap(x: Float, y: Float) = handleTap(x, y)
             override fun onSwipeForward() = turnForward()
@@ -328,6 +330,9 @@ private class NativeReaderSession(private val appContext: Context) {
         popupActive = isPopupActive
         continuous = settings.continuousMode
         tapZonePercent = settings.tapZonePercent
+        // Gesture flags must track live settings, not attach-time values.
+        page?.verticalWriting = settings.verticalWriting
+        page?.flingThresholdPx = swipeThresholdPx
         // NOTE: no relayout here — update{} runs on the main thread during
         // composition. The chapter load in update{} re-runs layout whenever
         // the url/progress changes; appearance-only changes set settingsDirty
@@ -375,12 +380,20 @@ private class NativeReaderSession(private val appContext: Context) {
         viewportWidth = w
         viewportHeight = h
         val density = appContext.resources.displayMetrics.density
-        val padX = (settings.horizontalPadding * density).toInt()
-        val padY = (settings.verticalPadding * density).toInt()
-        contentWidth = (w - padX * 2).coerceAtLeast(1)
-        contentHeight = (h - padY * 2).coerceAtLeast(1)
-        marginX = padX
-        marginY = padY
+        // Parity with the WebView: padding settings are percentages of the
+        // viewport (hPad = iw * pct / 200 each side; content = iw*(100-pct)/100),
+        // plus the vertical-mode bottom overlap of one font-size. The old
+        // dp interpretation made a 10% setting nearly invisible.
+        val hPad = (w * settings.horizontalPadding / 200.0).toInt()
+        val vPad = (h * settings.verticalPadding / 200.0).toInt()
+        val bottomOverlap = if (settings.verticalWriting) {
+            kotlin.math.ceil(settings.fontSize * density).toInt()
+        } else 0
+        contentWidth = (w * (100.0 - settings.horizontalPadding) / 100.0).toInt().coerceAtLeast(1)
+        contentHeight = (h * (100.0 - settings.verticalPadding) / 100.0).toInt()
+            .minus(bottomOverlap).minus(2).coerceAtLeast(1)
+        marginX = hPad
+        marginY = vPad
 
         val font = resolveFontPath()
         val doc = synchronized(lock) {
@@ -400,6 +413,8 @@ private class NativeReaderSession(private val appContext: Context) {
                     settings.backgroundColor,
                     if (settings.verticalWriting) "vertical-rl" else "horizontal-tb",
                     settings.hideFurigana,
+                    sanitizedSheetsFor(spine),
+                    buildNativeBaseCss(),
                 )
             } catch (e: Exception) {
                 android.util.Log.w("NativeReader", "openDocument failed", e)
@@ -417,6 +432,74 @@ private class NativeReaderSession(private val appContext: Context) {
         reportProgress()
     }
 
+    /**
+     * The WebView's forced rules (buildBaseCSS) translated to the native
+     * cascade, so the two engines start from the same stylesheet:
+     * single inherited font, Calibre line-height 1.65 when the book strips
+     * it, overflow-wrap anywhere, paragraph spacing, avoid-break for
+     * figures/tables/images. Writing-mode is forced by the JNI layer.
+     */
+    private fun buildNativeBaseCss(): String {
+        val pSpacing = settings.paragraphSpacing
+        return buildString {
+            // Single font: the reader's chosen face wins over publisher
+            // @font-face stacks (except the engine's embedded-font path,
+            // which the JNI layer resolves separately).
+            appendLine("body * { font-family: inherit !important; }")
+            appendLine("html, body { margin: 0 !important; padding: 0 !important; }")
+            // Calibre books: line-height stripped by the sanitizer; the
+            // WebView injects 1.65. The settings line-height rule in JNI
+            // already forces the user's value with !important; this is the
+            // fallback when no setting was passed.
+            appendLine("body { line-height: 1.65; }")
+            appendLine("p, div, span, a, li, td, th, blockquote, h1, h2, h3, h4, h5, h6 { overflow-wrap: anywhere !important; }")
+            appendLine("pre, code { white-space: pre-wrap !important; overflow-wrap: anywhere !important; }")
+            appendLine("p { margin-block-start: 0 !important; margin-block-end: ${pSpacing}em !important; }")
+            if (settings.layoutAdvanced && settings.characterSpacing != 0.0) {
+                // WebView only applies character spacing in Advanced mode.
+                appendLine("body { letter-spacing: ${settings.characterSpacing}em !important; }")
+            }
+            if (settings.avoidPageBreak) {
+                appendLine("img, svg, figure, table { break-inside: avoid !important; }")
+            }
+            if (settings.justifyText) {
+                appendLine("p, div, li, blockquote { text-align: justify !important; }")
+            }
+        }
+    }
+
+    /**
+     * Publisher stylesheets through Chimahon's own sanitizer — the exact
+     * text the WebView would receive. Sheets are NUL-framed in reading
+     * order; the JNI layer falls back to raw CSS when this is empty.
+     * Only linked sheets are sanitized here (inline <style> content is
+     * already sanitized for virtual books via sanitizeReaderHtml, and for
+     * zip books the engine's own cascade handles it).
+     */
+    private fun sanitizedSheetsFor(spine: Int): String? {
+        val vm = viewModel ?: return null
+        if (vm.document.zipPath.isNotBlank()) return null // engine reads zip; see doc
+        val chapterHref = vm.document.getChapterHref(spine) ?: return null
+        val baseDir = vm.document.extractedDir ?: vm.rootUrl
+        val chapterFile = File(baseDir, chapterHref)
+        val html = try {
+            chapterFile.takeIf { it.isFile }?.readText()
+                ?: vm.document.contentOverride[spine]
+        } catch (_: Exception) {
+            null
+        } ?: return null
+        val sheets = mutableListOf<String>()
+        Regex("(?i)<link[^>]*rel=[\"']?stylesheet[\"']?[^>]*href=[\"']([^\"']+)[\"'][^>]*>").findAll(html).forEach { m ->
+            val href = m.groupValues[1]
+            val cssFile = File(chapterFile.parentFile, href)
+            if (cssFile.isFile) {
+                runCatching { sheets += sanitizeReaderCss(cssFile.readText()) }
+            }
+        }
+        if (sheets.isEmpty()) return null
+        return sheets.joinToString("\u0000")
+    }
+
     private fun resolveFontPath(): String {
         // Chimahon's chosen custom font becomes fontUrl (file:// uri). The
         // native engine takes a filesystem path; fall back to system CJK.
@@ -425,11 +508,24 @@ private class NativeReaderSession(private val appContext: Context) {
             val path = url.removePrefix("file://")
             if (File(path).isFile) return path
         }
-        val candidates = listOf(
-            "/system/fonts/NotoSerifCJK-Regular.ttc",
-            "/system/fonts/NotoSansCJK-Regular.ttc",
-            "/system/fonts/Roboto-Regular.ttf",
-        )
+        // "System Serif" / "System Sans-Serif" map to font-family serif /
+        // sans-serif in the WebView; mirror with the matching system CJK
+        // faces. Custom fonts arrive via fontUrl above.
+        val candidates = if (settings.selectedFont == "System Sans-Serif") {
+            listOf(
+                "/system/fonts/NotoSansCJK-Regular.ttc",
+                "/system/fonts/NotoSans-Regular.ttf",
+                "/system/fonts/Roboto-Regular.ttf",
+                "/system/fonts/NotoSerifCJK-Regular.ttc",
+            )
+        } else {
+            listOf(
+                "/system/fonts/NotoSerifCJK-Regular.ttc",
+                "/system/fonts/NotoSerif-Regular.ttf",
+                "/system/fonts/NotoSansCJK-Regular.ttc",
+                "/system/fonts/Roboto-Regular.ttf",
+            )
+        }
         return candidates.firstOrNull { File(it).isFile } ?: candidates.last()
     }
 
@@ -481,9 +577,22 @@ private class NativeReaderSession(private val appContext: Context) {
         }
     }
 
+    /**
+     * Progress as a source-offset fraction, like the WebView's
+     * calculateProgress(): the fraction is computed from the chapter's
+     * text offsets, so it stays stable across font-size/margin relayouts
+     * and matches CONTINUE reading positions from the other engine.
+     * Falls back to page fraction when anchors are unavailable.
+     */
     private fun reportProgress() {
-        if (pageCount <= 0) return
-        onProgressChanged(if (pageCount == 1) 0.0 else pageIndex.toDouble() / (pageCount - 1))
+        if (pageCount <= 0 || documentHandle == 0L) return
+        val anchor = NativeEpub.pageAnchor(documentHandle, pageIndex)
+        val total = NativeEpub.pageAnchor(documentHandle, pageCount - 1)
+        if (anchor >= 0 && total > 0) {
+            onProgressChanged((anchor.toDouble() / total).coerceIn(0.0, 1.0))
+        } else {
+            onProgressChanged(if (pageCount == 1) 0.0 else pageIndex.toDouble() / (pageCount - 1))
+        }
     }
 
     private fun showPage(index: Int, animate: Boolean, forward: Boolean = true) {
@@ -602,11 +711,14 @@ private class NativeReaderSession(private val appContext: Context) {
             val word = NativeEpub.textRange(book, loadedSpine, selBegin, selEnd)
             val sentence = NativeEpub.textAround(book, loadedSpine, selBegin, 240)
             val rects = selectionRects(selBegin, selEnd)
-            val first = rects.firstOrNull()
-            val x = (first?.getOrElse(0) { 0f } ?: 0f) + marginX
-            val y = (first?.getOrElse(1) { 0f } ?: 0f) + marginY
-            val w = rects.maxOfOrNull { it.getOrElse(2) { 0f } } ?: 0f
-            val h = rects.maxOfOrNull { it.getOrElse(3) { 0f } } ?: 0f
+            // Anchor the popup at the selection's last rect (where the
+            // WebView's Range.getBoundingClientRect lands for RTL/vertical
+            // selections), not the union box which jumps across columns.
+            val last = rects.lastOrNull()
+            val x = (last?.getOrElse(0) { 0f } ?: 0f) + marginX
+            val y = (last?.getOrElse(1) { 0f } ?: 0f) + marginY
+            val w = last?.getOrElse(2) { 0f } ?: 0f
+            val h = last?.getOrElse(3) { 0f } ?: 0f
             onTextSelected(word, sentence, x, y, w, h)
         }
     }
@@ -712,13 +824,46 @@ private class NativePageView(context: Context) : View(context) {
     private val dragSlop = resources.displayMetrics.density * 3f
     private var lastDragX = 0f
     private var lastDragY = 0f
-    private val swipeThreshold = resources.displayMetrics.density * 56f
+
+    /** Set by the session layer: true for vertical-rl paging (page turn on X). */
+    var verticalWriting: Boolean = true
+    /** Fling distance floor in px, from Chimahon's chapterSwipeDistance. */
+    var flingThresholdPx: Int = 96
 
     private val detector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(e: MotionEvent): Boolean = true
         override fun onSingleTapUp(e: MotionEvent): Boolean {
             tapListener?.onTap(e.x, e.y)
             performClick()
+            return true
+        }
+
+        // WebView parity: a fling (not a slow drag) turns the page, with a
+        // 400px/s velocity floor so ordinary scrolls/long-presses don't.
+        override fun onFling(
+            e1: MotionEvent?,
+            e2: MotionEvent,
+            velocityX: Float,
+            velocityY: Float,
+        ): Boolean {
+            val start = e1 ?: return false
+            if (selecting || draggingHandle >= 0) return false
+            val dx = e2.x - start.x
+            val dy = e2.y - start.y
+            // Paginated mode only turns on the reading axis here; continuous
+            // (vertical scroll) is handled by ReaderScreen's WebView choice.
+            if (abs(dy) > abs(dx)) return false
+            if (abs(dx) < flingThresholdPx.toFloat()) return false
+            if (abs(velocityX) < 400f) return false
+            longPressFired = false
+            longPressGate.cancel()
+            if (verticalWriting) {
+                // Vertical RTL: swipe right -> forward.
+                if (dx > 0f) tapListener?.onSwipeForward() else tapListener?.onSwipeBackward()
+            } else {
+                // Horizontal LTR: swipe left -> forward.
+                if (dx < 0f) tapListener?.onSwipeForward() else tapListener?.onSwipeBackward()
+            }
             return true
         }
     })
@@ -882,13 +1027,8 @@ private class NativePageView(context: Context) : View(context) {
                     selectionListener?.onSelectionEnd()
                     return true
                 }
-                val dx = event.x - downX
-                val dy = event.y - downY
-                if (abs(dx) > swipeThreshold && abs(dx) > abs(dy) * 1.2f) {
-                    longPressFired = false
-                    if (dx < 0f) tapListener?.onSwipeForward() else tapListener?.onSwipeBackward()
-                    return true
-                }
+                // Slow drags are not page turns (fling handles those); only
+                // guard the tap path below.
                 if (event.eventTime - event.downTime > ViewConfiguration.getLongPressTimeout()) {
                     longPressFired = false
                     return true

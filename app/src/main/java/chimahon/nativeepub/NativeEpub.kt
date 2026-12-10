@@ -50,6 +50,8 @@ object NativeEpub {
         backgroundColor: Int,
         verticalOverride: String?,
         hideFurigana: Boolean,
+        sanitizedSheets: String?,
+        baseCss: String?,
     ): Long
 
     @JvmStatic external fun pageCount(document: Long): Int

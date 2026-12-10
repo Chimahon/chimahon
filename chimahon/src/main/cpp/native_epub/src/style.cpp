@@ -512,6 +512,12 @@ void apply_decl(ComputedStyle&c,const std::string&k,const std::string&v,double p
   else if(k=="padding-left")c.padding_left=std::max(0.0,number(v,c.font_size));
   else if(k=="padding-inline-start"){const double x=std::max(0.0,number(v,c.font_size));if(c.writing==WritingMode::vertical_rl)c.padding_top=x;else if(c.direction&&c.writing==WritingMode::horizontal_tb)c.padding_right=x;else c.padding_left=x;}
   else if(k=="padding-inline-end"){const double x=std::max(0.0,number(v,c.font_size));if(c.writing==WritingMode::vertical_rl)c.padding_bottom=x;else if(c.direction&&c.writing==WritingMode::horizontal_tb)c.padding_left=x;else c.padding_right=x;}
+  // Logical block properties (Chimahon's forced paragraph spacing uses
+  // margin-block-end; publishers use the physical/logical mix freely).
+  else if(k=="margin-block-start"){const double x=trim(lower(v))=="auto"?0.0:number(v,c.font_size);if(c.writing==WritingMode::vertical_rl)c.margin_right=x;else if(c.writing==WritingMode::vertical_lr)c.margin_left=x;else c.margin_top=x;}
+  else if(k=="margin-block-end"){const double x=trim(lower(v))=="auto"?0.0:number(v,c.font_size);if(c.writing==WritingMode::vertical_rl)c.margin_left=x;else if(c.writing==WritingMode::vertical_lr)c.margin_right=x;else c.margin_bottom=x;}
+  else if(k=="padding-block-start"){const double x=std::max(0.0,number(v,c.font_size));if(c.writing==WritingMode::vertical_rl)c.padding_right=x;else if(c.writing==WritingMode::vertical_lr)c.padding_left=x;else c.padding_top=x;}
+  else if(k=="padding-block-end"){const double x=std::max(0.0,number(v,c.font_size));if(c.writing==WritingMode::vertical_rl)c.padding_left=x;else if(c.writing==WritingMode::vertical_lr)c.padding_right=x;else c.padding_bottom=x;}
   else if(k=="white-space"||k=="-epub-white-space"){
     const auto t=trim(lower(v));
     c.white_space=t=="pre"?1:t=="pre-wrap"?2:t=="nowrap"?3:t=="pre-line"?4:0;

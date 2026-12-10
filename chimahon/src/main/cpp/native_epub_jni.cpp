@@ -675,7 +675,8 @@ Java_chimahon_nativeepub_NativeEpub_openDocument(JNIEnv* env, jclass, jlong hand
                                             jint width, jint height, jstring font_path,
                                             jfloat font_scale, jfloat line_height,
                                             jint text_color, jint background_color,
-                                            jstring vertical_override, jboolean hide_furigana) {
+                                            jstring vertical_override, jboolean hide_furigana,
+                                            jstring sanitized_sheets, jstring base_css) {
   try {
     auto* book_handle = from_handle(handle);
     const auto& spine_items = book_handle->book->spine();
@@ -696,6 +697,29 @@ Java_chimahon_nativeepub_NativeEpub_openDocument(JNIEnv* env, jclass, jlong hand
     std::vector<std::string> sheets;
     collect_epub(*parsed.root, doc->href, *doc->book, sheets);
     collect_inline(*parsed.root, sheets);
+    // Reader parity: when Chimahon passes sanitized sheets (its own
+    // sanitizeReaderCss output, the same text the WebView receives), use
+    // those instead of the raw publisher CSS. The base sheet carries the
+    // WebView's forced rules (single font, Calibre line-height, etc.).
+    std::string sanitized;
+    if (sanitized_sheets) sanitized = jstring_to_string(env, sanitized_sheets);
+    if (!sanitized.empty()) {
+      // Sheets are NUL-framed by the caller (CSS never contains NUL).
+      std::vector<std::string> clean;
+      std::size_t start = 0;
+      while (start < sanitized.size()) {
+        const auto sep = sanitized.find('\0', start);
+        const auto end = sep == std::string::npos ? sanitized.size() : sep;
+        clean.push_back(sanitized.substr(start, end - start));
+        if (sep == std::string::npos) break;
+        start = sep + 1;
+      }
+      if (!clean.empty()) sheets = std::move(clean);
+    }
+    if (base_css) {
+      const std::string base = jstring_to_string(env, base_css);
+      if (!base.empty()) sheets.push_back(base);
+    }
     // User-agent default: browsers underline links, and so does the reader
     // Chimahon wraps. Author stylesheets override it like anywhere else.
     sheets.insert(sheets.begin(), "a { text-decoration: underline; }");
