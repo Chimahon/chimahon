@@ -82,7 +82,6 @@ fun ReaderScreen(
 
     // Collect swipe and tap settings
     val chapterSwipeDistance by settings.chapterSwipeDistance.collectAsState(initial = 96)
-    val nativeReaderEngine by settings.nativeReaderEngine.collectAsState(initial = false)
 
     val currentTheme by settings.theme.collectAsState(initial = chimahon.novel.data.Theme.SYSTEM)
     val systemLightSepia by settings.systemLightSepia.collectAsState(initial = false)
@@ -343,16 +342,32 @@ fun ReaderScreen(
                         }
                     }
 
-                    val tapZonePx = with(density) { 64.dp.toPx() }.toInt()
-
                     val einkRefreshHost = remember { EinkRefreshHost() }
 
-                    // Engine choice: the native text engine for text chapters
-                    // when the user opts in; image-only chapters always take
-                    // the WebView path (FXL/manga, per the integration doc).
-                    val useNative = nativeReaderEngine && !viewModel.isCurrentChapterImageOnly &&
-                        !viewModel.continuousMode
-                    if (useNative) {
+                    // The novel reader is native-only: text chapters render
+                    // through NativeReaderView (paginated or continuous);
+                    // image-only chapters show their page image. There is no
+                    // WebView fallback anymore.
+                    if (viewModel.isCurrentChapterImageOnly) {
+                        NativeImageChapterView(
+                            modifier = Modifier.fillMaxWidth().then(heightModifier),
+                            imageUrl = viewModel.currentImageUrl,
+                            backgroundColor = viewModel.getReaderSettings(context).backgroundColor,
+                            verticalWriting = viewModel.verticalWriting,
+                            swipeThresholdPx = chapterSwipeDistance,
+                            tapZonePercent = viewModel.tapZonePercent,
+                            isPopupActive = isPopupActive,
+                            onNextChapter = {
+                                viewModel.onChapterEdge(NovelTurnDirection.NEXT)
+                            },
+                            onPreviousChapter = {
+                                viewModel.onChapterEdge(NovelTurnDirection.PREV)
+                            },
+                            onTap = { if (focusMode) focusMode = false },
+                            onTapTop = { onShowHudChanged(!showHud) },
+                            onDismissPopupRequested = onDismissPopupRequested,
+                        )
+                    } else {
                         NativeReaderView(
                             modifier = Modifier.fillMaxWidth().then(heightModifier),
                             bridge = viewModel.bridge,
@@ -382,41 +397,6 @@ fun ReaderScreen(
                             },
                             onImageTapped = { uri -> tappedImageUri = uri },
                         )
-                    } else {
-                    // Single WebView handles all chapters
-                    ReaderWebView(
-                        modifier = Modifier.fillMaxWidth().then(heightModifier),
-                        bridge = viewModel.bridge,
-                        continuousMode = viewModel.continuousMode,
-                        isImageOnly = viewModel.isCurrentChapterImageOnly,
-                        readerSettings = viewModel.getReaderSettings(context),
-                        focusMode = focusMode,
-                        onNextChapter = {
-                            viewModel.onChapterEdge(NovelTurnDirection.NEXT)
-                        },
-                        onPreviousChapter = {
-                            viewModel.onChapterEdge(NovelTurnDirection.PREV)
-                        },
-                        onProgressChanged = { viewModel.saveBookmark(it) },
-                        onLoadFailed = { },
-                        onTap = { if (focusMode) focusMode = false },
-                        onTapTop = { onShowHudChanged(!showHud) },
-                        onTapBottom = { onShowHudChanged(!showHud) },
-                        swipeThreshold = chapterSwipeDistance,
-                        tapZonePx = tapZonePx,
-                        isPopupActive = isPopupActive,
-                        onDismissPopupRequested = onDismissPopupRequested,
-                        onTextSelected = { word, sentence, x, y, w, h -> onLookupRequested(word, sentence, x, y, w, h) },
-                        onSentenceReady = onSentenceReady,
-                        onInternalLinkClicked = { viewModel.jumpToUrl(it) },
-                        onSelectionRectsReceived = onSelectionRectsReceived,
-                        onPageTurned = {
-                            viewModel.onPageTurned()
-                            if (viewModel.einkRefreshOnPageTurn) einkRefreshHost.trigger()
-                        },
-                        onScrollMoved = { if (viewModel.einkRefreshOnScroll) einkRefreshHost.triggerScroll() },
-                        onImageTapped = { uri -> tappedImageUri = uri },
-                    )
                     }
 
                     if (viewModel.einkRefreshOnPageTurn || viewModel.einkRefreshOnScroll) {
