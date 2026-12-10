@@ -51,6 +51,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -70,6 +71,7 @@ import chimahon.novel.data.CustomReaderTheme
 import chimahon.novel.data.FontManager
 import chimahon.novel.data.StatisticsAutostartMode
 import chimahon.novel.data.Theme
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -212,6 +214,34 @@ fun AppearanceSheet(
                         )
                     }
                 }
+            }
+
+            // Reading engine (native text engine vs WebView)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Engine", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                ) {
+                    Text("Native reader engine", style = MaterialTheme.typography.bodyMedium)
+                    var nativeEngine by remember { mutableStateOf(false) }
+                    LaunchedEffect(Unit) {
+                        nativeEngine = viewModel.settings.nativeReaderEngine.first()
+                    }
+                    Switch(
+                        checked = nativeEngine,
+                        onCheckedChange = { value ->
+                            nativeEngine = value
+                            scope.launch { viewModel.settings.setNativeReaderEngine(value) }
+                        },
+                    )
+                }
+                Text(
+                    "Faster text layout without WebView. Image-only chapters and continuous mode stay on WebView for now.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
 
             // Layout Mode

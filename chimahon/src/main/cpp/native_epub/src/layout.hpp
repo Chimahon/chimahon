@@ -1,0 +1,56 @@
+#pragma once
+#include "geometry.hpp"
+#include "style.hpp"
+#include "xhtml.hpp"
+#include <functional>
+#include <string>
+namespace epub::text { class FontFace; }
+namespace epub {
+struct Box { Rect rect; int block{}; std::uint32_t color{0x000000ffu}; };
+struct ImagePlacement { Rect bounds; std::string resource; std::string href; int block{}; };
+struct Anchor { std::string id; Point point; };
+struct BlockInfo {
+  int id{};
+  int break_before{}; // 0 auto, 1 avoid, 2 page, 3 column
+  int break_after{};
+  int break_inside{}; // 0 auto, 1 avoid
+  int orphans{2};
+  int widows{2};
+  int text_align{}; // 0 start, 1 center, 2 right, 3 justify
+  double limit{-1}; // absolute inline-axis end for width/max-width blocks, -1 = page
+  double origin{};  // absolute inline-axis start (before first-line indent)
+  int direction{};  // 0 ltr, 1 rtl
+};
+struct LayoutResult {
+  std::vector<Fragment> fragments;
+  std::vector<Box> boxes;
+  std::vector<ImagePlacement> images;
+  std::vector<Anchor> anchors;
+  std::vector<std::string> diagnostics;
+  std::vector<BlockInfo> blocks;
+};
+LayoutResult layout_document(const Node& root, double viewport_width, double viewport_height);
+
+// Writing mode of the principal block (body when present). CSS may set
+// writing-mode on body rather than html, so the root style alone is not enough
+// to decide the pagination axis.
+WritingMode principal_writing_mode(const Node& root);
+using FontLookup = std::function<text::FontFace&(double pixel_size, bool bold, bool italic)>;
+using ResourceResolver = std::function<std::string(const std::string& href)>;
+using ImageSizeLookup = std::function<bool(const std::string& resource, int& width, int& height)>;
+// Shapes all visible text with the supplied real font faces and returns cluster geometry
+// that is also consumed by raster drawing and hit testing.
+LayoutResult layout_shaped_document(const Node& root, double viewport_width,
+                                    double viewport_height, const FontLookup& font_for_size,
+                                    const ResourceResolver& resolve_resource = {},
+                                    const ImageSizeLookup& image_size = {},
+                                    double page_width = 0, double page_height = 0,
+                                    double font_scale = 1.0, std::uint32_t text_color = 0,
+                                    bool snap_pages = false);
+
+// Splits a continuous shaped flow into page/column fragmentainers without
+// cutting a line box (horizontal) or a column (vertical). The returned pages
+// hold page-local coordinates and are ordered in reading order.
+std::vector<LayoutResult> fragment_pages(LayoutResult flow, bool vertical, bool rtl,
+                                         double page_width, double page_height);
+}

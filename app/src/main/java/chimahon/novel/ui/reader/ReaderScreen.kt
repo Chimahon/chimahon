@@ -82,6 +82,7 @@ fun ReaderScreen(
 
     // Collect swipe and tap settings
     val chapterSwipeDistance by settings.chapterSwipeDistance.collectAsState(initial = 96)
+    val nativeReaderEngine by settings.nativeReaderEngine.collectAsState(initial = false)
 
     val currentTheme by settings.theme.collectAsState(initial = chimahon.novel.data.Theme.SYSTEM)
     val systemLightSepia by settings.systemLightSepia.collectAsState(initial = false)
@@ -346,6 +347,42 @@ fun ReaderScreen(
 
                     val einkRefreshHost = remember { EinkRefreshHost() }
 
+                    // Engine choice: the native text engine for text chapters
+                    // when the user opts in; image-only chapters always take
+                    // the WebView path (FXL/manga, per the integration doc).
+                    val useNative = nativeReaderEngine && !viewModel.isCurrentChapterImageOnly &&
+                        !viewModel.continuousMode
+                    if (useNative) {
+                        NativeReaderView(
+                            modifier = Modifier.fillMaxWidth().then(heightModifier),
+                            bridge = viewModel.bridge,
+                            viewModel = viewModel,
+                            readerSettings = viewModel.getReaderSettings(context),
+                            onNextChapter = {
+                                viewModel.onChapterEdge(NovelTurnDirection.NEXT)
+                            },
+                            onPreviousChapter = {
+                                viewModel.onChapterEdge(NovelTurnDirection.PREV)
+                            },
+                            onProgressChanged = { viewModel.saveBookmark(it) },
+                            onTap = { if (focusMode) focusMode = false },
+                            onTapTop = { onShowHudChanged(!showHud) },
+                            onTapBottom = { onShowHudChanged(!showHud) },
+                            swipeThresholdPx = chapterSwipeDistance,
+                            tapZonePercent = viewModel.tapZonePercent,
+                            isPopupActive = isPopupActive,
+                            onTextSelected = { word, sentence, x, y, w, h -> onLookupRequested(word, sentence, x, y, w, h) },
+                            onSentenceReady = onSentenceReady,
+                            onDismissPopupRequested = onDismissPopupRequested,
+                            onInternalLinkClicked = { viewModel.jumpToUrl(it) },
+                            onSelectionRectsReceived = onSelectionRectsReceived,
+                            onPageTurned = {
+                                viewModel.onPageTurned()
+                                if (viewModel.einkRefreshOnPageTurn) einkRefreshHost.trigger()
+                            },
+                            onImageTapped = { uri -> tappedImageUri = uri },
+                        )
+                    } else {
                     // Single WebView handles all chapters
                     ReaderWebView(
                         modifier = Modifier.fillMaxWidth().then(heightModifier),
@@ -380,6 +417,7 @@ fun ReaderScreen(
                         onScrollMoved = { if (viewModel.einkRefreshOnScroll) einkRefreshHost.triggerScroll() },
                         onImageTapped = { uri -> tappedImageUri = uri },
                     )
+                    }
 
                     if (viewModel.einkRefreshOnPageTurn || viewModel.einkRefreshOnScroll) {
                         EinkRefreshOverlay(

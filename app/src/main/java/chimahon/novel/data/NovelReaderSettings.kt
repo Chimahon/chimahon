@@ -168,6 +168,11 @@ class NovelReaderSettings(private val context: Context, private val namespace: S
         prefs[keys.CONTINUOUS_MODE] ?: false
     }
 
+    /** Native EPUB engine instead of the WebView (text chapters only). */
+    val nativeReaderEngine: Flow<Boolean> = dataStore.data.map { prefs ->
+        prefs[keys.NATIVE_READER_ENGINE] ?: false
+    }
+
     val chapterSwipeDistance: Flow<Int> = dataStore.data.map { prefs ->
         prefs.getSafeInt(keys.CHAPTER_SWIPE_DISTANCE, 96)
     }
@@ -403,6 +408,12 @@ class NovelReaderSettings(private val context: Context, private val namespace: S
         }
     }
 
+    suspend fun setNativeReaderEngine(value: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[keys.NATIVE_READER_ENGINE] = value
+        }
+    }
+
     suspend fun setChapterSwipeDistance(value: Int) {
         dataStore.edit { prefs ->
             prefs[keys.CHAPTER_SWIPE_DISTANCE] = value
@@ -615,6 +626,7 @@ class NovelReaderSettings(private val context: Context, private val namespace: S
         val FONT_SIZE = doubleKey("font_size")
         val READER_HIDE_FURIGANA = booleanKey("reader_hide_furigana")
         val CONTINUOUS_MODE = booleanKey("continuous_mode")
+        val NATIVE_READER_ENGINE = booleanKey("native_reader_engine")
         val CHAPTER_SWIPE_DISTANCE = intKey("chapter_swipe_distance")
         val CHAPTER_TAP_ZONES = intKey("chapter_tap_zones")
         val HORIZONTAL_PADDING = doubleKey("horizontal_padding")
