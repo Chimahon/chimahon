@@ -1,4 +1,4 @@
-package chimahon.novel.ui.reader
+﻿package chimahon.novel.ui.reader
 
 import android.content.Context
 import android.content.Intent

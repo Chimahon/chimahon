@@ -1,4 +1,4 @@
-package eu.kanade.tachiyomi.ui.library.novels
+﻿package eu.kanade.tachiyomi.ui.library.novels
 
 import android.app.Activity
 import android.content.Intent
@@ -81,8 +81,8 @@ import uy.kohesive.injekt.injectLazy
 
 /**
  * App-side subclass of [NovelReaderActivity] that wires text-selection events
- * from the EPUB reader WebView into the [OcrLookupPopup] — no screenshot needed,
- * no OCR bitmap involved: just a plain text selection → dictionary lookup.
+ * from the EPUB reader WebView into the [OcrLookupPopup] â€” no screenshot needed,
+ * no OCR bitmap involved: just a plain text selection â†’ dictionary lookup.
  *
  * [NovelReaderActivity.activityClass] is pointed at this class from [AppModule]
  * so that `NovelReaderActivity.launch()` calls automatically land here.
@@ -366,7 +366,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
     private data class SelectionRect(val x: Float, val y: Float, val width: Float, val height: Float)
     private val selectionRects = mutableStateListOf<SelectionRect>()
 
-    /** Pending rects — applied to [selectionRects] only when popup content is ready. */
+    /** Pending rects â€” applied to [selectionRects] only when popup content is ready. */
     private val pendingLookupRects = mutableStateListOf<SelectionRect>()
 
     private data class LookupState(
@@ -455,7 +455,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
                 val charCount = firstMatched.codePointCount(0, firstMatched.length)
                 withContext(Dispatchers.Main) {
                     pendingShowByRects = true
-                    readerViewModel?.bridge?.send(chimahon.novel.ui.reader.WebViewCommand.GetSelectionRects(charCount, matchOffset))
+                    readerViewModel?.bridge?.send(chimahon.novel.ui.reader.ReaderCommand.GetSelectionRects(charCount, matchOffset))
                 }
             } else {
                 withContext(Dispatchers.Main) {
@@ -503,7 +503,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
     /**
      * Injected into the parent's `setContent {}` via the [PopupOverlay] hook.
      * Renders the lookup popup over the reader content when text is selected.
-     * No screenshot / crop — those are OCR-only features.
+     * No screenshot / crop â€” those are OCR-only features.
      */
     @Composable
     override fun PopupOverlay() {

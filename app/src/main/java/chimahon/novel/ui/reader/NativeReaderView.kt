@@ -1,4 +1,4 @@
-package chimahon.novel.ui.reader
+﻿package chimahon.novel.ui.reader
 
 import android.content.Context
 import android.graphics.Bitmap
@@ -45,18 +45,18 @@ import java.io.File
 import java.nio.ByteBuffer
 import kotlin.math.abs
 
-// ─── The native alternative to ReaderWebView ────────────────────────────────
+// â”€â”€â”€ The native alternative to ReaderWebView â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 //
-// Same callback surface as ReaderWebView (bridge commands in, lookup / image
+// Callback surface of the reader bridge (commands in, lookup / image
 // tap / progress callbacks out) so ReaderScreen can swap engines behind the
 // `native_reader_engine` preference. Text chapters render through the
 // vendored native engine (chimahon/nativeepub); image-only chapters are
-// never handed here (ReaderScreen routes them to the WebView path).
+// never handed here (ReaderScreen routes them to NativeImageChapterView).
 
 @Composable
 fun NativeReaderView(
     modifier: Modifier = Modifier,
-    bridge: WebViewBridge,
+    bridge: ReaderBridge,
     viewModel: ReaderViewModel,
     readerSettings: ReaderSettings,
     onNextChapter: () -> Boolean,
@@ -91,7 +91,7 @@ fun NativeReaderView(
     }
 
     // Chapter index / progress from the bridge drive layout+restore, exactly
-    // like LoadChapter / JumpToFragment do for the WebView.
+    // like LoadChapter / JumpToFragment always did.
     var chapterUrl by remember { mutableStateOf<String?>(null) }
     var chapterProgress by remember { mutableStateOf(0.0) }
     var jumpFragment by remember { mutableStateOf<String?>(null) }
@@ -111,25 +111,25 @@ fun NativeReaderView(
             for (cmd in pending) {
                 bridge.pendingCommands.remove(cmd)
                 when (cmd) {
-                    is WebViewCommand.LoadChapter -> {
+                    is ReaderCommand.LoadChapter -> {
                         chapterUrl = cmd.url
                         chapterProgress = cmd.progress
                         jumpFragment = null
                     }
-                    is WebViewCommand.LoadChapterHtml -> {
+                    is ReaderCommand.LoadChapterHtml -> {
                         chapterUrl = cmd.url
                         chapterProgress = cmd.progress
                         jumpFragment = null
                     }
-                    is WebViewCommand.JumpToFragment -> jumpFragment = cmd.fragment
-                    is WebViewCommand.ApplySettings -> Unit // settings arrive as props
-                    is WebViewCommand.ClearSelection -> session.clearSelection()
-                    is WebViewCommand.Paginate -> session.paginate(cmd.forward)
-                    is WebViewCommand.ChangeFocusMode -> Unit // focus is ReaderScreen chrome here
-                    is WebViewCommand.ChangeMode -> Unit // continuous handled by ReaderScreen choice
-                    is WebViewCommand.UpdateTextColor -> Unit
-                    is WebViewCommand.HighlightSelection -> session.highlightSelection(cmd.charCount)
-                    is WebViewCommand.GetSelectionRects -> {
+                    is ReaderCommand.JumpToFragment -> jumpFragment = cmd.fragment
+                    is ReaderCommand.ApplySettings -> Unit // settings arrive as props
+                    is ReaderCommand.ClearSelection -> session.clearSelection()
+                    is ReaderCommand.Paginate -> session.paginate(cmd.forward)
+                    is ReaderCommand.ChangeFocusMode -> Unit // focus is ReaderScreen chrome here
+                    is ReaderCommand.ChangeMode -> Unit // continuous handled by ReaderScreen choice
+                    is ReaderCommand.UpdateTextColor -> Unit
+                    is ReaderCommand.HighlightSelection -> session.highlightSelection(cmd.charCount)
+                    is ReaderCommand.GetSelectionRects -> {
                         withContext(Dispatchers.IO) {
                             val json = session.selectionRectsJson(cmd.charCount, cmd.startOffset)
                             onSelectionRectsReceived?.invoke(json)
@@ -169,11 +169,11 @@ fun NativeReaderView(
     }
 }
 
-// ─── Session: book handle + per-chapter document, all native work off-main ─
+// â”€â”€â”€ Session: book handle + per-chapter document, all native work off-main â”€
 
 private class NativeReaderSession(private val appContext: Context) {
     // Serializes native handle access: layout/render run on IO, gestures on
-    // main, close from disposal — all touch the same document handle.
+    // main, close from disposal â€” all touch the same document handle.
     private val lock = Any()
     private var bookHandle = 0L
     private var documentHandle = 0L
@@ -186,7 +186,7 @@ private class NativeReaderSession(private val appContext: Context) {
         Thread(r, "NativeReaderScroll").apply { isDaemon = true }
     }
     private var viewModel: ReaderViewModel? = null
-    private var bridge: WebViewBridge? = null
+    private var bridge: ReaderBridge? = null
     private var settings: ReaderSettings = ReaderSettings()
     private var contentWidth = 1
     private var contentHeight = 1
@@ -220,9 +220,9 @@ private class NativeReaderSession(private val appContext: Context) {
     private var selBegin = -1
     private var selEnd = -1
 
-    // ── Continuous (scroll) mode state ──────────────────────────────────
+    // â”€â”€ Continuous (scroll) mode state â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     // Page-slot window ported from the standalone reader's ScrollPageWindow:
-    // fixed-size slots, a ±2 page materialized window, edge swipes turn
+    // fixed-size slots, a Â±2 page materialized window, edge swipes turn
     // chapters. Paginated mode keeps using the single NativePageView.
     private var container: NativeReaderContainer? = null
     private var scrollView: ScrollView? = null
@@ -241,7 +241,7 @@ private class NativeReaderSession(private val appContext: Context) {
     fun attach(
         page: NativeReaderContainer,
         viewModel: ReaderViewModel,
-        bridge: WebViewBridge,
+        bridge: ReaderBridge,
         settings: ReaderSettings,
         onNextChapter: () -> Boolean,
         onPreviousChapter: () -> Boolean,
@@ -366,7 +366,7 @@ private class NativeReaderSession(private val appContext: Context) {
         // Gesture flags must track live settings, not attach-time values.
         page?.verticalWriting = settings.verticalWriting
         page?.flingThresholdPx = swipeThresholdPx
-        // NOTE: no relayout here — update{} runs on the main thread during
+        // NOTE: no relayout here â€” update{} runs on the main thread during
         // composition. The chapter load in update{} re-runs layout whenever
         // the url/progress changes; appearance-only changes set settingsDirty
         // and are picked up by loadChapterIfNeeded's force path below.
@@ -529,7 +529,7 @@ private class NativeReaderSession(private val appContext: Context) {
     }
 
     /**
-     * Publisher stylesheets through Chimahon's own sanitizer — the exact
+     * Publisher stylesheets through Chimahon's own sanitizer â€” the exact
      * text the WebView would receive. Sheets are NUL-framed in reading
      * order; the JNI layer falls back to raw CSS when this is empty.
      * Only linked sheets are sanitized here (inline <style> content is
@@ -589,9 +589,9 @@ private class NativeReaderSession(private val appContext: Context) {
         return candidates.firstOrNull { File(it).isFile } ?: candidates.last()
     }
 
-    // ── Continuous (scroll) window ──────────────────────────────────────
+    // â”€â”€ Continuous (scroll) window â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     //
-    // Fixed-size page slots in a ScrollView/HorizontalScrollView, a ±2 page
+    // Fixed-size page slots in a ScrollView/HorizontalScrollView, a Â±2 page
     // materialized window, and edge swipes at chapter ends, ported from the
     // standalone reader's ScrollPageWindow. Page bitmaps are content-sized
     // (no baked margin); the scroll views themselves carry the padding so
@@ -992,7 +992,7 @@ private class NativeReaderSession(private val appContext: Context) {
     fun paginate(forward: Boolean) {
         // Called from the bridge drain (main). Rendering is IO work; hop via
         // the view queue (same thread the gesture handlers run on), then do
-        // the render there — page turns are user-paced, so main-thread
+        // the render there â€” page turns are user-paced, so main-thread
         // render of one page (~10-30ms) is acceptable and keeps ordering.
         (container ?: page)?.post { if (forward) turnForward() else turnBackward() }
     }
@@ -1134,7 +1134,7 @@ private class NativeReaderSession(private val appContext: Context) {
         return out
     }
 
-    // ── Tap / swipe ─────────────────────────────────────────────────────────
+    // â”€â”€ Tap / swipe â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     private fun handleTap(x: Float, y: Float) {
         if (popupActive) {
@@ -1178,7 +1178,7 @@ private class NativeReaderSession(private val appContext: Context) {
         }
     }
 
-    // ── Selection ───────────────────────────────────────────────────────────
+    // â”€â”€ Selection â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     // Paginated selection works in page-bitmap coordinates (margin added).
     // Scroll selection works in content coordinates on the page the user
     // touched; the page never changes mid-drag, so bounds stay on one page.
@@ -1258,6 +1258,36 @@ private class NativeReaderSession(private val appContext: Context) {
         return out
     }
 
+    /**
+     * Handle anchors from the first/last selected *fragments* (pre-merge),
+     * on the inline-start/end edges of those fragments: horizontal — start
+     * handle at (first.left, first.bottom), end handle at (last.right,
+     * last.bottom); vertical-rl — (first.centerX, first.top) and
+     * (last.centerX, last.bottom). Anchoring to merged bands put both
+     * handles at the column bottoms in vertical text.
+     */
+    private fun selectionHandlePoints(
+        page: Int,
+        begin: Int,
+        end: Int,
+        applyMargin: Boolean,
+    ): Pair<PointF, PointF>? {
+        if (documentHandle == 0L || begin < 0 || end <= begin || page !in 0 until pageCount) return null
+        val v = NativeEpub.selectionEndpoints(documentHandle, page, begin, end)
+        if (v.size < 8) return null
+        val mx = if (applyMargin) marginX.toFloat() else 0f
+        val my = if (applyMargin) marginY.toFloat() else 0f
+        val rtl = vertical && documentHandle != 0L && NativeEpub.isVerticalRtl(documentHandle)
+        return if (vertical) {
+            // Reading order top->bottom within a column; columns go right->left.
+            val start = PointF(v[0] + v[2] * 0.5f + mx, v[1] + my)
+            val endP = PointF(v[4] + v[6] * 0.5f + mx, v[5] + v[7] + my)
+            if (rtl) start to endP else start to endP
+        } else {
+            PointF(v[0] + mx, v[1] + v[3] + my) to PointF(v[4] + v[6] + mx, v[5] + v[7] + my)
+        }
+    }
+
     private fun refreshScrollSelectionVisuals() {
         if (!continuous) return
         if (selBegin < 0 || selEnd <= selBegin || scrollSelPage < 0) {
@@ -1266,14 +1296,7 @@ private class NativeReaderSession(private val appContext: Context) {
         }
         val rects = selectionRectsFor(scrollSelPage, selBegin, selEnd, applyMargin = false)
             .map { RectF(it[0], it[1], it[0] + it[2], it[1] + it[3]) }
-        val start = rects.firstOrNull()
-        val end = rects.lastOrNull()
-        val handles = if (start != null && end != null) {
-            // Anchor handles to the rect bottoms (standalone parity): sitting
-            // mid-height of the first/last column made the touch point drift
-            // off the caret line while dragging.
-            PointF(start.left, start.bottom) to PointF(end.right, end.bottom)
-        } else null
+        val handles = selectionHandlePoints(scrollSelPage, selBegin, selEnd, applyMargin = false)
         for ((p, view) in scrollPageViews) {
             if (p == scrollSelPage) view.setSelection(rects, handles) else view.clearSelectionVisuals()
         }
@@ -1384,19 +1407,12 @@ private class NativeReaderSession(private val appContext: Context) {
             return
         }
         val rects = selectionRects(selBegin, selEnd).map { RectF(it[0], it[1], it[0] + it[2], it[1] + it[3]) }
-        val start = rects.firstOrNull()
-        val end = rects.lastOrNull()
-        val handles = if (start != null && end != null) {
-            // Bottom-anchored, like the standalone reader: handles drawn at
-            // mid-height sat half a line above the caret, so the finger had
-            // to chase the handle while dragging it.
-            PointF(start.left, start.bottom) to PointF(end.right, end.bottom)
-        } else null
+        val handles = selectionHandlePoints(pageIndex, selBegin, selEnd, applyMargin = true)
         view.setSelection(rects, handles)
     }
 }
 
-// ─── The page view (gestures ported from the standalone reader) ────────────
+// â”€â”€â”€ The page view (gestures ported from the standalone reader) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 private class NativePageView(context: Context) : View(context) {
     interface SelectionListener {
@@ -1466,7 +1482,7 @@ private class NativePageView(context: Context) : View(context) {
             val dx = e2.x - start.x
             val dy = e2.y - start.y
             // Paginated mode only turns on the reading axis here; continuous
-            // (vertical scroll) is handled by ReaderScreen's WebView choice.
+            // (vertical scroll) is handled by the scroll window's edge swipes.
             if (abs(dy) > abs(dx)) return false
             if (abs(dx) < flingThresholdPx.toFloat()) return false
             if (abs(velocityX) < 400f) return false
@@ -1575,17 +1591,30 @@ private class NativePageView(context: Context) : View(context) {
     }
 
     private fun drawHandle(canvas: Canvas, point: PointF) {
-        // Teardrop pointing up at the caret: the round body sits below the
-        // finger so the drag point stays visible (Android selection style).
-        canvas.drawCircle(point.x, point.y + handleRadius, handleRadius, handlePaint)
-        canvas.drawCircle(point.x, point.y + handleRadius, handleRadius * 0.45f, handleInnerPaint)
-        val path = android.graphics.Path().apply {
-            moveTo(point.x - handleRadius * 0.7f, point.y + handleRadius * 0.55f)
-            lineTo(point.x + handleRadius * 0.7f, point.y + handleRadius * 0.55f)
-            lineTo(point.x, point.y)
-            close()
+        // Teardrop pointing along the reading axis into the caret: in
+        // horizontal text the tip is up and the body sits below the finger;
+        // in vertical text the body sits beside the column instead.
+        if (verticalWriting) {
+            canvas.drawCircle(point.x + handleRadius, point.y, handleRadius, handlePaint)
+            canvas.drawCircle(point.x + handleRadius, point.y, handleRadius * 0.45f, handleInnerPaint)
+            val path = android.graphics.Path().apply {
+                moveTo(point.x + handleRadius * 0.55f, point.y - handleRadius * 0.7f)
+                lineTo(point.x + handleRadius * 0.55f, point.y + handleRadius * 0.7f)
+                lineTo(point.x, point.y)
+                close()
+            }
+            canvas.drawPath(path, handlePaint)
+        } else {
+            canvas.drawCircle(point.x, point.y + handleRadius, handleRadius, handlePaint)
+            canvas.drawCircle(point.x, point.y + handleRadius, handleRadius * 0.45f, handleInnerPaint)
+            val path = android.graphics.Path().apply {
+                moveTo(point.x - handleRadius * 0.7f, point.y + handleRadius * 0.55f)
+                lineTo(point.x + handleRadius * 0.7f, point.y + handleRadius * 0.55f)
+                lineTo(point.x, point.y)
+                close()
+            }
+            canvas.drawPath(path, handlePaint)
         }
-        canvas.drawPath(path, handlePaint)
     }
 
     private fun handleAt(x: Float, y: Float): Int {
@@ -1696,7 +1725,7 @@ private class NativePageView(context: Context) : View(context) {
     }
 }
 
-// ─── Container: paged view + both scroll views in one hierarchy ────────────
+// â”€â”€â”€ Container: paged view + both scroll views in one hierarchy â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 //
 // Paginated mode shows pagedView; continuous mode shows exactly one scroll
 // view (vertical for horizontal text, horizontal for vertical-rl). Keeping

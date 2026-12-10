@@ -216,7 +216,7 @@ fun AppearanceSheet(
                 }
             }
 
-            // Reading engine (native text engine vs WebView)
+            // Reading engine
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Engine", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                 Row(
@@ -238,7 +238,7 @@ fun AppearanceSheet(
                     )
                 }
                 Text(
-                    "Faster text layout without WebView. Image-only chapters and continuous mode stay on WebView for now.",
+                    "Native text layout. Image-only chapters show their page image.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

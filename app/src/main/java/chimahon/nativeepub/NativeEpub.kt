@@ -70,6 +70,9 @@ object NativeEpub {
     @JvmStatic external fun selectionInfo(document: Long, page: Int, begin: Int, end: Int): String
     @JvmStatic external fun dumpFragments(document: Long, page: Int, limit: Int): String
     @JvmStatic external fun selectionRects(document: Long, page: Int, begin: Int, end: Int): FloatArray
+
+    /** First/last selected fragment bounds, x0,y0,w0,h0,x1,y1,w1,h1 (handle anchors). */
+    @JvmStatic external fun selectionEndpoints(document: Long, page: Int, begin: Int, end: Int): FloatArray
     @JvmStatic external fun isVertical(document: Long): Boolean
     @JvmStatic external fun isVerticalRtl(document: Long): Boolean
     /**

@@ -144,17 +144,36 @@ class NativeScrollPageView(
     }
 
     private fun drawHandle(canvas: Canvas, point: PointF) {
-        // Teardrop pointing up at the caret: the round body sits below the
-        // finger so the drag point stays visible (Android selection style).
-        canvas.drawCircle(point.x, point.y + handleRadius, handleRadius, handlePaint)
-        canvas.drawCircle(point.x, point.y + handleRadius, handleRadius * 0.45f, handleInnerPaint)
-        val path = android.graphics.Path().apply {
-            moveTo(point.x - handleRadius * 0.7f, point.y + handleRadius * 0.55f)
-            lineTo(point.x + handleRadius * 0.7f, point.y + handleRadius * 0.55f)
-            lineTo(point.x, point.y)
-            close()
+        // Teardrop pointing along the reading axis into the caret: in
+        // horizontal text the tip is up and the body sits below the finger;
+        // in vertical text the body sits beside the column instead.
+        // (Scroll page views draw in content coordinates under a uniform
+        // scale, so the same offsets apply on both axes.)
+        val verticalText = handles != null && run {
+            val (a, b) = handles!!
+            kotlin.math.abs(b.y - a.y) > kotlin.math.abs(b.x - a.x)
         }
-        canvas.drawPath(path, handlePaint)
+        if (verticalText) {
+            canvas.drawCircle(point.x + handleRadius, point.y, handleRadius, handlePaint)
+            canvas.drawCircle(point.x + handleRadius, point.y, handleRadius * 0.45f, handleInnerPaint)
+            val path = android.graphics.Path().apply {
+                moveTo(point.x + handleRadius * 0.55f, point.y - handleRadius * 0.7f)
+                lineTo(point.x + handleRadius * 0.55f, point.y + handleRadius * 0.7f)
+                lineTo(point.x, point.y)
+                close()
+            }
+            canvas.drawPath(path, handlePaint)
+        } else {
+            canvas.drawCircle(point.x, point.y + handleRadius, handleRadius, handlePaint)
+            canvas.drawCircle(point.x, point.y + handleRadius, handleRadius * 0.45f, handleInnerPaint)
+            val path = android.graphics.Path().apply {
+                moveTo(point.x - handleRadius * 0.7f, point.y + handleRadius * 0.55f)
+                lineTo(point.x + handleRadius * 0.7f, point.y + handleRadius * 0.55f)
+                lineTo(point.x, point.y)
+                close()
+            }
+            canvas.drawPath(path, handlePaint)
+        }
     }
 
     private fun handleAt(contentX: Float, contentY: Float): Int {

@@ -1,4 +1,4 @@
-package chimahon.novel.ui.reader
+﻿package chimahon.novel.ui.reader
 
 import android.graphics.Bitmap
 import android.util.Log
@@ -287,18 +287,18 @@ fun ReaderScreen(
         Log.d("ReaderScreen", "BoxWithConstraints: maxHeight=$maxHeight, maxWidth=$maxWidth")
 
         // Capture initial height once, then use requiredHeight to override parent constraints
-        var webViewHeightDp by remember { mutableStateOf<Dp?>(null) }
+        var readerHeightDp by remember { mutableStateOf<Dp?>(null) }
         val density = LocalDensity.current
 
-        val heightModifier = if (webViewHeightDp != null) {
-            Modifier.requiredHeight(webViewHeightDp!!)
+        val heightModifier = if (readerHeightDp != null) {
+            Modifier.requiredHeight(readerHeightDp!!)
         } else {
             Modifier
                 .fillMaxSize()
                 .onSizeChanged { size ->
-                    if (webViewHeightDp == null && size.height > 0) {
-                        webViewHeightDp = with(density) { size.height.toDp() }
-                        Log.d("ReaderScreen", "Captured fixed height: $webViewHeightDp")
+                    if (readerHeightDp == null && size.height > 0) {
+                        readerHeightDp = with(density) { size.height.toDp() }
+                        Log.d("ReaderScreen", "Captured fixed height: $readerHeightDp")
                     }
                 }
         }
@@ -338,7 +338,7 @@ fun ReaderScreen(
 
                     LaunchedEffect(isPopupActive) {
                         if (!isPopupActive) {
-                            viewModel.bridge.send(WebViewCommand.ClearSelection)
+                            viewModel.bridge.send(ReaderCommand.ClearSelection)
                         }
                     }
 
@@ -417,7 +417,7 @@ fun ReaderScreen(
             }
         }
 
-        // Overlays — direct BoxWithConstraints children (BoxScope available)
+        // Overlays â€” direct BoxWithConstraints children (BoxScope available)
         val readyVm = (loadState as? ReaderLoadState.Ready)?.viewModel
 
         val lifecycleOwner = LocalLifecycleOwner.current
@@ -489,7 +489,7 @@ fun ReaderScreen(
             }
         }
 
-        // Sheets outside the Box - true overlay that doesn't affect WebView size
+        // Sheets outside the Box - true overlay that doesn't affect reader size
         when (val state = loadState) {
             is ReaderLoadState.Ready -> {
                 val viewModel = state.viewModel

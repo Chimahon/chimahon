@@ -1211,6 +1211,43 @@ Java_chimahon_nativeepub_NativeEpub_selectionInfo(JNIEnv* env, jclass, jlong han
   }
 }
 
+// First/last selected fragment bounds as x0,y0,w0,h0,x1,y1,w1,h1 floats
+// (pre-merge fragments, reading order). Handle anchors must come from
+// these, not from merged selection bands: in vertical text a merged band
+// spans the whole column height, so first.left/bottom and last.right/
+// bottom sit far from the actual selected characters.
+JNIEXPORT jfloatArray JNICALL
+Java_chimahon_nativeepub_NativeEpub_selectionEndpoints(JNIEnv* env, jclass, jlong handle, jint page,
+                                                       jint begin, jint end) {
+  try {
+    auto* doc = from_doc(handle);
+    if (page < 0 || page >= doc->pages || end <= begin)
+      return env->NewFloatArray(0);
+    const auto& fragments = doc->page_layouts[std::size_t(page)].fragments;
+    const epub::Fragment* first = nullptr;
+    const epub::Fragment* last = nullptr;
+    for (const auto& f : fragments) {
+      if (f.ruby || f.source_end <= f.source_begin) continue;
+      if (f.source_end <= std::size_t(begin) || f.source_begin >= std::size_t(end)) continue;
+      if (!first) first = &f;
+      last = &f;
+    }
+    if (!first || !last) return env->NewFloatArray(0);
+    auto result = env->NewFloatArray(8);
+    if (!result) return nullptr;
+    const jfloat values[8] = {
+        jfloat(first->bounds.x), jfloat(first->bounds.y),
+        jfloat(first->bounds.width), jfloat(first->bounds.height),
+        jfloat(last->bounds.x), jfloat(last->bounds.y),
+        jfloat(last->bounds.width), jfloat(last->bounds.height),
+    };
+    env->SetFloatArrayRegion(result, 0, 8, values);
+    return result;
+  } catch (const std::exception&) {
+    return env->NewFloatArray(0);
+  }
+}
+
 // Debug: first fragments of a page as JSON, for comparing the app's layout with
 // the command-line renderer.
 JNIEXPORT jstring JNICALL
