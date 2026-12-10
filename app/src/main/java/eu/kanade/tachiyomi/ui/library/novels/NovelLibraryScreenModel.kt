@@ -10,6 +10,7 @@ import chimahon.novel.data.BookImporter
 import chimahon.novel.data.BookMetadata
 import chimahon.novel.data.BookStorage
 import chimahon.novel.data.NovelCategory
+import eu.kanade.presentation.components.SEARCH_DEBOUNCE_MILLIS
 import eu.kanade.presentation.library.components.LibraryToolbarTitle
 import eu.kanade.tachiyomi.util.system.toast
 import tachiyomi.domain.novel.model.Novel
@@ -30,9 +31,11 @@ import kotlinx.collections.immutable.toImmutableMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -58,7 +61,6 @@ class NovelLibraryScreenModel(
     private val migrateNovelJsonData: MigrateNovelJsonData = Injekt.get(),
 ) : StateScreenModel<NovelLibraryScreenModel.State>(State()) {
 
-    private val _searchQuery = MutableStateFlow<String?>(null)
     private val indexMutex = Mutex()
     private var loadJob: Job? = null
     private var reloadRequested = false
@@ -78,13 +80,13 @@ class NovelLibraryScreenModel(
         // The screen's LaunchedEffect(Unit) owns the first load and re-entry
         // refresh; loading here as well scanned twice on first display.
 
-        screenModelScope.launch {
-            _searchQuery
-                .debounce(250)
-                .collect { query ->
-                    applyIndexChange { it.copy(searchQuery = query) }
-                }
-        }
+        @OptIn(FlowPreview::class)
+        state.map { it.searchQuery }
+            .distinctUntilChanged()
+            .drop(1)
+            .debounce(SEARCH_DEBOUNCE_MILLIS)
+            .onEach { query -> rebuildIndexForSearch(query) }
+            .launchIn(screenModelScope)
 
         libraryPreferences.showHiddenCategories().changes()
             .onEach { showHiddenCategories ->
@@ -111,12 +113,21 @@ class NovelLibraryScreenModel(
             val index = withContext(Dispatchers.Default) { updated.buildIndex() }
             mutableState.update { live ->
                 live.copy(
-                    searchQuery = updated.searchQuery,
                     sortMode = updated.sortMode,
                     sortDescending = updated.sortDescending,
                     showHiddenCategories = updated.showHiddenCategories,
                     index = index,
                 )
+            }
+        }
+    }
+
+    private suspend fun rebuildIndexForSearch(query: String?) {
+        indexMutex.withLock {
+            val current = mutableState.value
+            val index = withContext(Dispatchers.Default) { current.buildIndex(searchQuery = query) }
+            mutableState.update { live ->
+                live.copy(index = index)
             }
         }
     }
@@ -286,7 +297,7 @@ class NovelLibraryScreenModel(
     }
 
     fun search(query: String?) {
-        _searchQuery.value = query
+        mutableState.update { it.copy(searchQuery = query) }
     }
 
     fun updateActiveCategoryIndex(index: Int) {
@@ -592,7 +603,7 @@ class NovelLibraryScreenModel(
         val deleteDialogDownloadFiles: Boolean = false,
     ) {
         val hasActiveFilters: Boolean
-            get() = searchQuery != null || sortMode != SortMode.DateAdded || !sortDescending
+            get() = sortMode != SortMode.DateAdded || !sortDescending
         val isLibraryEmpty: Boolean = books.isEmpty() && sourceNovels.isEmpty()
         val selectionMode: Boolean = selection.isNotEmpty()
 

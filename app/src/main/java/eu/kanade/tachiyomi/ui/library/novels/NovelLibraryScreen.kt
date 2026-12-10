@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
@@ -83,6 +84,7 @@ import chimahon.novel.sync.ttu.TtuSyncManager
 import eu.kanade.presentation.components.TabbedDialog
 import eu.kanade.presentation.components.TabbedDialogPaddings
 import eu.kanade.presentation.library.components.CommonMangaItemDefaults
+import eu.kanade.presentation.library.components.GlobalSearchItem
 import eu.kanade.presentation.library.components.LibraryPagerBoundary
 import eu.kanade.presentation.library.components.LibraryTabs
 import eu.kanade.presentation.library.components.LibraryToolbar
@@ -94,6 +96,7 @@ import eu.kanade.tachiyomi.data.library.NovelUpdateJob
 import eu.kanade.tachiyomi.ui.category.CategoryScreen
 import eu.kanade.tachiyomi.ui.home.HomeScreen
 import eu.kanade.tachiyomi.ui.library.LibraryModeTitleContent
+import chimahon.novel.ui.browse.globalsearch.GlobalNovelSearchScreen
 import chimahon.novel.ui.detail.NovelDetailScreen
 import eu.kanade.tachiyomi.ui.library.LibraryViewMode
 import eu.kanade.tachiyomi.ui.main.MainActivity
@@ -423,6 +426,9 @@ fun Screen.NovelLibraryScreen(
                 context = context,
                 snackbarHostState = snackbarHostState,
                 onCategoryChange = screenModel::updateActiveCategoryIndex,
+                onGlobalSearchClicked = {
+                    navigator.push(GlobalNovelSearchScreen(state.searchQuery ?: ""))
+                },
                 entryTarget = entryTarget,
                 onEntryTargetConsumed = onEntryTargetConsumed,
                 onBoundarySwipe = onBoundarySwipe,
@@ -793,6 +799,7 @@ fun NovelLibraryContent(
     context: android.content.Context,
     snackbarHostState: SnackbarHostState,
     onCategoryChange: (Int) -> Unit,
+    onGlobalSearchClicked: () -> Unit,
     entryTarget: LibraryPagerBoundary? = null,
     onEntryTargetConsumed: () -> Unit = {},
     onBoundarySwipe: (LibraryPagerBoundary) -> Unit = {},
@@ -841,7 +848,7 @@ fun NovelLibraryContent(
                 },
                 pagerState = pagerState,
                 getItemCountForCategory = { cat ->
-                    if (showNumberOfItems) {
+                    if (showNumberOfItems || !state.searchQuery.isNullOrEmpty()) {
                         state.displayedCategories.find {
                             (if (it.isSystemCategory) 0L else it.id.hashCode().toLong()) == cat.id
                         }?.let { state.getItemCountForCategory(it) }
@@ -868,6 +875,18 @@ fun NovelLibraryContent(
                 }
             },
         ) {
+            if (state.displayedCategories.isEmpty()) {
+                NovelLibraryEmptyPage(
+                    searchQuery = state.searchQuery,
+                    onGlobalSearchClicked = onGlobalSearchClicked,
+                    emptyStringRes = if (!state.searchQuery.isNullOrBlank()) {
+                        MR.strings.no_results_found
+                    } else {
+                        MR.strings.information_empty_library
+                    },
+                    contentPadding = contentPadding,
+                )
+            } else {
             HorizontalPager(
                 state = pagerState,
                 modifier = Modifier
@@ -879,22 +898,19 @@ fun NovelLibraryContent(
                     ),
                 verticalAlignment = Alignment.Top,
             ) { page ->
-                val category = state.displayedCategories[page]
+                val category = state.displayedCategories.getOrNull(page) ?: return@HorizontalPager
                 val items = state.getItemsForCategory(category)
 
-                if (items.isEmpty() && !state.searchQuery.isNullOrBlank()) {
-                    EmptyScreen(
-                        stringRes = MR.strings.no_results_found,
-                        modifier = Modifier
-                            .padding(bottom = contentPadding.calculateBottomPadding())
-                            .padding(8.dp),
-                    )
-                } else if (items.isEmpty()) {
-                    EmptyScreen(
-                        stringRes = MR.strings.information_no_manga_category,
-                        modifier = Modifier
-                            .padding(bottom = contentPadding.calculateBottomPadding())
-                            .padding(8.dp),
+                if (items.isEmpty()) {
+                    NovelLibraryEmptyPage(
+                        searchQuery = state.searchQuery,
+                        onGlobalSearchClicked = onGlobalSearchClicked,
+                        emptyStringRes = if (!state.searchQuery.isNullOrBlank()) {
+                            MR.strings.no_results_found
+                        } else {
+                            MR.strings.information_no_manga_category
+                        },
+                        contentPadding = contentPadding,
                     )
                 } else if (displayMode == LibraryDisplayMode.List) {
                     NovelLibraryList(
@@ -902,6 +918,7 @@ fun NovelLibraryContent(
                         state = state,
                         screenModel = screenModel,
                         onClickBook = onClickBook,
+                        onGlobalSearchClicked = onGlobalSearchClicked,
                         contentPadding = contentPadding,
                     )
                 } else {
@@ -912,9 +929,11 @@ fun NovelLibraryContent(
                         state = state,
                         screenModel = screenModel,
                         onClickBook = onClickBook,
+                        onGlobalSearchClicked = onGlobalSearchClicked,
                         contentPadding = contentPadding,
                     )
                 }
+            }
             }
         }
     }
@@ -927,17 +946,56 @@ fun NovelLibraryContent(
 // ---------------------------------------------------------------------------
 
 @Composable
+private fun NovelLibraryEmptyPage(
+    searchQuery: String?,
+    onGlobalSearchClicked: () -> Unit,
+    emptyStringRes: dev.icerock.moko.resources.StringResource,
+    contentPadding: PaddingValues,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(bottom = contentPadding.calculateBottomPadding())
+            .verticalScroll(rememberScrollState()),
+    ) {
+        if (!searchQuery.isNullOrEmpty()) {
+            GlobalSearchItem(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.CenterHorizontally),
+                searchQuery = searchQuery,
+                onClick = onGlobalSearchClicked,
+            )
+        }
+        EmptyScreen(
+            stringRes = emptyStringRes,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
 private fun NovelLibraryList(
     items: List<NovelLibraryItem>,
     state: NovelLibraryScreenModel.State,
     screenModel: NovelLibraryScreenModel,
     onClickBook: (NovelLibraryItem) -> Unit,
+    onGlobalSearchClicked: () -> Unit,
     contentPadding: PaddingValues,
 ) {
     FastScrollLazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = contentPadding.calculateBottomPadding()) + PaddingValues(vertical = 8.dp),
     ) {
+        if (!state.searchQuery.isNullOrEmpty()) {
+            item(contentType = { "library_global_search_item" }) {
+                GlobalSearchItem(
+                    modifier = Modifier.fillMaxWidth(),
+                    searchQuery = state.searchQuery,
+                    onClick = onGlobalSearchClicked,
+                )
+            }
+        }
         items(items, key = { it.id }) { book ->
             val isSelected = state.selection.contains(book.id)
             val coverData = tachiyomi.domain.manga.model.MangaCover(
@@ -1009,6 +1067,7 @@ private fun NovelLibraryGrid(
     state: NovelLibraryScreenModel.State,
     screenModel: NovelLibraryScreenModel,
     onClickBook: (NovelLibraryItem) -> Unit,
+    onGlobalSearchClicked: () -> Unit,
     contentPadding: PaddingValues,
 ) {
     FastScrollLazyVerticalGrid(
@@ -1018,6 +1077,17 @@ private fun NovelLibraryGrid(
         horizontalArrangement = Arrangement.spacedBy(CommonMangaItemDefaults.GridHorizontalSpacer),
         verticalArrangement = Arrangement.spacedBy(CommonMangaItemDefaults.GridVerticalSpacer),
     ) {
+        if (!state.searchQuery.isNullOrEmpty()) {
+            item(
+                span = { GridItemSpan(maxLineSpan) },
+                contentType = { "library_global_search_item" },
+            ) {
+                GlobalSearchItem(
+                    searchQuery = state.searchQuery,
+                    onClick = onGlobalSearchClicked,
+                )
+            }
+        }
         items(items, key = { it.id }) { book ->
             val isSelected = state.selection.contains(book.id)
             val coverData = tachiyomi.domain.manga.model.MangaCover(

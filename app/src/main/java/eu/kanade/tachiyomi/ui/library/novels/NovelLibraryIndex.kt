@@ -45,18 +45,15 @@ internal data class NovelLibraryIndexInput(
 )
 
 internal fun buildNovelLibraryIndex(input: NovelLibraryIndexInput): NovelLibraryIndex {
-    val query = input.searchQuery
-    val localItems = input.books
-        .filter { query == null || it.title?.contains(query, ignoreCase = true) == true }
-        .map { NovelLibraryItem.LocalBook(it) }
+    val query = input.searchQuery?.trim()?.takeIf { it.isNotEmpty() }
+    val allLocalItems = input.books.map { NovelLibraryItem.LocalBook(it) }
     val linkedNovelIds = input.linkedSourceNovelIds.values.toSet()
-    val sourceItems = input.sourceNovels
+    val allSourceItems = input.sourceNovels
         // Local-source rows are represented by the file-scan cards above
         // (LocalBook owns MISSING/add-files/folder routing); rendering both
         // showed every import twice.
         .filterNot { it.source == Novel.LOCAL_SOURCE_ID }
         .filterNot { it.id in linkedNovelIds }
-        .filter { query == null || it.title.contains(query, ignoreCase = true) }
         .map {
             NovelLibraryItem.SourceNovel(
                 it,
@@ -66,7 +63,25 @@ internal fun buildNovelLibraryIndex(input: NovelLibraryIndexInput): NovelLibrary
         }
 
     val knownCategoryIds = input.categories.map { it.id }.toSet()
-    val allItems = localItems + sourceItems
+    val unfilteredItems = allLocalItems + allSourceItems
+    val allItems = if (query == null) {
+        unfilteredItems
+    } else {
+        unfilteredItems.filter { item ->
+            when (item) {
+                is NovelLibraryItem.LocalBook -> {
+                    item.metadata.title?.contains(query, ignoreCase = true) == true ||
+                        item.metadata.author?.contains(query, ignoreCase = true) == true ||
+                        (item.metadata.title == null && item.metadata.id.contains(query, ignoreCase = true))
+                }
+                is NovelLibraryItem.SourceNovel -> {
+                    item.novel.title.contains(query, ignoreCase = true) ||
+                        item.novel.author?.contains(query, ignoreCase = true) == true
+                }
+            }
+        }
+    }
+
     val itemsByCategoryId = input.categories.associate { category ->
         val comparator: Comparator<NovelLibraryItem> = when (input.sortMode) {
             NovelLibraryScreenModel.SortMode.Alphabetical -> compareBy({ it.title.lowercase() }, { it.id })
@@ -92,8 +107,17 @@ internal fun buildNovelLibraryIndex(input: NovelLibraryIndexInput): NovelLibrary
         }
     }
 
+    // Keep system (Default) category tab visible during active searches if it owns any
+    // unfiltered items, so a zero-match query shows "No results found" instead of a blank screen.
     val displayedCategories = input.categories
-        .filterNot { it.isSystemCategory && itemsByCategoryId[it.id].isNullOrEmpty() }
+        .filterNot { category ->
+            category.isSystemCategory &&
+                if (query == null) {
+                    itemsByCategoryId[category.id].isNullOrEmpty()
+                } else {
+                    unfilteredItems.none { it.isInCategory(category, input, knownCategoryIds) }
+                }
+        }
         .filterNot { it.hidden && !input.showHiddenCategories }
 
     return NovelLibraryIndex(displayedCategories, itemsByCategoryId, allItems.size)
