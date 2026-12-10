@@ -353,7 +353,9 @@ const GlyphMask& FontFace::rasterize(std::uint32_t glyph_id) const {
   result.left = impl_->face->glyph->bitmap_left;
   result.top = impl_->face->glyph->bitmap_top;
   result.stride = bitmap.width;
-  result.pixels.assign(result.stride * result.height, 0);
+  // The copy loops below fill every pixel in the formats FreeType returns
+  // for text (gray/mono); zero-filling first was pure overhead.
+  result.pixels.resize(result.stride * result.height);
 
   const int pitch = bitmap.pitch;
   const std::size_t source_pitch = static_cast<std::size_t>(std::abs(pitch));

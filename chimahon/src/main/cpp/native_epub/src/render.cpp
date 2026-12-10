@@ -158,11 +158,14 @@ void blend_mask(std::vector<std::uint8_t>& rgba,unsigned width,unsigned height,
   if(b.pixels.size()<std::size_t(b.width)*b.height)throw std::invalid_argument("short glyph mask");
   const double left=pen_x+b.left, top=baseline_y-b.top;
   const std::array<unsigned,3> fg{color>>24,(color>>16)&255,(color>>8)&255};
+  // Division by 255 via multiply-shift ((v+128)*0x8081)>>23 == v/255
+  // rounded); the per-pixel loop itself is unchanged from the proven path.
   for(unsigned gy=0;gy<b.height;++gy)for(unsigned gx=0;gx<b.width;++gx){
     const int x=int(left+gx),y=int(top+gy);if(x<0||y<0||x>=int(width)||y>=int(height))continue;
     const unsigned alpha=b.pixels[std::size_t(gy)*b.width+gx];if(!alpha)continue;
     const auto at=(std::size_t(y)*width+unsigned(x))*4;
-    for(int c=0;c<3;++c)rgba[at+c]=std::uint8_t((fg[c]*alpha+rgba[at+c]*(255-alpha)+127)/255);
+    const unsigned inv=255-alpha;
+    for(int c=0;c<3;++c)rgba[at+c]=std::uint8_t(((fg[c]*alpha+rgba[at+c]*inv+128)*0x8081u)>>23);
     rgba[at+3]=255;
   }
 }

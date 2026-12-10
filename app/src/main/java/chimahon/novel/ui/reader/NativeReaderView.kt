@@ -1034,33 +1034,72 @@ private class NativeReaderSession(private val appContext: Context) {
         }
     }
 
+    // Monotonic token: only the latest paged render request may install.
+    // Rapid turns/flings queue renders on the worker; stale results die.
+    @Volatile private var pagedRenderToken = 0L
+    private var reusableOut: Bitmap? = null
+    private var reusableContent: Bitmap? = null
+
     private fun showPage(index: Int, animate: Boolean, forward: Boolean = true) {
         val view = page ?: return
-        if (documentHandle == 0L) return
-        val bitmap = renderBitmap(documentHandle, index) ?: return
-        val old = currentBitmap
-        currentBitmap = bitmap
-        // View touches must happen on the main thread (layout/render run on
-        // IO); post{} hops without allocating a new runnable per frame.
-        view.post {
-            view.setBitmap(bitmap, animate, forward)
-            if (old !== bitmap) old?.recycle()
-            // Re-pin selection/highlight rects for the new page.
-            refreshSelectionRects()
+        val doc = documentHandle
+        if (doc == 0L) return
+        val token = ++pagedRenderToken
+        scrollWorker.execute {
+            val bitmap = try {
+                synchronized(lock) {
+                    if (documentHandle != doc || token != pagedRenderToken) null
+                    else renderBitmap(doc, index)
+                }
+            } catch (_: Exception) {
+                null
+            }
+            if (bitmap == null) return@execute
+            view.post {
+                if (token != pagedRenderToken || documentHandle != doc) {
+                    // Superseded by a newer turn: hand the buffer back.
+                    synchronized(lock) { parkReusableBitmaps(bitmap) }
+                    return@post
+                }
+                val old = currentBitmap
+                currentBitmap = bitmap
+                view.setBitmap(bitmap, animate, forward)
+                if (old !== bitmap) {
+                    synchronized(lock) { parkReusableBitmaps(old) }
+                }
+                // Re-pin selection/highlight rects for the new page.
+                refreshSelectionRects()
+            }
         }
     }
 
-    private fun renderBitmap(handle: Long, page: Int): Bitmap? {
-        val rgba = synchronized(lock) {
-            try { NativeEpub.renderPage(handle, page) } catch (_: Exception) { return null }
+    /** Keep the just-retired page buffer for the next render instead of recycling. */
+    private fun parkReusableBitmaps(bitmap: Bitmap?) {
+        if (bitmap == null || bitmap.isRecycled) return
+        if (bitmap === reusableOut || bitmap === reusableContent) return
+        // Never park a bitmap the page view may still be animating/drawing:
+        // it stays referenced as previousBitmap for ~160ms after install.
+        if (page?.isBitmapInUse(bitmap) == true) {
+            bitmap.recycle()
+            return
         }
+        reusableOut?.let { if (!it.isRecycled && it !== bitmap) it.recycle() }
+        reusableOut = bitmap
+    }
+
+    private fun renderBitmap(handle: Long, page: Int): Bitmap? {
+        val rgba = try { NativeEpub.renderPage(handle, page) } catch (_: Exception) { return null }
         if (rgba.size != contentWidth * contentHeight * 4) return null
+        // Fresh content bitmap per render: the parked output buffer may
+        // still be referenced by the page view's animation, and overwriting
+        // a recycled/reused content buffer corrupted rows on device.
         val content = Bitmap.createBitmap(contentWidth, contentHeight, Bitmap.Config.ARGB_8888)
         content.copyPixelsFromBuffer(ByteBuffer.wrap(rgba))
-        val out = Bitmap.createBitmap(viewportWidth, viewportHeight, Bitmap.Config.ARGB_8888)
+        val out = reusableOut?.takeIf {
+            !it.isRecycled && it.width == viewportWidth && it.height == viewportHeight
+        } ?: Bitmap.createBitmap(viewportWidth, viewportHeight, Bitmap.Config.ARGB_8888)
         out.eraseColor(settings.backgroundColor)
         Canvas(out).drawBitmap(content, marginX.toFloat(), marginY.toFloat(), null)
-        content.recycle()
         return out
     }
 
@@ -1472,6 +1511,10 @@ private class NativePageView(context: Context) : View(context) {
         invalidate()
     }
 
+    /** True while [candidate] is the live or animating-out page bitmap. */
+    fun isBitmapInUse(candidate: Bitmap): Boolean =
+        candidate === bitmap || candidate === previousBitmap
+
     private fun measure() {
         val bmp = bitmap ?: return
         offsetX = (width - bmp.width) * 0.5f
@@ -1481,8 +1524,9 @@ private class NativePageView(context: Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val bmp = bitmap ?: return
+        if (bmp.isRecycled) return
         measure()
-        val old = previousBitmap
+        val old = previousBitmap?.takeUnless { it.isRecycled }
         if (old != null && transition < 1f) {
             val shift = width * (1f - transition)
             val oldX = if (transitionForward) offsetX - shift else offsetX + shift
