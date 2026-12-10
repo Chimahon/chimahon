@@ -4,30 +4,40 @@ All notable changes to Chimahon are documented here.
 
 The format follows a Keep a Changelog style and uses Semantic Versioning.
 
-## [Unreleased]
+## [v2.5.7]
 
 ### Added
 
-- Full custom CSS parity in the native dictionary renderer, including `:root` / `var(...)` theme variables, `:is()` / `:has()` / `::before` counters, inline `<svg>` glossaries, and Lexbor-resolved styling/hiding for popup corners, tabs, headers, and action buttons
-- Visual press/hold and haptic feedback on native collapsible dictionary headers, links, floating navigation buttons, and popup close controls
+- Expanded custom CSS support in the dictionary renderer (theme variables, custom popup corners, hiding or styling headers, tabs, and action buttons, inline SVG graphics, and CSS-filtered dictionary icons)
+- Press/hold visual and haptic feedback on dictionary headers, links, navigation buttons, and popup controls
 
 ### Changed
 
-- Consolidated the Dictionary tab onto the shared `DictionaryRepository` lookup, card preparation, and font-size pipeline used by the reader popup
-- Sped up the native dictionary renderer with a 64-entry MRU stylesheet cache, pre-filtered `::before`/`::after` selector scanning, zero-JNI default chrome resolution when custom CSS is empty, lightweight background native warmup, and removal of hidden offscreen popup shells
+- Unified the Dictionary tab with the reader popup so lookups, styling, and font size behave consistently
+- Updated hoshidicts to the latest version, bringing faster dictionary lookups and reduced storage size (existing dictionaries migrate automatically; reimporting frequency and pitch dictionaries saves additional space)
+- Swapped dictionary header action buttons so the Anki button is on the left and audio is on the far right, matching Yomitan
 - Renamed "Local OCR" / "On-device OCR (Lens)" labels in OCR settings and reader source selector to "Chrome AI"
 
 ### Removed
 
-- Removed the legacy WebView dictionary renderer (`renderer.js`, `kanji-renderer.js`, `index.html`, WebView popup warmup/bridges, and the Renderer setting toggle); all dictionary tabs and popups now use the native renderer exclusively
+- Removed the legacy WebView dictionary renderer and its setting toggle; all dictionary popups and tabs now use the native renderer
 
 ### Fixed
 
-- Importing `paddle-ocr.zip` via "Import OCR models" failing when the archive contained the Paddle bundle
-- Native dictionary popup pitch accent lines not drawing downward drop bars
-- Native dictionary popup frequency badges touching without spacing or wrapping mid-badge
-- JMdict flag and icon emoji list markers clipping on the left edge in the native dictionary renderer
-- Headword furigana clipping at the top edge and `!important` being lost on `var(...)` CSS declarations in the native renderer
+- Importing `paddle-ocr.zip` via "Import OCR models" failing
+- Pitch accent lines not showing downward drops in the dictionary popup
+- Frequency badges touching without spacing or wrapping mid-badge
+- Flag and icon list markers clipping on the left edge, and headword furigana clipping at the top edge
+- Furigana floating too far above kanji and duplicate arrows appearing on collapsible dictionary sections (e.g. Meikyo)
+- Dictionary icons appearing dark/invisible in dark mode or missing when many icons are shown
+- Dictionary tab crashes and stability issues after results load
+- Novel Anki mining with `{cover}` failing to include the book cover
+- Novel reader bypassing the app lock screen after being killed in the background
+- Novels library top bar showing double the count for imported local novels
+- Search in the Novels library tab not working
+- Manga/webtoon lookup popup covering the matched vertical word instead of moving out of the way
+- Offline manga OCR not working even when OCR files were already downloaded locally
+- Clicking "Select All" in the OCR full-sentence popup causing Android's "Translate" option to disappear
 
 ## [v2.5.6]
 
