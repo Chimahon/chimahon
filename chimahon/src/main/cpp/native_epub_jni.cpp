@@ -1248,6 +1248,103 @@ Java_chimahon_nativeepub_NativeEpub_selectionEndpoints(JNIEnv* env, jclass, jlon
   }
 }
 
+// One-pass lookup payload for a source range: JSON {word, sentence, rects}.
+// The word is the selected text from the laid-out fragments on this page
+// (no chapter re-parse); the sentence is the fragment text expanded to
+// sentence bounds within the page's fragments. This replaces the old
+// textRange + 2x textAround calls, each of which re-read and re-parsed the
+// entire chapter XHTML on the caller's thread.
+JNIEXPORT jstring JNICALL
+Java_chimahon_nativeepub_NativeEpub_selectionLookup(JNIEnv* env, jclass, jlong handle, jint page,
+                                                    jint begin, jint end) {
+  try {
+    auto* doc = from_doc(handle);
+    if (page < 0 || page >= doc->pages || end <= begin)
+      return env->NewStringUTF(jni_safe_utf8(std::string("{\"word\":\"\",\"sentence\":\"\",\"rects\":[]}").c_str()).c_str());
+    const auto& slice = doc->page_layouts[std::size_t(page)];
+    const auto& fragments = slice.fragments;
+
+    // Visible fragments on this page, in reading order, with joined text.
+    std::string joined;
+    std::vector<std::size_t> starts;  // joined offset of each fragment
+    std::vector<std::size_t> ends;
+    std::vector<const epub::Fragment*> vis;
+    for (const auto& f : fragments) {
+      if (f.ruby || f.source_end <= f.source_begin) continue;
+      if (!vis.empty() && f.source_begin > vis.back()->source_end) {
+        joined.push_back(' ');
+      }
+      starts.push_back(joined.size());
+      joined += f.text;
+      ends.push_back(joined.size());
+      vis.push_back(&f);
+    }
+    if (vis.empty())
+      return env->NewStringUTF(jni_safe_utf8(std::string("{\"word\":\"\",\"sentence\":\"\",\"rects\":[]}").c_str()).c_str());
+
+    // Sentence bounds around begin..end in joined-text space.
+    const auto boundary = [](const std::string& v, std::size_t idx) {
+      static const char* marks[] = {"ã€‚", "ã€", "ï¼", "ï¼Ÿ", "!", "?", "\n", "."};
+      for (const char* m : marks) {
+        const std::size_t n = std::strlen(m);
+        if (idx + n <= v.size() && v.compare(idx, n, m) == 0) return true;
+      }
+      return false;
+    };
+    std::size_t s_begin = 0, s_end = 0;
+    bool have_begin = false;
+    for (std::size_t i = 0; i < vis.size(); ++i) {
+      if (vis[i]->source_end > std::size_t(begin)) { s_begin = starts[i]; have_begin = true; break; }
+    }
+    if (!have_begin) s_begin = starts.front();
+    s_end = s_begin;
+    for (std::size_t i = 0; i < vis.size(); ++i) {
+      if (vis[i]->source_begin < std::size_t(end)) s_end = ends[i];
+    }
+    // Expand to sentence delimiters (bounded, matching the old 240 limit).
+    const std::size_t limit = 240;
+    while (s_begin > 0 && s_end - s_begin < limit && !boundary(joined, s_begin - 1)) --s_begin;
+    while (s_end < joined.size() && s_end - s_begin < limit && !boundary(joined, s_end)) ++s_end;
+    if (s_end < joined.size()) ++s_end;  // keep the sentence mark (single byte marks only below)
+    while (s_begin < s_end && joined[s_begin] == ' ') ++s_begin;
+    while (s_end > s_begin && joined[s_end - 1] == ' ') --s_end;
+    // Snap mid-character cuts (marks above are multi-byte for CJK).
+    while (s_begin < s_end && (static_cast<unsigned char>(joined[s_begin]) & 0xc0) == 0x80) ++s_begin;
+    while (s_end > s_begin && (static_cast<unsigned char>(joined[s_end - 1]) & 0xc0) == 0x80) --s_end;
+
+    std::string word;
+    {
+      std::size_t last_end = 0;
+      bool first_frag = true;
+      for (const auto& f : fragments) {
+        if (f.ruby || f.source_end <= f.source_begin) continue;
+        if (f.source_end <= std::size_t(begin) || f.source_begin >= std::size_t(end)) continue;
+        if (!first_frag && f.source_begin > last_end) word.push_back(' ');
+        word += f.text;
+        last_end = f.source_end;
+        first_frag = false;
+      }
+    }
+    const std::string sentence = joined.substr(s_begin, s_end - s_begin);
+
+    const auto rects = epub::selection_rects(fragments, std::size_t(std::max(0, int(begin))),
+                                             std::size_t(std::max(0, int(end))), doc->vertical);
+    std::ostringstream out;
+    out << "{\"word\":" << json_string(word)
+        << ",\"sentence\":" << json_string(sentence) << ",\"rects\":[";
+    bool first = true;
+    for (const auto& rect : rects) {
+      if (!first) out << ',';
+      first = false;
+      out << '[' << rect.x << ',' << rect.y << ',' << rect.width << ',' << rect.height << ']';
+    }
+    out << "]}";
+    return env->NewStringUTF(jni_safe_utf8(out.str().c_str()).c_str());
+  } catch (const std::exception&) {
+    return env->NewStringUTF(jni_safe_utf8(std::string("{\"word\":\"\",\"sentence\":\"\",\"rects\":[]}").c_str()).c_str());
+  }
+}
+
 // Debug: first fragments of a page as JSON, for comparing the app's layout with
 // the command-line renderer.
 JNIEXPORT jstring JNICALL

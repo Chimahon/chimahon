@@ -68,6 +68,9 @@ object NativeEpub {
     @JvmStatic external fun wordAt(document: Long, page: Int, x: Float, y: Float): Long
     @JvmStatic external fun selectionText(document: Long, page: Int, begin: Int, end: Int): String
     @JvmStatic external fun selectionInfo(document: Long, page: Int, begin: Int, end: Int): String
+
+    /** One-pass {word, sentence, rects} JSON for a source range on a page. */
+    @JvmStatic external fun selectionLookup(document: Long, page: Int, begin: Int, end: Int): String
     @JvmStatic external fun dumpFragments(document: Long, page: Int, limit: Int): String
     @JvmStatic external fun selectionRects(document: Long, page: Int, begin: Int, end: Int): FloatArray
 

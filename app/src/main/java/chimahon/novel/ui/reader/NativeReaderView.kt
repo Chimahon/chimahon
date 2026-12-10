@@ -1219,22 +1219,50 @@ private class NativeReaderSession(private val appContext: Context) {
 
     private fun selectionEndScroll(page: Int) {
         if (page != scrollSelPage || selBegin < 0 || selEnd <= selBegin) return
-        val book = bookHandle
-        if (book == 0L) return
-        val word = NativeEpub.textRange(book, loadedSpine, selBegin, selEnd)
-        val sentence = NativeEpub.textAround(book, loadedSpine, selBegin, 240)
-        onSentenceReady(sentence)
-        val rects = selectionRectsFor(page, selBegin, selEnd, applyMargin = false)
-        val last = rects.lastOrNull()
-        // Popup anchor in screen coordinates: page slot origin + content rect.
-        val slot = scrollPageViews[page]
-        val loc = IntArray(2)
-        slot?.getLocationOnScreen(loc)
-        val x = loc[0] + (last?.getOrElse(0) { 0f } ?: 0f)
-        val y = loc[1] + (last?.getOrElse(1) { 0f } ?: 0f)
-        val w = last?.getOrElse(2) { 0f } ?: 0f
-        val h = last?.getOrElse(3) { 0f } ?: 0f
-        onTextSelected(word, sentence, x, y, w, h)
+        val doc = documentHandle
+        if (doc == 0L) return
+        val begin = selBegin
+        val end = selEnd
+        // One native pass (word+sentence+rects from the laid-out fragments);
+        // the old path re-parsed the whole chapter 2-3x per selection.
+        scrollWorker.execute {
+            val payload = try {
+                NativeEpub.selectionLookup(doc, page, begin, end)
+            } catch (_: Exception) {
+                ""
+            }
+            val obj = try {
+                JSONObject(payload)
+            } catch (_: Exception) {
+                null
+            }
+            val word = obj?.optString("word", "") ?: ""
+            val sentence = obj?.optString("sentence", "") ?: ""
+            var lastRect: FloatArray? = null
+            obj?.optJSONArray("rects")?.let { arr ->
+                if (arr.length() > 0) {
+                    val inner = arr.optJSONArray(arr.length() - 1)
+                    if (inner != null && inner.length() >= 4) {
+                        lastRect = floatArrayOf(
+                            inner.optDouble(0).toFloat(), inner.optDouble(1).toFloat(),
+                            inner.optDouble(2).toFloat(), inner.optDouble(3).toFloat(),
+                        )
+                    }
+                }
+            }
+            val slot = scrollPageViews[page]
+            slot?.post {
+                if (selBegin != begin || selEnd != end) return@post
+                onSentenceReady(sentence)
+                val loc = IntArray(2)
+                slot.getLocationOnScreen(loc)
+                val x = loc[0] + (lastRect?.getOrElse(0) { 0f } ?: 0f)
+                val y = loc[1] + (lastRect?.getOrElse(1) { 0f } ?: 0f)
+                val w = lastRect?.getOrElse(2) { 0f } ?: 0f
+                val h = lastRect?.getOrElse(3) { 0f } ?: 0f
+                onTextSelected(word, sentence, x, y, w, h)
+            }
+        }
     }
 
     private fun selectionRectsFor(
@@ -1335,22 +1363,49 @@ private class NativeReaderSession(private val appContext: Context) {
     private fun selectionEnd() {
         if (selBegin < 0 || selEnd <= selBegin) return
         val view = page ?: return
-        val book = bookHandle
-        if (book == 0L) return
-        onSentenceReady(NativeEpub.textAround(book, loadedSpine, selBegin, 240))
-        view.post {
-            val word = NativeEpub.textRange(book, loadedSpine, selBegin, selEnd)
-            val sentence = NativeEpub.textAround(book, loadedSpine, selBegin, 240)
-            val rects = selectionRects(selBegin, selEnd)
-            // Anchor the popup at the selection's last rect (where the
-            // WebView's Range.getBoundingClientRect lands for RTL/vertical
-            // selections), not the union box which jumps across columns.
-            val last = rects.lastOrNull()
-            val x = (last?.getOrElse(0) { 0f } ?: 0f) + marginX
-            val y = (last?.getOrElse(1) { 0f } ?: 0f) + marginY
-            val w = last?.getOrElse(2) { 0f } ?: 0f
-            val h = last?.getOrElse(3) { 0f } ?: 0f
-            onTextSelected(word, sentence, x, y, w, h)
+        val doc = documentHandle
+        if (doc == 0L) return
+        val begin = selBegin
+        val end = selEnd
+        val pg = pageIndex
+        // One native pass on the worker (was: textAround x2 + textRange,
+        // each re-parsing the whole chapter on the main thread).
+        scrollWorker.execute {
+            val payload = try {
+                NativeEpub.selectionLookup(doc, pg, begin, end)
+            } catch (_: Exception) {
+                ""
+            }
+            val obj = try {
+                JSONObject(payload)
+            } catch (_: Exception) {
+                null
+            }
+            val word = obj?.optString("word", "") ?: ""
+            val sentence = obj?.optString("sentence", "") ?: ""
+            var lastRect: FloatArray? = null
+            obj?.optJSONArray("rects")?.let { arr ->
+                if (arr.length() > 0) {
+                    val inner = arr.optJSONArray(arr.length() - 1)
+                    if (inner != null && inner.length() >= 4) {
+                        lastRect = floatArrayOf(
+                            inner.optDouble(0).toFloat(), inner.optDouble(1).toFloat(),
+                            inner.optDouble(2).toFloat(), inner.optDouble(3).toFloat(),
+                        )
+                    }
+                }
+            }
+            view.post {
+                if (selBegin != begin || selEnd != end) return@post
+                onSentenceReady(sentence)
+                // Anchor at the last rect (Range.getBoundingClientRect parity
+                // for RTL/vertical), not the union box which jumps columns.
+                val x = (lastRect?.getOrElse(0) { 0f } ?: 0f) + marginX
+                val y = (lastRect?.getOrElse(1) { 0f } ?: 0f) + marginY
+                val w = lastRect?.getOrElse(2) { 0f } ?: 0f
+                val h = lastRect?.getOrElse(3) { 0f } ?: 0f
+                onTextSelected(word, sentence, x, y, w, h)
+            }
         }
     }
 
