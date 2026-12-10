@@ -1640,48 +1640,66 @@ private class NativePageView(context: Context) : View(context) {
         }
         for (rect in selectionRects) canvas.drawRect(rect, selectionPaint)
         handles?.let { (start, end) ->
-            drawHandle(canvas, start)
-            drawHandle(canvas, end)
+            drawHandle(canvas, start, isStart = true)
+            drawHandle(canvas, end, isStart = false)
         }
     }
 
-    private fun drawHandle(canvas: Canvas, point: PointF) {
-        // Teardrop pointing along the reading axis into the caret: in
-        // horizontal text the tip is up and the body sits below the finger;
-        // in vertical text the body sits beside the column instead.
-        if (verticalWriting) {
-            canvas.drawCircle(point.x + handleRadius, point.y, handleRadius, handlePaint)
-            canvas.drawCircle(point.x + handleRadius, point.y, handleRadius * 0.45f, handleInnerPaint)
-            val path = android.graphics.Path().apply {
-                moveTo(point.x + handleRadius * 0.55f, point.y - handleRadius * 0.7f)
-                lineTo(point.x + handleRadius * 0.55f, point.y + handleRadius * 0.7f)
-                lineTo(point.x, point.y)
-                close()
+    /**
+     * Selection teardrop. [point] is the caret tip on the selection edge;
+     * the round body is offset *behind* the caret along the reading axis
+     * (above the start in vertical text, below the end; right of the start
+     * and left of the end in horizontal RTL/LTR terms below), so the finger
+     * rests on the body while the tip stays visible at the character.
+     * [handleAt] tests against [handleBodyCentre] of the same geometry.
+     */
+    private fun drawHandle(canvas: Canvas, point: PointF, isStart: Boolean) {
+        val (cx, cy) = handleBodyCentre(point, isStart)
+        canvas.drawCircle(cx, cy, handleRadius, handlePaint)
+        canvas.drawCircle(cx, cy, handleRadius * 0.45f, handleInnerPaint)
+        val path = android.graphics.Path().apply {
+            if (verticalWriting) {
+                val side = if (isStart) -1f else 1f
+                moveTo(cx + side * handleRadius * 0.55f, point.y - handleRadius * 0.7f)
+                lineTo(cx + side * handleRadius * 0.55f, point.y + handleRadius * 0.7f)
+            } else {
+                moveTo(point.x - handleRadius * 0.7f, cy - handleRadius * 0.55f)
+                lineTo(point.x + handleRadius * 0.7f, cy - handleRadius * 0.55f)
             }
-            canvas.drawPath(path, handlePaint)
-        } else {
-            canvas.drawCircle(point.x, point.y + handleRadius, handleRadius, handlePaint)
-            canvas.drawCircle(point.x, point.y + handleRadius, handleRadius * 0.45f, handleInnerPaint)
-            val path = android.graphics.Path().apply {
-                moveTo(point.x - handleRadius * 0.7f, point.y + handleRadius * 0.55f)
-                lineTo(point.x + handleRadius * 0.7f, point.y + handleRadius * 0.55f)
-                lineTo(point.x, point.y)
-                close()
-            }
-            canvas.drawPath(path, handlePaint)
+            lineTo(point.x, point.y)
+            close()
         }
+        canvas.drawPath(path, handlePaint)
     }
+
+    /** Centre of the visible handle body for [point]; mirrors [drawHandle]. */
+    private fun handleBodyCentre(point: PointF, isStart: Boolean): Pair<Float, Float> =
+        if (verticalWriting) {
+            val side = if (isStart) -1f else 1f
+            (point.x + side * handleRadius) to point.y
+        } else {
+            point.x to (point.y + handleRadius)
+        }
 
     private fun handleAt(x: Float, y: Float): Int {
         val pair = handles ?: return -1
-        val sd = Math.hypot((x - pair.first.x).toDouble(), (y - pair.first.y).toDouble())
-        val ed = Math.hypot((x - pair.second.x).toDouble(), (y - pair.second.y).toDouble())
+        // Test the visible body centre (and the tip): grabbing the round
+        // part you actually see must work, not just the caret point.
+        fun nearest(px: Float, py: Float): Double =
+            Math.hypot((x - px).toDouble(), (y - py).toDouble())
+        fun distTo(point: PointF, isStart: Boolean): Double {
+            val (cx, cy) = handleBodyCentre(point, isStart)
+            return minOf(nearest(point.x, point.y), nearest(cx, cy))
+        }
+        val sd = distTo(pair.first, isStart = true)
+        val ed = distTo(pair.second, isStart = false)
         val sIn = sd <= handleTouchRadius
         val eIn = ed <= handleTouchRadius
         if (!sIn && !eIn) return -1
         return if (sIn && eIn) {
-            val projection = (x - (pair.first.x + pair.second.x) * 0.5f) * (pair.second.x - pair.first.x) +
-                (y - (pair.first.y + pair.second.y) * 0.5f) * (pair.second.y - pair.first.y)
+            val (sx, sy) = handleBodyCentre(pair.first, isStart = true)
+            val (ex, ey) = handleBodyCentre(pair.second, isStart = false)
+            val projection = (x - (sx + ex) * 0.5f) * (ex - sx) + (y - (sy + ey) * 0.5f) * (ey - sy)
             if (projection < 0f) 0 else 1
         } else if (sIn) 0 else 1
     }

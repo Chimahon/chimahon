@@ -137,64 +137,68 @@ class NativeScrollPageView(
         for (rect in highlightRects) canvas.drawRect(rect, highlightPaint)
         for (rect in selectionRects) canvas.drawRect(rect, selectionPaint)
         handles?.let { (start, end) ->
-            drawHandle(canvas, start)
-            drawHandle(canvas, end)
+            drawHandle(canvas, start, isStart = true)
+            drawHandle(canvas, end, isStart = false)
         }
         canvas.restore()
     }
 
-    private fun drawHandle(canvas: Canvas, point: PointF) {
-        // Teardrop pointing along the reading axis into the caret: in
-        // horizontal text the tip is up and the body sits below the finger;
-        // in vertical text the body sits beside the column instead.
-        // (Scroll page views draw in content coordinates under a uniform
-        // scale, so the same offsets apply on both axes.)
-        val verticalText = handles != null && run {
-            val (a, b) = handles!!
-            kotlin.math.abs(b.y - a.y) > kotlin.math.abs(b.x - a.x)
-        }
-        if (verticalText) {
-            canvas.drawCircle(point.x + handleRadius, point.y, handleRadius, handlePaint)
-            canvas.drawCircle(point.x + handleRadius, point.y, handleRadius * 0.45f, handleInnerPaint)
-            val path = android.graphics.Path().apply {
-                moveTo(point.x + handleRadius * 0.55f, point.y - handleRadius * 0.7f)
-                lineTo(point.x + handleRadius * 0.55f, point.y + handleRadius * 0.7f)
-                lineTo(point.x, point.y)
-                close()
-            }
-            canvas.drawPath(path, handlePaint)
+    private fun isVerticalText(): Boolean {
+        val pair = handles ?: return false
+        return kotlin.math.abs(pair.second.y - pair.first.y) > kotlin.math.abs(pair.second.x - pair.first.x)
+    }
+
+    /** Centre of the visible handle body; mirrors [drawHandle]. */
+    private fun handleBodyCentre(point: PointF, isStart: Boolean): Pair<Float, Float> =
+        if (isVerticalText()) {
+            val side = if (isStart) -1f else 1f
+            (point.x + side * handleRadius) to point.y
         } else {
-            canvas.drawCircle(point.x, point.y + handleRadius, handleRadius, handlePaint)
-            canvas.drawCircle(point.x, point.y + handleRadius, handleRadius * 0.45f, handleInnerPaint)
-            val path = android.graphics.Path().apply {
-                moveTo(point.x - handleRadius * 0.7f, point.y + handleRadius * 0.55f)
-                lineTo(point.x + handleRadius * 0.7f, point.y + handleRadius * 0.55f)
-                lineTo(point.x, point.y)
-                close()
-            }
-            canvas.drawPath(path, handlePaint)
+            point.x to (point.y + handleRadius)
         }
+
+    private fun drawHandle(canvas: Canvas, point: PointF, isStart: Boolean) {
+        // Teardrop behind the caret along the reading axis (see the paged
+        // view for rationale); drawn in content coordinates under a uniform
+        // scale, so the same offsets apply on both axes.
+        val (cx, cy) = handleBodyCentre(point, isStart)
+        canvas.drawCircle(cx, cy, handleRadius, handlePaint)
+        canvas.drawCircle(cx, cy, handleRadius * 0.45f, handleInnerPaint)
+        val path = android.graphics.Path().apply {
+            if (isVerticalText()) {
+                val side = if (isStart) -1f else 1f
+                moveTo(cx + side * handleRadius * 0.55f, point.y - handleRadius * 0.7f)
+                lineTo(cx + side * handleRadius * 0.55f, point.y + handleRadius * 0.7f)
+            } else {
+                moveTo(point.x - handleRadius * 0.7f, cy - handleRadius * 0.55f)
+                lineTo(point.x + handleRadius * 0.7f, cy - handleRadius * 0.55f)
+            }
+            lineTo(point.x, point.y)
+            close()
+        }
+        canvas.drawPath(path, handlePaint)
     }
 
     private fun handleAt(contentX: Float, contentY: Float): Int {
         val pair = handles ?: return -1
-        val start = Math.hypot(
-            (contentX - pair.first.x).toDouble(),
-            (contentY - pair.first.y).toDouble(),
-        )
-        val end = Math.hypot(
-            (contentX - pair.second.x).toDouble(),
-            (contentY - pair.second.y).toDouble(),
-        )
+        // Test the visible body centre (and the tip both must work).
+        fun distTo(point: PointF, isStart: Boolean): Double {
+            val (cx, cy) = handleBodyCentre(point, isStart)
+            val tip = Math.hypot((contentX - point.x).toDouble(), (contentY - point.y).toDouble())
+            val body = Math.hypot((contentX - cx).toDouble(), (contentY - cy).toDouble())
+            return minOf(tip, body)
+        }
+        val start = distTo(pair.first, isStart = true)
+        val end = distTo(pair.second, isStart = false)
         val startIn = start <= handleTouchRadius
         val endIn = end <= handleTouchRadius
         if (!startIn && !endIn) return -1
         if (startIn && endIn) {
-            val midX = (pair.first.x + pair.second.x) * 0.5f
-            val midY = (pair.first.y + pair.second.y) * 0.5f
-            val axisX = pair.second.x - pair.first.x
-            val axisY = pair.second.y - pair.first.y
-            return if ((contentX - midX) * axisX + (contentY - midY) * axisY < 0f) 0 else 1
+            val (sx, sy) = handleBodyCentre(pair.first, isStart = true)
+            val (ex, ey) = handleBodyCentre(pair.second, isStart = false)
+            val midX = (sx + ex) * 0.5f
+            val midY = (sy + ey) * 0.5f
+            return if ((contentX - midX) * (ex - sx) + (contentY - midY) * (ey - sy) < 0f) 0 else 1
         }
         return if (startIn) 0 else 1
     }
