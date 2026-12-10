@@ -72,7 +72,12 @@ object NativeEpub {
     @JvmStatic external fun selectionRects(document: Long, page: Int, begin: Int, end: Int): FloatArray
     @JvmStatic external fun isVertical(document: Long): Boolean
     @JvmStatic external fun isVerticalRtl(document: Long): Boolean
-    @JvmStatic external fun renderPage(document: Long, page: Int): ByteArray
+    /**
+     * Renders [page] into [out] (a direct ByteBuffer of at least
+     * width*height*4 bytes) and returns bytes written, or -1 on failure.
+     * Zero-copy: no per-render ByteArray allocation on the JNI boundary.
+     */
+    @JvmStatic external fun renderPageInto(document: Long, page: Int, out: java.nio.ByteBuffer): Int
     @JvmStatic external fun hit(document: Long, page: Int, x: Float, y: Float, nearest: Boolean): String
     @JvmStatic external fun closeDocument(document: Long)
 }

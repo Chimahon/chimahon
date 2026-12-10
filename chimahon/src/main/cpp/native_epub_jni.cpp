@@ -1249,8 +1249,9 @@ Java_chimahon_nativeepub_NativeEpub_isVerticalRtl(JNIEnv*, jclass, jlong handle)
   return from_doc(handle)->vertical_rtl ? JNI_TRUE : JNI_FALSE;
 }
 
-JNIEXPORT jbyteArray JNICALL
-Java_chimahon_nativeepub_NativeEpub_renderPage(JNIEnv* env, jclass, jlong handle, jint page) {
+JNIEXPORT jint JNICALL
+Java_chimahon_nativeepub_NativeEpub_renderPageInto(JNIEnv* env, jclass, jlong handle, jint page,
+                                                   jobject out_buffer) {
   try {
     const auto started = std::chrono::steady_clock::now();
     auto* doc = from_doc(handle);
@@ -1285,10 +1286,15 @@ Java_chimahon_nativeepub_NativeEpub_renderPage(JNIEnv* env, jclass, jlong handle
       draw_decorations(canvas, fragment);
     }
     const auto drawn = std::chrono::steady_clock::now();
-    jbyteArray result = env->NewByteArray(jsize(canvas.rgba.size()));
-    if (!result) return nullptr;
-    env->SetByteArrayRegion(result, 0, jsize(canvas.rgba.size()),
-                            reinterpret_cast<const jbyte*>(canvas.rgba.data()));
+    // Zero-copy hand-off: write straight into the caller's direct buffer.
+    // The old path allocated a fresh ~10 MB ByteArray and copied into it
+    // on every render (visible in the copy= timings and GC churn).
+    void* addr = env->GetDirectBufferAddress(out_buffer);
+    if (!addr) throw std::runtime_error("renderPageInto requires a direct ByteBuffer");
+    const auto capacity = env->GetDirectBufferCapacity(out_buffer);
+    if (capacity < jlong(canvas.rgba.size()))
+      throw std::runtime_error("render buffer too small");
+    std::memcpy(addr, canvas.rgba.data(), canvas.rgba.size());
     const auto finished = std::chrono::steady_clock::now();
     const auto draw_ms = std::chrono::duration_cast<std::chrono::milliseconds>(drawn - started).count();
     const auto copy_ms = std::chrono::duration_cast<std::chrono::milliseconds>(finished - drawn).count();
@@ -1298,10 +1304,10 @@ Java_chimahon_nativeepub_NativeEpub_renderPage(JNIEnv* env, jclass, jlong handle
         int(page), slice.fragments.size(), glyph_count,
         doc->fonts ? doc->fonts->maskCount() : 0,
         static_cast<long long>(draw_ms), static_cast<long long>(copy_ms));
-    return result;
+    return jint(canvas.rgba.size());
   } catch (const std::exception& error) {
     throw_java(env, error);
-    return nullptr;
+    return -1;
   }
 }
 

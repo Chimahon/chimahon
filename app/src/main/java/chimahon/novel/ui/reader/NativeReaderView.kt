@@ -96,19 +96,18 @@ fun NativeReaderView(
     var chapterProgress by remember { mutableStateOf(0.0) }
     var jumpFragment by remember { mutableStateOf<String?>(null) }
 
-    // Drain bridge commands into native state. The WebView never sees these
-    // while the native engine is selected. Polling on a short tick keeps the
-    // bridge contract (pendingCommands list) without a second channel.
+    // Drain bridge commands into native state. Event-driven via the
+    // bridge's commandSignal (no polling timer waking the process at idle).
     // Handled commands are tracked by identity: reloading the same data
     // class twice (retry) must re-apply, so remove each once processed and
     // never dedupe by value.
     LaunchedEffect(bridge) {
         while (true) {
-            val pending = bridge.pendingCommands.toList()
-            if (pending.isEmpty()) {
-                kotlinx.coroutines.delay(33)
+            if (bridge.pendingCommands.isEmpty()) {
+                bridge.awaitCommandSignal()
                 continue
             }
+            val pending = bridge.pendingCommands.toList()
             for (cmd in pending) {
                 bridge.pendingCommands.remove(cmd)
                 when (cmd) {
@@ -818,13 +817,33 @@ private class NativeReaderSession(private val appContext: Context) {
      * margin is NOT baked in (the scroll view carries it), so selection and
      * hit coordinates are already in content space.
      */
+    // Shared direct render buffer: sized to the content area, reused for
+    // every page (paginated + scroll). Only touched under `lock`.
+    private var renderBuffer: java.nio.ByteBuffer? = null
+
+    private fun renderBufferFor(bytes: Int): java.nio.ByteBuffer {
+        val existing = renderBuffer
+        if (existing != null && existing.capacity() >= bytes) {
+            existing.clear()
+            return existing
+        }
+        return java.nio.ByteBuffer.allocateDirect(bytes).also { renderBuffer = it }
+    }
+
     private fun renderScrollBitmap(pageIndex: Int): Bitmap? {
         val handle = documentHandle
         if (handle == 0L) return null
-        val rgba = try { NativeEpub.renderPage(handle, pageIndex) } catch (_: Exception) { return null }
-        if (rgba.size != contentWidth * contentHeight * 4) return null
+        val bytes = contentWidth * contentHeight * 4
+        val buf = renderBufferFor(bytes)
+        val written = try {
+            NativeEpub.renderPageInto(handle, pageIndex, buf)
+        } catch (_: Exception) {
+            return null
+        }
+        if (written != bytes) return null
+        buf.position(0)
         val bmp = Bitmap.createBitmap(contentWidth, contentHeight, Bitmap.Config.ARGB_8888)
-        bmp.copyPixelsFromBuffer(ByteBuffer.wrap(rgba))
+        bmp.copyPixelsFromBuffer(buf)
         return bmp
     }
 
@@ -1088,18 +1107,30 @@ private class NativeReaderSession(private val appContext: Context) {
     }
 
     private fun renderBitmap(handle: Long, page: Int): Bitmap? {
-        val rgba = try { NativeEpub.renderPage(handle, page) } catch (_: Exception) { return null }
-        if (rgba.size != contentWidth * contentHeight * 4) return null
+        val bytes = contentWidth * contentHeight * 4
+        val buf = renderBufferFor(bytes)
+        val written = try {
+            NativeEpub.renderPageInto(handle, page, buf)
+        } catch (_: Exception) {
+            return null
+        }
+        if (written != bytes) return null
+        buf.position(0)
         // Fresh content bitmap per render: the parked output buffer may
         // still be referenced by the page view's animation, and overwriting
         // a recycled/reused content buffer corrupted rows on device.
         val content = Bitmap.createBitmap(contentWidth, contentHeight, Bitmap.Config.ARGB_8888)
-        content.copyPixelsFromBuffer(ByteBuffer.wrap(rgba))
+        content.copyPixelsFromBuffer(buf)
+        // Zero-copy fast path is only taken when there is no inset: the
+        // content bitmap is already the full page, so the composed output
+        // bitmap (and its erase+draw) is pure waste.
+        if (marginX == 0 && marginY == 0) return content
         val out = reusableOut?.takeIf {
             !it.isRecycled && it.width == viewportWidth && it.height == viewportHeight
         } ?: Bitmap.createBitmap(viewportWidth, viewportHeight, Bitmap.Config.ARGB_8888)
         out.eraseColor(settings.backgroundColor)
         Canvas(out).drawBitmap(content, marginX.toFloat(), marginY.toFloat(), null)
+        content.recycle()
         return out
     }
 

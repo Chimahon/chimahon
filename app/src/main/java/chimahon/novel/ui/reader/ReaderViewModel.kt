@@ -106,8 +106,20 @@ class WebViewBridge {
         private set
     val pendingCommands = mutableStateListOf<WebViewCommand>()
 
+    // Event-driven wakeup for the native reader's command drain. The old
+    // WebView consumed commands during composition; the native view used to
+    // poll every 33 ms forever, waking the process ~30x/s at idle.
+    private val _commandSignal = kotlinx.coroutines.flow.MutableSharedFlow<Unit>(
+        replay = 0,
+        extraBufferCapacity = 64,
+    )
+    val commandSignal: kotlinx.coroutines.flow.SharedFlow<Unit> = _commandSignal
+
+    suspend fun awaitCommandSignal() = _commandSignal.first()
+
     fun send(command: WebViewCommand) {
         pendingCommands += command
+        _commandSignal.tryEmit(Unit)
     }
 
     fun updateState(url: String, progress: Double, title: String? = null) {
