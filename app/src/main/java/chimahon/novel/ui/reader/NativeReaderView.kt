@@ -894,7 +894,7 @@ private class NativeReaderSession(private val appContext: Context) {
             if (json.isNotEmpty() && json != "{}") {
                 val res = JSONObject(json).optString("resource", "")
                 if (res.isNotEmpty()) {
-                    onImageTapped(res)
+                    onImageTapped(resolveImageUri(res))
                     return
                 }
             }
@@ -1063,12 +1063,19 @@ private class NativeReaderSession(private val appContext: Context) {
         val view = page ?: return
         val doc = documentHandle
         if (doc == 0L) return
+        // Own the index here: every paged entry point (tap zones, fling via
+        // paginate(), TOC jumps) funnels through showPage, but turnForward/
+        // turnBackward only pass pageIndex +/- 1 without storing it. Without
+        // this the next tap re-renders the same page forever (forward stuck
+        // on page 1, e.g. the TOC page right after a cover illustration).
+        val target = index.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
+        pageIndex = target
         val token = ++pagedRenderToken
         scrollWorker.execute {
             val bitmap = try {
                 synchronized(lock) {
                     if (documentHandle != doc || token != pagedRenderToken) null
-                    else renderBitmap(doc, index)
+                    else renderBitmap(doc, target)
                 }
             } catch (_: Exception) {
                 null
@@ -1136,6 +1143,24 @@ private class NativeReaderSession(private val appContext: Context) {
 
     // â”€â”€ Tap / swipe â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
+    /**
+     * imageAt returns a book-relative resource ("item/image/cover.jpg")
+     * from the native resolver. The illustration viewer (Coil) needs a
+     * loadable Uri, so anchor it at the extracted book directory.
+     */
+    private fun resolveImageUri(resource: String): String {
+        if (resource.startsWith("file://") || resource.startsWith("content://") ||
+            resource.startsWith("http://") || resource.startsWith("https://") ||
+            resource.startsWith("data:")
+        ) {
+            return resource
+        }
+        val vm = viewModel ?: return resource
+        val base = vm.document.extractedDir ?: vm.rootUrl
+        val file = File(base, resource)
+        return if (file.isFile) file.toURI().toString() else resource
+    }
+
     private fun handleTap(x: Float, y: Float) {
         if (popupActive) {
             onDismissPopupRequested()
@@ -1148,7 +1173,7 @@ private class NativeReaderSession(private val appContext: Context) {
             if (json.isNotEmpty() && json != "{}") {
                 val res = JSONObject(json).optString("resource", "")
                 if (res.isNotEmpty()) {
-                    onImageTapped(res)
+                    onImageTapped(resolveImageUri(res))
                     return
                 }
             }
