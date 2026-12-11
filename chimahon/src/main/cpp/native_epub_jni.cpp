@@ -1090,13 +1090,17 @@ Java_chimahon_nativeepub_NativeEpub_wordRangeAt(JNIEnv*, jclass, jlong handle, j
 // always matches what is drawn. Returns (begin << 32) | end or -1.
 JNIEXPORT jlong JNICALL
 Java_chimahon_nativeepub_NativeEpub_wordAt(JNIEnv*, jclass, jlong handle, jint page, jfloat x,
-                                       jfloat y) {
+                                       jfloat y, jint mode) {
   try {
     auto* doc = from_doc(handle);
     if (page < 0 || page >= doc->pages) return -1;
     const auto& fragments = doc->page_layouts[std::size_t(page)].fragments;
-    auto caret = epub::caret_test(fragments, {x, y}, doc->vertical);
-    if (!caret) return -1;
+    // Strict containment (WebView caretRangeFromPoint + rect check): taps in
+    // empty space must not snap to the nearest character. Mode 0 = single
+    // word (long-press start), mode 1 = forward phrase to the next sentence
+    // delimiter (tap lookup, WebView reader.js parity).
+    auto hit = epub::hit_test(fragments, {x, y}, {}, false);
+    if (!hit) return -1;
     const auto usable = [&fragments](std::size_t index) {
       if (index >= fragments.size()) return false;
       const auto& fragment = fragments[index];
@@ -1117,20 +1121,59 @@ Java_chimahon_nativeepub_NativeEpub_wordAt(JNIEnv*, jclass, jlong handle, jint p
       }
       return true;
     };
-    std::size_t first = caret->fragment_index;
-    std::size_t last = first;
-    if (!usable(first)) {
-      return (jlong(fragments[first].source_begin) << 32) | jlong(fragments[first].source_end);
+    const std::size_t first = hit->fragment_index;
+    const auto frag_class = [&fragments](std::size_t index) {
+      const auto& fragment = fragments[index];
+      if (fragment.text.empty()) return epub::CharClass::Other;
+      std::size_t len = 1;
+      return epub::classify_char(epub::decode_utf8_at(fragment.text, 0, len));
+    };
+    if (mode == 1) {
+      // PHRASE: forward from the tapped character to the next sentence
+      // delimiter within the same block (reader.js handleTap parity).
+      if (!usable(first)) return -1;
+      const std::size_t begin = fragments[first].source_begin;
+      std::size_t end = fragments[first].source_end;
+      const int block = fragments[first].block;
+      for (std::size_t i = first + 1; i < fragments.size(); ++i) {
+        const auto& fragment = fragments[i];
+        if (fragment.block != block) break;
+        if (fragment.ruby || fragment.source_end <= fragment.source_begin ||
+            fragment.text.empty()) continue;
+        bool stop = false;
+        std::size_t p = 0;
+        while (p < fragment.text.size()) {
+          std::size_t len = 1;
+          const char32_t cp = epub::decode_utf8_at(fragment.text, p, len);
+          if (epub::is_sentence_delimiter(cp)) {
+            end = fragment.source_begin + p;
+            stop = true;
+            break;
+          }
+          p += len;
+        }
+        if (stop) break;
+        end = fragment.source_end;
+      }
+      if (end <= begin) return -1;
+      return (jlong(begin) << 32) | jlong(end);
     }
-    while (first > 0 && usable(first - 1) &&
-           fragments[first - 1].source_end == fragments[first].source_begin) {
-      --first;
+    // WORD: expand over usable contiguous fragments of the same script class.
+    if (!usable(first)) return -1;
+    const epub::CharClass cls = frag_class(first);
+    if (cls == epub::CharClass::Other) return -1;
+    std::size_t lo = first, hi = first;
+    while (lo > 0 && usable(lo - 1) &&
+           fragments[lo - 1].source_end == fragments[lo].source_begin &&
+           frag_class(lo - 1) == cls) {
+      --lo;
     }
-    while (last + 1 < fragments.size() && usable(last + 1) &&
-           fragments[last].source_end == fragments[last + 1].source_begin) {
-      ++last;
+    while (hi + 1 < fragments.size() && usable(hi + 1) &&
+           fragments[hi].source_end == fragments[hi + 1].source_begin &&
+           frag_class(hi + 1) == cls) {
+      ++hi;
     }
-    return (jlong(fragments[first].source_begin) << 32) | jlong(fragments[last].source_end);
+    return (jlong(fragments[lo].source_begin) << 32) | jlong(fragments[hi].source_end);
   } catch (const std::exception&) {
     return -1;
   }
@@ -1157,6 +1200,69 @@ Java_chimahon_nativeepub_NativeEpub_selectionText(JNIEnv* env, jclass, jlong han
     return env->NewStringUTF(jni_safe_utf8(text.c_str()).c_str());
   } catch (const std::exception&) {
     return env->NewStringUTF("");
+  }
+}
+
+// Maps a dictionary-matched subrange of a selection's text back to source
+// byte offsets. startOffset is in UTF-16 units and charCount in code points
+// (the units the lookup layer reports via String.indexOf/codePointCount);
+// the selection text is rebuilt exactly as selectionText builds it
+// (synthetic space at source gaps), one entry per code point.
+JNIEXPORT jlong JNICALL
+Java_chimahon_nativeepub_NativeEpub_selectionTrim(JNIEnv*, jclass, jlong handle, jint page,
+                                                  jint begin, jint end, jint startOffset,
+                                                  jint charCount) {
+  try {
+    auto* doc = from_doc(handle);
+    if (page < 0 || page >= doc->pages || end <= begin || charCount <= 0 || startOffset < 0)
+      return -1;
+    struct Entry { std::size_t src_begin; std::size_t src_end; int utf16_units; };
+    std::vector<Entry> entries;
+    const auto& fragments = doc->page_layouts[std::size_t(page)].fragments;
+    std::size_t last_end = 0;
+    bool first_fragment = true;
+    for (const auto& fragment : fragments) {
+      if (fragment.ruby || fragment.source_end <= fragment.source_begin) continue;
+      if (fragment.source_end <= std::size_t(begin) || fragment.source_begin >= std::size_t(end))
+        continue;
+      if (!first_fragment && fragment.source_begin > last_end) {
+        // Synthetic gap space in the selection text; zero-width in source.
+        entries.push_back({std::max<std::size_t>(fragment.source_begin, std::size_t(begin)),
+                           std::max<std::size_t>(fragment.source_begin, std::size_t(begin)), 1});
+      }
+      std::size_t p = 0;
+      while (p < fragment.text.size()) {
+        std::size_t len = 1;
+        const char32_t cp = epub::decode_utf8_at(fragment.text, p, len);
+        const std::size_t src_b = fragment.source_begin + p;
+        const std::size_t src_e = std::min(fragment.source_end, fragment.source_begin + p + len);
+        if (src_e > std::size_t(begin) && src_b < std::size_t(end)) {
+          entries.push_back({std::max(src_b, std::size_t(begin)),
+                             std::min(src_e, std::size_t(end)), cp > 0xFFFF ? 2 : 1});
+        }
+        p += len;
+      }
+      last_end = fragment.source_end;
+      first_fragment = false;
+    }
+    if (entries.empty()) return -1;
+    std::size_t units = 0;
+    std::size_t start_index = entries.size();
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+      if (units == std::size_t(startOffset)) { start_index = i; break; }
+      units += std::size_t(entries[i].utf16_units);
+    }
+    if (units == std::size_t(startOffset) && start_index == entries.size())
+      start_index = entries.size() - 1;
+    if (start_index >= entries.size()) return -1;
+    const std::size_t end_index =
+        std::min(entries.size() - 1, start_index + std::size_t(charCount) - 1);
+    const std::size_t new_begin = entries[start_index].src_begin;
+    const std::size_t new_end = entries[end_index].src_end;
+    if (new_end <= new_begin) return -1;
+    return (jlong(new_begin) << 32) | jlong(new_end);
+  } catch (const std::exception&) {
+    return -1;
   }
 }
 

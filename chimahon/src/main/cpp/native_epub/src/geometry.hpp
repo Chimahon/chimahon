@@ -30,6 +30,57 @@ struct ViewTransform {
   Point to_content(Point p) const { return scale > 0 ? Point{(p.x - offset.x) / scale, (p.y - offset.y) / scale} : Point{NAN, NAN}; }
 };
 
+// Script classes for word-boundary detection (tap/long-press initial
+// selection). A "word" is a maximal run of one class: in unspaced CJK text
+// this keeps 冬至 (Han) apart from とは (hiragana), where punctuation-only
+// boundaries would swallow the whole clause.
+enum class CharClass { Han, Hira, Kata, Alnum, Other };
+
+inline char32_t decode_utf8_at(const std::string& s, std::size_t pos, std::size_t& len) {
+  len = 1;
+  if (pos >= s.size()) return 0xFFFD;
+  const unsigned char c = static_cast<unsigned char>(s[pos]);
+  if (c < 0x80) return c;
+  int need = 0;
+  char32_t cp = 0;
+  if ((c & 0xE0) == 0xC0) { need = 1; cp = c & 0x1F; }
+  else if ((c & 0xF0) == 0xE0) { need = 2; cp = c & 0x0F; }
+  else if ((c & 0xF8) == 0xF0) { need = 3; cp = c & 0x07; }
+  else return 0xFFFD;
+  if (pos + static_cast<std::size_t>(need) >= s.size()) return 0xFFFD;
+  for (int i = 1; i <= need; ++i) {
+    const unsigned char cc = static_cast<unsigned char>(s[pos + static_cast<std::size_t>(i)]);
+    if ((cc & 0xC0) != 0x80) return 0xFFFD;
+    cp = (cp << 6) | (cc & 0x3F);
+  }
+  len = static_cast<std::size_t>(need) + 1;
+  return cp;
+}
+
+inline CharClass classify_char(char32_t cp) {
+  if ((cp >= 0x4E00 && cp <= 0x9FFF) || (cp >= 0x3400 && cp <= 0x4DBF) ||
+      (cp >= 0xF900 && cp <= 0xFAFF) || (cp >= 0x20000 && cp <= 0x2A6DF) ||
+      (cp >= 0x2A700 && cp <= 0x2EBEF) || (cp >= 0x30000 && cp <= 0x3134F) ||
+      cp == 0x3005 || cp == 0x3007) return CharClass::Han;
+  if ((cp >= 0x3040 && cp <= 0x309F) || (cp >= 0x1B001 && cp <= 0x1B11F)) return CharClass::Hira;
+  if ((cp >= 0x30A0 && cp <= 0x30FF) || (cp >= 0x31F0 && cp <= 0x31FF) ||
+      (cp >= 0xFF66 && cp <= 0xFF9D)) return CharClass::Kata;
+  if ((cp >= '0' && cp <= '9') || (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z') ||
+      (cp >= 0x00C0 && cp <= 0x024F && cp != 0x00D7 && cp != 0x00F7) ||
+      (cp >= 0x0370 && cp <= 0x03FF) || (cp >= 0x0400 && cp <= 0x04FF) ||
+      (cp >= 0x0590 && cp <= 0x05FF) || (cp >= 0x0600 && cp <= 0x06FF) ||
+      (cp >= 0x0900 && cp <= 0x097F) || (cp >= 0xAC00 && cp <= 0xD7AF) ||
+      (cp >= 0x1100 && cp <= 0x11FF) || (cp >= 0xA960 && cp <= 0xA97F) ||
+      (cp >= 0xD7B0 && cp <= 0xD7FB)) return CharClass::Alnum;
+  return CharClass::Other;
+}
+
+// WebView reader.js sentenceDelimiters, for tap phrase expansion.
+inline bool is_sentence_delimiter(char32_t cp) {
+  return cp == 0x3002 || cp == 0xFF01 || cp == 0xFF1F || cp == '.' || cp == '!' ||
+         cp == '?' || cp == '\n' || cp == '\r';
+}
+
 enum class Writing { horizontal, vertical };
 struct GlyphPlacement {
   std::uint32_t glyph_id{};

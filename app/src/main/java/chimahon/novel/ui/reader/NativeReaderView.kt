@@ -219,6 +219,13 @@ private class NativeReaderSession(private val appContext: Context) {
     // Selection state (source-byte range in the current chapter)
     private var selBegin = -1
     private var selEnd = -1
+    // Fixed anchor word range for drag expansion (long-press): dragging
+    // extends one edge from the anchor word; the other edge stays pinned.
+    private var anchorBegin = -1
+    private var anchorEnd = -1
+    // Tap lookup shows highlight only (WebView parity); handles appear only
+    // in long-press selection mode.
+    private var selectionShowHandles = true
 
     // â”€â”€ Continuous (scroll) mode state â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     // Page-slot window ported from the standalone reader's ScrollPageWindow:
@@ -337,17 +344,27 @@ private class NativeReaderSession(private val appContext: Context) {
         scrollWorker.shutdownNow()
     }
 
-    private fun closeDocumentOnly() {
+    /** JNI close + field reset; caller holds [lock]. Does not recycle the
+     *  bitmap (the page view may still be drawing it on the main thread). */
+    private fun closeDocumentOnlyLocked() {
         if (documentHandle != 0L) {
             NativeEpub.closeDocument(documentHandle)
             documentHandle = 0L
         }
-        currentBitmap?.recycle()
         currentBitmap = null
         pageCount = 0
         pageIndex = 0
         loadedSpine = -1
         loadedUrl = null
+    }
+
+    private fun closeDocumentOnly() {
+        val bmp = synchronized(lock) {
+            val b = currentBitmap
+            closeDocumentOnlyLocked()
+            b
+        }
+        bmp?.recycle()
     }
 
     private fun closeBookOnly() {
@@ -432,8 +449,10 @@ private class NativeReaderSession(private val appContext: Context) {
             val token = ++pendingLayoutToken
             android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
                 if (token == pendingLayoutToken) {
-                    layoutChapter(spine, pageIndex)
-                    if (!fragment.isNullOrEmpty()) jumpToFragment(fragment)
+                    scrollWorker.execute {
+                        layoutChapter(spine, pageIndex)
+                        if (!fragment.isNullOrEmpty()) jumpToFragment(fragment)
+                    }
                 }
             }, 120)
             return
@@ -477,8 +496,11 @@ private class NativeReaderSession(private val appContext: Context) {
         marginY = vPad
 
         val font = resolveFontPath()
+        val token = layoutToken.incrementAndGet()
+        var oldBitmap: Bitmap? = null
         val doc = synchronized(lock) {
-            closeDocumentOnly()
+            oldBitmap = currentBitmap
+            closeDocumentOnlyLocked()
             try {
                 NativeEpub.openDocument(
                     bookHandle, spine, contentWidth, contentHeight, font,
@@ -502,19 +524,36 @@ private class NativeReaderSession(private val appContext: Context) {
                 0L
             }
         }
-        if (doc == 0L) return
-        documentHandle = doc
-        loadedSpine = spine
-        vertical = NativeEpub.isVertical(doc)
-        pageCount = NativeEpub.pageCount(doc).coerceAtLeast(1)
-        pageIndex = targetPage.coerceIn(0, pageCount - 1)
-        // Progress restore via source anchor when available (survives relayout).
-        if (continuous) {
-            setupScrollWindow()
-        } else {
-            clearScrollWindow()
-            showPage(pageIndex, animate = false)
-            reportProgress()
+        if (doc == 0L) {
+            root.post { oldBitmap?.recycle() }
+            return
+        }
+        // Install on the main thread: setupScrollWindow/clearScrollWindow
+        // touch the view hierarchy and crash with
+        // CalledFromWrongThreadException when done from the layout IO
+        // thread (continuous-mode crash). Superseded layouts close their
+        // document and recycle instead of installing.
+        root.post {
+            if (token != layoutToken.get()) {
+                synchronized(lock) {
+                    if (documentHandle != doc) NativeEpub.closeDocument(doc)
+                }
+                oldBitmap?.recycle()
+                return@post
+            }
+            documentHandle = doc
+            loadedSpine = spine
+            vertical = NativeEpub.isVertical(doc)
+            pageCount = NativeEpub.pageCount(doc).coerceAtLeast(1)
+            pageIndex = targetPage.coerceIn(0, pageCount - 1)
+            if (oldBitmap != null && oldBitmap !== currentBitmap) oldBitmap?.recycle()
+            if (continuous) {
+                setupScrollWindow()
+            } else {
+                clearScrollWindow()
+                showPage(pageIndex, animate = false)
+                reportProgress()
+            }
         }
     }
 
@@ -920,24 +959,30 @@ private class NativeReaderSession(private val appContext: Context) {
     }
 
     private fun handleScrollTap(page: Int, x: Float, y: Float) {
-        if (popupActive) {
-            onDismissPopupRequested()
-            return
-        }
+        // Lookup first (see handleTap): image/link, then a strict-hit
+        // character tap anywhere — edge/top zones and an open popup never
+        // swallow a lookup. Zones/chrome only handle empty-space taps.
         if (documentHandle != 0L) {
             val json = NativeEpub.imageAt(documentHandle, page, x, y)
             if (json.isNotEmpty() && json != "{}") {
                 val res = JSONObject(json).optString("resource", "")
                 if (res.isNotEmpty()) {
+                    if (popupActive) onDismissPopupRequested()
                     onImageTapped(resolveImageUri(res))
                     return
                 }
             }
             val link = NativeEpub.linkAt(documentHandle, page, x, y)
             if (link.isNotEmpty()) {
+                if (popupActive) onDismissPopupRequested()
                 onInternalLinkClicked(link)
                 return
             }
+        }
+        if (tryScrollTapLookup(page, x, y)) return
+        if (popupActive) {
+            onDismissPopupRequested()
+            return
         }
         val root = container ?: return
         val zoneY = (viewportHeight * tapZonePercent / 100f).coerceAtLeast(1f)
@@ -953,13 +998,13 @@ private class NativeReaderSession(private val appContext: Context) {
             when {
                 forwardEdge -> scrollByPage(1)
                 backwardEdge -> scrollByPage(-1)
-                else -> if (!tryScrollTapLookup(page, x, y)) onTap()
+                else -> onTap()
             }
         } else {
             when {
                 x > viewportWidth - zoneX -> scrollByPage(1)
                 x < zoneX -> scrollByPage(-1)
-                else -> if (!tryScrollTapLookup(page, x, y)) onTap()
+                else -> onTap()
             }
         }
         @Suppress("UNUSED_EXPRESSION") root
@@ -1100,6 +1145,9 @@ private class NativeReaderSession(private val appContext: Context) {
     // Monotonic token: only the latest paged render request may install.
     // Rapid turns/flings queue renders on the worker; stale results die.
     @Volatile private var pagedRenderToken = 0L
+
+    // Monotonic layout token: only the latest layoutChapter may install.
+    private val layoutToken = java.util.concurrent.atomic.AtomicLong(0L)
     private var reusableOut: Bitmap? = null
     private var reusableContent: Bitmap? = null
 
@@ -1206,10 +1254,12 @@ private class NativeReaderSession(private val appContext: Context) {
     }
 
     private fun handleTap(x: Float, y: Float) {
-        if (popupActive) {
-            onDismissPopupRequested()
-            return
-        }
+        // Lookup has max priority: image/link targets first (specific tap
+        // targets), then a strict-hit character tap anywhere on the page —
+        // including tap-zone edges and while a dictionary popup is open
+        // (tapping another entry looks that entry up; the popup layer
+        // cancels the previous lookup). Tap zones and chrome toggling only
+        // apply to taps that hit no character.
         // Image tap wins over tap zones: open the illustration (zoom + OCR),
         // the same path the WebView reader uses through NovelImageViewer.
         if (documentHandle != 0L) {
@@ -1217,70 +1267,87 @@ private class NativeReaderSession(private val appContext: Context) {
             if (json.isNotEmpty() && json != "{}") {
                 val res = JSONObject(json).optString("resource", "")
                 if (res.isNotEmpty()) {
+                    if (popupActive) onDismissPopupRequested()
                     onImageTapped(resolveImageUri(res))
                     return
                 }
             }
             val link = NativeEpub.linkAt(documentHandle, pageIndex, x - marginX, y - marginY)
             if (link.isNotEmpty()) {
+                if (popupActive) onDismissPopupRequested()
                 onInternalLinkClicked(link)
                 return
             }
         }
+        if (tryTapLookup(x, y)) return
+        if (popupActive) {
+            onDismissPopupRequested()
+            return
+        }
         val view = page ?: return
         val zone = (view.width * tapZonePercent / 100f).coerceAtLeast(1f)
-        fun centerTap() {
-            // WebView parity: a tap on a character looks the word up (and a
-            // re-tap on the same word clears it); only empty space toggles chrome.
-            if (!tryTapLookup(x, y)) onTap()
-        }
         when {
             vertical -> {
                 if (x < zone) turnForward()
                 else if (x > view.width - zone) turnBackward()
                 else if (y < zone) onTapTop()
                 else if (y > view.height - zone) onTapBottom()
-                else centerTap()
+                else onTap()
             }
             else -> {
                 if (x > view.width - zone) turnForward()
                 else if (x < zone) turnBackward()
                 else if (y < zone) onTapTop()
                 else if (y > view.height - zone) onTapBottom()
-                else centerTap()
+                else onTap()
             }
         }
     }
 
-    /** Tap-to-lookup (WebView parity): select the tapped word and fire the
-     *  dictionary lookup; re-tapping the same selection clears it. */
+    /** Tap-to-lookup (WebView parity): forward phrase from the tapped
+     *  character (strict hit only), highlight without handles, fire lookup;
+     *  re-tapping the same selection clears it. */
     private fun tryTapLookup(x: Float, y: Float): Boolean {
         if (documentHandle == 0L) return false
-        val prevBegin = selBegin
-        val prevEnd = selEnd
-        if (!selectionStart(x, y)) return false
-        if (selBegin == prevBegin && selEnd == prevEnd) {
+        val packed = NativeEpub.wordAt(documentHandle, pageIndex, x - marginX, y - marginY, 1)
+        if (packed == -1L) return false
+        val b = (packed shr 32).toInt()
+        val e = packed.toInt()
+        // Re-tap inside the current tap selection (which the dictionary may
+        // have trimmed to the matched word) clears it and the popup.
+        if (!selectionShowHandles && selBegin >= 0 && b >= selBegin && b < selEnd) {
             clearSelection()
             onDismissPopupRequested()
-        } else {
-            page?.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
-            selectionEnd()
+            return true
         }
+        selBegin = b; selEnd = e
+        anchorBegin = b; anchorEnd = e
+        selectionShowHandles = false
+        refreshSelectionRects()
+        page?.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+        selectionEnd()
         return true
     }
 
     private fun tryScrollTapLookup(page: Int, x: Float, y: Float): Boolean {
         if (documentHandle == 0L) return false
-        val prevBegin = selBegin
-        val prevEnd = selEnd
-        if (!selectionStartScroll(page, x, y)) return false
-        if (selBegin == prevBegin && selEnd == prevEnd) {
+        val packed = NativeEpub.wordAt(documentHandle, page, x, y, 1)
+        if (packed == -1L) return false
+        val b = (packed shr 32).toInt()
+        val e = packed.toInt()
+        if (!selectionShowHandles && selBegin >= 0 && b >= selBegin && b < selEnd) {
             clearSelection()
             onDismissPopupRequested()
-        } else {
-            this.page?.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
-            selectionEndScroll(page)
+            return true
         }
+        scrollSelPage = page
+        pageIndex = page
+        selBegin = b; selEnd = e
+        anchorBegin = b; anchorEnd = e
+        selectionShowHandles = false
+        refreshScrollSelectionVisuals()
+        this.page?.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+        selectionEndScroll(page)
         return true
     }
 
@@ -1293,12 +1360,14 @@ private class NativeReaderSession(private val appContext: Context) {
 
     private fun selectionStartScroll(page: Int, x: Float, y: Float): Boolean {
         if (documentHandle == 0L || page !in 0 until pageCount) return false
-        val packed = NativeEpub.wordAt(documentHandle, page, x, y)
+        val packed = NativeEpub.wordAt(documentHandle, page, x, y, 0)
         if (packed == -1L) return false
         scrollSelPage = page
         pageIndex = page
         selBegin = (packed shr 32).toInt()
         selEnd = packed.toInt()
+        anchorBegin = selBegin; anchorEnd = selEnd
+        selectionShowHandles = true
         refreshScrollSelectionVisuals()
         return true
     }
@@ -1339,10 +1408,17 @@ private class NativeReaderSession(private val appContext: Context) {
         if (caret < 0) return
         val prevBegin = selBegin
         val prevEnd = selEnd
-        if (caret < selBegin) {
-            selEnd = selBegin; selBegin = caret
+        if (anchorBegin < 0 || anchorEnd < anchorBegin) {
+            anchorBegin = selBegin; anchorEnd = selEnd
+        }
+        // Fixed-anchor expansion: dragging past either word edge extends
+        // that edge only; the opposite word edge stays pinned.
+        if (caret >= anchorEnd) {
+            selBegin = anchorBegin; selEnd = caret
+        } else if (caret <= anchorBegin) {
+            selEnd = anchorEnd; selBegin = caret
         } else {
-            selEnd = caret
+            selBegin = anchorBegin; selEnd = anchorEnd
         }
         if (selBegin != prevBegin || selEnd != prevEnd) {
             this.page?.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
@@ -1362,6 +1438,7 @@ private class NativeReaderSession(private val appContext: Context) {
         if (selBegin != prevBegin || selEnd != prevEnd) {
             this.page?.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
         }
+        anchorBegin = selBegin; anchorEnd = selEnd
         refreshScrollSelectionVisuals()
         edgeAutoScrollDuringDrag(page, x, y)
     }
@@ -1473,7 +1550,11 @@ private class NativeReaderSession(private val appContext: Context) {
         }
         val rects = selectionRectsFor(scrollSelPage, selBegin, selEnd, applyMargin = false)
             .map { RectF(it[0], it[1], it[0] + it[2], it[1] + it[3]) }
-        val handles = selectionHandlePoints(scrollSelPage, selBegin, selEnd, applyMargin = false)
+        val handles = if (selectionShowHandles) {
+            selectionHandlePoints(scrollSelPage, selBegin, selEnd, applyMargin = false)
+        } else {
+            null
+        }
         for ((p, view) in scrollPageViews) {
             if (p == scrollSelPage) view.setSelection(rects, handles) else view.clearSelectionVisuals()
         }
@@ -1481,10 +1562,12 @@ private class NativeReaderSession(private val appContext: Context) {
 
     private fun selectionStart(x: Float, y: Float): Boolean {
         if (documentHandle == 0L) return false
-        val packed = NativeEpub.wordAt(documentHandle, pageIndex, x - marginX, y - marginY)
+        val packed = NativeEpub.wordAt(documentHandle, pageIndex, x - marginX, y - marginY, 0)
         if (packed == -1L) return false
         selBegin = (packed shr 32).toInt()
         selEnd = packed.toInt()
+        anchorBegin = selBegin; anchorEnd = selEnd
+        selectionShowHandles = true
         refreshSelectionRects()
         return true
     }
@@ -1495,10 +1578,15 @@ private class NativeReaderSession(private val appContext: Context) {
         if (caret < 0) return
         val prevBegin = selBegin
         val prevEnd = selEnd
-        if (caret < selBegin) {
-            selEnd = selBegin; selBegin = caret
+        if (anchorBegin < 0 || anchorEnd < anchorBegin) {
+            anchorBegin = selBegin; anchorEnd = selEnd
+        }
+        if (caret >= anchorEnd) {
+            selBegin = anchorBegin; selEnd = caret
+        } else if (caret <= anchorBegin) {
+            selEnd = anchorEnd; selBegin = caret
         } else {
-            selEnd = caret
+            selBegin = anchorBegin; selEnd = anchorEnd
         }
         if (selBegin != prevBegin || selEnd != prevEnd) {
             page?.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
@@ -1517,6 +1605,7 @@ private class NativeReaderSession(private val appContext: Context) {
         if (selBegin != prevBegin || selEnd != prevEnd) {
             page?.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
         }
+        anchorBegin = selBegin; anchorEnd = selEnd
         refreshSelectionRects()
     }
 
@@ -1571,6 +1660,8 @@ private class NativeReaderSession(private val appContext: Context) {
 
     fun clearSelection() {
         selBegin = -1; selEnd = -1
+        anchorBegin = -1; anchorEnd = -1
+        selectionShowHandles = true
         scrollSelPage = -1
         page?.setSelection(emptyList(), null)
         if (continuous) {
@@ -1579,19 +1670,47 @@ private class NativeReaderSession(private val appContext: Context) {
     }
 
     fun highlightSelection(charCount: Int) {
-        // Bridge parity: highlight the first charCount chars of the selection.
-        if (selBegin >= 0 && charCount > 0) {
-            selEnd = selBegin + charCount
-            refreshSelectionRects()
-        }
+        // Bridge parity: highlight the first charCount code points of the
+        // selection. charCount is a character count, not a byte count —
+        // map it over the laid-out fragments instead of adding to selBegin.
+        if (selBegin < 0 || charCount <= 0 || documentHandle == 0L) return
+        val pg = if (continuous) scrollSelPage.coerceAtLeast(0) else pageIndex
+        val packed = NativeEpub.selectionTrim(documentHandle, pg, selBegin, selEnd, 0, charCount)
+        if (packed == -1L) return
+        selBegin = (packed shr 32).toInt()
+        selEnd = packed.toInt()
+        anchorBegin = selBegin; anchorEnd = selEnd
+        if (continuous) refreshScrollSelectionVisuals() else refreshSelectionRects()
     }
 
     fun selectionRectsJson(charCount: Int, startOffset: Int): String {
         if (documentHandle == 0L) return "[]"
-        val begin = if (startOffset >= 0) startOffset else selBegin
-        if (begin < 0) return "[]"
-        val end = begin + charCount
-        val rects = NativeEpub.selectionRects(documentHandle, pageIndex, begin, end)
+        // Dictionary matched a subrange of the looked-up phrase: startOffset
+        // is a UTF-16 index into the selection text and charCount a
+        // code-point count. Map both onto source bytes via the fragments
+        // (the old code added them to a byte offset directly, landing near
+        // the chapter start for CJK text). In tap mode the visible
+        // highlight shrinks to the matched word; a long-press selection
+        // keeps the user's extent and only the popup anchor rects trim.
+        val oldBegin = selBegin
+        val oldEnd = selEnd
+        if (oldBegin < 0 || oldEnd <= oldBegin) return "[]"
+        val pg = if (continuous) scrollSelPage.coerceAtLeast(0) else pageIndex
+        val packed = NativeEpub.selectionTrim(
+            documentHandle, pg, oldBegin, oldEnd, startOffset.coerceAtLeast(0), charCount,
+        )
+        val rectBegin = if (packed == -1L) oldBegin else (packed shr 32).toInt()
+        val rectEnd = if (packed == -1L) oldEnd else packed.toInt()
+        if (packed != -1L && !selectionShowHandles) {
+            (container ?: page)?.post {
+                if (selBegin == oldBegin && selEnd == oldEnd) {
+                    selBegin = rectBegin; selEnd = rectEnd
+                    anchorBegin = rectBegin; anchorEnd = rectEnd
+                    if (continuous) refreshScrollSelectionVisuals() else refreshSelectionRects()
+                }
+            }
+        }
+        val rects = NativeEpub.selectionRects(documentHandle, pg, rectBegin, rectEnd)
         val sb = StringBuilder("[")
         var i = 0
         while (i + 3 < rects.size + 1 && i + 3 <= rects.lastIndex) {
@@ -1622,7 +1741,11 @@ private class NativeReaderSession(private val appContext: Context) {
             return
         }
         val rects = selectionRects(selBegin, selEnd).map { RectF(it[0], it[1], it[0] + it[2], it[1] + it[3]) }
-        val handles = selectionHandlePoints(pageIndex, selBegin, selEnd, applyMargin = true)
+        val handles = if (selectionShowHandles) {
+            selectionHandlePoints(pageIndex, selBegin, selEnd, applyMargin = true)
+        } else {
+            null
+        }
         view.setSelection(rects, handles)
     }
 }
