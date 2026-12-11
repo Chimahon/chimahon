@@ -6,7 +6,6 @@ import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.view.GestureDetector
 import android.view.MotionEvent
-import android.view.ViewConfiguration
 import android.widget.FrameLayout
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -157,10 +156,6 @@ private class ImageChapterView(context: Context) : FrameLayout(context) {
     var loadedUri: String? = null
         private set
     private var loadedBitmap: Bitmap? = null
-    private var downX = 0f
-    private var downY = 0f
-    private var handledFling = false
-    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
 
     private val detector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(event: MotionEvent): Boolean = true
@@ -183,14 +178,12 @@ private class ImageChapterView(context: Context) : FrameLayout(context) {
             if (verticalWriting) {
                 if (abs(dx) < abs(dy)) return false
                 if (abs(dx) < flingThresholdPx || abs(velocityX) < 400f) return false
-                handledFling = true
                 // Vertical RTL: swipe right -> forward.
                 onSwipe?.invoke(dx > 0f)
                 return true
             } else {
                 if (abs(dy) < abs(dx)) return false
                 if (abs(dy) < flingThresholdPx || abs(velocityY) < 400f) return false
-                handledFling = true
                 // Horizontal LTR: swipe up -> forward.
                 onSwipe?.invoke(dy < 0f)
                 return true
@@ -200,6 +193,14 @@ private class ImageChapterView(context: Context) : FrameLayout(context) {
 
     init {
         addView(ssiv, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        // The SSIV child consumes every touch for pan/zoom, so this parent's
+        // onTouchEvent never fires and tap/fling chapter turns were dead.
+        // Observe the child's events (returning false keeps pan/zoom) and
+        // feed them to the gesture detector instead.
+        ssiv.setOnTouchListener { _, event ->
+            detector.onTouchEvent(event)
+            false
+        }
         ssiv.setOnImageEventListener(
             object : SubsamplingScaleImageView.DefaultOnImageEventListener() {
                 override fun onReady() {
@@ -213,25 +214,8 @@ private class ImageChapterView(context: Context) : FrameLayout(context) {
         )
     }
 
-    override fun onTouchEvent(event: MotionEvent): Boolean {
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                downX = event.x
-                downY = event.y
-                handledFling = false
-            }
-            MotionEvent.ACTION_MOVE -> {
-                if (abs(event.x - downX) > touchSlop || abs(event.y - downY) > touchSlop) {
-                    handledFling = handledFling || detector.onTouchEvent(event)
-                }
-            }
-            MotionEvent.ACTION_UP -> {
-                if (!handledFling) detector.onTouchEvent(event)
-            }
-            MotionEvent.ACTION_CANCEL -> handledFling = false
-        }
-        return if (handledFling) true else super.onTouchEvent(event)
-    }
+    // Touches are observed on the SSIV child (see init); the parent's own
+    // onTouchEvent is unreachable while the child consumes them.
 
     fun loadImage(context: Context, uri: String, onDone: (Boolean) -> Unit) {
         if (uri == loadedUri) {
