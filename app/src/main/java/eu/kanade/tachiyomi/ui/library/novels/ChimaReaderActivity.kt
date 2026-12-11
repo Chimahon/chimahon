@@ -459,19 +459,24 @@ class ChimaReaderActivity : NovelReaderActivity() {
                 }
             } else {
                 withContext(Dispatchers.Main) {
-                    lookupState = lookupState?.copy(anchorX = x, anchorY = y, anchorWidth = w, anchorHeight = h)
-                    // No dictionary match: no GetSelectionRects trim is coming,
-                    // so reveal the (delayed) tap highlight at the full phrase
-                    // bounds now that the popup is appearing.
                     if (resolveAnchorFromWebView) {
+                        // Novel text lookup with no dictionary match: don't
+                        // open the popup at all (and don't reveal the delayed
+                        // highlight — final bounds only appear with results).
+                        lookupState = null
+                        popupVisible = false
+                        isPopupActive = false
+                        pendingShowByRects = false
+                        selectionRects.clear()
+                        pendingLookupRects.clear()
                         readerViewModel?.bridge?.send(
-                            chimahon.novel.ui.reader.ReaderCommand.HighlightSelection(
-                                word.codePointCount(0, word.length),
-                            ),
+                            chimahon.novel.ui.reader.ReaderCommand.ClearSelection,
                         )
+                    } else {
+                        lookupState = lookupState?.copy(anchorX = x, anchorY = y, anchorWidth = w, anchorHeight = h)
+                        popupVisible = true
+                        isPopupActive = true
                     }
-                    popupVisible = true
-                    isPopupActive = true
                 }
             }
         }

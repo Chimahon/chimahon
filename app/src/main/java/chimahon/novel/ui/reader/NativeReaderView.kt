@@ -68,6 +68,7 @@ fun NativeReaderView(
     swipeThresholdPx: Int = 96,
     tapZonePercent: Int = 20,
     isPopupActive: Boolean = false,
+    hudVisible: Boolean = false,
     onTextSelected: (word: String, sentence: String, x: Float, y: Float, w: Float, h: Float) -> Unit = { _, _, _, _, _, _ -> },
     onSentenceReady: (sentence: String) -> Unit = {},
     onDismissPopupRequested: () -> Unit = {},
@@ -163,7 +164,7 @@ fun NativeReaderView(
                 }
             },
             update = { view ->
-                session.updateSettings(viewModel, readerSettings, isPopupActive)
+                session.updateSettings(viewModel, readerSettings, isPopupActive, hudVisible)
             },
         )
     }
@@ -209,6 +210,7 @@ private class NativeReaderSession(private val appContext: Context) {
     private var swipeThresholdPx = 96
     private var tapZonePercent = 20
     private var popupActive = false
+    private var hudVisible = false
     private var onTextSelected: (String, String, Float, Float, Float, Float) -> Unit = { _, _, _, _, _, _ -> }
     private var onSentenceReady: (String) -> Unit = {}
     private var onDismissPopupRequested: () -> Unit = {}
@@ -374,11 +376,12 @@ private class NativeReaderSession(private val appContext: Context) {
         }
     }
 
-    fun updateSettings(viewModel: ReaderViewModel, settings: ReaderSettings, isPopupActive: Boolean) {
+    fun updateSettings(viewModel: ReaderViewModel, settings: ReaderSettings, isPopupActive: Boolean, hudVisible: Boolean = false) {
         this.viewModel = viewModel
         val changed = settings != this.settings
         this.settings = settings
         popupActive = isPopupActive
+        this.hudVisible = hudVisible
         continuous = settings.continuousMode
         tapZonePercent = settings.tapZonePercent
         // Gesture flags must track live settings, not attach-time values.
@@ -979,6 +982,16 @@ private class NativeReaderSession(private val appContext: Context) {
                 return
             }
         }
+        // HUD open + center tap closes the HUD (see handleTap).
+        if (hudVisible) {
+            val zoneY = (viewportHeight * tapZonePercent / 100f).coerceAtLeast(1f)
+            val zoneX = (viewportWidth * tapZonePercent / 100f).coerceAtLeast(1f)
+            if (x >= zoneX && x <= viewportWidth - zoneX &&
+                y >= zoneY && y <= viewportHeight - zoneY) {
+                onTap()
+                return
+            }
+        }
         if (tryScrollTapLookup(page, x, y)) return
         if (popupActive) {
             onDismissPopupRequested()
@@ -1277,6 +1290,18 @@ private class NativeReaderSession(private val appContext: Context) {
                 if (popupActive) onDismissPopupRequested()
                 onInternalLinkClicked(link)
                 return
+            }
+        }
+        // With the HUD open, a center tap dismisses it (even on text);
+        // edge/top/bottom taps keep lookup priority as before.
+        if (hudVisible) {
+            val v = page
+            if (v != null) {
+                val zone = (v.width * tapZonePercent / 100f).coerceAtLeast(1f)
+                if (x >= zone && x <= v.width - zone && y >= zone && y <= v.height - zone) {
+                    onTap()
+                    return
+                }
             }
         }
         if (tryTapLookup(x, y)) return

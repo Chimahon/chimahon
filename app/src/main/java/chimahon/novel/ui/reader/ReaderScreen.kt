@@ -75,6 +75,9 @@ fun ReaderScreen(
     val context = LocalContext.current
 
     var focusMode by remember { mutableStateOf(false) }
+    // Live-read in tap callbacks: AndroidView factories capture lambdas once,
+    // so reading the showHud parameter directly would freeze its first value.
+    val showHudNow by rememberUpdatedState(showHud)
     var activeSheet by remember { mutableStateOf<ActiveSheet?>(null) }
     var tappedImageUri by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
@@ -351,9 +354,9 @@ fun ReaderScreen(
                             },
                             onTap = {
                                 if (focusMode) focusMode = false
-                                if (showHud) onShowHudChanged(false)
+                                if (showHudNow) onShowHudChanged(false)
                             },
-                            onTapTop = { onShowHudChanged(!showHud) },
+                            onTapTop = { onShowHudChanged(!showHudNow) },
                             onDismissPopupRequested = onDismissPopupRequested,
                         )
                     } else {
@@ -371,13 +374,14 @@ fun ReaderScreen(
                             onProgressChanged = { viewModel.saveBookmark(it) },
                             onTap = {
                                 if (focusMode) focusMode = false
-                                if (showHud) onShowHudChanged(false)
+                                if (showHudNow) onShowHudChanged(false)
                             },
-                            onTapTop = { onShowHudChanged(!showHud) },
-                            onTapBottom = { onShowHudChanged(!showHud) },
+                            onTapTop = { onShowHudChanged(!showHudNow) },
+                            onTapBottom = { onShowHudChanged(!showHudNow) },
                             swipeThresholdPx = chapterSwipeDistance,
                             tapZonePercent = viewModel.tapZonePercent,
                             isPopupActive = isPopupActive,
+                            hudVisible = showHud,
                             onTextSelected = { word, sentence, x, y, w, h -> onLookupRequested(word, sentence, x, y, w, h) },
                             onSentenceReady = onSentenceReady,
                             onDismissPopupRequested = onDismissPopupRequested,
