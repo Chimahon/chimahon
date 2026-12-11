@@ -1095,18 +1095,14 @@ Java_chimahon_nativeepub_NativeEpub_wordAt(JNIEnv*, jclass, jlong handle, jint p
     auto* doc = from_doc(handle);
     if (page < 0 || page >= doc->pages) return -1;
     const auto& fragments = doc->page_layouts[std::size_t(page)].fragments;
-    // Strict containment (WebView caretRangeFromPoint + rect check): taps in
-    // empty space must not snap to the nearest character. Mode 0 = single
-    // word (long-press start), mode 1 = forward phrase to the next sentence
-    // delimiter (tap lookup, WebView reader.js parity).
+    // Strict hit. Mode 0 = word, 1 = forward phrase.
     auto hit = epub::hit_test(fragments, {x, y}, {}, false);
     if (!hit) return -1;
     const auto usable = [&fragments](std::size_t index) {
       if (index >= fragments.size()) return false;
       const auto& fragment = fragments[index];
       if (fragment.ruby || fragment.source_end <= fragment.source_begin) return false;
-      // Space clusters carry no text; treating them as breaks keeps a word from
-      // swallowing the next one on the same line.
+      // Space/punct fragments break words.
       if (fragment.text.empty()) return false;
       const unsigned char c = static_cast<unsigned char>(fragment.text.front());
       if (c < 0x80) {
@@ -1128,92 +1124,10 @@ Java_chimahon_nativeepub_NativeEpub_wordAt(JNIEnv*, jclass, jlong handle, jint p
       std::size_t len = 1;
       return epub::classify_char(epub::decode_utf8_at(fragment.text, 0, len));
     };
-    // Japanese word segmentation helpers: Han and Katakana form one group;
-    // a hiragana run bridges two group runs (okurigana, e.g. 思い出す =
-    // 思+い+出+す) unless the run is particle-only (はがをにのへともやでかよ
-    // ね), in which case it separates words (猫が好き).
-    const auto group_of = [](epub::CharClass c) {
-      switch (c) {
-        case epub::CharClass::Han:
-        case epub::CharClass::Kata: return 1;
-        case epub::CharClass::Hira: return 2;
-        case epub::CharClass::Alnum: return 3;
-        default: return 0;
-      }
-    };
-    const auto contig = [&fragments](std::size_t a, std::size_t b) {
-      return fragments[a].source_end == fragments[b].source_begin;
-    };
-    const auto run_is_particle = [&fragments](std::size_t a, std::size_t b) {
-      static const char32_t kParticles[] = {0x306F, 0x304C, 0x3092, 0x306B, 0x306E,
-                                            0x3078, 0x3068, 0x3082, 0x3084, 0x3067,
-                                            0x304B, 0x3088, 0x306D};
-      bool any = false;
-      for (std::size_t i = a; i <= b; ++i) {
-        const std::string& text = fragments[i].text;
-        std::size_t p = 0;
-        while (p < text.size()) {
-          std::size_t len = 1;
-          const char32_t cp = epub::decode_utf8_at(text, p, len);
-          bool found = false;
-          for (char32_t pc : kParticles) found = found || cp == pc;
-          if (!found) return false;
-          any = true;
-          p += len;
-        }
-      }
-      return any;
-    };
-    const auto run_cp_count = [&fragments](std::size_t a, std::size_t b) {
-      std::size_t n = 0;
-      for (std::size_t i = a; i <= b; ++i) {
-        const std::string& text = fragments[i].text;
-        std::size_t p = 0;
-        while (p < text.size()) {
-          std::size_t len = 1;
-          epub::decode_utf8_at(text, p, len);
-          ++n;
-          p += len;
-        }
-      }
-      return n;
-    };
-    const auto group_run_start = [&](std::size_t i) {
-      const int g = group_of(frag_class(i));
-      std::size_t s = i;
-      while (s > 0 && usable(s - 1) && contig(s - 1, s) && group_of(frag_class(s - 1)) == g) --s;
-      return s;
-    };
     if (mode == 1) {
-      // PHRASE: forward from the tapped character to the next sentence
-      // delimiter within the same block (reader.js handleTap parity), with
-      // the start expanded backward over okurigana bridges so a kanji+
-      // hiragana+kanji word is looked up together wherever it is tapped.
+      // PHRASE: forward to the next sentence delimiter, ignoring ruby.
       if (!usable(first)) return -1;
-      std::size_t beginIdx = first;
-      while (true) {
-        std::size_t h = beginIdx;
-        while (h > 0 && usable(h - 1) && contig(h - 1, h) &&
-               frag_class(h - 1) == epub::CharClass::Hira) --h;
-        if (h < beginIdx) {
-          if (run_is_particle(h, beginIdx - 1)) break;
-          if (h == 0 || group_of(frag_class(h - 1)) != 1) break;
-          beginIdx = group_run_start(h - 1);
-          continue;
-        }
-        if (frag_class(beginIdx) == epub::CharClass::Hira) {
-          const std::size_t hs = group_run_start(beginIdx);
-          std::size_t he = beginIdx;
-          while (he + 1 < fragments.size() && usable(he + 1) && contig(he, he + 1) &&
-                 frag_class(he + 1) == epub::CharClass::Hira) ++he;
-          if (run_is_particle(hs, he)) break;
-          if (hs == 0 || group_of(frag_class(hs - 1)) != 1) break;
-          beginIdx = group_run_start(hs - 1);
-          continue;
-        }
-        break;
-      }
-      const std::size_t begin = fragments[beginIdx].source_begin;
+      const std::size_t begin = fragments[first].source_begin;
       std::size_t end = fragments[first].source_end;
       const int block = fragments[first].block;
       for (std::size_t i = first + 1; i < fragments.size(); ++i) {
@@ -1239,60 +1153,34 @@ Java_chimahon_nativeepub_NativeEpub_wordAt(JNIEnv*, jclass, jlong handle, jint p
       if (end <= begin) return -1;
       return (jlong(begin) << 32) | jlong(end);
     }
-    // WORD: expand over the tapped script group (Han/Kata together,
-    // hiragana, or alphanumeric), bridging non-particle hiragana runs
-    // between Han/Kata runs (okurigana) and including a short trailing
-    // okurigana run. Particle-only hiragana separates words.
+    // WORD: same script class both ways, ignoring ruby.
     if (!usable(first)) return -1;
     const epub::CharClass cls = frag_class(first);
     if (cls == epub::CharClass::Other) return -1;
-    const int g0 = group_of(cls);
-    if (g0 == 0) return -1;
     std::size_t lo = first, hi = first;
-    while (lo > 0 && usable(lo - 1) && contig(lo - 1, lo) &&
-           group_of(frag_class(lo - 1)) == g0) {
-      --lo;
-    }
-    while (hi + 1 < fragments.size() && usable(hi + 1) && contig(hi, hi + 1) &&
-           group_of(frag_class(hi + 1)) == g0) {
-      ++hi;
-    }
-    if (g0 == 1 || g0 == 2) {
-      // Forward bridges.
-      while (true) {
-        const std::size_t j = hi + 1;
-        if (j >= fragments.size() || !usable(j) || !contig(hi, j) ||
-            frag_class(j) != epub::CharClass::Hira) break;
-        std::size_t k = j;
-        while (k + 1 < fragments.size() && usable(k + 1) && contig(k, k + 1) &&
-               frag_class(k + 1) == epub::CharClass::Hira) ++k;
-        if (run_is_particle(j, k)) break;
-        if (k + 1 < fragments.size() && usable(k + 1) && contig(k, k + 1) &&
-            group_of(frag_class(k + 1)) == 1) {
-          std::size_t m = k + 1;
-          while (m + 1 < fragments.size() && usable(m + 1) && contig(m, m + 1) &&
-                 group_of(frag_class(m + 1)) == 1) ++m;
-          hi = m;
-          continue;
-        }
-        if (run_cp_count(j, k) <= 4) hi = k;
-        break;
+    {
+      std::size_t rightBegin = fragments[first].source_begin;
+      bool crossedRuby = false;
+      for (std::size_t i = first; i > 0;) {
+        --i;
+        if (fragments[i].ruby) { crossedRuby = true; continue; }
+        if (!usable(i) || frag_class(i) != cls) break;
+        if (!crossedRuby && fragments[i].source_end != rightBegin) break;
+        lo = i;
+        rightBegin = fragments[i].source_begin;
+        crossedRuby = false;
       }
-      // Backward bridges.
-      while (true) {
-        if (lo == 0) break;
-        const std::size_t j = lo - 1;
-        if (!usable(j) || !contig(j, lo) || frag_class(j) != epub::CharClass::Hira) break;
-        std::size_t k = j;
-        while (k > 0 && usable(k - 1) && contig(k - 1, k) &&
-               frag_class(k - 1) == epub::CharClass::Hira) --k;
-        if (run_is_particle(k, j)) break;
-        if (k > 0 && usable(k - 1) && contig(k - 1, k) &&
-            group_of(frag_class(k - 1)) == 1) {
-          lo = group_run_start(k - 1);
-          continue;
-        }
-        break;
+    }
+    {
+      std::size_t leftEnd = fragments[first].source_end;
+      bool crossedRuby = false;
+      for (std::size_t i = first + 1; i < fragments.size(); ++i) {
+        if (fragments[i].ruby) { crossedRuby = true; continue; }
+        if (!usable(i) || frag_class(i) != cls) break;
+        if (!crossedRuby && fragments[i].source_begin != leftEnd) break;
+        hi = i;
+        leftEnd = fragments[i].source_end;
+        crossedRuby = false;
       }
     }
     return (jlong(fragments[lo].source_begin) << 32) | jlong(fragments[hi].source_end);
@@ -1325,11 +1213,7 @@ Java_chimahon_nativeepub_NativeEpub_selectionText(JNIEnv* env, jclass, jlong han
   }
 }
 
-// Maps a dictionary-matched subrange of a selection's text back to source
-// byte offsets. startOffset is in UTF-16 units and charCount in code points
-// (the units the lookup layer reports via String.indexOf/codePointCount);
-// the selection text is rebuilt exactly as selectionText builds it
-// (synthetic space at source gaps), one entry per code point.
+// Map a matched subrange (UTF-16 offset, code-point count) to source bytes.
 JNIEXPORT jlong JNICALL
 Java_chimahon_nativeepub_NativeEpub_selectionTrim(JNIEnv*, jclass, jlong handle, jint page,
                                                   jint begin, jint end, jint startOffset,

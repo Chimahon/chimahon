@@ -70,10 +70,7 @@ object NativeEpub {
      *  (tap lookup, WebView parity). -1 when the point is on no character. */
     @JvmStatic external fun wordAt(document: Long, page: Int, x: Float, y: Float, mode: Int): Long
     @JvmStatic external fun selectionText(document: Long, page: Int, begin: Int, end: Int): String
-    /** Maps a dictionary-matched subrange of the selection text (startOffset
-     *  in UTF-16 units, charCount in code points — the units the lookup
-     *  layer reports) back to a source byte range over the laid-out
-     *  fragments. Packed (begin << 32) | end, or -1. */
+    /** Matched subrange -> source bytes. UTF-16 offset, code-point count. */
     @JvmStatic external fun selectionTrim(
         document: Long, page: Int, begin: Int, end: Int, startOffset: Int, charCount: Int,
     ): Long

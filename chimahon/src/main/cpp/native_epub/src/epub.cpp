@@ -635,16 +635,13 @@ std::pair<std::size_t, std::size_t> Book::word_range(int spine, std::size_t offs
         const auto end_at = [&sources](std::size_t i) -> std::size_t {
             return i < sources.size() ? sources[i] : sources.back();
         };
-        // Expand over code points of the tapped character's script class
-        // (Han/hiragana/katakana/alphanumeric runs), stopping at the same
-        // punctuation/space boundaries as before. In unspaced CJK text a
-        // punctuation-only boundary makes the "word" a whole clause.
-        struct Span { std::size_t start; epub::CharClass cls; char32_t cp; };
+        // Same script class both ways.
+        struct Span { std::size_t start; epub::CharClass cls; };
         std::vector<Span> spans;
         for (std::size_t p = 0; p < text.size();) {
             std::size_t len = 1;
             const char32_t cp = epub::decode_utf8_at(text, p, len);
-            spans.push_back({p, epub::classify_char(cp), cp});
+            spans.push_back({p, epub::classify_char(cp)});
             p += len;
         }
         std::size_t tap_span = 0;
@@ -653,68 +650,9 @@ std::pair<std::size_t, std::size_t> Book::word_range(int spine, std::size_t offs
         }
         std::size_t lo = tap_span, hi = tap_span;
         const epub::CharClass tap_cls = spans.empty() ? epub::CharClass::Other : spans[tap_span].cls;
-        const auto group_of = [](epub::CharClass c) {
-            if (c == epub::CharClass::Han || c == epub::CharClass::Kata) return 1;
-            if (c == epub::CharClass::Hira) return 2;
-            if (c == epub::CharClass::Alnum) return 3;
-            return 0;
-        };
-        const auto run_is_particle = [&spans](std::size_t a, std::size_t b) {
-            static const char32_t kParticles[] = {0x306F, 0x304C, 0x3092, 0x306B, 0x306E,
-                                                  0x3078, 0x3068, 0x3082, 0x3084, 0x3067,
-                                                  0x304B, 0x3088, 0x306D};
-            bool any = false;
-            for (std::size_t i = a; i <= b; ++i) {
-                bool found = false;
-                for (char32_t pc : kParticles) found = found || spans[i].cp == pc;
-                if (!found) return false;
-                any = true;
-            }
-            return any;
-        };
         if (tap_cls != epub::CharClass::Other) {
-            const int g0 = group_of(tap_cls);
-            while (lo > 0 && group_of(spans[lo - 1].cls) == g0 && !boundary(spans[lo - 1].start)) --lo;
-            while (hi + 1 < spans.size() && group_of(spans[hi + 1].cls) == g0 && !boundary(spans[hi + 1].start)) ++hi;
-            // Okurigana bridges: non-particle hiragana between Han/Kata runs
-            // joins them (思い出す); particle-only hiragana separates (猫が好き).
-            if (g0 == 1 || g0 == 2) {
-                while (true) {
-                    const std::size_t j = hi + 1;
-                    if (j >= spans.size() || spans[j].cls != epub::CharClass::Hira ||
-                        boundary(spans[j].start)) break;
-                    std::size_t k = j;
-                    while (k + 1 < spans.size() && spans[k + 1].cls == epub::CharClass::Hira &&
-                           !boundary(spans[k + 1].start)) ++k;
-                    if (run_is_particle(j, k)) break;
-                    if (k + 1 < spans.size() && group_of(spans[k + 1].cls) == 1) {
-                        std::size_t m = k + 1;
-                        while (m + 1 < spans.size() && group_of(spans[m + 1].cls) == 1 &&
-                               !boundary(spans[m + 1].start)) ++m;
-                        hi = m;
-                        continue;
-                    }
-                    if (k - j + 1 <= 4) hi = k;
-                    break;
-                }
-                while (true) {
-                    if (lo == 0) break;
-                    const std::size_t j = lo - 1;
-                    if (spans[j].cls != epub::CharClass::Hira || boundary(spans[j].start)) break;
-                    std::size_t k = j;
-                    while (k > 0 && spans[k - 1].cls == epub::CharClass::Hira &&
-                           !boundary(spans[k - 1].start)) --k;
-                    if (run_is_particle(k, j)) break;
-                    if (k > 0 && group_of(spans[k - 1].cls) == 1) {
-                        std::size_t m = k - 1;
-                        while (m > 0 && group_of(spans[m - 1].cls) == 1 &&
-                               !boundary(spans[m - 1].start)) --m;
-                        lo = m;
-                        continue;
-                    }
-                    break;
-                }
-            }
+            while (lo > 0 && spans[lo - 1].cls == tap_cls && !boundary(spans[lo - 1].start)) --lo;
+            while (hi + 1 < spans.size() && spans[hi + 1].cls == tap_cls && !boundary(spans[hi + 1].start)) ++hi;
         }
         std::size_t left = spans.empty() ? at : spans[lo].start;
         std::size_t right = spans.empty() ? at + 1

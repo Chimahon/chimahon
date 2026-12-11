@@ -339,8 +339,7 @@ void parse_ruby(const Node& ruby,std::vector<RubyText>& bases,std::vector<RubyTe
       continue;
     }
     if(c->tag=="rt"){
-      // display:none annotations (the reader's hide-furigana rule) produce
-      // no annotation; the base text simply continues.
+      // Hidden annotations are skipped.
       if(!style_of(*c).display)continue;
       flush_base();
       RubyText unit;append_ruby_text(*c,unit);
@@ -413,8 +412,7 @@ bool subtree_has_visible_text(const Node& n){
   return false;
 }
 
-// A <ruby> only reserves annotation space when it has a visible <rt>
-// (display:none annotations are the hide-furigana setting).
+// Only visible annotations reserve ruby space.
 bool ruby_has_visible_ann(const Node& ruby){
   for(const auto& c:ruby.children){
     if(c->kind!=Node::Kind::element)continue;
@@ -488,7 +486,7 @@ void shaped_ruby(const Node& n,LayoutResult& out,double w,double h,Flow& flow,
   const bool horizontal=mode==WritingMode::horizontal_tb;
   double extra=flow.extra;
   if(extra<=0){
-    // No visible annotation (e.g. hide-furigana): no ruby space either.
+    // No visible annotation: no ruby space.
     bool any_ann=false;
     for(const auto& a:anns)if(!a.text.empty())any_ann=true;
     if(any_ann){

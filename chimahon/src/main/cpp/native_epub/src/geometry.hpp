@@ -30,10 +30,7 @@ struct ViewTransform {
   Point to_content(Point p) const { return scale > 0 ? Point{(p.x - offset.x) / scale, (p.y - offset.y) / scale} : Point{NAN, NAN}; }
 };
 
-// Script classes for word-boundary detection (tap/long-press initial
-// selection). A "word" is a maximal run of one class: in unspaced CJK text
-// this keeps 冬至 (Han) apart from とは (hiragana), where punctuation-only
-// boundaries would swallow the whole clause.
+// Script classes for word boundaries.
 enum class CharClass { Han, Hira, Kata, Alnum, Other };
 
 inline char32_t decode_utf8_at(const std::string& s, std::size_t pos, std::size_t& len) {

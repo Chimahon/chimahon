@@ -225,8 +225,7 @@ private class NativeReaderSession(private val appContext: Context) {
     // extends one edge from the anchor word; the other edge stays pinned.
     private var anchorBegin = -1
     private var anchorEnd = -1
-    // Tap lookup shows highlight only (WebView parity); handles appear only
-    // in long-press selection mode.
+    // Tap mode: no handles.
     private var selectionShowHandles = true
 
     // â”€â”€ Continuous (scroll) mode state â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -346,8 +345,7 @@ private class NativeReaderSession(private val appContext: Context) {
         scrollWorker.shutdownNow()
     }
 
-    /** JNI close + field reset; caller holds [lock]. Does not recycle the
-     *  bitmap (the page view may still be drawing it on the main thread). */
+    // Caller holds lock. Bitmap not recycled here.
     private fun closeDocumentOnlyLocked() {
         if (documentHandle != 0L) {
             NativeEpub.closeDocument(documentHandle)
@@ -531,11 +529,7 @@ private class NativeReaderSession(private val appContext: Context) {
             root.post { oldBitmap?.recycle() }
             return
         }
-        // Install on the main thread: setupScrollWindow/clearScrollWindow
-        // touch the view hierarchy and crash with
-        // CalledFromWrongThreadException when done from the layout IO
-        // thread (continuous-mode crash). Superseded layouts close their
-        // document and recycle instead of installing.
+        // Install on main thread.
         root.post {
             if (token != layoutToken.get()) {
                 synchronized(lock) {
@@ -1159,7 +1153,7 @@ private class NativeReaderSession(private val appContext: Context) {
     // Rapid turns/flings queue renders on the worker; stale results die.
     @Volatile private var pagedRenderToken = 0L
 
-    // Monotonic layout token: only the latest layoutChapter may install.
+    // Latest layout wins install.
     private val layoutToken = java.util.concurrent.atomic.AtomicLong(0L)
     private var reusableOut: Bitmap? = null
     private var reusableContent: Bitmap? = null
@@ -1267,12 +1261,7 @@ private class NativeReaderSession(private val appContext: Context) {
     }
 
     private fun handleTap(x: Float, y: Float) {
-        // Lookup has max priority: image/link targets first (specific tap
-        // targets), then a strict-hit character tap anywhere on the page —
-        // including tap-zone edges and while a dictionary popup is open
-        // (tapping another entry looks that entry up; the popup layer
-        // cancels the previous lookup). Tap zones and chrome toggling only
-        // apply to taps that hit no character.
+        // Lookup before tap zones.
         // Image tap wins over tap zones: open the illustration (zoom + OCR),
         // the same path the WebView reader uses through NovelImageViewer.
         if (documentHandle != 0L) {
@@ -1329,17 +1318,13 @@ private class NativeReaderSession(private val appContext: Context) {
         }
     }
 
-    /** Tap-to-lookup (WebView parity): forward phrase from the tapped
-     *  character (strict hit only), highlight without handles, fire lookup;
-     *  re-tapping the same selection clears it. */
+    /** Tap lookup: forward phrase, strict hit. */
     private fun tryTapLookup(x: Float, y: Float): Boolean {
         if (documentHandle == 0L) return false
         val packed = NativeEpub.wordAt(documentHandle, pageIndex, x - marginX, y - marginY, 1)
         if (packed == -1L) return false
         val b = (packed shr 32).toInt()
         val e = packed.toInt()
-        // Re-tap inside the current tap selection (which the dictionary may
-        // have trimmed to the matched word) clears it and the popup.
         if (!selectionShowHandles && selBegin >= 0 && b >= selBegin && b < selEnd) {
             clearSelection()
             onDismissPopupRequested()
@@ -1348,9 +1333,7 @@ private class NativeReaderSession(private val appContext: Context) {
         selBegin = b; selEnd = e
         anchorBegin = b; anchorEnd = e
         selectionShowHandles = false
-        // No highlight yet: the phrase is only the lookup input. The visible
-        // highlight appears with the final (dictionary-trimmed) bounds —
-        // see selectionRectsJson / highlightSelection.
+        // Highlight appears at final bounds.
         page?.setSelection(emptyList(), null)
         page?.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
         selectionEnd(fromLookup = true)
@@ -1440,8 +1423,7 @@ private class NativeReaderSession(private val appContext: Context) {
         if (anchorBegin < 0 || anchorEnd < anchorBegin) {
             anchorBegin = selBegin; anchorEnd = selEnd
         }
-        // Fixed-anchor expansion: dragging past either word edge extends
-        // that edge only; the opposite word edge stays pinned.
+        // Fixed-anchor expansion.
         if (caret >= anchorEnd) {
             selBegin = anchorBegin; selEnd = caret
         } else if (caret <= anchorBegin) {
@@ -1472,8 +1454,7 @@ private class NativeReaderSession(private val appContext: Context) {
         edgeAutoScrollDuringDrag(page, x, y)
     }
 
-    // fromLookup=false for long-press selection ends: the sentence context
-    // is still reported, but no dictionary lookup/popup is triggered.
+    // Long-press: no lookup.
     private fun selectionEndScroll(page: Int, fromLookup: Boolean) {
         if (page != scrollSelPage || selBegin < 0 || selEnd <= selBegin) return
         val doc = documentHandle
@@ -1640,7 +1621,7 @@ private class NativeReaderSession(private val appContext: Context) {
         refreshSelectionRects()
     }
 
-    // fromLookup=false for long-press selection ends (see selectionEndScroll).
+    // Long-press: no lookup.
     private fun selectionEnd(fromLookup: Boolean) {
         if (selBegin < 0 || selEnd <= selBegin) return
         val view = page ?: return
@@ -1702,9 +1683,7 @@ private class NativeReaderSession(private val appContext: Context) {
     }
 
     fun highlightSelection(charCount: Int) {
-        // Bridge parity: highlight the first charCount code points of the
-        // selection. charCount is a character count, not a byte count —
-        // map it over the laid-out fragments instead of adding to selBegin.
+        // charCount is code points: map via fragments.
         if (selBegin < 0 || charCount <= 0 || documentHandle == 0L) return
         val pg = if (continuous) scrollSelPage.coerceAtLeast(0) else pageIndex
         val packed = NativeEpub.selectionTrim(documentHandle, pg, selBegin, selEnd, 0, charCount)
@@ -1722,13 +1701,7 @@ private class NativeReaderSession(private val appContext: Context) {
 
     fun selectionRectsJson(charCount: Int, startOffset: Int): String {
         if (documentHandle == 0L) return "[]"
-        // Dictionary matched a subrange of the looked-up phrase: startOffset
-        // is a UTF-16 index into the selection text and charCount a
-        // code-point count. Map both onto source bytes via the fragments
-        // (the old code added them to a byte offset directly, landing near
-        // the chapter start for CJK text). In tap mode the visible
-        // highlight shrinks to the matched word; a long-press selection
-        // keeps the user's extent and only the popup anchor rects trim.
+        // Trim to the dictionary match; tap highlight appears here.
         val oldBegin = selBegin
         val oldEnd = selEnd
         if (oldBegin < 0 || oldEnd <= oldBegin) return "[]"
@@ -1738,8 +1711,6 @@ private class NativeReaderSession(private val appContext: Context) {
         )
         val rectBegin = if (packed == -1L) oldBegin else (packed shr 32).toInt()
         val rectEnd = if (packed == -1L) oldEnd else packed.toInt()
-        // Tap mode: this is where the delayed highlight appears, at the
-        // final bounds (trimmed when the trim mapped, phrase otherwise).
         if (!selectionShowHandles) {
             (container ?: page)?.post {
                 if (selBegin == oldBegin && selEnd == oldEnd) {

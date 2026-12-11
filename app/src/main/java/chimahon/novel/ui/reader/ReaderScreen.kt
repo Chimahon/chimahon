@@ -75,8 +75,7 @@ fun ReaderScreen(
     val context = LocalContext.current
 
     var focusMode by remember { mutableStateOf(false) }
-    // Live-read in tap callbacks: AndroidView factories capture lambdas once,
-    // so reading the showHud parameter directly would freeze its first value.
+    // Live value for captured callbacks.
     val showHudNow by rememberUpdatedState(showHud)
     var activeSheet by remember { mutableStateOf<ActiveSheet?>(null) }
     var tappedImageUri by remember { mutableStateOf<String?>(null) }

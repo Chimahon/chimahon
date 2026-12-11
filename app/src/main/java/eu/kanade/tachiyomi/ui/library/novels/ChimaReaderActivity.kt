@@ -460,9 +460,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
             } else {
                 withContext(Dispatchers.Main) {
                     if (resolveAnchorFromWebView) {
-                        // Novel text lookup with no dictionary match: don't
-                        // open the popup at all (and don't reveal the delayed
-                        // highlight — final bounds only appear with results).
+                        // No match: no popup, no highlight.
                         lookupState = null
                         popupVisible = false
                         isPopupActive = false

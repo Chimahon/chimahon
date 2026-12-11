@@ -193,10 +193,7 @@ private class ImageChapterView(context: Context) : FrameLayout(context) {
 
     init {
         addView(ssiv, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        // The SSIV child consumes every touch for pan/zoom, so this parent's
-        // onTouchEvent never fires and tap/fling chapter turns were dead.
-        // Observe the child's events (returning false keeps pan/zoom) and
-        // feed them to the gesture detector instead.
+        // SSIV consumes touches; observe them here for gestures.
         ssiv.setOnTouchListener { _, event ->
             detector.onTouchEvent(event)
             false
@@ -214,8 +211,6 @@ private class ImageChapterView(context: Context) : FrameLayout(context) {
         )
     }
 
-    // Touches are observed on the SSIV child (see init); the parent's own
-    // onTouchEvent is unreachable while the child consumes them.
 
     fun loadImage(context: Context, uri: String, onDone: (Boolean) -> Unit) {
         if (uri == loadedUri) {
