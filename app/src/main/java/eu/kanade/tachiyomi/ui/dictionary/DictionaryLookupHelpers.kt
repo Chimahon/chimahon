@@ -63,11 +63,13 @@ internal fun getDictionarySourceTitle(context: Context, dirName: String): String
 }
 
 private fun dictionaryPriorityMap(profile: AnkiProfile, context: Context): Map<String, Int> =
-    profile.dictionaryOrder
-        .map { getDictionarySourceTitle(context, it) }
-        .distinct()
-        .withIndex()
-        .associate { it.value to it.index }
+    buildMap {
+        profile.dictionaryOrder.forEachIndexed { index, dirName ->
+            val title = getDictionarySourceTitle(context, dirName)
+            putIfAbsent(title, index)
+            putIfAbsent(dirName, index)
+        }
+    }
 
 private fun dictionaryPriority(priorityMap: Map<String, Int>, dictName: String?): Int =
     dictName?.let { priorityMap[it] } ?: Int.MAX_VALUE

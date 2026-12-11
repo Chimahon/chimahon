@@ -86,6 +86,7 @@ import java.io.File
 
 /** One entry in the recursive-lookup history stack (shared by tab and popup). */
 private data class TabLookupFrame(
+    val id: String = java.util.UUID.randomUUID().toString(),
     val query: String,
     val results: List<LookupResult>,
     val styles: List<DictionaryStyle>,
@@ -190,6 +191,7 @@ fun getDictionaryPaths(context: android.content.Context, activeProfileOverride: 
         freqPaths = pathsFor(finalNames, DictionaryType.FREQUENCY),
         pitchPaths = pathsFor(finalNames, DictionaryType.PITCH),
         kanjiPaths = pathsFor(finalNames, DictionaryType.KANJI),
+        revision = currentModified,
     )
     val currentProfileHash = activeProfile.hashCode()
 
@@ -277,8 +279,21 @@ data object DictionaryTab : Tab {
         // ── Lookup history stack ──────────────────────────────────────────────
         val lookupStack = remember { mutableStateListOf<TabLookupFrame>() }
         var activeTabIndex by remember { mutableIntStateOf(0) }
+        val historyScrollStates = remember { mutableMapOf<String, androidx.compose.foundation.lazy.LazyListState>() }
+        val historyCardStates = remember { mutableMapOf<String, MutableMap<Int, eu.kanade.tachiyomi.ui.dictionary.compose.NativeCardUiState>>() }
+        androidx.compose.runtime.SideEffect {
+            val activeIds = lookupStack.map { it.id }.toSet()
+            historyScrollStates.keys.retainAll(activeIds)
+            historyCardStates.keys.retainAll(activeIds)
+        }
 
         val currentFrame: TabLookupFrame? = lookupStack.getOrNull(activeTabIndex)
+        val historyScrollState = currentFrame?.id?.let { id ->
+            historyScrollStates.getOrPut(id) { androidx.compose.foundation.lazy.LazyListState() }
+        }
+        val historyCardStatesForFrame = currentFrame?.id?.let { id ->
+            historyCardStates.getOrPut(id) { mutableMapOf() }
+        }
         val results: List<LookupResult> = currentFrame?.results ?: emptyList()
         val styles: List<DictionaryStyle> = currentFrame?.styles ?: emptyList()
         val mediaDataUris: Map<String, String> = currentFrame?.mediaDataUris ?: emptyMap()
@@ -833,6 +848,8 @@ data object DictionaryTab : Tab {
                     // chrome remains visible.
                     recursiveNavMode = if (recursiveNavMode == "stack") "stack" else "tabs",
                     tabs = buildTabs().map { GlossTab(it.label, it.active) },
+                    historyScrollState = historyScrollState,
+                    historyCardStates = historyCardStatesForFrame,
                     wordAudioEnabled = wordAudioEnabled,
                     groupPitches = groupPitches,
                     compactGlossary = compactGlossary,

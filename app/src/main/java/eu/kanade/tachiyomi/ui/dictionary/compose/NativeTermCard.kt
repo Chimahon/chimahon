@@ -36,6 +36,13 @@ internal data class NativeCardOptions(val harmonic: Boolean = false, val average
     val pitchDiagram: Boolean = true, val pitchNumber: Boolean = true, val pitchText: Boolean = true,
     val groupPitches: Boolean = false)
 
+data class NativeCardUiState(
+    val open: Set<Int>,
+    val processDetails: Boolean,
+    val selected: String?,
+    val detailsState: Map<Int, Set<Int>>,
+)
+
 internal class NativeCardPiece(val nodes: List<StructuredNode>, val css: ParsedCss, val width: Int,
     val dictionary: String = "", val group: Int = -1, val expanded: Boolean? = null,
     val left: Int = 0, val before: Int = 0, val after: Int = 0, val action: String? = null,
@@ -441,17 +448,33 @@ internal fun NativeTermCardContent(model: NativeTermCard, profile: AnkiProfile,
     onRecursiveLookup: ((String, String?, Int?, Float?, Float?, String?) -> Unit)?,
     audioEnabled: Boolean, autoplay: Boolean, accent: Color, onBg: Color,
     onTextSelectionActiveChange: ((Boolean) -> Unit)? = null,
-    onSelectionControllerChanged: ((NativeSelectionController?) -> Unit)? = null) {
-    var open by remember(model) { mutableStateOf(model.initiallyOpen) }
-    var processDetails by remember(model) { mutableStateOf(false) }
-    var selected by remember(model) { mutableStateOf<String?>(null) }
+    onSelectionControllerChanged: ((NativeSelectionController?) -> Unit)? = null,
+    cardStates: MutableMap<Int, NativeCardUiState>? = null) {
+    val persisted = remember(model, cardStates) { cardStates?.get(model.index) }
+    var open by remember(model, cardStates) { mutableStateOf(persisted?.open ?: model.initiallyOpen) }
+    var processDetails by remember(model, cardStates) { mutableStateOf(persisted?.processDetails ?: false) }
+    var selected by remember(model, cardStates) { mutableStateOf<String?>(persisted?.selected) }
     var selectedText by remember(model) { mutableStateOf<String?>(null) }
-    var detailsState by remember(model) { mutableStateOf<Map<Int, Set<Int>>>(emptyMap()) }
+    var detailsState by remember(model, cardStates) { mutableStateOf<Map<Int, Set<Int>>>(persisted?.detailsState ?: emptyMap()) }
     val detailsCache = remember(model) {
         java.util.concurrent.ConcurrentHashMap<Pair<Int, Set<Int>>, NativeGlossaryDocument>()
     }
     var document by remember(model) { mutableStateOf(model.initial) }
     var ready by remember(model) { mutableStateOf(model.documents) }
+
+    fun persistUiState(
+        nextOpen: Set<Int> = open,
+        nextProcess: Boolean = processDetails,
+        nextSelected: String? = selected,
+        nextDetails: Map<Int, Set<Int>> = detailsState,
+    ) {
+        val store = cardStates ?: return
+        if (nextOpen == model.initiallyOpen && !nextProcess && nextSelected == null && nextDetails.isEmpty()) {
+            store.remove(model.index)
+        } else {
+            store[model.index] = NativeCardUiState(nextOpen, nextProcess, nextSelected, nextDetails)
+        }
+    }
 
     fun initialOpenDetails(pieceIndex: Int): Set<Int> {
         val piece = model.pieces.getOrNull(pieceIndex) ?: return emptySet()
@@ -507,15 +530,22 @@ internal fun NativeTermCardContent(model: NativeTermCard, profile: AnkiProfile,
     Box(Modifier.fillMaxWidth()) {
         NativeDocumentContent(document, model.card.expression, lookup, onAction = { node ->
             val action = node.attributes.properties["cardAction"].orEmpty()
-            if (action == "process") processDetails = !processDetails
-            else if (action.startsWith("group:")) {
+            if (action == "process") {
+                val next = !processDetails
+                processDetails = next
+                persistUiState(nextProcess = next)
+            } else if (action.startsWith("group:")) {
                 val group = action.substringAfter(':').toInt()
-                open = if (group in open) open - group else open + group
+                val next = if (group in open) open - group else open + group
+                open = next
+                persistUiState(nextOpen = next)
             }
         }, onLongAction = { node ->
             node.attributes.properties["cardAction"]?.removePrefix("group:")?.toIntOrNull()?.let { group ->
                 val name = model.card.dictGroups[group].dictName
-                selected = if (selected == name) null else name
+                val next = if (selected == name) null else name
+                selected = next
+                persistUiState(nextSelected = next)
             }
         }, onKanjiLookup = { text -> sink.value?.invoke(text, null, null, null, null, "kanji") },
             onRecursiveLookup = { hit -> hit.lookup?.let { text ->
@@ -526,8 +556,10 @@ internal fun NativeTermCardContent(model: NativeTermCard, profile: AnkiProfile,
                 if (pieceIndex >= 0) {
                     val baseline = initialOpenDetails(pieceIndex)
                     val current = detailsState[pieceIndex] ?: baseline
-                    val next = if (details.index in current) current - details.index else current + details.index
-                    detailsState = if (next == baseline) detailsState - pieceIndex else detailsState + (pieceIndex to next)
+                    val nextSet = if (details.index in current) current - details.index else current + details.index
+                    val nextMap = if (nextSet == baseline) detailsState - pieceIndex else detailsState + (pieceIndex to nextSet)
+                    detailsState = nextMap
+                    persistUiState(nextDetails = nextMap)
                 }
             },
             onTextSelectionChanged = { text ->

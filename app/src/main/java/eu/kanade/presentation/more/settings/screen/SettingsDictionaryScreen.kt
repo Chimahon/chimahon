@@ -1976,6 +1976,9 @@ object SettingsDictionaryScreen : SearchableSettings {
                                     dictDir.deleteRecursively()
                                 }
                             }
+                            chimahon.dictionary.touchDictionariesDir(dictionariesDir)
+                            eu.kanade.tachiyomi.ui.dictionary.invalidateDictionaryTitle(dictName)
+                            Injekt.get<chimahon.DictionaryRepository>().invalidateSession()
                             val newOrder = orderedDicts.filter { d -> d != dictName }
                             val newEnabled = enabledDicts - dictName
                             val newDisplayModes = dictionaryDisplayModes - dictName
@@ -3391,6 +3394,8 @@ private suspend fun importDictionaryFromStream(
                 Log.e(TAG, "importDictionaryFromStream: commit failed", e)
                 return@withContext Pair(e.message ?: context.stringResource(MR.strings.unknown_error), false)
             }
+            eu.kanade.tachiyomi.ui.dictionary.invalidateDictionaryTitle(title)
+            Injekt.get<chimahon.DictionaryRepository>().invalidateSession()
             Log.d(
                 TAG,
                 "importDictionaryFromStream: wrote $title as ${report.types.joinToString(", ") { it.dirName }} " +

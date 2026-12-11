@@ -268,7 +268,7 @@ internal suspend fun prepareGlossaryBatch(profilingId: Long, nextWork: () -> Glo
             profilingId, planId, workerId, layout.fontFiles, layout.language, layout.compactGlossary,
             defaultFontFamily = layout.defaultFontFamily, eInkMode = layout.eInk).use { core ->
             val documents = core.prepareBatch(pending.map { item ->
-                NativeDrawingInput(nativeCoreRaw(item.nodes), item.css.nativeSourceCss, item.width, item.nodes, item.css, item.definitionIndex)
+                NativeDrawingInput(nativeCoreRaw(item.nodes), item.css.nativeSourceCss, item.width, item.nodes, item.css, item.definitionIndex, item.dictionary)
             }, layout.style, dark = layout.style.color.luminance() > 0.5f, checkCancellation = { caller.ensureActive() })
             documents.forEachIndexed { index, document -> out[pending[index].nodes] = document }
             if (profilingId != 0L) NativeRenderDiagnostics.mark(profilingId, planId, "plan.native.batch",
@@ -315,6 +315,7 @@ fun DictionaryEntryCompose(
     /** Recursive-lookup stack. Inactive tabs switch entries; the active tab is inert. */
     tabs: List<GlossTab> = emptyList(),
     historyScrollState: androidx.compose.foundation.lazy.LazyListState? = null,
+    historyCardStates: MutableMap<Int, NativeCardUiState>? = null,
     modifier: Modifier = Modifier,
     onAnkiLookup: ((Int, Int?, String?, String?, Boolean) -> Unit)? = null,
     onRecursiveLookup: ((String, String?, Int?, Float?, Float?, String?) -> Unit)? = null,
@@ -757,7 +758,8 @@ fun DictionaryEntryCompose(
                                         activeSelectionCards - index
                                     }
                                 },
-                                onSelectionControllerChanged = onSelectionControllerChanged)
+                                onSelectionControllerChanged = onSelectionControllerChanged,
+                                cardStates = historyCardStates)
                         }
                     }
                 }

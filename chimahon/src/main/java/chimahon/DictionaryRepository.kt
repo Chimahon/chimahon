@@ -377,6 +377,17 @@ class DictionaryRepository(
         }
     }
 
+    fun invalidateSession() {
+        sessionLock.writeLock().lock()
+        try {
+            configuredPaths = DictionaryPaths()
+            lastWarmedProfileId = ""
+            clearCoalescedLookup()
+        } finally {
+            sessionLock.writeLock().unlock()
+        }
+    }
+
     fun close() {
         sessionLock.writeLock().lock()
         try {

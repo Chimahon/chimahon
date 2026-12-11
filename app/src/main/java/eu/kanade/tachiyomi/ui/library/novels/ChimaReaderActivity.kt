@@ -98,6 +98,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
 
     private var cachedActiveProfile: chimahon.anki.AnkiProfile? = null
     private var cachedTermPaths: chimahon.DictionaryPaths? = null
+    private var cachedTermPathsRevision: Long = 0L
     private var cachedNovelRow: tachiyomi.domain.novel.model.Novel? = null
     private val connectionsPreferences: ConnectionsPreferences by injectLazy()
     private var discordRpcJob: Job? = null
@@ -115,7 +116,12 @@ class ChimaReaderActivity : NovelReaderActivity() {
             sourceId = novelSourceId,
             sourceLang = novelLang,
         ).also { cachedActiveProfile = it }
-        val paths = cachedTermPaths ?: getDictionaryPaths(this, profile).also { cachedTermPaths = it }
+        val dirRevision = java.io.File(getExternalFilesDir(null), "dictionaries").lastModified()
+        val paths = cachedTermPaths?.takeIf { cachedTermPathsRevision == dirRevision }
+            ?: getDictionaryPaths(this, profile).also {
+                cachedTermPaths = it
+                cachedTermPathsRevision = dirRevision
+            }
         return profile to paths
     }
 
@@ -157,7 +163,9 @@ class ChimaReaderActivity : NovelReaderActivity() {
                             ?: sourceLangOf(row.source),
                     )
                     cachedActiveProfile = profile
-                    cachedTermPaths = getDictionaryPaths(this, profile)
+                    val paths = getDictionaryPaths(this, profile)
+                    cachedTermPaths = paths
+                    cachedTermPathsRevision = paths.revision
                 }
             }
         }
@@ -179,6 +187,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
         val warmPaths = cachedTermPaths ?: getDictionaryPaths(this, activeProfile)
         cachedActiveProfile = activeProfile
         cachedTermPaths = warmPaths
+        cachedTermPathsRevision = warmPaths.revision
         DictionaryNativeWarmup.warm(this)
 
         lifecycleScope.launch(Dispatchers.Default) {

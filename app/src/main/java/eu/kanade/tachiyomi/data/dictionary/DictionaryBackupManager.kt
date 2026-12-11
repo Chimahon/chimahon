@@ -127,6 +127,7 @@ object DictionaryBackupManager {
                         // on this install, so it is allowed to look at the restored folders again.
                         File(dictionariesDir, DICTIONARY_TYPES_MARKER).delete()
                         DictionaryRepository.ensureDictionaryTypes(dictionariesDir)
+                        chimahon.dictionary.touchDictionariesDir(dictionariesDir)
                     }
                 },
             )

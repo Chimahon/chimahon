@@ -37,7 +37,13 @@ internal fun CoroutineScope.prepareDictionaryCards(
     val task = async(Dispatchers.Default) {
         try {
             Result.success(LookupProfiler.elapsedSection(profilingId, "plan.cards_parse") {
-                val priority = order.map(resolveSourceTitle).withIndex().associate { it.value to it.index }
+                val priority = buildMap {
+                    order.forEachIndexed { index, dirName ->
+                        val title = resolveSourceTitle(dirName)
+                        putIfAbsent(title, index)
+                        putIfAbsent(dirName, index)
+                    }
+                }
                 // Grouping runs in C++ over the session's last lookup; no Java object walk.
                 val nativeCards = parseCards(HoshiDicts.cards(session, groupTerms), resolveTitle, priority, results)
                 if (nativeCards.isNotEmpty() || results.isEmpty()) {

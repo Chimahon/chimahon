@@ -75,6 +75,7 @@ import chimahon.anki.AnkiResult
 import chimahon.util.ImageEncoder
 import eu.kanade.tachiyomi.ui.dictionary.buildKanjiEntryJson
 import eu.kanade.tachiyomi.ui.dictionary.compose.DictionaryEntryCompose
+import eu.kanade.tachiyomi.ui.dictionary.compose.NativeCardUiState
 import eu.kanade.tachiyomi.ui.dictionary.compose.DictionaryCardPreparation
 import eu.kanade.tachiyomi.ui.dictionary.compose.prepareDictionaryCards
 import eu.kanade.tachiyomi.ui.dictionary.compose.DictionaryPlanPreparation
@@ -96,8 +97,7 @@ import eu.kanade.tachiyomi.util.system.toast
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.drag
-import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.onGloballyPositioned
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -221,12 +221,20 @@ fun OcrLookupPopup(
     val currentFrame = lookupStackState.currentFrame
     // Owned by the history, not the temporarily unmounted renderer subtree.
     val historyScrollStates = remember { mutableMapOf<String, androidx.compose.foundation.lazy.LazyListState>() }
-    androidx.compose.runtime.SideEffect { historyScrollStates.keys.retainAll(lookupStackState.stack.map { it.id }.toSet()) }
+    val historyCardStates = remember { mutableMapOf<String, MutableMap<Int, NativeCardUiState>>() }
+    androidx.compose.runtime.SideEffect {
+        val activeIds = lookupStackState.stack.map { it.id }.toSet()
+        historyScrollStates.keys.retainAll(activeIds)
+        historyCardStates.keys.retainAll(activeIds)
+    }
     val historyScrollState = currentFrame?.id?.let { id ->
         historyScrollStates.getOrPut(id) {
             androidx.compose.foundation.lazy.LazyListState(cacheWindow =
                 androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow(ahead = 0.dp, behind = 0.dp))
         }
+    }
+    val historyCardStatesForFrame = currentFrame?.id?.let { id ->
+        historyCardStates.getOrPut(id) { mutableMapOf() }
     }
     val results = currentFrame?.results ?: emptyList()
     val styles = currentFrame?.styles ?: emptyList()
@@ -371,6 +379,10 @@ fun OcrLookupPopup(
     ) {
         chimahon.diagnostics.LookupProfiler.mark(chimahon.diagnostics.LookupProfiler.latestRequestId, "popup.lookup.begin")
         val requestInput = lookupInput
+        if (!isRecursive) {
+            childPopupRequest = null
+            nativeRecursiveSelection.clear()
+        }
         if (entryJsons != null) {
             lookupGeneration++
             resultPreparation?.cancel()
@@ -995,17 +1007,18 @@ fun OcrLookupPopup(
                         error = null,
                     )
                 )
+                val cssScale = density.density
                 childPopupRequest = RecursivePopupRequest(
                     query = word,
                     sentence = targetSentence,
                     sentenceOffset = targetOffset,
                     deferredResult = resolvedResult,
                     entryJsons = jsonStrings,
-                    tapX = nativeAnchor?.left,
-                    tapY = nativeAnchor?.top,
+                    tapX = nativeAnchor?.left ?: x?.let { it * cssScale },
+                    tapY = nativeAnchor?.top ?: y?.let { it * cssScale },
                     anchorWidth = nativeAnchor?.width() ?: 0f,
                     anchorHeight = nativeAnchor?.height() ?: 0f,
-                    screenAnchor = nativeAnchor != null,
+                    screenAnchor = nativeAnchor != null || x != null || y != null,
                 )
             } else {
                 pushLookup(
@@ -1052,11 +1065,11 @@ fun OcrLookupPopup(
                         query = matched,
                         sentence = targetSentence,
                         sentenceOffset = targetOffset,
-                        tapX = nativeAnchor?.left ?: ((x ?: 0f) * cssScale),
-                        tapY = nativeAnchor?.top ?: ((y ?: 0f) * cssScale),
+                        tapX = nativeAnchor?.left ?: x?.let { it * cssScale },
+                        tapY = nativeAnchor?.top ?: y?.let { it * cssScale },
                         anchorWidth = nativeAnchor?.width() ?: 0f,
                         anchorHeight = nativeAnchor?.height() ?: 0f,
-                        screenAnchor = nativeAnchor != null,
+                        screenAnchor = nativeAnchor != null || x != null || y != null,
                         deferredResult = resolvedResult,
                     )
                 } else {
@@ -1145,10 +1158,12 @@ fun OcrLookupPopup(
         compactGlossary = compactGlossary,
     )
 
+    val headerTabScrollState = rememberScrollState()
+    var headerTabsHeightPx by remember { mutableIntStateOf(0) }
+
     @Composable
     fun RecursiveLookupChrome() {
         if (!showRecursiveChrome) return
-        val scrollState = rememberScrollState()
         val chromeBackground = if (eInkMode) {
             if (isDark) Color.Black else Color.White
         } else {
@@ -1180,6 +1195,7 @@ fun OcrLookupPopup(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
+                .onGloballyPositioned { headerTabsHeightPx = it.size.height }
                 .drawBehind {
                     val stroke = 1.dp.toPx()
                     drawLine(
@@ -1196,7 +1212,7 @@ fun OcrLookupPopup(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(scrollState)
+                    .horizontalScroll(headerTabScrollState)
                     .padding(horizontal = barPadH, vertical = barPadV),
                 horizontalArrangement = Arrangement.spacedBy(barGap),
             ) {
@@ -1268,6 +1284,7 @@ fun OcrLookupPopup(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
+                .onGloballyPositioned { headerTabsHeightPx = it.size.height }
                 .drawBehind {
                     val stroke = 1.dp.toPx()
                     drawLine(
@@ -1340,31 +1357,43 @@ fun OcrLookupPopup(
                         chimahon.diagnostics.LookupProfiler.mark(requestId, "popup.ready_container.draw")
                     }
                 }
-                .pointerInput(Unit) {
+                .pointerInput(popupSwipeToDismissPref, popupSwipeThresholdPref) {
                     if (!popupSwipeToDismissPref) return@pointerInput
+                    val touchSlop = viewConfiguration.touchSlop
                     awaitPointerEventScope {
                         while (true) {
                             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                            val ignoreHeight = with(density) { 48.dp.toPx() }
-                            if (down.position.y < ignoreHeight) continue
+                            if (nativeTextSelectionActive) continue
+                            if (showRecursiveChrome && recursiveNavMode != "stack" &&
+                                headerTabScrollState.maxValue > 0 && down.position.y < headerTabsHeightPx
+                            ) {
+                                continue
+                            }
 
-                            var totalDragX = 0f
-                            var totalDragY = 0f
-                            try {
-                                drag(down.id) { change ->
-                                    val delta = change.positionChange()
-                                    totalDragX += delta.x
-                                    totalDragY += delta.y
-                                    // If horizontal swipe is dominant and exceeds threshold, dismiss
-                                    if (kotlin.math.abs(totalDragX) > swipeThreshold &&
-                                        kotlin.math.abs(totalDragX) > kotlin.math.abs(totalDragY) * 1.75f
-                                    ) {
-                                        dismissPopup()
-                                        throw CancellationException("Dismissed by swipe")
+                            var lockedHorizontal = false
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed || nativeTextSelectionActive) break
+                                val dx = change.position.x - down.position.x
+                                val dy = change.position.y - down.position.y
+                                val absDx = kotlin.math.abs(dx)
+                                val absDy = kotlin.math.abs(dy)
+                                if (!lockedHorizontal) {
+                                    if (absDy > touchSlop && absDy > absDx * 1.15f) {
+                                        break
+                                    }
+                                    if (absDx > touchSlop && absDx > absDy) {
+                                        lockedHorizontal = true
                                     }
                                 }
-                            } catch (e: CancellationException) {
-                                if (e.message != "Dismissed by swipe") throw e
+                                if (lockedHorizontal) {
+                                    change.consume()
+                                    if (absDx > swipeThreshold && absDx > absDy * 1.35f) {
+                                        dismissPopup()
+                                        break
+                                    }
+                                }
                             }
                         }
                     }
@@ -1435,6 +1464,7 @@ fun OcrLookupPopup(
                         androidx.compose.runtime.SideEffect { nativeRecursiveSelection.color = colorScheme.primary.toArgb() }
                         DictionaryEntryCompose(
                             historyScrollState = historyScrollState,
+                            historyCardStates = historyCardStatesForFrame,
                             cardPreparation = cardPreparation,
                             renderPreparation = renderPreparation,
 
@@ -1520,11 +1550,7 @@ fun OcrLookupPopup(
                     .graphicsLayer {
                         val readyForRenderer = readyNativeFrameId == currentFrame?.id
                         alpha = if ((currentFrame != null && contentReady && frameCurrent && readyForRenderer) || errorMessage != null) 1f else 0f
-                    }
-                    .offset(
-                        x = with(LocalDensity.current) { layoutResult.x.toDp() },
-                        y = with(LocalDensity.current) { layoutResult.y.toDp() },
-                    )
+                    },
             ) {
                 if (dismissOnOutsideTap) {
                     Box(
@@ -1538,12 +1564,20 @@ fun OcrLookupPopup(
                             }
                     )
                 }
-                PopupContent()
+                Box(
+                    modifier = Modifier.offset(
+                        x = with(LocalDensity.current) { layoutResult.x.toDp() },
+                        y = with(LocalDensity.current) { layoutResult.y.toDp() },
+                    ),
+                ) {
+                    PopupContent()
+                }
             }
         }
     }
 
     childPopupRequest?.let { request ->
+        androidx.compose.runtime.key(request) {
         val closeChromePx = if (dismissOnOutsideTap && recursiveNavMode == "popup") {
             with(density) { 32.dp.toPx() }
         } else {
@@ -1585,6 +1619,7 @@ fun OcrLookupPopup(
             isRecursiveChild = true,
             titleId = titleId,
         )
+        }
     }
 }
 

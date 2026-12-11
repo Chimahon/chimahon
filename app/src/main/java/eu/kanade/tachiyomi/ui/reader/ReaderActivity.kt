@@ -406,6 +406,7 @@ class ReaderActivity : BaseActivity() {
                 val dictPaths = eu.kanade.tachiyomi.ui.dictionary.getDictionaryPaths(this@ReaderActivity, profile)
                 cachedActiveProfile = profile
                 cachedTermPaths = dictPaths
+                cachedTermPathsRevision = dictPaths.revision
                 dictionaryRepository.warmUp(dictPaths, profile.id)
                 DictionaryNativeWarmup.warm(this@ReaderActivity)
             }
@@ -1246,6 +1247,7 @@ class ReaderActivity : BaseActivity() {
                 val dictPaths = eu.kanade.tachiyomi.ui.dictionary.getDictionaryPaths(this@ReaderActivity, profile)
                 cachedActiveProfile = profile
                 cachedTermPaths = dictPaths
+                cachedTermPathsRevision = dictPaths.revision
                 dictionaryRepository.warmUp(dictPaths, profile.id)
             }
         }
@@ -2535,6 +2537,7 @@ class ReaderActivity : BaseActivity() {
 
     private var cachedActiveProfile: chimahon.anki.AnkiProfile? = null
     private var cachedTermPaths: chimahon.DictionaryPaths? = null
+    private var cachedTermPathsRevision: Long = 0L
 
     private fun getOrRefreshLookupPaths(): Pair<chimahon.anki.AnkiProfile, chimahon.DictionaryPaths> {
         val prefs = Injekt.get<eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences>()
@@ -2548,9 +2551,13 @@ class ReaderActivity : BaseActivity() {
                 sourceLang = sourceLang,
             ).also { cachedActiveProfile = it }
         }
-        val paths = cachedTermPaths
+        val dirRevision = java.io.File(getExternalFilesDir(null), "dictionaries").lastModified()
+        val paths = cachedTermPaths?.takeIf { cachedTermPathsRevision == dirRevision }
             ?: eu.kanade.tachiyomi.ui.dictionary.getDictionaryPaths(this, profile)
-                .also { cachedTermPaths = it }
+                .also {
+                    cachedTermPaths = it
+                    cachedTermPathsRevision = dirRevision
+                }
         return profile to paths
     }
 

@@ -148,6 +148,8 @@ class DictionaryUpdateJob(context: Context, workerParams: WorkerParameters) :
             // One folder, with every kind it serves recorded inside it, replaced by renaming the
             // folder that is there so a failed update leaves the old dictionary usable.
             val report = DictionaryCommitter.commit(importedSubdir, dictionariesDir, dictName, types)
+            eu.kanade.tachiyomi.ui.dictionary.invalidateDictionaryTitle(dictName)
+            Injekt.get<chimahon.DictionaryRepository>().invalidateSession()
             val newRevision = readDictionaryIndex(report.writtenDir)?.revision
 
             val resolvedName = if (hoshiResult.title.isNotBlank()) hoshiResult.title else dictName

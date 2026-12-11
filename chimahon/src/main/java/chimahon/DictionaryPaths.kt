@@ -5,4 +5,5 @@ data class DictionaryPaths(
     val freqPaths: List<String> = emptyList(),
     val pitchPaths: List<String> = emptyList(),
     val kanjiPaths: List<String> = emptyList(),
+    val revision: Long = 0L,
 )
