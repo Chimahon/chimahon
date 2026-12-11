@@ -36,9 +36,16 @@ class NativeScrollPageView(
     private var handles: Pair<PointF, PointF>? = null
     private val highlightPaint = Paint().apply { color = 0x66FFC107; style = Paint.Style.FILL }
     private val selectionPaint = Paint().apply { color = 0x553F7DFF; style = Paint.Style.FILL }
-    private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF8B5E3C.toInt() }
-    private val handleInnerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
-    private val handleRadius = resources.displayMetrics.density * 7f
+    private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = runCatching {
+            val ta = context.obtainStyledAttributes(intArrayOf(androidx.appcompat.R.attr.colorPrimary))
+            val c = ta.getColor(0, 0xFF3F7DFF.toInt())
+            ta.recycle()
+            c
+        }.getOrDefault(0xFF3F7DFF.toInt())
+    }
+    private val handleShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x40000000 }
+    private val handleRadius = resources.displayMetrics.density * 10f
     private val handleTouchRadius = resources.displayMetrics.density * 24f
     private val dragSlop = resources.displayMetrics.density * 3f
     private var lastDragX = 0f
@@ -135,7 +142,10 @@ class NativeScrollPageView(
         canvas.save()
         canvas.scale(scale, scale)
         for (rect in highlightRects) canvas.drawRect(rect, highlightPaint)
-        for (rect in selectionRects) canvas.drawRect(rect, selectionPaint)
+        for (rect in selectionRects) {
+            val corner = (minOf(rect.width(), rect.height()) * 0.22f).coerceAtMost(resources.displayMetrics.density * 6f)
+            canvas.drawRoundRect(rect, corner, corner, selectionPaint)
+        }
         handles?.let { (start, end) ->
             drawHandle(canvas, start, isStart = true)
             drawHandle(canvas, end, isStart = false)
@@ -152,31 +162,31 @@ class NativeScrollPageView(
     private fun handleBodyCentre(point: PointF, isStart: Boolean): Pair<Float, Float> =
         if (isVerticalText()) {
             val side = if (isStart) -1f else 1f
-            (point.x + side * handleRadius) to point.y
+            (point.x + side * handleRadius * 1.35f) to point.y
         } else {
-            point.x to (point.y + handleRadius)
+            point.x to (point.y + handleRadius * 1.35f)
         }
 
     private fun drawHandle(canvas: Canvas, point: PointF, isStart: Boolean) {
-        // Teardrop behind the caret along the reading axis (see the paged
-        // view for rationale); drawn in content coordinates under a uniform
-        // scale, so the same offsets apply on both axes.
+        // Material-style teardrop (see the paged view for rationale); drawn
+        // in content coordinates under a uniform scale.
         val (cx, cy) = handleBodyCentre(point, isStart)
-        canvas.drawCircle(cx, cy, handleRadius, handlePaint)
-        canvas.drawCircle(cx, cy, handleRadius * 0.45f, handleInnerPaint)
-        val path = android.graphics.Path().apply {
-            if (isVerticalText()) {
-                val side = if (isStart) -1f else 1f
-                moveTo(cx + side * handleRadius * 0.55f, point.y - handleRadius * 0.7f)
-                lineTo(cx + side * handleRadius * 0.55f, point.y + handleRadius * 0.7f)
-            } else {
-                moveTo(point.x - handleRadius * 0.7f, cy - handleRadius * 0.55f)
-                lineTo(point.x + handleRadius * 0.7f, cy - handleRadius * 0.55f)
+        val r = handleRadius
+        val dx = point.x - cx
+        val dy = point.y - cy
+        val len = kotlin.math.hypot(dx.toDouble(), dy.toDouble()).toFloat().coerceAtLeast(0.01f)
+        val axisDeg = Math.toDegrees(Math.atan2(dy.toDouble(), dx.toDouble())).toFloat()
+        val halfWedge = Math.toDegrees(Math.acos((r / len).coerceIn(0f, 1f).toDouble())).toFloat()
+        fun teardrop(ox: Float, oy: Float): android.graphics.Path {
+            val rect = RectF(cx + ox - r, cy + oy - r, cx + ox + r, cy + oy + r)
+            return android.graphics.Path().apply {
+                arcTo(rect, axisDeg + halfWedge, 360f - 2f * halfWedge)
+                lineTo(point.x + ox, point.y + oy)
+                close()
             }
-            lineTo(point.x, point.y)
-            close()
         }
-        canvas.drawPath(path, handlePaint)
+        canvas.drawPath(teardrop(r * 0.12f, r * 0.18f), handleShadowPaint)
+        canvas.drawPath(teardrop(0f, 0f), handlePaint)
     }
 
     private fun handleAt(contentX: Float, contentY: Float): Int {
