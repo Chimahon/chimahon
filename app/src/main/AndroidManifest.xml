@@ -63,6 +63,10 @@
     <queries>
         <package android:name="com.ichi2.anki" />
         <package android:name="io.github.pedrubik2000.kuma3" />
+        <intent>
+            <action android:name="android.intent.action.PROCESS_TEXT" />
+            <data android:mimeType="text/plain" />
+        </intent>
     </queries>
 
     <application

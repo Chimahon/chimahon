@@ -386,7 +386,8 @@ fun BoxScope.OcrSelectionPanel(
                         .padding(14.dp),
                 ) {
                     // Use a native selectable TextView so Android's platform FloatingActionMode
-                    // preserves ACTION_PROCESS_TEXT items (e.g. Translate) even after "Select All".
+                    // provides ACTION_PROCESS_TEXT items (with <queries> visibility in the
+                    // manifest) and preserves Translate even after "Select All".
                     AndroidView(
                         modifier = Modifier.fillMaxWidth(),
                         factory = { ctx ->
