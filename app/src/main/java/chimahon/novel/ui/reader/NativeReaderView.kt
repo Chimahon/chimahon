@@ -294,7 +294,7 @@ private class NativeReaderSession(private val appContext: Context) {
         page.pagedView.selectionListener = object : NativePageView.SelectionListener {
             override fun onSelectionStart(x: Float, y: Float): Boolean = selectionStart(x, y)
             override fun onSelectionExtend(x: Float, y: Float) = selectionExtend(x, y)
-            override fun onSelectionEnd() = selectionEnd()
+            override fun onSelectionEnd() = selectionEnd(fromLookup = false)
             override fun onSelectionHandle(handle: Int, x: Float, y: Float) = selectionHandle(handle, x, y)
             override fun onSelectionCleared() = clearSelection()
         }
@@ -943,7 +943,7 @@ private class NativeReaderSession(private val appContext: Context) {
                 override fun onSelectExtend(page: Int, x: Float, y: Float) =
                     selectionExtendScroll(page, x, y)
 
-                override fun onSelectEnd(page: Int) = selectionEndScroll(page)
+                override fun onSelectEnd(page: Int) = selectionEndScroll(page, fromLookup = false)
                 override fun onSelectHandle(page: Int, handle: Int, x: Float, y: Float) =
                     selectionHandleScroll(page, handle, x, y)
 
@@ -1323,9 +1323,12 @@ private class NativeReaderSession(private val appContext: Context) {
         selBegin = b; selEnd = e
         anchorBegin = b; anchorEnd = e
         selectionShowHandles = false
-        refreshSelectionRects()
+        // No highlight yet: the phrase is only the lookup input. The visible
+        // highlight appears with the final (dictionary-trimmed) bounds —
+        // see selectionRectsJson / highlightSelection.
+        page?.setSelection(emptyList(), null)
         page?.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
-        selectionEnd()
+        selectionEnd(fromLookup = true)
         return true
     }
 
@@ -1345,9 +1348,10 @@ private class NativeReaderSession(private val appContext: Context) {
         selBegin = b; selEnd = e
         anchorBegin = b; anchorEnd = e
         selectionShowHandles = false
-        refreshScrollSelectionVisuals()
+        // Delayed highlight until final bounds (see tryTapLookup).
+        for ((_, view) in scrollPageViews) view.clearSelectionVisuals()
         this.page?.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
-        selectionEndScroll(page)
+        selectionEndScroll(page, fromLookup = true)
         return true
     }
 
@@ -1443,7 +1447,9 @@ private class NativeReaderSession(private val appContext: Context) {
         edgeAutoScrollDuringDrag(page, x, y)
     }
 
-    private fun selectionEndScroll(page: Int) {
+    // fromLookup=false for long-press selection ends: the sentence context
+    // is still reported, but no dictionary lookup/popup is triggered.
+    private fun selectionEndScroll(page: Int, fromLookup: Boolean) {
         if (page != scrollSelPage || selBegin < 0 || selEnd <= selBegin) return
         val doc = documentHandle
         if (doc == 0L) return
@@ -1486,7 +1492,7 @@ private class NativeReaderSession(private val appContext: Context) {
                 val y = loc[1] + (lastRect?.getOrElse(1) { 0f } ?: 0f)
                 val w = lastRect?.getOrElse(2) { 0f } ?: 0f
                 val h = lastRect?.getOrElse(3) { 0f } ?: 0f
-                onTextSelected(word, sentence, x, y, w, h)
+                if (fromLookup) onTextSelected(word, sentence, x, y, w, h)
             }
         }
     }
@@ -1609,7 +1615,8 @@ private class NativeReaderSession(private val appContext: Context) {
         refreshSelectionRects()
     }
 
-    private fun selectionEnd() {
+    // fromLookup=false for long-press selection ends (see selectionEndScroll).
+    private fun selectionEnd(fromLookup: Boolean) {
         if (selBegin < 0 || selEnd <= selBegin) return
         val view = page ?: return
         val doc = documentHandle
@@ -1653,7 +1660,7 @@ private class NativeReaderSession(private val appContext: Context) {
                 val y = (lastRect?.getOrElse(1) { 0f } ?: 0f) + marginY
                 val w = lastRect?.getOrElse(2) { 0f } ?: 0f
                 val h = lastRect?.getOrElse(3) { 0f } ?: 0f
-                onTextSelected(word, sentence, x, y, w, h)
+                if (fromLookup) onTextSelected(word, sentence, x, y, w, h)
             }
         }
     }
@@ -1676,7 +1683,12 @@ private class NativeReaderSession(private val appContext: Context) {
         if (selBegin < 0 || charCount <= 0 || documentHandle == 0L) return
         val pg = if (continuous) scrollSelPage.coerceAtLeast(0) else pageIndex
         val packed = NativeEpub.selectionTrim(documentHandle, pg, selBegin, selEnd, 0, charCount)
-        if (packed == -1L) return
+        if (packed == -1L) {
+            // Unmappable count: still show the current selection (final bounds
+            // are the phrase itself when nothing trimmed).
+            if (continuous) refreshScrollSelectionVisuals() else refreshSelectionRects()
+            return
+        }
         selBegin = (packed shr 32).toInt()
         selEnd = packed.toInt()
         anchorBegin = selBegin; anchorEnd = selEnd
@@ -1701,7 +1713,9 @@ private class NativeReaderSession(private val appContext: Context) {
         )
         val rectBegin = if (packed == -1L) oldBegin else (packed shr 32).toInt()
         val rectEnd = if (packed == -1L) oldEnd else packed.toInt()
-        if (packed != -1L && !selectionShowHandles) {
+        // Tap mode: this is where the delayed highlight appears, at the
+        // final bounds (trimmed when the trim mapped, phrase otherwise).
+        if (!selectionShowHandles) {
             (container ?: page)?.post {
                 if (selBegin == oldBegin && selEnd == oldEnd) {
                     selBegin = rectBegin; selEnd = rectEnd

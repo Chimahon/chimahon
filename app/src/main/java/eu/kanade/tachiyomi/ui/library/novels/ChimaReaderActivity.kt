@@ -460,6 +460,16 @@ class ChimaReaderActivity : NovelReaderActivity() {
             } else {
                 withContext(Dispatchers.Main) {
                     lookupState = lookupState?.copy(anchorX = x, anchorY = y, anchorWidth = w, anchorHeight = h)
+                    // No dictionary match: no GetSelectionRects trim is coming,
+                    // so reveal the (delayed) tap highlight at the full phrase
+                    // bounds now that the popup is appearing.
+                    if (resolveAnchorFromWebView) {
+                        readerViewModel?.bridge?.send(
+                            chimahon.novel.ui.reader.ReaderCommand.HighlightSelection(
+                                word.codePointCount(0, word.length),
+                            ),
+                        )
+                    }
                     popupVisible = true
                     isPopupActive = true
                 }

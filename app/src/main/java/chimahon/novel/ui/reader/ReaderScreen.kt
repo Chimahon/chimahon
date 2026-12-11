@@ -349,7 +349,10 @@ fun ReaderScreen(
                             onPreviousChapter = {
                                 viewModel.onChapterEdge(NovelTurnDirection.PREV)
                             },
-                            onTap = { if (focusMode) focusMode = false },
+                            onTap = {
+                                if (focusMode) focusMode = false
+                                if (showHud) onShowHudChanged(false)
+                            },
                             onTapTop = { onShowHudChanged(!showHud) },
                             onDismissPopupRequested = onDismissPopupRequested,
                         )
@@ -366,7 +369,10 @@ fun ReaderScreen(
                                 viewModel.onChapterEdge(NovelTurnDirection.PREV)
                             },
                             onProgressChanged = { viewModel.saveBookmark(it) },
-                            onTap = { if (focusMode) focusMode = false },
+                            onTap = {
+                                if (focusMode) focusMode = false
+                                if (showHud) onShowHudChanged(false)
+                            },
                             onTapTop = { onShowHudChanged(!showHud) },
                             onTapBottom = { onShowHudChanged(!showHud) },
                             swipeThresholdPx = chapterSwipeDistance,
@@ -439,7 +445,9 @@ fun ReaderScreen(
                 visible = showHud,
                 enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(),
                 exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut(),
-                modifier = Modifier.align(Alignment.TopCenter)
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
             ) {
                 ReaderTopBar(
                     title = readyVm.document.title().orEmpty(),
@@ -447,7 +455,11 @@ fun ReaderScreen(
                     onToggleHud = { onShowHudChanged(false) },
                     backgroundColor = currentSettings.backgroundColor,
                     contentColor = currentSettings.textColor,
+                    // Background first (edge-to-edge, behind the status bar),
+                    // then inset padding for the content.
                     modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(currentSettings.backgroundColor).copy(alpha = 0.9f))
                         .statusBarsPadding()
                 )
             }
@@ -459,7 +471,7 @@ fun ReaderScreen(
                 exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .windowInsetsPadding(WindowInsets.navigationBars)
+                    .fillMaxWidth()
             ) {
                 ReaderBottomBar(
                     focusMode = focusMode,
@@ -565,7 +577,9 @@ private fun ReaderTopBar(
             }
         },
         colors = TopAppBarDefaults.topAppBarColors(
-            containerColor = Color(backgroundColor).copy(alpha = 0.9f)
+            // Transparent: the caller draws the edge-to-edge background
+            // behind the status-bar inset.
+            containerColor = Color.Transparent
         )
     )
 }
@@ -587,6 +601,7 @@ private fun ReaderBottomBar(
         modifier = modifier
             .fillMaxWidth()
             .background(Color(backgroundColor).copy(alpha = 0.9f))
+            .navigationBarsPadding()
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
