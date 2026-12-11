@@ -801,11 +801,19 @@ void shaped_visit(const Node& n,LayoutResult& out,double w,double h,Flow& flow,
         href=n.attr("src");
       }
       if(href.empty()){out.diagnostics.push_back("image has no source");return;}
-      const std::string resource=resolve_resource(href);
-      if(image_size){int probe_width=0,probe_height=0;image_size(resource,probe_width,probe_height);}
-      if(iw<=0||ih<=0){
-        if(!image_size(resource,iw,ih)||iw<=0||ih<=0){out.diagnostics.push_back("cannot determine image size: "+href);return;}
-      }
+      // External sources (http/https/data) are rejected by resolve_href.
+      // Extension chapters reach the engine with mirrored local files
+      // normally; when mirroring failed the remote src survives, and one
+      // such image must skip itself, not fail the whole chapter layout.
+      std::string resource;
+      try{resource=resolve_resource(href);}
+      catch(const std::exception&){out.diagnostics.push_back("unsupported image source skipped: "+href);return;}
+      try{
+        if(image_size){int probe_width=0,probe_height=0;image_size(resource,probe_width,probe_height);}
+        if(iw<=0||ih<=0){
+          if(!image_size(resource,iw,ih)||iw<=0||ih<=0){out.diagnostics.push_back("cannot determine image size: "+href);return;}
+        }
+      }catch(const std::exception&){out.diagnostics.push_back("cannot determine image size: "+href);return;}
       double css_w=st.width,css_h=st.height;
       bool css_w_percent=st.width_percent,css_h_percent=st.height_percent;
       if(n.tag=="svg"&&css_w<0){double value=0;bool percent=false;if(parse_length(n.attr("width"),size,value,percent)){css_w=value;css_w_percent=percent;}}
