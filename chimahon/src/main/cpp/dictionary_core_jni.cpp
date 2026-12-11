@@ -133,9 +133,9 @@ extern "C" JNIEXPORT jlong JNICALL Java_chimahon_renderer_DictionaryCore_openBat
     return 0;
 }
 // Signature-qualified linkage rejects older hosts instead of misreading their batch arguments.
-extern "C" JNIEXPORT jlong JNICALL Java_chimahon_renderer_DictionaryCore_prepareDrawing__J_3Ljava_lang_String_2_3Ljava_nio_ByteBuffer_2_3I_3F_3III(
+extern "C" JNIEXPORT jlong JNICALL Java_chimahon_renderer_DictionaryCore_prepareDrawing__J_3Ljava_lang_String_2_3Ljava_nio_ByteBuffer_2_3I_3F_3I_3Ljava_lang_String_2II(
     JNIEnv *env, jobject, jlong context, jobjectArray input, jobjectArray typed, jintArray indices, jfloatArray widths,
-    jintArray definition_indices, jint foreground, jint border) {
+    jintArray definition_indices, jobjectArray dictionary_names, jint foreground, jint border) {
     try {
         if (!input || !typed || !indices || !widths)
             throw std::invalid_argument("Null drawing batch");
@@ -146,20 +146,26 @@ extern "C" JNIEXPORT jlong JNICALL Java_chimahon_renderer_DictionaryCore_prepare
         const auto count = env->GetArrayLength(input);
         if (env->GetArrayLength(typed) != count || env->GetArrayLength(indices) != count || env->GetArrayLength(widths) != count)
             throw std::invalid_argument("Drawing batch lengths differ");
-        std::vector<std::string> strings;
-        strings.reserve(count);
-        for (jsize i = 0; i < count; ++i) {
-            auto s = static_cast<jstring>(env->GetObjectArrayElement(input, i));
-            if (env->ExceptionCheck())
-                return 0;
-            try {
-                strings.push_back(utf8(env, s));
-            } catch (...) {
+        auto read_strings = [&](jobjectArray array, std::vector<std::string> &out) -> bool {
+            const auto len = env->GetArrayLength(array);
+            out.reserve(len);
+            for (jsize i = 0; i < len; ++i) {
+                auto s = static_cast<jstring>(env->GetObjectArrayElement(array, i));
+                if (env->ExceptionCheck())
+                    return false;
+                try {
+                    out.push_back(utf8(env, s));
+                } catch (...) {
+                    env->DeleteLocalRef(s);
+                    throw;
+                }
                 env->DeleteLocalRef(s);
-                throw;
             }
-            env->DeleteLocalRef(s);
-        }
+            return true;
+        };
+        std::vector<std::string> strings;
+        if (!read_strings(input, strings))
+            return 0;
         std::vector<dc_source> sources;
         for (const auto &s : strings)
             sources.push_back({s.data(), s.size()});
@@ -197,6 +203,8 @@ extern "C" JNIEXPORT jlong JNICALL Java_chimahon_renderer_DictionaryCore_prepare
         result->language = c.language;
         result->default_font_family = c.default_font_family;
         std::vector<uint32_t> def_indices;
+        std::vector<std::string> dict_names;
+        std::vector<const char *> dict_name_ptrs;
         dc_compile_options compile_options = c.options;
         if (definition_indices) {
             const auto def_count = env->GetArrayLength(definition_indices);
@@ -206,6 +214,13 @@ extern "C" JNIEXPORT jlong JNICALL Java_chimahon_renderer_DictionaryCore_prepare
             if (env->ExceptionCheck()) return 0;
             compile_options.definition_indices = def_indices.data();
             compile_options.definition_indices_count = def_indices.size();
+        }
+        if (dictionary_names) {
+            if (!read_strings(dictionary_names, dict_names)) return 0;
+            dict_name_ptrs.reserve(dict_names.size());
+            for (const auto &name : dict_names) dict_name_ptrs.push_back(name.c_str());
+            compile_options.dictionary_names = dict_name_ptrs.data();
+            compile_options.dictionary_names_count = dict_name_ptrs.size();
         }
         dc_prepared_document *prepared = nullptr;
         if (dc_compile_styled_configured(parsed, c.sheets.get(), mapping.data(), mapping.size(), &compile_options, &prepared,

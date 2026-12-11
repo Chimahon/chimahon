@@ -22,6 +22,9 @@ typedef struct dc_compile_options {
     /* Optional 1-based definition index per source (0 = card chrome or default 1). */
     const uint32_t* definition_indices;
     size_t definition_indices_count;
+    /* Optional dictionary name per source for `[data-dictionary="..."]` CSS selectors. */
+    const char* const* dictionary_names;
+    size_t dictionary_names_count;
 } dc_compile_options;
 typedef struct dc_text_run {
     uint32_t text_offset, text_bytes, style, role, ruby, paragraph;

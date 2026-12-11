@@ -480,6 +480,7 @@ struct dc_portable_document {
     }
     bool blit(uint32_t face_index, uint32_t glyph, const dc_drawing_font &font, float x, float y,
               float scale, float sx, float sy, uint32_t width, uint32_t height, uint8_t *pixels, size_t stride) {
+        if (font.size <= 0.f) return false;
         faces[face_index]->load();
         faces[face_index]->load();
         auto face = faces[face_index]->ft;
@@ -555,6 +556,10 @@ struct dc_portable_document {
                uint32_t context, uint32_t context_count) {
         Run run{start, end, style, (v.levels[start] & 1) != 0, {}};
         const auto &font = v.fonts[style];
+        if (font.size <= 0.f) {
+            runs.push_back(std::move(run));
+            return;
+        }
         uint32_t at = start;
         while (at < end) {
             const auto face = text_faces[at];
@@ -735,6 +740,10 @@ struct dc_portable_document {
         measured = true;
     }
     agg::path_storage &glyph_path(uint32_t face_index, uint32_t glyph, const dc_drawing_font &font) {
+        if (font.size <= 0.f) {
+            static agg::path_storage empty;
+            return empty;
+        }
         const PathKey key{face_index, glyph, static_cast<uint32_t>(std::lround(font.size * 64)), (font.flags & 1) | (font.weight >= 600 ? 2 : 0)};
         auto found = paths.find(key);
         if (found != paths.end()) return found->second;
@@ -780,34 +789,41 @@ struct dc_portable_document {
             if (c.kind == 2 || c.y >= sy + height / scale || c.y + c.height <= sy || c.x >= sx + width / scale || c.x + c.width <= sx) continue;
             if (c.kind == 0) {
                 const auto &font = v.fonts[c.style];
-                float pen = 0;
-                const auto first = std::lower_bound(runs.begin(), runs.end(), c.start,
-                    [](const Run &run, uint32_t offset) { return run.end <= offset; });
-                for (auto it = first; it != runs.end() && it->start < c.start + c.count; ++it) {
-                    const auto &run = *it;
-                    if (c.start >= run.end || c.start + c.count <= run.start) continue;
-                    for (const auto &g : run.glyphs) {
-                        if (g.cluster < c.start || g.cluster >= c.start + c.count) continue;
-                        const auto glyph = c.flags & 16 ? half_variant(g.face,
-                            codepoint(v.text, v.text_count, g.cluster), font) : GlyphVariant{g.id, g.dx, g.dy};
-                        if (blit(g.face, glyph.id, font, c.x + pen + glyph.dx, c.baseline + glyph.dy,
-                            scale, sx, sy, width, height, pixels, stride)) {
+                if (font.size <= 0.f) continue;
+                const uint32_t draw_color = text_color ? *text_color : c.color;
+                if (draw_color >> 24) {
+                    float pen = 0;
+                    const auto first = std::lower_bound(runs.begin(), runs.end(), c.start,
+                        [](const Run &run, uint32_t offset) { return run.end <= offset; });
+                    for (auto it = first; it != runs.end() && it->start < c.start + c.count; ++it) {
+                        const auto &run = *it;
+                        if (c.start >= run.end || c.start + c.count <= run.start) continue;
+                        for (const auto &g : run.glyphs) {
+                            if (g.cluster < c.start || g.cluster >= c.start + c.count) continue;
+                            const auto glyph = c.flags & 16 ? half_variant(g.face,
+                                codepoint(v.text, v.text_count, g.cluster), font) : GlyphVariant{g.id, g.dx, g.dy};
+                            if (blit(g.face, glyph.id, font, c.x + pen + glyph.dx, c.baseline + glyph.dy,
+                                scale, sx, sy, width, height, pixels, stride)) {
+                                pen += g.advance;
+                                continue;
+                            }
+                            auto &path = glyph_path(g.face, glyph.id, font);
+                            agg::conv_curve<agg::path_storage> curve(path);
+                            agg::trans_affine position;
+                            position.translate(c.x + pen + glyph.dx, c.baseline + glyph.dy);
+                            agg::conv_transform<decltype(curve)> placed(curve, position);
+                            fill(placed, draw_color);
                             pen += g.advance;
-                            continue;
                         }
-                        auto &path = glyph_path(g.face, glyph.id, font);
-                        agg::conv_curve<agg::path_storage> curve(path);
-                        agg::trans_affine position;
-                        position.translate(c.x + pen + glyph.dx, c.baseline + glyph.dy);
-                        agg::conv_transform<decltype(curve)> placed(curve, position);
-                        fill(placed, text_color ? *text_color : c.color);
-                        pen += g.advance;
                     }
                 }
                 if (font.flags & 6) {
-                    const float y = c.baseline + (font.flags & 2 ? font.size * .1f : -font.size * .3f);
-                    agg::rounded_rect line(c.x, y, c.x + c.width, y + std::max(.5f, font.size / 16), 0);
-                    fill(line, text_color ? *text_color : c.border ? c.border : c.color);
+                    const uint32_t deco_color = text_color ? *text_color : c.border ? c.border : c.color;
+                    if (deco_color >> 24) {
+                        const float y = c.baseline + (font.flags & 2 ? font.size * .1f : -font.size * .3f);
+                        agg::rounded_rect line(c.x, y, c.x + c.width, y + std::max(.5f, font.size / 16), 0);
+                        fill(line, deco_color);
+                    }
                 }
             } else if (c.kind == 1) {
                 const float r_tl = (c.flags & 0x1000) ? 0.f : c.radius;

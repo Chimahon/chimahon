@@ -15,7 +15,7 @@ import kotlin.math.roundToInt
 
 public data class NativeDrawingInput(val raw: String, val css: String, val width: Int,
     val identity: List<StructuredNode> = emptyList(), val cssIdentity: ParsedCss = ParsedCss.EMPTY,
-    val definitionIndex: Int = 0)
+    val definitionIndex: Int = 0, val dictionary: String = "")
 
 public data class NativeDrawingTiming(val inputMs: Double = 0.0, val measureMs: Double = 0.0,
     val finishMs: Double = 0.0, val transferMs: Double = 0.0, val releaseMs: Double = 0.0,
@@ -82,9 +82,10 @@ public class NativeCoreCompiler(
         val start = System.nanoTime()
         if (profilingId != 0L) DictionaryCore.profileBegin(profilingId * 1000 + workerId)
         val defIndices = if (inputs.any { it.definitionIndex > 0 }) IntArray(inputs.size) { inputs[it].definitionIndex } else null
+        val dictNames = if (inputs.any { it.dictionary.isNotEmpty() }) Array(inputs.size) { inputs[it].dictionary } else null
         val handle = DictionaryCore.prepareDrawing(context.handle, inputs.map { it.raw }.toTypedArray(),
             Array(inputs.size) { nativeCardTape(inputs[it].identity) }, context.sourceSheets,
-            FloatArray(inputs.size) { inputs[it].width / density.density }, defIndices,
+            FloatArray(inputs.size) { inputs[it].width / density.density }, defIndices, dictNames,
             style.color.toArgb(), border.toArgb())
         check(handle != 0L)
         val nativeTimings = DictionaryCore.drawingTimings(handle)

@@ -122,7 +122,7 @@ struct dc_drawing_plan {
     std::vector<uint32_t> run_requests, image_by_run;
     std::vector<uint32_t> request_runs;
     std::vector<uint32_t> atomic_run_end;
-    std::vector<uint8_t> run_nowrap, run_atomic_end;
+    std::vector<uint8_t> run_nowrap, run_atomic_end, hidden_visibility;
     std::vector<float> run_left, run_right, run_top, run_bottom, request_shift;
     std::vector<std::vector<uint32_t>> paragraph_boxes;
     std::vector<Paragraph> paragraphs;
@@ -150,6 +150,7 @@ struct dc_drawing_plan {
             throw std::invalid_argument("Drawing source widths mismatch");
         fonts.resize(v.style_count);
         decorations.resize(v.style_count);
+        hidden_visibility.assign(v.style_count, 0);
         text_spacing.resize(v.style_count);
         borders.resize(v.style_count);
         corner_flags.resize(v.style_count);
@@ -159,6 +160,8 @@ struct dc_drawing_plan {
             auto prop = [&](std::string_view name) { return property(v, i, name); };
             const auto features = prop("font-feature-settings");
             text_spacing[i] = {prop("text-spacing-trim") == "space-all", !features.empty() && features != "normal"};
+            const auto vis = prop("visibility");
+            hidden_visibility[i] = (vis == "hidden" || vis == "collapse") ? 1 : 0;
             f.size = v.styles[i].font_size_px;
             const float opacity = std::clamp(number(prop("opacity"), 1), 0.f, 1.f);
             auto fade = [&](uint32_t c) {
@@ -310,7 +313,8 @@ struct dc_drawing_plan {
             for(int side=0;side<4;++side) {
                 const std::string prefix="border-"+std::string(sides[side]);
                 b.widths[side]=length(prop(prefix+"-width"),i,0,f.stroke);
-                b.colors[side]=color(prop(prefix+"-color"),f.color);
+                const auto bc=prop(prefix+"-color");
+                b.colors[side]=bc.empty()?f.color:fade(color(bc,f.color));
             }
             f.stroke=*std::max_element(b.widths.begin(),b.widths.end());
             f.border=b.colors[0];
@@ -505,6 +509,7 @@ struct dc_drawing_plan {
         }
     }
     void emit_box(dc_draw_command command) {
+        if(command.style<hidden_visibility.size() && hidden_visibility[command.style])return;
         const auto& b=borders[command.style];
         const auto& gradient=gradients[command.style];
         if(gradient.radial) {
@@ -571,6 +576,7 @@ struct dc_drawing_plan {
         for (uint32_t k = a.reading_first; k < a.reading_first + a.reading_count; ++k) {
             const auto &piece = p.pieces[k];
             const auto &f = fonts[requests[piece.request].style];
+            if (f.size <= 0.f) continue;
             const auto &m = metrics[piece.request];
             reading_width += piece.width;
             reading_size = std::max(reading_size, f.size);
@@ -578,6 +584,7 @@ struct dc_drawing_plan {
             reading_height = std::max(reading_height, m.em_ascent+m.em_descent);
             reading_em_descent=std::max(reading_em_descent,m.em_descent);
         }
+        if (reading_size <= 0.f) a.reading_count = 0;
         a.width = std::max(base_width, reading_width) + a.left + a.right;
         // WebView grows a 16px/1.4 ruby line in a padded block by a quarter of
         // the reading size; the rest of the annotation borrows the space above.
@@ -669,7 +676,8 @@ struct dc_drawing_plan {
                 a.left=run_left[r];a.right=run_right[end-1];a.legal=true;
                 dimensions(p,a);p.atoms.push_back(a);r=end;continue;
             }
-            if (run.role == 1 && run.ruby != none && v.rubies[run.ruby].first_base_run == r) {
+            if (run.role == 1 && run.ruby != none && v.rubies[run.ruby].first_base_run == r &&
+                v.rubies[run.ruby].base_run_count > 0 && v.rubies[run.ruby].reading_run_count > 0) {
                 const auto &ruby = v.rubies[run.ruby];
                 Atom a;
                 a.first = index(p.pieces.size());
@@ -772,6 +780,8 @@ struct dc_drawing_plan {
                    uint32_t category = 0) {
         const auto &request = requests[piece.request];
         const auto &font = fonts[request.style];
+        if (font.size <= 0.f || (request.style < hidden_visibility.size() && hidden_visibility[request.style]))
+            return;
         const auto &m = metrics[piece.request];
         baseline -= request_shift[piece.request];
         dc_draw_command command{0,
@@ -956,11 +966,13 @@ struct dc_drawing_plan {
                 const auto &a = p.atoms[i];
                 const auto start_over=i>from?overhang(p,a,p.atoms[i-1],true):0;
                 const auto end_over=i+1<visible?overhang(p,a,p.atoms[i+1],false):0;
-                if (a.image != none)
-                    p.commands.push_back({2, input.source, a.image, 0, 0, v.runs[v.images[a.image].run].style,
-                                          x + a.left, baseline - a.above,
-                                          a.width - a.left - a.right, a.above + a.below, baseline, 0, 0, 0, 0, 0});
-                else {
+                if (a.image != none) {
+                    const auto img_style = v.runs[v.images[a.image].run].style;
+                    if (img_style >= hidden_visibility.size() || !hidden_visibility[img_style])
+                        p.commands.push_back({2, input.source, a.image, 0, 0, img_style,
+                                              x + a.left, baseline - a.above,
+                                              a.width - a.left - a.right, a.above + a.below, baseline, 0, 0, 0, 0, 0});
+                } else {
                     float content = a.width - a.left - a.right;
                     emit_group(p, a.first, a.count, x-start_over + a.left, content, baseline, input.source, input.cell == none,
                                a.reading_count > 0);
@@ -1162,6 +1174,7 @@ int dc_drawing_finish(dc_drawing_plan *d, dc_error *error) {
                     for(const auto& edge:edges)
                         if(edge.start<=endpoints[i-1] && edge.end>=endpoints[i] && (!winner || edge.width>winner->width))winner=&edge;
                     if(!winner)continue;
+                    if (winner->style < d->hidden_visibility.size() && d->hidden_visibility[winner->style]) continue;
                     const float start=endpoints[i-1],extent=endpoints[i]-start;
                     d->commands.push_back({1,s,0,0,0,winner->style,
                         horizontal?start:coordinate-winner->width/2,horizontal?coordinate-winner->width/2:start,

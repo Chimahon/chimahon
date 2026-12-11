@@ -18,7 +18,7 @@ object DictionaryCore {
         compactGlossary: Boolean, language: String, openDetails: IntArray?, defaultFontFamily: String,
         eInkMode: Boolean): Long
     external fun prepareDrawing(context: Long, sources: Array<String>, typedSources: Array<ByteBuffer?>, sheets: IntArray, widths: FloatArray,
-        definitionIndices: IntArray?, foreground: Int, border: Int): Long
+        definitionIndices: IntArray?, dictionaryNames: Array<String>?, foreground: Int, border: Int): Long
     external fun resolveChromeStyles(css: String, fontSize: Float, dark: Boolean, eInk: Boolean, compactGlossary: Boolean,
         defaultFg: Int, defaultBg: Int, defaultBorder: Int, defaultAccent: Int, defaultOnAccent: Int): IntArray?
     external fun profileBegin(id: Long)

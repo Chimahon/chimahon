@@ -1460,6 +1460,9 @@ struct SourceCompiler {
         attribute(html,"data-compact-glossary",options.compact_glossary?"true":"false");
         attribute(html,"data-glossary-layout-mode",options.compact_glossary?"compact":"default");
         attribute(html,"style","--font-size-no-units:"+std::to_string(options.font_size_px));
+        auto* popup = element(doc, "div");
+        attribute(popup,"id","yomitan-popup");
+        attribute(popup,"class","yomitan-popup popup-container popup");
         auto* entries = element(doc, "main");
         attribute(entries,"id","entries");
         attribute(entries,"class","entries");
@@ -1467,20 +1470,27 @@ struct SourceCompiler {
         attribute(article,"class","entry");
         auto* entry_body = element(doc, "div");
         attribute(entry_body,"class","entry-body");
-        append(lxb_dom_interface_node(body), lxb_dom_interface_node(entries));
+        append(lxb_dom_interface_node(body), lxb_dom_interface_node(popup));
+        append(lxb_dom_interface_node(popup), lxb_dom_interface_node(entries));
         append(lxb_dom_interface_node(entries), lxb_dom_interface_node(article));
         append(lxb_dom_interface_node(article), lxb_dom_interface_node(entry_body));
         elements.push_back({html,none,none,0,"html"});
         elements.push_back({body,0,none,0,"body"});
-        elements.push_back({entries,1,none,0,"main"});
-        elements.push_back({article,2,none,0,"article"});
-        elements.push_back({entry_body,3,none,0,"div"});
-        uint32_t root_element = 4;
+        elements.push_back({popup,1,none,0,"div"});
+        elements.push_back({entries,2,none,0,"main"});
+        elements.push_back({article,3,none,0,"article"});
+        elements.push_back({entry_body,4,none,0,"div"});
+        uint32_t root_element = 5;
+        uint32_t definition_list_id = none, definition_item_id = none;
         if (!range.card) {
+            const char* dict_name = (options.dictionary_names && source < options.dictionary_names_count)
+                ? options.dictionary_names[source] : nullptr;
             // Mirror the WebView ancestry of one glossary so custom CSS written against
-            // .gloss-content / .definition-item and their inherited properties resolves the same way.
+            // .yomitan-popup / .yomitan-glossary / .gloss-content / .definition-item and
+            // [data-dictionary="..."] resolves the same way.
             auto* dictionary_group = element(doc, "div");
             attribute(dictionary_group,"class","dictionary-group");
+            if (dict_name && *dict_name) attribute(dictionary_group,"data-dictionary",dict_name);
             auto* definition_list = element(doc, "ol");
             attribute(definition_list,"class","definition-list");
             attribute(definition_list,"data-count","1");
@@ -1489,7 +1499,7 @@ struct SourceCompiler {
             auto* definition_content = element(doc, "div");
             attribute(definition_content,"class","definition-item-content");
             auto* gloss_content = element(doc, "div");
-            attribute(gloss_content,"class","gloss-content");
+            attribute(gloss_content,"class","gloss-content yomitan-glossary");
             auto* root = element(doc, "span");
             // buildGlossaryNode() emits span.gloss-plain-text for a JSON-less glossary and
             // span.structured-content for structured content; selectors on either name must match.
@@ -1501,13 +1511,18 @@ struct SourceCompiler {
             append(lxb_dom_interface_node(definition_item), lxb_dom_interface_node(definition_content));
             append(lxb_dom_interface_node(definition_content), lxb_dom_interface_node(gloss_content));
             append(lxb_dom_interface_node(gloss_content), lxb_dom_interface_node(root));
-            elements.push_back({dictionary_group,4,none,0,"div"});
-            elements.push_back({definition_list,5,none,0,"ol"});
-            elements.push_back({definition_item,6,none,0,"li"});
-            elements.push_back({definition_content,7,none,0,"div"});
-            elements.push_back({gloss_content,8,none,0,"div"});
-            elements.push_back({root,9,none,0,"span"});
-            root_element = 10;
+            const auto dictionary_group_id = checked_index(elements.size());
+            elements.push_back({dictionary_group,root_element,none,0,"div"});
+            definition_list_id = checked_index(elements.size());
+            elements.push_back({definition_list,dictionary_group_id,none,0,"ol"});
+            definition_item_id = checked_index(elements.size());
+            elements.push_back({definition_item,definition_list_id,none,0,"li"});
+            const auto definition_content_id = checked_index(elements.size());
+            elements.push_back({definition_content,definition_item_id,none,0,"div"});
+            const auto gloss_content_id = checked_index(elements.size());
+            elements.push_back({gloss_content,definition_content_id,none,0,"div"});
+            root_element = checked_index(elements.size());
+            elements.push_back({root,gloss_content_id,none,0,"span"});
         }
         std::vector<uint32_t> stack{root_element};
         const size_t first = range.first_operation, last = range.end_operation;
@@ -1927,7 +1942,7 @@ struct SourceCompiler {
                 // markers never shadow the outer block's badge.
                 const auto owner_display = output.info[elements[owner_id].style].display;
                 const bool owner_is_block = owner_display != "inline" && owner_display != "inline-block" && owner_display != "inline-flex";
-                if (owner_is_block && owner_id == 7) {
+                if (owner_is_block && owner_id == definition_item_id) {
                     const auto moff = output.save(text);
                     const auto mlen = checked_index(text.size());
                     const auto pid = checked_index(output.paragraphs.size());
@@ -1965,21 +1980,21 @@ struct SourceCompiler {
         dc_profile::add("styled.hidden", styled_hidden.total);
         if (elements[root_element].hidden) return;
         bool wrap_definition_item = false;
-        if (!range.card && root_element == 10 && !options.compact_glossary) {
+        if (!range.card && definition_item_id != none && !options.compact_glossary) {
             const uint32_t def_index = (options.definition_indices && source < options.definition_indices_count && options.definition_indices[source] > 0)
                 ? options.definition_indices[source] : 1u;
-            apply_counters(elements[6].style, static_cast<int>(def_index) - 1);
-            apply_counters(elements[7].style);
-            const auto& def_props = output.computed[elements[7].style];
+            apply_counters(elements[definition_list_id].style, static_cast<int>(def_index) - 1);
+            apply_counters(elements[definition_item_id].style);
+            const auto& def_props = output.computed[elements[definition_item_id].style];
             const auto pad_left = property(def_props, "padding-left");
-            const auto pad_left_n = pad_left.empty() ? std::optional<float>{} : CssNumeric(pad_left, output.styles[elements[7].style].font_size_px, output.base_font_size_px, 0).evaluate(false);
-            if (elements[7].before != none || (pad_left_n && *pad_left_n > 0.01f)) {
+            const auto pad_left_n = pad_left.empty() ? std::optional<float>{} : CssNumeric(pad_left, output.styles[elements[definition_item_id].style].font_size_px, output.base_font_size_px, 0).evaluate(false);
+            if (elements[definition_item_id].before != none || (pad_left_n && *pad_left_n > 0.01f)) {
                 wrap_definition_item = true;
             }
         }
-        block_style = wrap_definition_item ? elements[7].style : elements[root_element].style;
+        block_style = wrap_definition_item ? elements[definition_item_id].style : elements[root_element].style;
         output.flow.push_back({2,block_style,source,none});
-        if (wrap_definition_item) generated(elements[7].before, 7);
+        if (wrap_definition_item) generated(elements[definition_item_id].before, definition_item_id);
         dc_profile::open(styled_flow);
         struct Owners { uint32_t cell,row,table,ruby,block_style,marker_owner,first_run,disclosure,disclosure_open,href_offset,href_bytes; bool block,inline_box; };
         std::vector<Owners> owners;
@@ -2200,6 +2215,10 @@ struct SourceCompiler {
             } else {
                 generated(node.after);
                 if (node.tag == "rt" && ruby != none) { output.rubies[ruby].reading_run_count = checked_index(output.runs.size()) - reading_start; reading_start = none; }
+                if (node.tag == "ruby" && ruby != none &&
+                    output.rubies[ruby].reading_run_count == 0 && output.rubies[ruby].base_run_count == 0) {
+                    output.rubies[ruby].base_run_count = checked_index(output.runs.size()) - output.rubies[ruby].first_base_run;
+                }
                 if (node.tag == "td" || node.tag == "th") {
                     if (cell != none) output.cells[cell].paragraph_count = checked_index(output.paragraphs.size()) - output.cells[cell].first_paragraph;
                 }
@@ -2235,7 +2254,7 @@ struct SourceCompiler {
             }
         }
         flush();
-        output.flow.push_back({3,wrap_definition_item ? elements[7].style : elements[root_element].style,source,none});
+        output.flow.push_back({3,wrap_definition_item ? elements[definition_item_id].style : elements[root_element].style,source,none});
         dc_profile::close(styled_flow);
         dc_profile::add("styled.flow", styled_flow.total);
     }
