@@ -339,6 +339,9 @@ void parse_ruby(const Node& ruby,std::vector<RubyText>& bases,std::vector<RubyTe
       continue;
     }
     if(c->tag=="rt"){
+      // display:none annotations (the reader's hide-furigana rule) produce
+      // no annotation; the base text simply continues.
+      if(!style_of(*c).display)continue;
       flush_base();
       RubyText unit;append_ruby_text(*c,unit);
       anns.push_back(std::move(unit));
@@ -362,6 +365,7 @@ void parse_ruby(const Node& ruby,std::vector<RubyText>& bases,std::vector<RubyTe
       RubyText pending;
       for(const auto& d:c->children){
         if(d->kind==Node::Kind::element&&d->tag=="rt"){
+          if(!style_of(*d).display)continue;
           if(!pending.text.empty() && !whitespace(pending.text))anns.push_back(std::move(pending));
           pending={};
           RubyText unit;append_ruby_text(*d,unit);
@@ -403,8 +407,27 @@ std::vector<RubyPair> pair_ruby(std::vector<RubyText>& bases,std::vector<RubyTex
   return pairs;
 }
 
+bool subtree_has_visible_text(const Node& n){
+  if(n.kind==Node::Kind::text)return !whitespace(n.text);
+  for(const auto& c:n.children)if(subtree_has_visible_text(*c))return true;
+  return false;
+}
+
+// A <ruby> only reserves annotation space when it has a visible <rt>
+// (display:none annotations are the hide-furigana setting).
+bool ruby_has_visible_ann(const Node& ruby){
+  for(const auto& c:ruby.children){
+    if(c->kind!=Node::Kind::element)continue;
+    if(c->tag=="rt"&&style_of(*c).display&&subtree_has_visible_text(*c))return true;
+    if(c->tag=="rtc")for(const auto& d:c->children){
+      if(d->kind==Node::Kind::element&&d->tag=="rt"&&style_of(*d).display&&subtree_has_visible_text(*d))return true;
+    }
+  }
+  return false;
+}
+
 bool contains_ruby(const Node& n){
-  if(n.kind==Node::Kind::element&&n.tag=="ruby")return true;
+  if(n.kind==Node::Kind::element&&n.tag=="ruby"&&ruby_has_visible_ann(n))return true;
   for(const auto& c:n.children)if(contains_ruby(*c))return true;
   return false;
 }
@@ -465,11 +488,16 @@ void shaped_ruby(const Node& n,LayoutResult& out,double w,double h,Flow& flow,
   const bool horizontal=mode==WritingMode::horizontal_tb;
   double extra=flow.extra;
   if(extra<=0){
-    if(horizontal){
-      const auto am=lookup(size*0.5,bold,italic).metrics();
-      extra=am.ascent+am.descent+size*0.08;
-    }else extra=size*0.8;
-    flow.extra=extra;
+    // No visible annotation (e.g. hide-furigana): no ruby space either.
+    bool any_ann=false;
+    for(const auto& a:anns)if(!a.text.empty())any_ann=true;
+    if(any_ann){
+      if(horizontal){
+        const auto am=lookup(size*0.5,bold,italic).metrics();
+        extra=am.ascent+am.descent+size*0.08;
+      }else extra=size*0.8;
+      flow.extra=extra;
+    }
   }
   const auto ruby_style=style_of(n);
   const auto& ts=ruby_style;
@@ -1405,7 +1433,7 @@ LayoutResult layout_shaped_document(const Node& root,double width,double height,
     // One post-order pass marking every node whose subtree contains <ruby>.
     std::unordered_set<const Node*> ruby_nodes;
     const std::function<bool(const Node&)> mark=[&](const Node& node)->bool{
-      bool has=node.kind==Node::Kind::element&&node.tag=="ruby";
+      bool has=node.kind==Node::Kind::element&&node.tag=="ruby"&&ruby_has_visible_ann(node);
       for(const auto& ch:node.children)if(mark(*ch))has=true;
       if(has)ruby_nodes.insert(&node);
       return has;
