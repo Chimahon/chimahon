@@ -449,7 +449,15 @@ class ChimaReaderActivity : NovelReaderActivity() {
 
         lifecycleScope.launch(Dispatchers.Default) {
             val result = try { lookupDeferred?.await() } catch (_: Exception) { null }
-            val firstMatched = result?.results?.firstOrNull()?.matched
+            val firstResult = result?.results?.firstOrNull()
+            val firstMatched = firstResult?.matched
+            if (firstMatched != null) {
+                // Manga parity: the popup frame gets only the matched word, so
+                // its tab/close-chrome show that word instead of the phrase.
+                withContext(Dispatchers.Main) {
+                    lookupState = lookupState?.copy(word = firstMatched)
+                }
+            }
             if (firstMatched != null && resolveAnchorFromWebView) {
                 val matchOffset = word.indexOf(firstMatched).coerceAtLeast(0)
                 val charCount = firstMatched.codePointCount(0, firstMatched.length)
