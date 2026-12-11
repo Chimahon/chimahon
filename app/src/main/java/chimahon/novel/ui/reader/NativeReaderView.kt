@@ -503,7 +503,6 @@ private class NativeReaderSession(private val appContext: Context) {
         var oldBitmap: Bitmap? = null
         val doc = synchronized(lock) {
             oldBitmap = currentBitmap
-            closeDocumentOnlyLocked()
             try {
                 NativeEpub.openDocument(
                     bookHandle, spine, contentWidth, contentHeight, font,
@@ -525,6 +524,11 @@ private class NativeReaderSession(private val appContext: Context) {
             } catch (e: Exception) {
                 android.util.Log.w("NativeReader", "openDocument failed", e)
                 0L
+            }.also { newDoc ->
+                // Close the previous doc only after the new one opened, so a
+                // concurrent layout never closes a doc another layout is
+                // about to install.
+                if (newDoc != 0L) closeDocumentOnlyLocked()
             }
         }
         if (doc == 0L) {
@@ -670,10 +674,17 @@ private class NativeReaderSession(private val appContext: Context) {
     // (no baked margin); the scroll views themselves carry the padding so
     // there is no gutter at page seams. Must be called on the main thread.
 
-    private fun scrollXForPage(page: Int): Int =
-        (if (vertical && NativeEpub.isVerticalRtl(documentHandle)) pageCount - 1 - page else page) * viewportWidth
+    private fun scrollXForPage(page: Int): Int {
+        val slotIndex = if (vertical && NativeEpub.isVerticalRtl(documentHandle)) {
+            pageCount - 1 - page
+        } else {
+            page
+        }
+        // Slot positions include the scroll-view padding.
+        return marginX + slotIndex * viewportWidth
+    }
 
-    private fun scrollYForPage(page: Int): Int = page * viewportHeight
+    private fun scrollYForPage(page: Int): Int = marginY + page * viewportHeight
 
     private fun setupScrollWindow() {
         val root = container ?: return
@@ -718,6 +729,8 @@ private class NativeReaderSession(private val appContext: Context) {
                 if (!continuous || pageCount <= 0) return@post
                 hsv.scrollTo(scrollXForPage(target), 0)
                 updateScrollWindow(target)
+                // Slot renders are async; retry once after they land.
+                hsv.postDelayed({ if (continuous) updateScrollWindow(target) }, 300)
             }
         } else {
             sv.post {
@@ -725,6 +738,7 @@ private class NativeReaderSession(private val appContext: Context) {
                     sv.scrollTo(0, scrollYForPage(target))
                 }
                 updateScrollWindow(target)
+                sv.postDelayed({ if (continuous) updateScrollWindow(target) }, 300)
             }
         }
         reportScrollProgress()
@@ -878,6 +892,8 @@ private class NativeReaderSession(private val appContext: Context) {
                 if (anchor >= 0) scrollAnchors[page] = anchor
                 if (kotlin.math.abs(page - scrollCurrentPage) > 2) {
                     bitmap?.recycle()
+                    // Viewport settled elsewhere: materialize its window.
+                    updateScrollWindow(scrollCurrentPage)
                     return@post
                 }
                 if (bitmap != null) installScrollPage(page, bitmap)
