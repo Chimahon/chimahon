@@ -216,34 +216,6 @@ fun AppearanceSheet(
                 }
             }
 
-            // Reading engine
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Engine", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                ) {
-                    Text("Native reader engine", style = MaterialTheme.typography.bodyMedium)
-                    var nativeEngine by remember { mutableStateOf(false) }
-                    LaunchedEffect(Unit) {
-                        nativeEngine = viewModel.settings.nativeReaderEngine.first()
-                    }
-                    Switch(
-                        checked = nativeEngine,
-                        onCheckedChange = { value ->
-                            nativeEngine = value
-                            scope.launch { viewModel.settings.setNativeReaderEngine(value) }
-                        },
-                    )
-                }
-                Text(
-                    "Native text layout. Image-only chapters show their page image.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
             // Layout Mode
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Mode", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
