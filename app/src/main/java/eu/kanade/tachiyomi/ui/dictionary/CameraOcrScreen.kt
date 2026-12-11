@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
@@ -12,13 +13,16 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -28,6 +32,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -52,6 +57,7 @@ import eu.kanade.tachiyomi.ui.reader.viewer.orderedFullText
 import eu.kanade.tachiyomi.ui.reader.viewer.toOrderedOffset
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.kmk.KMR
@@ -77,6 +83,7 @@ class CameraOcrScreen : Screen() {
 
         val titleText = stringResource(KMR.strings.camera_ocr_title)
         val captureText = stringResource(KMR.strings.camera_ocr_capture)
+        val pickImageText = stringResource(KMR.strings.camera_ocr_pick_image)
         val retakeText = stringResource(KMR.strings.camera_ocr_retake)
         val unavailableText = stringResource(KMR.strings.camera_ocr_unavailable)
         val permissionDeniedText = stringResource(KMR.strings.camera_ocr_permission_denied)
@@ -100,7 +107,9 @@ class CameraOcrScreen : Screen() {
         }
 
         // Only the path is saved; the bitmap is re-decoded after a configuration change.
+        val scope = rememberCoroutineScope()
         var capturePath by rememberSaveable { mutableStateOf<String?>(null) }
+        var captureNonce by rememberSaveable { mutableIntStateOf(0) }
         var bitmap by remember { mutableStateOf<Bitmap?>(null) }
         var errorMessage by remember { mutableStateOf<String?>(null) }
         var isLoading by remember { mutableStateOf(false) }
@@ -116,7 +125,42 @@ class CameraOcrScreen : Screen() {
         var launchError by remember { mutableStateOf<String?>(null) }
         val captureLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { saved ->
             launchError = null
-            capturePath = if (saved) captureFile.absolutePath else null
+            if (saved) {
+                capturePath = captureFile.absolutePath
+                captureNonce++
+            } else if (bitmap == null) {
+                capturePath = null
+            }
+        }
+
+        val galleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            launchError = null
+            scope.launch {
+                val copied = withContext(Dispatchers.IO) {
+                    copyImageToCaptureFile(context, uri, captureFile)
+                }
+                if (copied) {
+                    capturePath = captureFile.absolutePath
+                    captureNonce++
+                } else {
+                    launchError = captureFailedText
+                }
+            }
+        }
+
+        fun launchGallery() {
+            selection = null
+            selectionPanel = null
+            errorMessage = null
+            launchError = null
+            try {
+                galleryLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                )
+            } catch (_: android.content.ActivityNotFoundException) {
+                launchError = captureFailedText
+            }
         }
 
         fun startCapture() {
@@ -149,9 +193,6 @@ class CameraOcrScreen : Screen() {
         fun launchCapture() {
             selection = null
             selectionPanel = null
-            blocks = emptyList()
-            matchedCharCount = 0
-            matchOffset = 0
             errorMessage = null
             launchError = null
             if (context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
@@ -179,7 +220,7 @@ class CameraOcrScreen : Screen() {
             }
         }
 
-        LaunchedEffect(capturePath, activeProfile.languageCode) {
+        LaunchedEffect(capturePath, captureNonce, activeProfile.languageCode) {
             val path = capturePath
             if (path == null) {
                 bitmap?.takeUnless { it.isRecycled }?.recycle()
@@ -189,6 +230,11 @@ class CameraOcrScreen : Screen() {
                 return@LaunchedEffect
             }
 
+            selection = null
+            selectionPanel = null
+            blocks = emptyList()
+            matchedCharCount = 0
+            matchOffset = 0
             isLoading = true
             errorMessage = null
             val decoded = withContext(Dispatchers.IO) { decodeCapture(File(path)) }
@@ -201,7 +247,9 @@ class CameraOcrScreen : Screen() {
                 return@LaunchedEffect
             }
 
+            val previousBitmap = bitmap
             bitmap = decoded
+            previousBitmap?.takeUnless { it.isRecycled }?.recycle()
 
             val language = resolveOcrLanguage(activeProfile.languageCode)
             runCatching {
@@ -232,6 +280,11 @@ class CameraOcrScreen : Screen() {
                         if (bitmap != null) {
                             AppBarActions(
                                 actions = persistentListOf(
+                                    AppBar.Action(
+                                        title = pickImageText,
+                                        icon = Icons.Outlined.PhotoLibrary,
+                                        onClick = ::launchGallery,
+                                    ),
                                     AppBar.Action(
                                         title = retakeText,
                                         icon = Icons.Outlined.PhotoCamera,
@@ -267,6 +320,15 @@ class CameraOcrScreen : Screen() {
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(captureText)
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        OutlinedButton(onClick = ::launchGallery) {
+                            Icon(
+                                imageVector = Icons.Outlined.PhotoLibrary,
+                                contentDescription = null,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(pickImageText)
                         }
                         val message = launchError ?: errorMessage
                         if (message != null) {

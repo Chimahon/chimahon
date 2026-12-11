@@ -322,6 +322,7 @@
     <!-- Camera OCR -->
     <string name="camera_ocr_title">Camera OCR</string>
     <string name="camera_ocr_capture">Take photo</string>
+    <string name="camera_ocr_pick_image">Choose from gallery</string>
     <string name="camera_ocr_retake">Retake</string>
     <string name="camera_ocr_unavailable">No camera app is available on this device.</string>
     <string name="camera_ocr_permission_denied">Camera permission was not granted.</string>
