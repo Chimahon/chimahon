@@ -1199,13 +1199,20 @@ Java_chimahon_nativeepub_NativeEpub_selectionText(JNIEnv* env, jclass, jlong han
     std::string text;
     std::size_t last_end = 0;
     bool first_fragment = true;
-    for (const auto& fragment : doc->page_layouts[std::size_t(page)].fragments) {
-      if (fragment.ruby || fragment.source_end <= fragment.source_begin) continue;
+    bool crossedRuby = false;
+    const auto& all_fragments = doc->page_layouts[std::size_t(page)].fragments;
+    for (std::size_t idx = 0; idx < all_fragments.size(); ++idx) {
+      const auto& fragment = all_fragments[idx];
+      if (fragment.ruby) { crossedRuby = true; continue; }
+      if (fragment.source_end <= fragment.source_begin) continue;
       if (fragment.source_end <= begin || fragment.source_begin >= end) continue;
-      if (!first_fragment && fragment.source_begin > last_end) text.push_back(' ');
+      const bool nextIsRuby = idx + 1 < all_fragments.size() && all_fragments[idx + 1].ruby;
+      if (!first_fragment && fragment.source_begin > last_end && !crossedRuby && !nextIsRuby)
+        text.push_back(' ');
       text += fragment.text;
       last_end = fragment.source_end;
       first_fragment = false;
+      crossedRuby = false;
     }
     return env->NewStringUTF(jni_safe_utf8(text.c_str()).c_str());
   } catch (const std::exception&) {
@@ -1227,12 +1234,15 @@ Java_chimahon_nativeepub_NativeEpub_selectionTrim(JNIEnv*, jclass, jlong handle,
     const auto& fragments = doc->page_layouts[std::size_t(page)].fragments;
     std::size_t last_end = 0;
     bool first_fragment = true;
-    for (const auto& fragment : fragments) {
-      if (fragment.ruby || fragment.source_end <= fragment.source_begin) continue;
+    bool crossedRuby = false;
+    for (std::size_t idx = 0; idx < fragments.size(); ++idx) {
+      const auto& fragment = fragments[idx];
+      if (fragment.ruby) { crossedRuby = true; continue; }
+      if (fragment.source_end <= fragment.source_begin) continue;
       if (fragment.source_end <= std::size_t(begin) || fragment.source_begin >= std::size_t(end))
         continue;
-      if (!first_fragment && fragment.source_begin > last_end) {
-        // Synthetic gap space in the selection text; zero-width in source.
+      const bool nextIsRuby = idx + 1 < fragments.size() && fragments[idx + 1].ruby;
+      if (!first_fragment && fragment.source_begin > last_end && !crossedRuby && !nextIsRuby) {
         entries.push_back({std::max<std::size_t>(fragment.source_begin, std::size_t(begin)),
                            std::max<std::size_t>(fragment.source_begin, std::size_t(begin)), 1});
       }
@@ -1250,6 +1260,7 @@ Java_chimahon_nativeepub_NativeEpub_selectionTrim(JNIEnv*, jclass, jlong handle,
       }
       last_end = fragment.source_end;
       first_fragment = false;
+      crossedRuby = false;
     }
     if (entries.empty()) return -1;
     std::size_t units = 0;
@@ -1298,15 +1309,19 @@ Java_chimahon_nativeepub_NativeEpub_selectionInfo(JNIEnv* env, jclass, jlong han
     std::string text;
     std::size_t last_end = 0;
     bool first_fragment = true;
-    for (const auto& fragment : slice.fragments) {
-      if (fragment.ruby || fragment.source_end <= fragment.source_begin) continue;
+    bool crossedRuby = false;
+    for (std::size_t idx = 0; idx < slice.fragments.size(); ++idx) {
+      const auto& fragment = slice.fragments[idx];
+      if (fragment.ruby) { crossedRuby = true; continue; }
+      if (fragment.source_end <= fragment.source_begin) continue;
       if (!covered(fragment.bounds)) continue;
-      // Space clusters carry no text of their own; the gap in the source range
-      // is what separates words.
-      if (!first_fragment && fragment.source_begin > last_end) text.push_back(' ');
+      const bool nextIsRuby = idx + 1 < slice.fragments.size() && slice.fragments[idx + 1].ruby;
+      if (!first_fragment && fragment.source_begin > last_end && !crossedRuby && !nextIsRuby)
+        text.push_back(' ');
       text += fragment.text;
       last_end = fragment.source_end;
       first_fragment = false;
+      crossedRuby = false;
     }
     std::ostringstream out;
     out << "{\"text\":" << json_string(text) << ",\"rects\":[";
@@ -1381,15 +1396,20 @@ Java_chimahon_nativeepub_NativeEpub_selectionLookup(JNIEnv* env, jclass, jlong h
     std::vector<std::size_t> starts;  // joined offset of each fragment
     std::vector<std::size_t> ends;
     std::vector<const epub::Fragment*> vis;
-    for (const auto& f : fragments) {
-      if (f.ruby || f.source_end <= f.source_begin) continue;
-      if (!vis.empty() && f.source_begin > vis.back()->source_end) {
+    bool crossedRuby = false;
+    for (std::size_t idx = 0; idx < fragments.size(); ++idx) {
+      const auto& f = fragments[idx];
+      if (f.ruby) { crossedRuby = true; continue; }
+      if (f.source_end <= f.source_begin) continue;
+      const bool nextIsRuby = idx + 1 < fragments.size() && fragments[idx + 1].ruby;
+      if (!vis.empty() && f.source_begin > vis.back()->source_end && !crossedRuby && !nextIsRuby) {
         joined.push_back(' ');
       }
       starts.push_back(joined.size());
       joined += f.text;
       ends.push_back(joined.size());
       vis.push_back(&f);
+      crossedRuby = false;
     }
     if (vis.empty())
       return env->NewStringUTF(jni_safe_utf8(std::string("{\"word\":\"\",\"sentence\":\"\",\"rects\":[]}").c_str()).c_str());
@@ -1428,13 +1448,19 @@ Java_chimahon_nativeepub_NativeEpub_selectionLookup(JNIEnv* env, jclass, jlong h
     {
       std::size_t last_end = 0;
       bool first_frag = true;
-      for (const auto& f : fragments) {
-        if (f.ruby || f.source_end <= f.source_begin) continue;
+      bool crossedRuby = false;
+      for (std::size_t idx = 0; idx < fragments.size(); ++idx) {
+        const auto& f = fragments[idx];
+        if (f.ruby) { crossedRuby = true; continue; }
+        if (f.source_end <= f.source_begin) continue;
         if (f.source_end <= std::size_t(begin) || f.source_begin >= std::size_t(end)) continue;
-        if (!first_frag && f.source_begin > last_end) word.push_back(' ');
+        const bool nextIsRuby = idx + 1 < fragments.size() && fragments[idx + 1].ruby;
+        if (!first_frag && f.source_begin > last_end && !crossedRuby && !nextIsRuby)
+          word.push_back(' ');
         word += f.text;
         last_end = f.source_end;
         first_frag = false;
+        crossedRuby = false;
       }
     }
     const std::string sentence = joined.substr(s_begin, s_end - s_begin);

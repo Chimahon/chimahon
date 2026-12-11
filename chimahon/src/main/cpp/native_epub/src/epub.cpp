@@ -1,5 +1,4 @@
 ﻿#include "epub.hpp"
-#include "geometry.hpp"
 #include "xhtml.hpp"
 
 #include <algorithm>
@@ -635,29 +634,10 @@ std::pair<std::size_t, std::size_t> Book::word_range(int spine, std::size_t offs
         const auto end_at = [&sources](std::size_t i) -> std::size_t {
             return i < sources.size() ? sources[i] : sources.back();
         };
-        // Same script class both ways.
-        struct Span { std::size_t start; epub::CharClass cls; };
-        std::vector<Span> spans;
-        for (std::size_t p = 0; p < text.size();) {
-            std::size_t len = 1;
-            const char32_t cp = epub::decode_utf8_at(text, p, len);
-            spans.push_back({p, epub::classify_char(cp)});
-            p += len;
-        }
-        std::size_t tap_span = 0;
-        for (std::size_t i = 0; i < spans.size(); ++i) {
-            if (spans[i].start <= at) tap_span = i; else break;
-        }
-        std::size_t lo = tap_span, hi = tap_span;
-        const epub::CharClass tap_cls = spans.empty() ? epub::CharClass::Other : spans[tap_span].cls;
-        if (tap_cls != epub::CharClass::Other) {
-            while (lo > 0 && spans[lo - 1].cls == tap_cls && !boundary(spans[lo - 1].start)) --lo;
-            while (hi + 1 < spans.size() && spans[hi + 1].cls == tap_cls && !boundary(spans[hi + 1].start)) ++hi;
-        }
-        std::size_t left = spans.empty() ? at : spans[lo].start;
-        std::size_t right = spans.empty() ? at + 1
-            : spans[hi].start + (hi + 1 < spans.size() ? spans[hi + 1].start - spans[hi].start
-                                                       : text.size() - spans[hi].start);
+        std::size_t left = at;
+        std::size_t right = at + 1;
+        while (left > 0 && !boundary(left - 1)) --left;
+        while (right < text.size() && !boundary(right)) ++right;
         while (left < right && std::isspace(static_cast<unsigned char>(text[left]))) ++left;
         while (right > left && std::isspace(static_cast<unsigned char>(text[right - 1]))) --right;
         if (right <= left) return {offset, offset};
