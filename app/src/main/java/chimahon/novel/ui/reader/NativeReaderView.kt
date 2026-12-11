@@ -410,6 +410,8 @@ private class NativeReaderSession(private val appContext: Context) {
             page?.visibility = View.GONE
             setupScrollWindow()
         } else {
+            // Restore from the page visible at screen center.
+            if (pageCount > 0) pageIndex = visibleScrollPageAtCenter()
             clearScrollWindow()
             page?.visibility = View.VISIBLE
             if (documentHandle != 0L) {
@@ -797,9 +799,9 @@ private class NativeReaderSession(private val appContext: Context) {
 
     private fun onScrollVisible() {
         val target = visibleScrollPageAtCenter()
+        if (pageIndex != target) pageIndex = target
         if (target == scrollCurrentPage) return
         scrollCurrentPage = target
-        pageIndex = target
         updateScrollWindow(target)
         onPageTurned()
         reportScrollProgress()
@@ -1041,18 +1043,24 @@ private class NativeReaderSession(private val appContext: Context) {
         reportScrollProgress()
     }
 
+    private var lastReportedProgress = -1.0
+
     private fun reportScrollProgress() {
         if (pageCount <= 0 || documentHandle == 0L) return
         val anchor = scrollAnchors[scrollCurrentPage]
             ?: NativeEpub.pageAnchor(documentHandle, scrollCurrentPage)
         val total = NativeEpub.pageAnchor(documentHandle, pageCount - 1)
-        if (anchor >= 0 && total > 0) {
-            onProgressChanged((anchor.toDouble() / total).coerceIn(0.0, 1.0))
+        val p = if (anchor >= 0 && total > 0) {
+            (anchor.toDouble() / total).coerceIn(0.0, 1.0)
+        } else if (pageCount == 1) {
+            0.0
         } else {
-            onProgressChanged(
-                if (pageCount == 1) 0.0 else scrollCurrentPage.toDouble() / (pageCount - 1)
-            )
+            scrollCurrentPage.toDouble() / (pageCount - 1)
         }
+        // Same value: skip (avoids recomposition -> relayout loops).
+        if (p == lastReportedProgress) return
+        lastReportedProgress = p
+        onProgressChanged(p)
     }
 
     private fun jumpToFragment(id: String) {
@@ -1142,11 +1150,16 @@ private class NativeReaderSession(private val appContext: Context) {
         if (pageCount <= 0 || documentHandle == 0L) return
         val anchor = NativeEpub.pageAnchor(documentHandle, pageIndex)
         val total = NativeEpub.pageAnchor(documentHandle, pageCount - 1)
-        if (anchor >= 0 && total > 0) {
-            onProgressChanged((anchor.toDouble() / total).coerceIn(0.0, 1.0))
+        val p = if (anchor >= 0 && total > 0) {
+            (anchor.toDouble() / total).coerceIn(0.0, 1.0)
+        } else if (pageCount == 1) {
+            0.0
         } else {
-            onProgressChanged(if (pageCount == 1) 0.0 else pageIndex.toDouble() / (pageCount - 1))
+            pageIndex.toDouble() / (pageCount - 1)
         }
+        if (p == lastReportedProgress) return
+        lastReportedProgress = p
+        onProgressChanged(p)
     }
 
     // Monotonic token: only the latest paged render request may install.
