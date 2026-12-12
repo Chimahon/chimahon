@@ -70,6 +70,7 @@ fun NativeReaderView(
     isPopupActive: Boolean = false,
     hudVisible: Boolean = false,
     onTextSelected: (word: String, sentence: String, x: Float, y: Float, w: Float, h: Float) -> Unit = { _, _, _, _, _, _ -> },
+    onSelectionActionsRequested: (begin: Int, end: Int, text: String) -> Unit = { _, _, _ -> },
     onSentenceReady: (sentence: String) -> Unit = {},
     onDismissPopupRequested: () -> Unit = {},
     onInternalLinkClicked: (url: String) -> Unit = {},
@@ -136,6 +137,19 @@ fun NativeReaderView(
                             onSelectionRectsReceived?.invoke(json)
                         }
                     }
+                    is ReaderCommand.AddHighlight ->
+                        viewModel.addHighlight(cmd.spine, cmd.begin, cmd.end, cmd.text, cmd.color)
+                    is ReaderCommand.DeleteHighlight -> viewModel.deleteHighlight(cmd.id)
+                    is ReaderCommand.SetHighlights -> session.setHighlights(cmd.highlights)
+                    is ReaderCommand.JumpToOffset -> session.jumpToOffset(cmd.spine, cmd.offset)
+                    is ReaderCommand.SearchBook -> {
+                        val hits = withContext(Dispatchers.IO) {
+                            session.searchInBook(cmd.query, cmd.limit)
+                        }
+                        viewModel.onSearchResults(
+                            hits.map { ReaderViewModel.SearchHit(it.spine, it.offset, it.snippet) },
+                        )
+                    }
                 }
             }
         }
@@ -160,7 +174,7 @@ fun NativeReaderView(
                         onTapTop, onTapBottom, swipeThresholdPx, tapZonePercent,
                         isPopupActive, onTextSelected, onSentenceReady,
                         onDismissPopupRequested, onInternalLinkClicked, onPageTurned,
-                        onImageTapped)
+                        onImageTapped, onSelectionActionsRequested)
                 }
             },
             update = { view ->
@@ -212,6 +226,8 @@ private class NativeReaderSession(private val appContext: Context) {
     private var popupActive = false
     private var hudVisible = false
     private var onTextSelected: (String, String, Float, Float, Float, Float) -> Unit = { _, _, _, _, _, _ -> }
+    private var storedHighlights: List<tachiyomi.domain.novel.model.NovelHighlight> = emptyList()
+    private var onSelectionActionsRequested: (begin: Int, end: Int, text: String) -> Unit = { _, _, _ -> }
     private var onSentenceReady: (String) -> Unit = {}
     private var onDismissPopupRequested: () -> Unit = {}
     private var onInternalLinkClicked: (String) -> Unit = {}
@@ -266,6 +282,7 @@ private class NativeReaderSession(private val appContext: Context) {
         onInternalLinkClicked: (String) -> Unit,
         onPageTurned: () -> Unit,
         onImageTapped: (String) -> Unit,
+        onSelectionActionsRequested: (begin: Int, end: Int, text: String) -> Unit = { _, _, _ -> },
     ) {
         this.container = page
         this.page = page.pagedView
@@ -291,6 +308,7 @@ private class NativeReaderSession(private val appContext: Context) {
         this.onInternalLinkClicked = onInternalLinkClicked
         this.onPageTurned = onPageTurned
         this.onImageTapped = onImageTapped
+        this.onSelectionActionsRequested = onSelectionActionsRequested
         continuous = settings.continuousMode
         page.pagedView.selectionListener = object : NativePageView.SelectionListener {
             override fun onSelectionStart(x: Float, y: Float): Boolean = selectionStart(x, y)
@@ -552,6 +570,7 @@ private class NativeReaderSession(private val appContext: Context) {
             if (oldBitmap != null && oldBitmap !== currentBitmap) oldBitmap?.recycle()
             if (continuous) {
                 setupScrollWindow()
+                refreshHighlightVisuals()
             } else {
                 clearScrollWindow()
                 showPage(pageIndex, animate = false)
@@ -1035,6 +1054,20 @@ private class NativeReaderSession(private val appContext: Context) {
         @Suppress("UNUSED_EXPRESSION") root
     }
 
+    private fun scrollByPageTo(target: Int) {
+        if (pageCount <= 0) return
+        val t = target.coerceIn(0, pageCount - 1)
+        scrollCurrentPage = t
+        pageIndex = t
+        updateScrollWindow(t)
+        if (vertical) {
+            hScrollView?.scrollTo(scrollXForPage(t), 0)
+        } else {
+            scrollView?.scrollTo(0, scrollYForPage(t))
+        }
+        reportScrollProgress()
+    }
+
     private fun scrollByPage(delta: Int) {
         if (pageCount <= 0) return
         if (delta > 0 && scrollCurrentPage >= pageCount - 1) {
@@ -1223,6 +1256,7 @@ private class NativeReaderSession(private val appContext: Context) {
                 }
                 // Re-pin selection/highlight rects for the new page.
                 refreshSelectionRects()
+                refreshHighlightVisuals()
             }
         }
     }
@@ -1527,7 +1561,11 @@ private class NativeReaderSession(private val appContext: Context) {
                 val y = loc[1] + (lastRect?.getOrElse(1) { 0f } ?: 0f)
                 val w = lastRect?.getOrElse(2) { 0f } ?: 0f
                 val h = lastRect?.getOrElse(3) { 0f } ?: 0f
-                if (fromLookup) onTextSelected(word, sentence, x, y, w, h)
+                if (fromLookup) {
+                    onTextSelected(word, sentence, x, y, w, h)
+                } else if (word.isNotBlank()) {
+                    onSelectionActionsRequested(begin, end, word)
+                }
             }
         }
     }
@@ -1695,9 +1733,81 @@ private class NativeReaderSession(private val appContext: Context) {
                 val y = (lastRect?.getOrElse(1) { 0f } ?: 0f) + marginY
                 val w = lastRect?.getOrElse(2) { 0f } ?: 0f
                 val h = lastRect?.getOrElse(3) { 0f } ?: 0f
-                if (fromLookup) onTextSelected(word, sentence, x, y, w, h)
+                if (fromLookup) {
+                    onTextSelected(word, sentence, x, y, w, h)
+                } else if (word.isNotBlank()) {
+                    onSelectionActionsRequested(begin, end, word)
+                }
             }
         }
+    }
+
+    data class SearchHit(val spine: Int, val offset: Int, val snippet: String)
+
+    fun searchInBook(query: String, limit: Int = 100): List<SearchHit> {
+        val handle = synchronized(lock) { bookHandle }
+        if (handle == 0L || query.isBlank()) return emptyList()
+        return try {
+            val json = NativeEpub.search(handle, query, limit)
+            val arr = org.json.JSONArray(json)
+            List(arr.length()) { i ->
+                val o = arr.optJSONObject(i) ?: org.json.JSONObject()
+                SearchHit(
+                    spine = o.optInt("spine", -1),
+                    offset = o.optInt("offset", 0),
+                    snippet = o.optString("snippet", ""),
+                )
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun setHighlights(list: List<tachiyomi.domain.novel.model.NovelHighlight>) {
+        storedHighlights = list
+        refreshHighlightVisuals()
+    }
+
+    fun jumpToOffset(spine: Int, offset: Int) {
+        if (documentHandle == 0L || loadedSpine != spine) return
+        val target = NativeEpub.pageForSource(documentHandle, offset)
+        if (target !in 0 until pageCount) return
+        (container ?: page)?.post {
+            if (continuous) {
+                scrollByPageTo(target)
+            } else {
+                showPage(target, animate = false)
+                reportProgress()
+            }
+        }
+    }
+
+    private fun refreshHighlightVisuals() {
+        if (documentHandle == 0L) return
+        if (continuous) {
+            for ((p, view) in scrollPageViews) {
+                view.setHighlights(highlightRectsFor(p, applyMargin = false))
+            }
+        } else {
+            page?.setHighlights(highlightRectsFor(pageIndex, applyMargin = true))
+        }
+    }
+
+    private fun highlightRectsFor(page: Int, applyMargin: Boolean): List<RectF> {
+        if (documentHandle == 0L || page !in 0 until pageCount) return emptyList()
+        val out = ArrayList<RectF>()
+        for (h in storedHighlights) {
+            if (h.spine != loadedSpine || h.end <= h.begin) continue
+            val flat = NativeEpub.selectionRects(documentHandle, page, h.begin, h.end)
+            val mx = if (applyMargin) marginX.toFloat() else 0f
+            val my = if (applyMargin) marginY.toFloat() else 0f
+            var i = 0
+            while (i + 3 < flat.size) {
+                out += RectF(flat[i] + mx, flat[i + 1] + my, flat[i] + flat[i + 2] + mx, flat[i + 1] + flat[i + 3] + my)
+                i += 4
+            }
+        }
+        return out
     }
 
     fun clearSelection() {
@@ -1823,8 +1933,10 @@ private class NativePageView(context: Context) : View(context) {
     private var draggingHandle = -1
     private var longPressFired = false
     private var selectionRects: List<RectF> = emptyList()
+    private var highlights: List<RectF> = emptyList()
     private var handles: Pair<PointF, PointF>? = null
     private val selectionPaint = Paint().apply { color = 0x553F7DFF; style = Paint.Style.FILL }
+    private val highlightPaint = Paint().apply { color = 0x66FFC107; style = Paint.Style.FILL }
     private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = runCatching {
             val ta = context.obtainStyledAttributes(intArrayOf(androidx.appcompat.R.attr.colorPrimary))
@@ -1942,6 +2054,11 @@ private class NativePageView(context: Context) : View(context) {
         invalidate()
     }
 
+    fun setHighlights(rects: List<RectF>) {
+        highlights = rects
+        invalidate()
+    }
+
     /** True while [candidate] is the live or animating-out page bitmap. */
     fun isBitmapInUse(candidate: Bitmap): Boolean =
         candidate === bitmap || candidate === previousBitmap
@@ -1966,6 +2083,9 @@ private class NativePageView(context: Context) : View(context) {
             canvas.drawBitmap(bmp, newX, offsetY, bitmapPaint)
         } else {
             canvas.drawBitmap(bmp, offsetX, offsetY, bitmapPaint)
+        }
+        for (rect in highlights) {
+            canvas.drawRect(rect, highlightPaint)
         }
         for (rect in selectionRects) {
             val corner = (minOf(rect.width(), rect.height()) * 0.22f).coerceAtMost(resources.displayMetrics.density * 6f)

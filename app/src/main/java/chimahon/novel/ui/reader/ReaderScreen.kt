@@ -49,7 +49,7 @@ private sealed interface ReaderLoadState {
 }
 
 enum class ActiveSheet {
-    Appearance, Chapters, Statistics
+    Appearance, Chapters, Statistics, Highlights, Search
 }
 
 @Composable
@@ -79,6 +79,10 @@ fun ReaderScreen(
     val showHudNow by rememberUpdatedState(showHud)
     var activeSheet by remember { mutableStateOf<ActiveSheet?>(null) }
     var tappedImageUri by remember { mutableStateOf<String?>(null) }
+    var selectionAction by remember {
+        mutableStateOf<Triple<Int, Int, String>?>(null)
+    }
+    var showSearch by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val settings = remember(settingsNamespace) { chimahon.novel.data.NovelReaderSettings(context, settingsNamespace) }
 
@@ -382,6 +386,9 @@ fun ReaderScreen(
                             isPopupActive = isPopupActive,
                             hudVisible = showHud,
                             onTextSelected = { word, sentence, x, y, w, h -> onLookupRequested(word, sentence, x, y, w, h) },
+                            onSelectionActionsRequested = { begin, end, text ->
+                                selectionAction = Triple(begin, end, text)
+                            },
                             onSentenceReady = onSentenceReady,
                             onDismissPopupRequested = onDismissPopupRequested,
                             onInternalLinkClicked = { viewModel.jumpToUrl(it) },
@@ -456,6 +463,7 @@ fun ReaderScreen(
                     title = readyVm.document.title().orEmpty(),
                     onBack = onBack,
                     onToggleHud = { onShowHudChanged(false) },
+                    onOpenSearch = { activeSheet = ActiveSheet.Search },
                     backgroundColor = currentSettings.backgroundColor,
                     contentColor = currentSettings.textColor,
                     // Background first (edge-to-edge, behind the status bar),
@@ -465,6 +473,39 @@ fun ReaderScreen(
                         .background(Color(currentSettings.backgroundColor).copy(alpha = 0.9f))
                         .statusBarsPadding()
                 )
+            }
+
+            // Selection action bar (long-press): Highlight / Copy / Clear.
+            selectionAction?.let { (begin, end, text) ->
+                Surface(
+                    color = Color(currentSettings.backgroundColor).copy(alpha = 0.95f),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .windowInsetsPadding(WindowInsets.navigationBars),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextButton(onClick = {
+                            readyVm.addHighlight(readyVm.index, begin, end, text)
+                            selectionAction = null
+                        }) { Text("Highlight") }
+                        TextButton(onClick = {
+                            val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("text", text))
+                            selectionAction = null
+                        }) { Text("Copy") }
+                        TextButton(onClick = {
+                            readyVm.bridge.send(ReaderCommand.ClearSelection)
+                            selectionAction = null
+                        }) { Text("Clear") }
+                    }
+                }
             }
 
             // Bottom HUD
@@ -486,6 +527,7 @@ fun ReaderScreen(
                     onOpenChapters = { activeSheet = ActiveSheet.Chapters },
                     onOpenAppearance = { activeSheet = ActiveSheet.Appearance },
                     onOpenStatistics = { activeSheet = ActiveSheet.Statistics },
+                    onOpenHighlights = { activeSheet = ActiveSheet.Highlights },
                 )
             }
         }
@@ -504,6 +546,8 @@ fun ReaderScreen(
                             ActiveSheet.Appearance -> AppearanceSheet(viewModel, additionalSettings) { activeSheet = null }
                             ActiveSheet.Chapters -> ChapterListSheet(viewModel) { activeSheet = null }
                             ActiveSheet.Statistics -> StatisticsSheet(viewModel) { activeSheet = null }
+                            ActiveSheet.Highlights -> HighlightsSheet(viewModel) { activeSheet = null }
+                            ActiveSheet.Search -> SearchSheet(viewModel) { activeSheet = null }
                         }
                     }
                 }
@@ -552,6 +596,7 @@ private fun ReaderTopBar(
     title: String,
     onBack: () -> Unit,
     onToggleHud: () -> Unit,
+    onOpenSearch: () -> Unit = {},
     backgroundColor: Int,
     contentColor: Int,
     modifier: Modifier = Modifier
@@ -579,6 +624,15 @@ private fun ReaderTopBar(
                 )
             }
         },
+        actions = {
+            IconButton(onClick = onOpenSearch) {
+                Icon(
+                    Icons.Default.Search,
+                    contentDescription = "Search",
+                    tint = Color(contentColor)
+                )
+            }
+        },
         colors = TopAppBarDefaults.topAppBarColors(
             // Transparent: the caller draws the edge-to-edge background
             // behind the status-bar inset.
@@ -598,6 +652,7 @@ private fun ReaderBottomBar(
     onOpenChapters: () -> Unit,
     onOpenAppearance: () -> Unit,
     onOpenStatistics: () -> Unit,
+    onOpenHighlights: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Row(
@@ -638,6 +693,13 @@ private fun ReaderBottomBar(
                 Icon(
                     Icons.Outlined.QueryStats,
                     contentDescription = "Statistics",
+                    tint = Color(contentColor)
+                )
+            }
+            IconButton(onClick = onOpenHighlights) {
+                Icon(
+                    Icons.Default.Highlight,
+                    contentDescription = "Highlights",
                     tint = Color(contentColor)
                 )
             }

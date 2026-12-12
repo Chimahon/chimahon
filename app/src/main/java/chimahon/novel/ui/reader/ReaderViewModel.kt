@@ -66,6 +66,11 @@ sealed interface ReaderCommand {
     data object ClearSelection : ReaderCommand
     data class HighlightSelection(val charCount: Int) : ReaderCommand
     data class GetSelectionRects(val charCount: Int, val startOffset: Int = 0) : ReaderCommand
+    data class AddHighlight(val spine: Int, val begin: Int, val end: Int, val text: String, val color: Int) : ReaderCommand
+    data class DeleteHighlight(val id: Long) : ReaderCommand
+    data class SetHighlights(val highlights: List<tachiyomi.domain.novel.model.NovelHighlight>) : ReaderCommand
+    data class JumpToOffset(val spine: Int, val offset: Int) : ReaderCommand
+    data class SearchBook(val query: String, val limit: Int = 100) : ReaderCommand
 }
 
 data class ReaderSettings(
@@ -326,6 +331,44 @@ class ReaderViewModel(
     private val ttuStatsRepository: tachiyomi.domain.novel.repository.NovelReadingStatsRepository? by lazy {
         runCatching { Injekt.get<tachiyomi.domain.novel.repository.NovelReadingStatsRepository>() }.getOrNull()
     }
+    private val highlightRepository: tachiyomi.domain.novel.repository.NovelHighlightRepository? by lazy {
+        runCatching { Injekt.get<tachiyomi.domain.novel.repository.NovelHighlightRepository>() }.getOrNull()
+    }
+
+    /** Saved highlights for this book (DB-backed; sidecar fallback when unregistered). */
+    var highlights by mutableStateOf<List<tachiyomi.domain.novel.model.NovelHighlight>>(emptyList())
+        private set
+
+    data class SearchHit(val spine: Int, val offset: Int, val snippet: String)
+
+    var searchResults by mutableStateOf<List<SearchHit>>(emptyList())
+        private set
+
+    fun searchInBook(query: String) {
+        if (query.isBlank()) {
+            searchResults = emptyList()
+            return
+        }
+        bridge.send(ReaderCommand.SearchBook(query))
+    }
+
+    fun onSearchResults(hits: List<SearchHit>) {
+        searchResults = hits
+    }
+
+    fun jumpToSearchHit(spine: Int, offset: Int) {
+        if (spine != index) {
+            scope.launch(Dispatchers.IO) {
+                val progress = currentProgressForChapter(spine)
+                withContext(Dispatchers.Main) {
+                    loadChapter(spine, progress)
+                    bridge.send(ReaderCommand.JumpToOffset(spine, offset))
+                }
+            }
+        } else {
+            bridge.send(ReaderCommand.JumpToOffset(spine, offset))
+        }
+    }
     private var ttuSyncExportJob: Job? = null
     var isSyncing by mutableStateOf(false)
         private set
@@ -473,6 +516,25 @@ class ReaderViewModel(
         lastSavedChapterIndex = index
         lastSavedProgress = currentProgress
         lastSavedCharacterCount = totalExploredCharCount
+
+        // Highlights (DB row id when registered; sidecar otherwise).
+        scope.launch(Dispatchers.IO) {
+            val novelId = openNovel?.id
+            val repo = highlightRepository
+            if (novelId != null && repo != null) {
+                val loaded = runCatching { repo.getByNovelId(novelId) }.getOrNull().orEmpty()
+                highlights = loaded
+                bridge.send(ReaderCommand.SetHighlights(loaded))
+                repo.subscribeByNovelId(novelId).collect { list ->
+                    highlights = list
+                    bridge.send(ReaderCommand.SetHighlights(list))
+                }
+            } else {
+                val loaded = runCatching { BookStorage.loadHighlights(rootUrl) }.getOrNull().orEmpty()
+                highlights = loaded
+                bridge.send(ReaderCommand.SetHighlights(loaded))
+            }
+        }
 
         val stats = runBlocking(Dispatchers.IO) { loadPersistedStatistics() }
         if (stats != null) {
@@ -1381,6 +1443,73 @@ class ReaderViewModel(
         val currentChapterChars = document.getChapterCharacters(index)
         count += (currentChapterChars * progress).toInt()
         return count
+    }
+
+    fun addHighlight(spine: Int, begin: Int, end: Int, text: String, color: Int = android.graphics.Color.YELLOW) {
+        if (incognitoMode || end <= begin || text.isBlank()) return
+        val now = System.currentTimeMillis()
+        val entry = tachiyomi.domain.novel.model.NovelHighlight(
+            id = 0L,
+            novelId = openNovel?.id ?: -1L,
+            chapterUrl = currentChapterUrl(),
+            spine = spine,
+            begin = begin,
+            end = end,
+            text = text,
+            color = color,
+            createdAt = now,
+            updatedAt = now,
+            version = 0L,
+            deleted = false,
+        )
+        scope.launch(Dispatchers.IO) {
+            val novelId = openNovel?.id
+            val repo = highlightRepository
+            if (novelId != null && repo != null) {
+                runCatching { repo.insert(entry) }
+            } else {
+                highlights = highlights + entry.copy(id = -System.nanoTime())
+                runCatching { BookStorage.saveHighlights(highlights, rootUrl) }
+                bridge.send(ReaderCommand.SetHighlights(highlights))
+            }
+        }
+    }
+
+    fun deleteHighlight(id: Long) {
+        scope.launch(Dispatchers.IO) {
+            val repo = highlightRepository
+            if (openNovel != null && repo != null) {
+                runCatching { repo.softDelete(id) }
+            } else {
+                highlights = highlights.filter { it.id != id }
+                runCatching { BookStorage.saveHighlights(highlights, rootUrl) }
+                bridge.send(ReaderCommand.SetHighlights(highlights))
+            }
+        }
+    }
+
+    fun jumpToHighlight(highlight: tachiyomi.domain.novel.model.NovelHighlight) {
+        if (highlight.spine != index) {
+            scope.launch(Dispatchers.IO) {
+                val progress = currentProgressForChapter(highlight.spine)
+                withContext(Dispatchers.Main) {
+                    loadChapter(highlight.spine, progress)
+                    bridge.send(ReaderCommand.JumpToOffset(highlight.spine, highlight.begin))
+                }
+            }
+        } else {
+            bridge.send(ReaderCommand.JumpToOffset(highlight.spine, highlight.begin))
+        }
+    }
+
+    private fun currentChapterUrl(): String =
+        document.getChapterHref(index) ?: document.getChapterHref(0) ?: ""
+
+    private suspend fun currentProgressForChapter(spine: Int): Double {
+        val chapters = runCatching {
+            novelRepos?.second?.getChaptersByNovelId(openNovel?.id ?: -1L)
+        }.getOrNull().orEmpty()
+        return chapters.getOrNull(spine)?.progress?.coerceIn(0.0, 1.0) ?: 0.0
     }
 
     private fun persistBookmark(progress: Double, force: Boolean = false) {

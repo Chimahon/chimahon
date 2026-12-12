@@ -102,6 +102,14 @@ object BookStorage {
             null
         }
     }
+    fun saveHighlights(highlights: List<tachiyomi.domain.novel.model.NovelHighlight>, directory: File) {
+        save(highlights, directory, FileNames.highlights)
+    }
+
+    fun loadHighlights(directory: File): List<tachiyomi.domain.novel.model.NovelHighlight> {
+        return load<List<tachiyomi.domain.novel.model.NovelHighlight>>(directory, FileNames.highlights).orEmpty()
+    }
+
     fun saveBookmark(bookmark: Bookmark, directory: File) {
         save(bookmark, directory, FileNames.bookmark)
     }
