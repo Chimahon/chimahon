@@ -111,6 +111,7 @@ object Marker {
     const val POPUP_SELECTION_TEXT = "popup-selection-text"
     const val SELECTED_GLOSSARY = "selected-glossary"
     const val SELECTED_GLOSSARY_NO_FALLBACK = "selected-glossary-no-fallback"
+    const val SELECTED_GLOSSARY_FIRST_FALLBACK = "selected-glossary-first-fallback"
     const val MEDIA_NAME = "media-name"
     const val WORD_AUDIO = "word-audio"
     const val SENTENCE_AUDIO = "sentence-audio"
@@ -118,7 +119,7 @@ object Marker {
     val ALL: List<String> = listOf(
         // Core/Common
         EXPRESSION, READING, GLOSSARY, SENTENCE, SCREENSHOT, COVER, WORD_AUDIO, AUDIO,
-        SELECTED_GLOSSARY, SELECTED_GLOSSARY_NO_FALLBACK, SINGLE_GLOSSARY,
+        SELECTED_GLOSSARY, SELECTED_GLOSSARY_NO_FALLBACK, SELECTED_GLOSSARY_FIRST_FALLBACK, SINGLE_GLOSSARY,
 
         // Furigana
         FURIGANA, FURIGANA_PLAIN,
@@ -1206,6 +1207,29 @@ object AnkiCardCreator {
         }
         Marker.POPUP_SELECTION_TEXT -> popupSelection?.let { escapeHtmlWithLineBreaks(it) } ?: ""
         Marker.SELECTED_GLOSSARY -> {
+            val selected = selectedDict?.takeIf { it.isNotBlank() }
+            if (selected != null) {
+                buildGlossary(
+                    exportOptions.orderedGlossaries,
+                    brief = false,
+                    noDictTag = false,
+                    firstOnly = false,
+                    dictionaryFilter = selected,
+                    styles = styles,
+                    exportMedia = exportMedia,
+                )
+            } else {
+                renderMarker(
+                    Marker.GLOSSARY,
+                    result,
+                    glossaryIndex = glossaryIndex,
+                    styles = styles,
+                    exportMedia = exportMedia,
+                    exportOptions = exportOptions,
+                )
+            }
+        }
+        Marker.SELECTED_GLOSSARY_FIRST_FALLBACK -> {
             val selected = selectedDict?.takeIf { it.isNotBlank() }
             if (selected != null) {
                 buildGlossary(

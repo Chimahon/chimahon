@@ -371,6 +371,7 @@ private val markerSections = listOf(
             Marker.BILINGUAL_DEFINITION,
             Marker.SELECTED_GLOSSARY,
             Marker.SELECTED_GLOSSARY_NO_FALLBACK,
+            Marker.SELECTED_GLOSSARY_FIRST_FALLBACK,
             Marker.SINGLE_GLOSSARY,
         ),
     ),
@@ -471,6 +472,7 @@ private val markerDisplayLabels: Map<String, String> = Marker.ALL_WITH_TODO.asso
         Marker.POPUP_SELECTION_TEXT -> "${prefix}Popup Selection"
         Marker.SELECTED_GLOSSARY -> "${prefix}Selected Glossary"
         Marker.SELECTED_GLOSSARY_NO_FALLBACK -> "${prefix}Selected Glossary No Fallback"
+        Marker.SELECTED_GLOSSARY_FIRST_FALLBACK -> "${prefix}Selected Glossary First Fallback"
         else -> marker
     }
 }
