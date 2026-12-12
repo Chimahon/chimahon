@@ -501,16 +501,6 @@ object AnkiCardCreator {
         }
     }
 
-    private fun filterToSingleGlossary(result: LookupResult, glossaryIndex: Int): LookupResult {
-        val glossary = result.term.glossaries.getOrNull(glossaryIndex) ?: return result
-        val filteredGlossaries = arrayOf(glossary)
-        return result.copy(
-            term = result.term.copy(
-                glossaries = filteredGlossaries,
-            ),
-        )
-    }
-
     suspend fun checkExistingCards(
         context: Context,
         expressions: List<String>,
