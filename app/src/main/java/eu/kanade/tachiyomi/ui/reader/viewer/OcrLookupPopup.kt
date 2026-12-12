@@ -97,6 +97,8 @@ import eu.kanade.tachiyomi.util.system.toast
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.drag
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onGloballyPositioned
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -1364,7 +1366,6 @@ fun OcrLookupPopup(
                 }
                 .pointerInput(popupSwipeToDismissPref, popupSwipeThresholdPref) {
                     if (!popupSwipeToDismissPref) return@pointerInput
-                    val touchSlop = viewConfiguration.touchSlop
                     awaitPointerEventScope {
                         while (true) {
                             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -1375,30 +1376,23 @@ fun OcrLookupPopup(
                                 continue
                             }
 
-                            var lockedHorizontal = false
-                            while (true) {
-                                val event = awaitPointerEvent(PointerEventPass.Initial)
-                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                if (!change.pressed || nativeTextSelectionActive) break
-                                val dx = change.position.x - down.position.x
-                                val dy = change.position.y - down.position.y
-                                val absDx = kotlin.math.abs(dx)
-                                val absDy = kotlin.math.abs(dy)
-                                if (!lockedHorizontal) {
-                                    if (absDy > touchSlop && absDy > absDx * 1.15f) {
-                                        break
-                                    }
-                                    if (absDx > touchSlop && absDx > absDy) {
-                                        lockedHorizontal = true
-                                    }
-                                }
-                                if (lockedHorizontal) {
-                                    change.consume()
-                                    if (absDx > swipeThreshold && absDx > absDy * 1.35f) {
+                            var totalDragX = 0f
+                            var totalDragY = 0f
+                            try {
+                                drag(down.id) { change ->
+                                    val delta = change.positionChange()
+                                    totalDragX += delta.x
+                                    totalDragY += delta.y
+                                    // If horizontal swipe is dominant and exceeds threshold, dismiss
+                                    if (kotlin.math.abs(totalDragX) > swipeThreshold &&
+                                        kotlin.math.abs(totalDragX) > kotlin.math.abs(totalDragY) * 1.75f
+                                    ) {
                                         dismissPopup()
-                                        break
+                                        throw CancellationException("Dismissed by swipe")
                                     }
                                 }
+                            } catch (e: CancellationException) {
+                                if (e.message != "Dismissed by swipe") throw e
                             }
                         }
                     }
