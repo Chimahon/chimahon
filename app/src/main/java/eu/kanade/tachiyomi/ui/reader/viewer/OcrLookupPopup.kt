@@ -781,6 +781,7 @@ fun OcrLookupPopup(
                                 is AnkiResult.OpenCard -> {
                                     updateStatus(result.term.expression, ankiResult.noteId)
                                     chimahon.anki.AnkiDroidBridge(context).guiBrowseNotes(ankiResult.noteIds)
+                                    (context as? eu.kanade.tachiyomi.ui.dictionary.ScreenLookupService)?.dismissOverlay()
                                 }
                                 else -> {}
                             }
@@ -870,6 +871,7 @@ fun OcrLookupPopup(
                             is AnkiResult.OpenCard -> {
                                 updateStatus(result.term.expression, ankiResult.noteId)
                                 chimahon.anki.AnkiDroidBridge(context).guiBrowseNotes(ankiResult.noteIds)
+                                (context as? eu.kanade.tachiyomi.ui.dictionary.ScreenLookupService)?.dismissOverlay()
                             }
                             is AnkiResult.PermissionDenied -> context.toast(MR.strings.pref_anki_permission_denied)
                             is AnkiResult.Error -> context.toast(
