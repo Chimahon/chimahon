@@ -527,6 +527,10 @@ class ScreenLookupService : Service() {
         ).also { overlayController = it }
     }
 
+    fun dismissOverlay() {
+        overlayController?.dismiss()
+    }
+
     private fun openHistory() {
         if (!historyEnabled) return
         val controller = ensureOverlayController()

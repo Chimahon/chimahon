@@ -711,6 +711,9 @@ fun OcrLookupPopup(
                     withContext(kotlinx.coroutines.Dispatchers.Main) {
                         updateStatus(expression, noteIds.first())
                         chimahon.anki.AnkiDroidBridge(context).guiBrowseNotes(noteIds)
+                        // Screen lookup hosts this popup in a service-owned overlay that
+                        // would otherwise stay on top of the Anki browser.
+                        (context as? eu.kanade.tachiyomi.ui.dictionary.ScreenLookupService)?.dismissOverlay()
                     }
                 } finally {
                     withContext(kotlinx.coroutines.Dispatchers.Main + kotlinx.coroutines.NonCancellable) {

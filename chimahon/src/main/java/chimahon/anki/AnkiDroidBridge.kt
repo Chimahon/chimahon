@@ -304,6 +304,9 @@ class AnkiDroidBridge(
             val uri = Uri.parse("anki://x-callback-url/browser?search=${Uri.encode(query)}")
             val intent = Intent(Intent.ACTION_VIEW, uri).apply {
                 setPackage(packageName)
+                // Non-activity contexts (e.g. the screen-lookup overlay service) cannot
+                // launch into the caller's task; activity contexts keep it as Back target.
+                if (context !is android.app.Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
         } catch (e: Exception) {

@@ -17,7 +17,7 @@ class AnkiDroidBridgeTest {
 
     @Test
     fun `opening Anki browser keeps the caller task as the Back destination`() {
-        val context = mockk<Context>()
+        val context = mockk<android.app.Activity>()
         val uri = mockk<Uri>()
         var launchFlags = 0
 
@@ -27,8 +27,9 @@ class AnkiDroidBridgeTest {
 
         mockkConstructor(Intent::class)
         every { anyConstructed<Intent>().setPackage("com.ichi2.anki") } answers { self as Intent }
-        every { anyConstructed<Intent>().flags = any() } answers {
-            launchFlags = firstArg()
+        every { anyConstructed<Intent>().addFlags(any()) } answers {
+            launchFlags = launchFlags or firstArg()
+            self as Intent
         }
         every { context.startActivity(any()) } just runs
 
@@ -54,6 +55,7 @@ class AnkiDroidBridgeTest {
             targetPackage = firstArg()
             self as Intent
         }
+        every { anyConstructed<Intent>().addFlags(any()) } answers { self as Intent }
         every { context.startActivity(any()) } just runs
 
         AnkiDroidBridge(context, "io.github.pedrubik2000.kuma3").guiBrowse("nid:42")
