@@ -610,65 +610,11 @@ Java_chimahon_nativeepub_NativeEpub_setChapterOverride(JNIEnv* env, jclass, jlon
   }
 }
 
-JNIEXPORT jint JNICALL
-Java_chimahon_nativeepub_NativeEpub_spineCount(JNIEnv*, jclass, jlong handle) {
-  return jint(from_handle(handle)->book->spine().size());
-}
 
-JNIEXPORT jstring JNICALL
-Java_chimahon_nativeepub_NativeEpub_spineHref(JNIEnv* env, jclass, jlong handle, jint index) {
-  const auto& spine = from_handle(handle)->book->spine();
-  if (index < 0 || index >= jint(spine.size())) return env->NewStringUTF("");
-  return env->NewStringUTF(jni_safe_utf8(spine[std::size_t(index)].href.c_str()).c_str());
-}
 
-JNIEXPORT jstring JNICALL
-Java_chimahon_nativeepub_NativeEpub_title(JNIEnv* env, jclass, jlong handle) {
-  return env->NewStringUTF(jni_safe_utf8(from_handle(handle)->book->title()).c_str());
-}
 
-JNIEXPORT jstring JNICALL
-Java_chimahon_nativeepub_NativeEpub_author(JNIEnv* env, jclass, jlong handle) {
-  return env->NewStringUTF(jni_safe_utf8(from_handle(handle)->book->author()).c_str());
-}
 
-JNIEXPORT jbyteArray JNICALL
-Java_chimahon_nativeepub_NativeEpub_cover(JNIEnv* env, jclass, jlong handle) {
-  try {
-    const auto& cover = from_handle(handle)->book->cover_href();
-    if (cover.empty()) return nullptr;
-    const auto bytes = from_handle(handle)->book->read_resource(cover);
-    auto result = env->NewByteArray(jsize(bytes.size()));
-    if (!result) return nullptr;
-    env->SetByteArrayRegion(result, 0, jsize(bytes.size()),
-                            reinterpret_cast<const jbyte*>(bytes.data()));
-    return result;
-  } catch (const std::exception&) {
-    return nullptr;
-  }
-}
 
-JNIEXPORT jstring JNICALL
-Java_chimahon_nativeepub_NativeEpub_chapterTitle(JNIEnv* env, jclass, jlong handle, jint index) {
-  try {
-    const auto& spine = from_handle(handle)->book->spine();
-    if (index < 0 || index >= jint(spine.size())) return env->NewStringUTF("");
-    const auto bytes =
-        from_handle(handle)->book->read_resource(spine[std::size_t(index)].href);
-    std::string xhtml(bytes.begin(), bytes.end());
-    auto parsed = epub::parse_xhtml(xhtml);
-    for (const char* tag : {"title", "h1", "h2", "h3"}) {
-      const auto* node = find_tag(*parsed.root, tag);
-      if (!node) continue;
-      std::string text;
-      append_text(*node, text);
-      text = collapse_space(text);
-      if (!text.empty()) return env->NewStringUTF(jni_safe_utf8(text.c_str()).c_str());
-    }
-  } catch (...) {
-  }
-  return env->NewStringUTF("");
-}
 
 JNIEXPORT jlong JNICALL
 Java_chimahon_nativeepub_NativeEpub_openDocument(JNIEnv* env, jclass, jlong handle, jint spine,
@@ -861,45 +807,9 @@ Java_chimahon_nativeepub_NativeEpub_pageForSource(JNIEnv*, jclass, jlong handle,
 }
 
 // Navigation entries as a flat, leveled list. Empty when the EPUB has no TOC.
-JNIEXPORT jstring JNICALL
-Java_chimahon_nativeepub_NativeEpub_toc(JNIEnv* env, jclass, jlong handle) {
-  try {
-    const auto& entries = from_handle(handle)->book->toc();
-    std::ostringstream out;
-    out << '[';
-    bool first = true;
-    for (const auto& entry : entries) {
-      if (!first) out << ',';
-      first = false;
-      out << "{\"label\":" << json_string(entry.label)
-          << ",\"href\":" << json_string(entry.href)
-          << ",\"fragment\":" << json_string(entry.fragment)
-          << ",\"level\":" << entry.level << '}';
-    }
-    out << ']';
-    return env->NewStringUTF(jni_safe_utf8(out.str().c_str()).c_str());
-  } catch (const std::exception&) {
-    return env->NewStringUTF("[]");
-  }
-}
 
 // Resolves a document reference to {"path":..,"fragment":..}. Empty when the
 // target is external or malformed, so the reader can ignore it.
-JNIEXPORT jstring JNICALL
-Java_chimahon_nativeepub_NativeEpub_resolveLink(JNIEnv* env, jclass, jlong handle, jstring base,
-                                           jstring href) {
-  try {
-    const std::string base_text = jstring_to_string(env, base);
-    const std::string href_text = jstring_to_string(env, href);
-    std::string path, fragment;
-    if (!native_epub::split_reference(base_text, href_text, path, fragment)) return nullptr;
-    std::ostringstream out;
-    out << "{\"path\":" << json_string(path) << ",\"fragment\":" << json_string(fragment) << '}';
-    return env->NewStringUTF(jni_safe_utf8(out.str().c_str()).c_str());
-  } catch (const std::exception&) {
-    return nullptr;
-  }
-}
 
 // Page holding an element id (or legacy <a name>) in the open document.
 JNIEXPORT jint JNICALL
@@ -990,30 +900,6 @@ Java_chimahon_nativeepub_NativeEpub_caretAt(JNIEnv*, jclass, jlong handle, jint 
 // Next/previous character start on a page for keyboard cursor movement.
 // Fragments are in reading order, so this follows the writing mode without
 // the caller knowing it. Returns -1 at the page ends.
-JNIEXPORT jint JNICALL
-Java_chimahon_nativeepub_NativeEpub_charStep(JNIEnv*, jclass, jlong handle, jint page, jint offset,
-                                        jint delta) {
-  try {
-    auto* doc = from_doc(handle);
-    if (page < 0 || page >= doc->pages) return -1;
-    const auto& fragments = doc->page_layouts[std::size_t(page)].fragments;
-    jint result = -1;
-    if (delta > 0) {
-      for (const auto& f : fragments) {
-        if (f.ruby || f.source_end <= f.source_begin) continue;
-        if (jint(f.source_begin) > offset) { result = jint(f.source_begin); break; }
-      }
-    } else if (delta < 0) {
-      for (const auto& f : fragments) {
-        if (f.ruby || f.source_end <= f.source_begin) continue;
-        if (jint(f.source_begin) < offset) result = jint(f.source_begin);
-      }
-    }
-    return result;
-  } catch (const std::exception&) {
-    return -1;
-  }
-}
 
 // Highlight/selection boxes for a source range on one page: x, y, w, h floats.
 JNIEXPORT jfloatArray JNICALL
@@ -1043,48 +929,9 @@ Java_chimahon_nativeepub_NativeEpub_selectionRects(JNIEnv* env, jclass, jlong ha
 }
 
 // Character range at a content-space point packed as (begin << 32) | end.
-JNIEXPORT jlong JNICALL
-Java_chimahon_nativeepub_NativeEpub_charRangeAt(JNIEnv*, jclass, jlong handle, jint page, jfloat x,
-                                           jfloat y) {
-  try {
-    auto* doc = from_doc(handle);
-    if (page < 0 || page >= doc->pages) return -1;
-    const auto& slice = doc->page_layouts[std::size_t(page)];
-    auto caret = epub::caret_test(slice.fragments, {x, y}, doc->vertical);
-    if (!caret) return -1;
-    if (caret->fragment_index >= slice.fragments.size()) return -1;
-    const auto& fragment = slice.fragments[caret->fragment_index];
-    return (jlong(fragment.source_begin) << 32) | jlong(fragment.source_end);
-  } catch (const std::exception&) {
-    return -1;
-  }
-}
 
-JNIEXPORT jstring JNICALL
-Java_chimahon_nativeepub_NativeEpub_textRange(JNIEnv* env, jclass, jlong handle, jint spine,
-                                          jint begin, jint end) {
-  try {
-    const auto text = from_handle(handle)->book->text_range(
-        spine, std::size_t(std::max(0, int(begin))), std::size_t(std::max(0, int(end))));
-    return env->NewStringUTF(jni_safe_utf8(text.c_str()).c_str());
-  } catch (const std::exception&) {
-    return env->NewStringUTF("");
-  }
-}
 
 // Word or punctuation-delimited phrase around an offset, packed as begin/end.
-JNIEXPORT jlong JNICALL
-Java_chimahon_nativeepub_NativeEpub_wordRangeAt(JNIEnv*, jclass, jlong handle, jint spine,
-                                            jint offset) {
-  try {
-    const auto range = from_handle(handle)->book->word_range(
-        spine, std::size_t(std::max(0, int(offset))));
-    if (range.second <= range.first) return -1;
-    return (jlong(range.first) << 32) | jlong(range.second);
-  } catch (const std::exception&) {
-    return -1;
-  }
-}
 
 // Word around a point, using the laid-out fragments themselves so the range
 // always matches what is drawn. Returns (begin << 32) | end or -1.
@@ -1190,35 +1037,6 @@ Java_chimahon_nativeepub_NativeEpub_wordAt(JNIEnv*, jclass, jlong handle, jint p
 }
 
 // Text of the fragments covering a source range on one page.
-JNIEXPORT jstring JNICALL
-Java_chimahon_nativeepub_NativeEpub_selectionText(JNIEnv* env, jclass, jlong handle, jint page,
-                                               jint begin, jint end) {
-  try {
-    auto* doc = from_doc(handle);
-    if (page < 0 || page >= doc->pages) return env->NewStringUTF("");
-    std::string text;
-    std::size_t last_end = 0;
-    bool first_fragment = true;
-    bool crossedRuby = false;
-    const auto& all_fragments = doc->page_layouts[std::size_t(page)].fragments;
-    for (std::size_t idx = 0; idx < all_fragments.size(); ++idx) {
-      const auto& fragment = all_fragments[idx];
-      if (fragment.ruby) { crossedRuby = true; continue; }
-      if (fragment.source_end <= fragment.source_begin) continue;
-      if (fragment.source_end <= begin || fragment.source_begin >= end) continue;
-      const bool nextIsRuby = idx + 1 < all_fragments.size() && all_fragments[idx + 1].ruby;
-      if (!first_fragment && fragment.source_begin > last_end && !crossedRuby && !nextIsRuby)
-        text.push_back(' ');
-      text += fragment.text;
-      last_end = fragment.source_end;
-      first_fragment = false;
-      crossedRuby = false;
-    }
-    return env->NewStringUTF(jni_safe_utf8(text.c_str()).c_str());
-  } catch (const std::exception&) {
-    return env->NewStringUTF("");
-  }
-}
 
 // Map a matched subrange (UTF-16 offset, code-point count) to source bytes.
 JNIEXPORT jlong JNICALL
@@ -1285,58 +1103,6 @@ Java_chimahon_nativeepub_NativeEpub_selectionTrim(JNIEnv*, jclass, jlong handle,
 
 // Rects and text for a source range, read from the same fragment pass so the
 // boxes and the string can never disagree about which page they came from.
-JNIEXPORT jstring JNICALL
-Java_chimahon_nativeepub_NativeEpub_selectionInfo(JNIEnv* env, jclass, jlong handle, jint page,
-                                              jint begin, jint end) {
-  try {
-    auto* doc = from_doc(handle);
-    if (page < 0 || page >= doc->pages) return env->NewStringUTF("{\"text\":\"\",\"rects\":[]}");
-    const auto& slice = doc->page_layouts[std::size_t(page)];
-    const auto rects = epub::selection_rects(slice.fragments, std::size_t(std::max(0, int(begin))),
-                                             std::size_t(std::max(0, int(end))), doc->vertical);
-    // Read the text from the fragments the boxes actually cover. Source offsets
-    // can name more than one cluster after a relayout; the boxes cannot.
-    const auto covered = [&rects](const epub::Rect& bounds) {
-      const epub::Point centre{bounds.x + bounds.width * 0.5, bounds.y + bounds.height * 0.5};
-      for (const auto& rect : rects) {
-        if (rect.contains(centre)) return true;
-        const bool overlaps = bounds.x < rect.x + rect.width && bounds.x + bounds.width > rect.x &&
-                              bounds.y < rect.y + rect.height && bounds.y + bounds.height > rect.y;
-        if (overlaps) return true;
-      }
-      return false;
-    };
-    std::string text;
-    std::size_t last_end = 0;
-    bool first_fragment = true;
-    bool crossedRuby = false;
-    for (std::size_t idx = 0; idx < slice.fragments.size(); ++idx) {
-      const auto& fragment = slice.fragments[idx];
-      if (fragment.ruby) { crossedRuby = true; continue; }
-      if (fragment.source_end <= fragment.source_begin) continue;
-      if (!covered(fragment.bounds)) continue;
-      const bool nextIsRuby = idx + 1 < slice.fragments.size() && slice.fragments[idx + 1].ruby;
-      if (!first_fragment && fragment.source_begin > last_end && !crossedRuby && !nextIsRuby)
-        text.push_back(' ');
-      text += fragment.text;
-      last_end = fragment.source_end;
-      first_fragment = false;
-      crossedRuby = false;
-    }
-    std::ostringstream out;
-    out << "{\"text\":" << json_string(text) << ",\"rects\":[";
-    bool first = true;
-    for (const auto& rect : rects) {
-      if (!first) out << ',';
-      first = false;
-      out << '[' << rect.x << ',' << rect.y << ',' << rect.width << ',' << rect.height << ']';
-    }
-    out << "]}";
-    return env->NewStringUTF(jni_safe_utf8(out.str().c_str()).c_str());
-  } catch (const std::exception&) {
-    return env->NewStringUTF("{\"text\":\"\",\"rects\":[]}");
-  }
-}
 
 // First/last selected fragment bounds as x0,y0,w0,h0,x1,y1,w1,h1 floats
 // (pre-merge fragments, reading order). Handle anchors must come from
@@ -1485,31 +1251,6 @@ Java_chimahon_nativeepub_NativeEpub_selectionLookup(JNIEnv* env, jclass, jlong h
 
 // Debug: first fragments of a page as JSON, for comparing the app's layout with
 // the command-line renderer.
-JNIEXPORT jstring JNICALL
-Java_chimahon_nativeepub_NativeEpub_dumpFragments(JNIEnv* env, jclass, jlong handle, jint page,
-                                              jint limit) {
-  try {
-    auto* doc = from_doc(handle);
-    if (page < 0 || page >= doc->pages) return env->NewStringUTF("[]");
-    std::ostringstream out;
-    out << '[';
-    bool first = true;
-    int count = 0;
-    for (const auto& fragment : doc->page_layouts[std::size_t(page)].fragments) {
-      if (fragment.ruby) continue;
-      if (count++ >= limit) break;
-      if (!first) out << ',';
-      first = false;
-      out << "{\"t\":" << json_string(fragment.text)
-          << ",\"s\":" << fragment.source_begin << ",\"e\":" << fragment.source_end
-          << ",\"y\":" << fragment.bounds.y << '}';
-    }
-    out << ']';
-    return env->NewStringUTF(jni_safe_utf8(out.str().c_str()).c_str());
-  } catch (const std::exception&) {
-    return env->NewStringUTF("[]");
-  }
-}
 
 JNIEXPORT jboolean JNICALL
 Java_chimahon_nativeepub_NativeEpub_isVertical(JNIEnv*, jclass, jlong handle) {
@@ -1583,32 +1324,6 @@ Java_chimahon_nativeepub_NativeEpub_renderPageInto(JNIEnv* env, jclass, jlong ha
   }
 }
 
-JNIEXPORT jstring JNICALL
-Java_chimahon_nativeepub_NativeEpub_hit(JNIEnv* env, jclass, jlong handle, jint page,
-                                   jfloat x, jfloat y, jboolean nearest) {
-  try {
-    auto* doc = from_doc(handle);
-    if (page < 0 || page >= doc->pages) throw std::runtime_error("page index out of range");
-    const auto& slice = doc->page_layouts[std::size_t(page)];
-    auto hit = epub::hit_test(slice.fragments, {x, y}, epub::ViewTransform{}, nearest);
-    std::ostringstream out;
-    out << "{\"hit\":" << (hit ? "true" : "false");
-    if (hit) {
-      const auto& fragment = slice.fragments[hit->fragment_index];
-      out << ",\"source_begin\":" << hit->source_begin
-          << ",\"source_end\":" << hit->source_end
-          << ",\"text\":" << json_string(fragment.text)
-          << ",\"href\":" << json_string(hit->href)
-          << ",\"writing\":" << json_string(fragment.writing == epub::Writing::horizontal
-                                                ? "horizontal" : "vertical");
-    }
-    out << "}";
-    return env->NewStringUTF(jni_safe_utf8(out.str().c_str()).c_str());
-  } catch (const std::exception& error) {
-    throw_java(env, error);
-    return nullptr;
-  }
-}
 
 // Illustration under a content-space point: {"resource":..,"href":..,"x":..,
 // "y":..,"width":..,"height":..} or {}. The reader view forwards resource
