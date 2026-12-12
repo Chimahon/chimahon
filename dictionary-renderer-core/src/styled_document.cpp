@@ -1767,7 +1767,13 @@ struct SourceCompiler {
             require_status(lxb_selectors_find(lxb_dom_interface_document(doc.value)->css->selectors,
                 lxb_dom_interface_node(doc.value),&owner_list,callback,&matched),"Generated content matching failed");
             for(auto* dom:matched) {
-                const auto owner=element_index.at(dom);
+                // Universal-owner generated rules (e.g. the e-ink `*::before`/`*::after`
+                // reset in base.css) also match DOM nodes outside the compiled element
+                // tree, such as <head>. They carry no rendered content, so skip them
+                // instead of failing the whole preparation like collect_declaration does.
+                const auto owner_it=element_index.find(dom);
+                if(owner_it==element_index.end())continue;
+                const auto owner=owner_it->second;
                 auto& slot = entry.kind == 1 ? elements[owner].before
                     : entry.kind == 2 ? elements[owner].marker_pseudo
                     : elements[owner].after;
