@@ -645,18 +645,15 @@ object AnkiCardCreator {
             return categoriesByNormalizedName[normalizeDictionaryName(dictName)] ?: DictionaryCategory.NONE
         }
 
-        fun glossariesForGeneral(glossaryIndex: Int?, selectedDict: String?): Array<GlossaryEntry> {
+        // The general {glossary} family always exports every non-excluded dictionary;
+        // the popup's selected dictionary only affects the selected-glossary markers.
+        fun glossariesForGeneral(glossaryIndex: Int?): Array<GlossaryEntry> {
             if (orderedGlossaries.isEmpty()) return emptyArray()
             if (glossaryIndex != null && glossaryIndex >= 0) {
                 val entry = orderedGlossaries.getOrNull(glossaryIndex)
                 return if (entry != null) arrayOf(entry) else emptyArray()
             }
-            val selected = selectedDict?.takeIf { it.isNotBlank() }
-            return if (selected != null) {
-                orderedGlossaries.filter { it.dictName.contains(selected, ignoreCase = true) }.toTypedArray()
-            } else {
-                nonExcludedGlossaries
-            }
+            return nonExcludedGlossaries
         }
 
         fun glossariesForFirst(glossaryIndex: Int?): Array<GlossaryEntry> {
@@ -1082,7 +1079,7 @@ object AnkiCardCreator {
         Marker.FURIGANA_PLAIN -> buildFuriganaPlain(result.term.expression, result.term.reading)
         Marker.AUDIO -> wordAudioFilename?.let { "[sound:$it]" } ?: ""
         Marker.GLOSSARY -> buildGlossary(
-            exportOptions.glossariesForGeneral(glossaryIndex, selectedDict),
+            exportOptions.glossariesForGeneral(glossaryIndex),
             brief = false,
             noDictTag = false,
             firstOnly = false,
@@ -1090,7 +1087,7 @@ object AnkiCardCreator {
             exportMedia = exportMedia,
         )
         Marker.GLOSSARY_BRIEF -> buildGlossary(
-            exportOptions.glossariesForGeneral(glossaryIndex, selectedDict),
+            exportOptions.glossariesForGeneral(glossaryIndex),
             brief = true,
             noDictTag = false,
             firstOnly = false,
@@ -1098,7 +1095,7 @@ object AnkiCardCreator {
             exportMedia = exportMedia,
         )
         Marker.GLOSSARY_NO_DICT -> buildGlossary(
-            exportOptions.glossariesForGeneral(glossaryIndex, selectedDict),
+            exportOptions.glossariesForGeneral(glossaryIndex),
             brief = false,
             noDictTag = true,
             firstOnly = false,
@@ -1142,11 +1139,11 @@ object AnkiCardCreator {
             exportMedia = exportMedia,
         )
         Marker.GLOSSARY_PLAIN -> buildGlossaryPlain(
-            exportOptions.glossariesForGeneral(glossaryIndex, selectedDict),
+            exportOptions.glossariesForGeneral(glossaryIndex),
             noDictTag = false,
         )
         Marker.GLOSSARY_PLAIN_NO_DICT -> buildGlossaryPlain(
-            exportOptions.glossariesForGeneral(glossaryIndex, selectedDict),
+            exportOptions.glossariesForGeneral(glossaryIndex),
             noDictTag = true,
         )
         Marker.SENTENCE -> cloze?.let { escapeHtml(it.sentence) } ?: ""
