@@ -40,7 +40,7 @@ object LapisPreset {
         "ExpressionReading" to "{${Marker.READING}}",
         "ExpressionAudio" to "{${Marker.AUDIO}}",
         "SelectionText" to "{${Marker.POPUP_SELECTION_TEXT}}",
-        "MainDefinition" to "{${Marker.SELECTED_GLOSSARY}}",
+        "MainDefinition" to "{${Marker.SELECTED_GLOSSARY_FIRST_FALLBACK}}",
         "Sentence" to "{${Marker.SENTENCE_BOLD}}",
         "SentenceFurigana" to "{${Marker.SENTENCE_FURIGANA}}",
         "SentenceAudio" to "{${Marker.SENTENCE_AUDIO}}",
