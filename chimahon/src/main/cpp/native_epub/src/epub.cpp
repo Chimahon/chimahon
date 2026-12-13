@@ -197,7 +197,7 @@ void collect_search_text(const epub::Node& node, std::string& text,
         for (std::size_t i = 0; i < node.text.size(); ++i) {
             const unsigned char c = static_cast<unsigned char>(node.text[i]);
             const std::size_t source =
-                i < node.text_source_map.size() ? node.text_source_map[i] : node.source_begin;
+                i < node.text_source_map.size() ? node.text_source_map[i] : node.source_begin + i;
             if (std::isspace(c)) {
                 pending_space = !text.empty();
                 continue;
@@ -285,7 +285,10 @@ Book Book::open(const std::filesystem::path& p) {
             if(id_l.find("cover")!=std::string::npos||href_l.find("cover")!=std::string::npos){b.cover_href_=r.href;break;}
         }
     }
-    for(const auto& item:itemrefs){const auto& id=item.first;auto it=b.id_to_href_.find(id);if(it==b.id_to_href_.end())throw Error("spine references missing manifest id: "+id);auto ri=std::find_if(b.resources_.begin(),b.resources_.end(),[&](const Resource&r){return r.id==id;});if(ri==b.resources_.end())continue;b.spine_.push_back({id,it->second,ri->media_type,item.second});}
+    std::unordered_map<std::string, std::size_t> id_to_res;
+    id_to_res.reserve(b.resources_.size());
+    for (std::size_t ri = 0; ri < b.resources_.size(); ++ri) id_to_res[b.resources_[ri].id] = ri;
+    for(const auto& item:itemrefs){const auto& id=item.first;auto it=b.id_to_href_.find(id);if(it==b.id_to_href_.end())throw Error("spine references missing manifest id: "+id);auto ri=id_to_res.find(id);if(ri==id_to_res.end())continue;b.spine_.push_back({id,it->second,b.resources_[ri->second].media_type,item.second});}
     if(b.title_.empty()) b.title_=utf8_path(p.stem());
     if(b.spine_.empty())throw Error("OPF spine is empty");
     // A broken navigation document must never prevent opening the book. EPUB3
@@ -493,27 +496,181 @@ std::vector<TocEntry> parse_ncx_document(const std::string& xml, const std::stri
     return out;
 }
 
+// Fast single-pass streaming XHTML text extractor for full-book search.
+// Avoids allocating a full DOM tree per chapter; computes exact `sources`
+// offsets only when `sources != nullptr` (we only need them when a chapter hits).
+void stream_search_text(std::string_view s, std::string& text,
+                        std::vector<std::size_t>* sources) {
+    text.clear();
+    if (sources) sources->clear();
+    text.reserve(s.size() / 2);
+    if (sources) sources->reserve(s.size() / 2);
+    bool pending_space = false;
+    int hidden_depth = 0;
+    std::vector<std::string> hidden_stack;
+    auto push_byte = [&](char ch, std::size_t src) {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        if (std::isspace(c)) {
+            pending_space = !text.empty();
+            return;
+        }
+        if (pending_space) {
+            text.push_back(' ');
+            if (sources) sources->push_back(src);
+            pending_space = false;
+        }
+        text.push_back(ch);
+        if (sources) sources->push_back(src);
+    };
+    auto emit_cp = [&](std::uint32_t cp, std::size_t src) {
+        if (cp <= 0x7f) {
+            push_byte(char(cp), src);
+        } else if (cp <= 0x7ff) {
+            push_byte(char(0xc0 | (cp >> 6)), src);
+            push_byte(char(0x80 | (cp & 63)), src);
+        } else if (cp <= 0xffff) {
+            push_byte(char(0xe0 | (cp >> 12)), src);
+            push_byte(char(0x80 | ((cp >> 6) & 63)), src);
+            push_byte(char(0x80 | (cp & 63)), src);
+        } else {
+            push_byte(char(0xf0 | (cp >> 18)), src);
+            push_byte(char(0x80 | ((cp >> 12) & 63)), src);
+            push_byte(char(0x80 | ((cp >> 6) & 63)), src);
+            push_byte(char(0x80 | (cp & 63)), src);
+        }
+    };
+    std::size_t i = 0;
+    while (i < s.size()) {
+        if (s[i] != '<') {
+            auto e = s.find('<', i);
+            if (e == std::string_view::npos) e = s.size();
+            if (hidden_depth == 0) {
+                for (std::size_t p = i; p < e;) {
+                    if (s[p] == '&') {
+                        auto semi = s.find(';', p + 1);
+                        if (semi != std::string_view::npos && semi < e && semi - p < 16) {
+                            std::string_view ent = s.substr(p + 1, semi - p - 1);
+                            std::uint32_t cp = 0;
+                            bool known = false;
+                            if (ent == "amp") { cp = '&'; known = true; }
+                            else if (ent == "lt") { cp = '<'; known = true; }
+                            else if (ent == "gt") { cp = '>'; known = true; }
+                            else if (ent == "quot") { cp = '"'; known = true; }
+                            else if (ent == "apos") { cp = '\''; known = true; }
+                            else if (ent == "nbsp") { cp = 0x00A0; known = true; }
+                            else if (ent == "hellip") { cp = 0x2026; known = true; }
+                            else if (ent == "mdash") { cp = 0x2014; known = true; }
+                            else if (ent == "ndash") { cp = 0x2013; known = true; }
+                            else if (!ent.empty() && ent[0] == '#') {
+                                int base = 10;
+                                std::size_t d = 1;
+                                if (d < ent.size() && (ent[d] == 'x' || ent[d] == 'X')) { base = 16; ++d; }
+                                if (d < ent.size()) {
+                                    std::uint32_t val = 0;
+                                    bool ok = true;
+                                    for (; d < ent.size(); ++d) {
+                                        char ch = ent[d];
+                                        int digit = -1;
+                                        if (ch >= '0' && ch <= '9') digit = ch - '0';
+                                        else if (base == 16 && ch >= 'a' && ch <= 'f') digit = ch - 'a' + 10;
+                                        else if (base == 16 && ch >= 'A' && ch <= 'F') digit = ch - 'A' + 10;
+                                        if (digit < 0 || val > 0x10ffff) { ok = false; break; }
+                                        val = val * std::uint32_t(base) + std::uint32_t(digit);
+                                    }
+                                    if (ok && val <= 0x10ffff && !(val >= 0xd800 && val <= 0xdfff)) {
+                                        cp = val;
+                                        known = true;
+                                    }
+                                }
+                            }
+                            if (known) {
+                                emit_cp(cp, p);
+                                p = semi + 1;
+                                continue;
+                            }
+                        }
+                    }
+                    push_byte(s[p], p);
+                    ++p;
+                }
+            }
+            i = e;
+            continue;
+        }
+        if (i + 4 <= s.size() && s.compare(i, 4, "<!--") == 0) {
+            auto e = s.find("-->", i + 4);
+            i = e == std::string_view::npos ? s.size() : e + 3;
+            continue;
+        }
+        if (i + 2 <= s.size() && (s.compare(i, 2, "<!") == 0 || s.compare(i, 2, "<?") == 0)) {
+            auto e = s.find('>', i + 2);
+            i = e == std::string_view::npos ? s.size() : e + 1;
+            continue;
+        }
+        std::size_t end = i + 1;
+        bool quote = false;
+        char q = 0;
+        for (; end < s.size(); ++end) {
+            char c = s[end];
+            if (quote) { if (c == q) quote = false; }
+            else if (c == '\'' || c == '"') { quote = true; q = c; }
+            else if (c == '>') break;
+        }
+        if (end == s.size()) break;
+        std::size_t p = i + 1;
+        const bool closing = p < end && s[p] == '/';
+        if (closing) ++p;
+        while (p < end && std::isspace(static_cast<unsigned char>(s[p]))) ++p;
+        const std::size_t ns = p;
+        while (p < end && !std::isspace(static_cast<unsigned char>(s[p])) && s[p] != '/' && s[p] != '>') ++p;
+        std::string tag = elem_name(lower_copy(std::string(s.substr(ns, p - ns))));
+        const bool self = !closing && end > i + 1 && s[end - 1] == '/';
+        if (!tag.empty()) {
+            if (search_hidden(tag)) {
+                if (!closing && !self) {
+                    ++hidden_depth;
+                    hidden_stack.push_back(tag);
+                } else if (closing && hidden_depth > 0) {
+                    for (std::size_t k = hidden_stack.size(); k > 0; --k) {
+                        if (hidden_stack[k - 1] == tag) {
+                            hidden_stack.resize(k - 1);
+                            hidden_depth = int(hidden_stack.size());
+                            break;
+                        }
+                    }
+                }
+            } else if (hidden_depth == 0 && search_block(tag)) {
+                pending_space = !text.empty();
+            }
+        }
+        i = end + 1;
+    }
+}
+
 std::vector<SearchHit> Book::search(const std::string& query, std::size_t limit) const {
     std::vector<SearchHit> hits;
     if (query.empty() || limit == 0) return hits;
     const auto needle = lower_copy(query);
+    std::string text;
+    std::vector<std::size_t> sources;
     for (std::size_t spine = 0; spine < spine_.size() && hits.size() < limit; ++spine) {
         const auto& item = spine_[spine];
         if (item.media_type.find("html") == std::string::npos) continue;
         try {
             const auto bytes = read_resource_text(item, int(spine));
-            std::string xhtml(bytes.begin(), bytes.end());
-            auto parsed = epub::parse_xhtml(xhtml);
-            if (!parsed.root) continue;
-            std::string text;
-            std::vector<std::size_t> sources;
-            bool pending_space = false;
-            collect_search_text(*parsed.root, text, sources, pending_space);
+            const std::string_view xhtml(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+            // First pass without source-offset vector (zero 8x memory on non-matching chapters).
+            stream_search_text(xhtml, text, nullptr);
             if (text.empty()) continue;
             const auto hay = lower_copy(text);
-            std::size_t at = 0;
+            std::size_t at = hay.find(needle);
+            if (at == std::string::npos) continue;
+            // Chapter matched: compute exact source offsets once for this chapter.
+            stream_search_text(xhtml, text, &sources);
+            const auto hay2 = lower_copy(text);
+            at = 0;
             while (hits.size() < limit) {
-                at = hay.find(needle, at);
+                at = hay2.find(needle, at);
                 if (at == std::string::npos) break;
                 SearchHit hit;
                 hit.spine = int(spine);

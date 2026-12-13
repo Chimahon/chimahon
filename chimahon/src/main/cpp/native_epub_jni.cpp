@@ -1,4 +1,4 @@
-﻿#include <jni.h>
+#include <jni.h>
 
 #include <android/log.h>
 
@@ -17,6 +17,8 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <tuple>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -329,13 +331,16 @@ epub::LayoutResult page_slice(const epub::LayoutResult& layout, int page, bool v
 struct FontCache {
   // Font faces own the rasterized glyph masks, so keeping them at book scope
   // makes chapter changes reuse the same masks instead of rasterizing again.
-  std::map<std::pair<double, int>, std::unique_ptr<epub::text::FontFace>> faces;
+  // Keyed by (font_path, quantized_px_64, style_bits) so switching font family
+  // in AppearanceSheet immediately takes effect without stale cache hits.
+  std::map<std::tuple<std::string, int, int>, std::unique_ptr<epub::text::FontFace>> faces;
   // Publisher font declared with @font-face. Resolved once per book; the faces
   // keyed by size/style are kept apart from the system font's.
   bool font_resolved = false;
+  std::set<std::string> scanned_hrefs;
   std::string family;
   std::vector<std::uint8_t> bytes;
-  std::map<std::pair<double, int>, std::unique_ptr<epub::text::FontFace>> embedded_faces;
+  std::map<std::pair<int, int>, std::unique_ptr<epub::text::FontFace>> embedded_faces;
 
   std::size_t maskCount() const {
     std::size_t count = 0;
@@ -348,6 +353,10 @@ struct FontCache {
 struct BookHandle {
   std::shared_ptr<Book> book;
   std::shared_ptr<FontCache> fonts = std::make_shared<FontCache>();
+  // Cached probed image dimensions across chapters/relayouts (avoids repeated ZIP inflate).
+  std::unordered_map<std::string, std::pair<int, int>> image_dims;
+  // Cached compiled stylesheets keyed by (FNV-1a hash, total_bytes).
+  std::map<std::pair<std::uint64_t, std::size_t>, epub::CompiledStylesheet> css_cache;
 };
 
 struct Document {
@@ -360,8 +369,15 @@ struct Document {
   std::uint32_t background{0xffffffffu};
   epub::LayoutResult layout;
   std::vector<epub::LayoutResult> page_layouts;
+  // Precomputed per-page source bounds for O(1) pageAnchor, O(P) page_for_source,
+  // and O(1) highlight rejection on non-overlapping pages.
+  std::vector<int> page_first_anchor;
+  std::vector<int> page_min_source;
+  std::vector<int> page_max_source;
   std::shared_ptr<FontCache> fonts;
   std::map<std::string, epub::Image> images;
+  std::vector<std::string> image_lru;
+  std::size_t image_bytes = 0;
   // Element ids and legacy <a name> anchors, mapped to source byte offsets so
   // a TOC or footnote target can be resolved to a page after any relayout.
   std::map<std::string, int> anchor_sources;
@@ -374,14 +390,13 @@ struct Document {
 void resolve_embedded_font(const std::shared_ptr<FontCache>& fonts, const epub::Node& root,
                            const std::string& href, const Book& book) {
   if (fonts->font_resolved) return;
+  if (!fonts->scanned_hrefs.insert(href).second) return;
   std::vector<epub::FontFaceSource> declared;
   try {
     collect_font_faces(root, href, book, declared);
   } catch (const std::exception&) {
     return;
   }
-  // No declarations in this document: leave the cache open so a later chapter
-  // whose stylesheet does declare a font can still be found.
   if (declared.empty()) return;
   fonts->font_resolved = true;
   for (const auto& rule : declared) {
@@ -400,11 +415,18 @@ void resolve_embedded_font(const std::shared_ptr<FontCache>& fonts, const epub::
 
 // Shaping the document's own text is the cheapest honest way to know whether a
 // publisher font is usable: a Latin-only face must not blank a Japanese book.
-bool embedded_covers(const FontCache& fonts, const std::string& text, float pixel_size) {
+bool embedded_covers(FontCache& fonts, const std::string& text, float pixel_size) {
   if (text.empty() || fonts.bytes.empty()) return false;
   try {
-    epub::text::FontFace probe(fonts.bytes.data(), fonts.bytes.size(), pixel_size);
-    const auto glyphs = probe.shape(text);
+    const float px = std::max(8.0f, pixel_size);
+    const auto key = std::make_pair(int(std::lround(double(px) * 64.0)), 0);
+    auto it = fonts.embedded_faces.find(key);
+    if (it == fonts.embedded_faces.end()) {
+      if (fonts.embedded_faces.size() > 48) fonts.embedded_faces.clear();
+      it = fonts.embedded_faces.emplace(
+          key, std::make_unique<epub::text::FontFace>(fonts.bytes.data(), fonts.bytes.size(), px)).first;
+    }
+    const auto glyphs = it->second->shape(text);
     if (glyphs.empty()) return false;
     std::size_t missing = 0;
     for (const auto& glyph : glyphs)
@@ -479,8 +501,24 @@ std::string jni_safe_utf8(std::string_view s) {
       ok = false;
     if (ok && count == 1 && lead == 0) ok = false; // NUL must be modified-UTF8 encoded
     if (ok) {
-      if (count == 3 && cp >= 0x10000) { /* handled below */ }
-      out.append(s.substr(i, count));
+      if (count == 4) {
+        // JNI NewStringUTF expects Modified UTF-8 (CESU-8 surrogate pairs for
+        // supplementary code points like CJK Extension B kanji and emoji).
+        const std::uint32_t u = cp - 0x10000u;
+        const std::uint32_t hi = 0xd800u | (u >> 10);
+        const std::uint32_t lo = 0xdc00u | (u & 0x3ffu);
+        const char pair[6] = {
+            char(0xe0u | ((hi >> 12) & 0x0fu)),
+            char(0x80u | ((hi >> 6) & 0x3fu)),
+            char(0x80u | (hi & 0x3fu)),
+            char(0xe0u | ((lo >> 12) & 0x0fu)),
+            char(0x80u | ((lo >> 6) & 0x3fu)),
+            char(0x80u | (lo & 0x3fu)),
+        };
+        out.append(pair, 6);
+      } else {
+        out.append(s.substr(i, count));
+      }
       i += count;
     } else {
       out += kReplacement;
@@ -517,14 +555,16 @@ int page_for_source(const Document* doc, int source) {
   int closest = 0;
   int closest_distance = std::numeric_limits<int>::max();
   for (int page = 0; page < doc->pages; ++page) {
-    int anchor = -1;
-    for (const auto& fragment : doc->page_layouts[std::size_t(page)].fragments) {
-      if (fragment.ruby || fragment.source_end <= fragment.source_begin) continue;
-      if (int(fragment.source_begin) <= source && source < int(fragment.source_end))
-        return page;
-      if (anchor < 0) anchor = int(fragment.source_begin);
-    }
+    const std::size_t idx = std::size_t(page);
+    const int anchor = doc->page_first_anchor[idx];
     if (anchor < 0) continue;
+    if (source >= doc->page_min_source[idx] && source < doc->page_max_source[idx]) {
+      for (const auto& fragment : doc->page_layouts[idx].fragments) {
+        if (fragment.ruby || fragment.source_end <= fragment.source_begin) continue;
+        if (int(fragment.source_begin) <= source && source < int(fragment.source_end))
+          return page;
+      }
+    }
     if (anchor <= source) last_at_or_before = page;
     const int distance = std::abs(anchor - source);
     if (distance < closest_distance) {
@@ -638,29 +678,28 @@ Java_chimahon_nativeepub_NativeEpub_openDocument(JNIEnv* env, jclass, jlong hand
     if (font.empty()) throw std::runtime_error("font path is empty");
 
     const auto bytes = doc->book->read_resource(doc->href);
-    std::string xhtml(bytes.begin(), bytes.end());
+    const std::string_view xhtml(reinterpret_cast<const char*>(bytes.data()), bytes.size());
     auto parsed = epub::parse_xhtml(xhtml);
     std::vector<std::string> sheets;
-    collect_epub(*parsed.root, doc->href, *doc->book, sheets);
-    collect_inline(*parsed.root, sheets);
     // Reader parity: when Chimahon passes sanitized sheets (its own
-    // sanitizeReaderCss output, the same text the WebView receives), use
-    // those instead of the raw publisher CSS. The base sheet carries the
-    // WebView's forced rules (single font, Calibre line-height, etc.).
+    // sanitizeReaderCss output, the same text the WebView receives), skip
+    // re-reading linked sheets via collect_epub and only append inline <style>
+    // blocks so publisher inline rules are preserved without redundant I/O.
     std::string sanitized;
     if (sanitized_sheets) sanitized = jstring_to_string(env, sanitized_sheets);
     if (!sanitized.empty()) {
-      // Sheets are NUL-framed by the caller (CSS never contains NUL).
-      std::vector<std::string> clean;
       std::size_t start = 0;
       while (start < sanitized.size()) {
         const auto sep = sanitized.find('\0', start);
         const auto end = sep == std::string::npos ? sanitized.size() : sep;
-        clean.push_back(sanitized.substr(start, end - start));
+        sheets.push_back(sanitized.substr(start, end - start));
         if (sep == std::string::npos) break;
         start = sep + 1;
       }
-      if (!clean.empty()) sheets = std::move(clean);
+      collect_inline(*parsed.root, sheets);
+    } else {
+      // collect_epub already collects both linked stylesheets and inline <style>.
+      collect_epub(*parsed.root, doc->href, *doc->book, sheets);
     }
     if (base_css) {
       const std::string base = jstring_to_string(env, base_css);
@@ -677,10 +716,6 @@ Java_chimahon_nativeepub_NativeEpub_openDocument(JNIEnv* env, jclass, jlong hand
            << std::clamp(line_height, 1.0f, 3.0f) << " !important; }";
       sheets.push_back(rule.str());
     }
-    // Chimahon writing-mode parity: the user setting is forced with
-    // !important (mirrors buildBaseCSS in the WebView reader), so a book's
-    // own rtl/ltr choice never overrides the reader preference. An empty
-    // setting keeps the book's mode, as the standalone app does.
     const std::string forced_mode = vertical_override ? jstring_to_string(env, vertical_override) : std::string{};
     std::string mode = forced_mode;
     if (mode.empty()) mode = doc->book->primary_writing_mode();
@@ -690,7 +725,26 @@ Java_chimahon_nativeepub_NativeEpub_openDocument(JNIEnv* env, jclass, jlong hand
       sheets.push_back("html, body { writing-mode: " + forced_mode + " !important; }");
     }
     if (hide_furigana) sheets.push_back("rt, rp { display: none !important; }");
-    auto css = epub::apply_css(*parsed.root, sheets);
+
+    // Cache compiled CSS rules on BookHandle across chapters & relayouts.
+    std::uint64_t css_hash = 14695981039346656037ull;
+    std::size_t css_bytes = 0;
+    for (const auto& sh : sheets) {
+      css_bytes += sh.size();
+      for (unsigned char ch : sh) {
+        css_hash ^= ch;
+        css_hash *= 1099511628211ull;
+      }
+      css_hash ^= 0xffu;
+      css_hash *= 1099511628211ull;
+    }
+    const auto css_key = std::make_pair(css_hash, css_bytes);
+    auto cit = book_handle->css_cache.find(css_key);
+    if (cit == book_handle->css_cache.end()) {
+      if (book_handle->css_cache.size() >= 8) book_handle->css_cache.clear();
+      cit = book_handle->css_cache.emplace(css_key, epub::compile_css(sheets, /*collect_diagnostics=*/false)).first;
+    }
+    epub::apply_compiled_css(*parsed.root, cit->second);
     const auto principal = epub::principal_writing_mode(*parsed.root);
     doc->vertical = (mode == "vertical-rl" || mode == "vertical-lr") ||
                     principal != epub::WritingMode::horizontal_tb;
@@ -698,27 +752,34 @@ Java_chimahon_nativeepub_NativeEpub_openDocument(JNIEnv* env, jclass, jlong hand
                         principal != epub::WritingMode::vertical_lr;
 
     doc->fonts = book_handle->fonts;
-    // A book may ship its own typeface. Use it only when it covers the text of
-    // this document, so a Latin-only display font never blanks Japanese text.
-    resolve_embedded_font(doc->fonts, *parsed.root, doc->href, *doc->book);
-    std::string font_sample;
-    collect_text_sample(*parsed.root, font_sample, 3000);
-    const bool use_embedded =
-        !doc->fonts->bytes.empty() && embedded_covers(*doc->fonts, font_sample, font_scale);
+    // Respect explicit user custom fonts (anything outside /system/fonts/);
+    // only consider book-bundled @font-face when using a system fallback face.
+    const bool user_custom_font = font.rfind("/system/fonts/", 0) != 0;
+    bool use_embedded = false;
+    if (!user_custom_font) {
+      resolve_embedded_font(doc->fonts, *parsed.root, doc->href, *doc->book);
+      if (!doc->fonts->bytes.empty()) {
+        std::string font_sample;
+        collect_text_sample(*parsed.root, font_sample, 3000);
+        use_embedded = embedded_covers(*doc->fonts, font_sample, 16.0f * font_scale);
+      }
+    }
     Document* raw = doc.get();
     doc->lookup = [fonts = doc->fonts, font, use_embedded](
                       double px, bool bold, bool italic) -> epub::text::FontFace& {
-      const auto key = std::make_pair(px, int(bold) | (int(italic) << 1));
+      const int qpx = int(std::lround(px * 64.0));
+      const int style_bits = int(bold) | (int(italic) << 1);
       if (use_embedded) {
         try {
+          const auto ekey = std::make_pair(qpx, style_bits);
           auto& embedded = fonts->embedded_faces;
-          auto it = embedded.find(key);
+          auto it = embedded.find(ekey);
           if (it == embedded.end()) {
-            if (embedded.size() > 16) embedded.clear();
+            if (embedded.size() > 48) embedded.clear();
             it = embedded.emplace(
-                             key, std::make_unique<epub::text::FontFace>(
-                                      fonts->bytes.data(), fonts->bytes.size(), float(px), 0,
-                                      bold, italic))
+                             ekey, std::make_unique<epub::text::FontFace>(
+                                       fonts->bytes.data(), fonts->bytes.size(), float(px), 0,
+                                       bold, italic))
                      .first;
           }
           return *it->second;
@@ -726,29 +787,44 @@ Java_chimahon_nativeepub_NativeEpub_openDocument(JNIEnv* env, jclass, jlong hand
           // Fall through to the system font if the book font cannot load.
         }
       }
+      const auto fkey = std::make_tuple(font, qpx, style_bits);
       auto& faces = fonts->faces;
-      auto it = faces.find(key);
+      auto it = faces.find(fkey);
       if (it == faces.end()) {
-        // Keep the cache bounded when the reader changes font size repeatedly.
-        if (faces.size() > 16) faces.clear();
-        it = faces.emplace(key, std::make_unique<epub::text::FontFace>(
-                                    font, float(px), 0, bold, italic)).first;
+        if (faces.size() > 48) faces.clear();
+        it = faces.emplace(fkey, std::make_unique<epub::text::FontFace>(
+                                     font, float(px), 0, bold, italic)).first;
       }
       return *it->second;
     };
     doc->resolve = [raw](const std::string& href) {
       return Book::resolve_href(raw->href, href);
     };
-    doc->image_size = [raw](const std::string& resource, int& iw, int& ih) {
+    doc->image_size = [raw, book_handle](const std::string& resource, int& iw, int& ih) {
+      auto dit = book_handle->image_dims.find(resource);
+      if (dit != book_handle->image_dims.end()) {
+        iw = dit->second.first;
+        ih = dit->second.second;
+        return iw > 0 && ih > 0;
+      }
       auto it = raw->images.find(resource);
       if (it == raw->images.end()) {
         try {
           const auto bytes = raw->book->read_resource(resource);
-          // Header-only probe: layout needs dimensions for every image in
-          // the chapter, but decoding pixels here made illustration-heavy
-          // chapters take seconds before the first page could show.
-          if (epub::probe_image_size(bytes, iw, ih)) return true;
-          it = raw->images.emplace(resource, epub::decode_image(bytes)).first;
+          if (epub::probe_image_size(bytes, iw, ih)) {
+            book_handle->image_dims.emplace(resource, std::make_pair(iw, ih));
+            return true;
+          }
+          auto decoded = epub::decode_image(bytes);
+          iw = decoded.width;
+          ih = decoded.height;
+          if (iw > 0 && ih > 0) {
+            book_handle->image_dims.emplace(resource, std::make_pair(iw, ih));
+            raw->image_bytes += decoded.rgba.size();
+            raw->image_lru.push_back(resource);
+            raw->images.emplace(resource, std::move(decoded));
+          }
+          return iw > 0 && ih > 0;
         } catch (...) {
           return false;
         }
@@ -771,11 +847,29 @@ Java_chimahon_nativeepub_NativeEpub_openDocument(JNIEnv* env, jclass, jlong hand
                                               doc->resolve, doc->image_size,
                                               doc->width, doc->height,
                                               font_scale, to_rgba(text_color), false);
-    doc->layout.diagnostics.insert(doc->layout.diagnostics.begin(),
-                                   css.diagnostics.begin(), css.diagnostics.end());
     doc->page_layouts = epub::fragment_pages(std::move(doc->layout), doc->vertical, doc->vertical_rtl,
                                              doc->width, doc->height);
     doc->pages = int(doc->page_layouts.size());
+    doc->page_first_anchor.assign(std::size_t(doc->pages), -1);
+    doc->page_min_source.assign(std::size_t(doc->pages), std::numeric_limits<int>::max());
+    doc->page_max_source.assign(std::size_t(doc->pages), -1);
+    for (int p = 0; p < doc->pages; ++p) {
+      const std::size_t pi = std::size_t(p);
+      int first = -1;
+      int lo = std::numeric_limits<int>::max();
+      int hi = -1;
+      for (const auto& f : doc->page_layouts[pi].fragments) {
+        if (f.ruby || f.source_end <= f.source_begin) continue;
+        const int sb = int(f.source_begin);
+        const int se = int(f.source_end);
+        if (first < 0) first = sb;
+        if (sb < lo) lo = sb;
+        if (se > hi) hi = se;
+      }
+      doc->page_first_anchor[pi] = first;
+      doc->page_min_source[pi] = lo;
+      doc->page_max_source[pi] = hi;
+    }
     return reinterpret_cast<jlong>(doc.release());
   } catch (const std::exception& error) {
     throw_java(env, error);
@@ -794,11 +888,7 @@ JNIEXPORT jint JNICALL
 Java_chimahon_nativeepub_NativeEpub_pageAnchor(JNIEnv*, jclass, jlong handle, jint page) {
   auto* doc = from_doc(handle);
   if (page < 0 || page >= doc->pages) return -1;
-  for (const auto& fragment : doc->page_layouts[std::size_t(page)].fragments) {
-    if (fragment.ruby || fragment.source_end <= fragment.source_begin) continue;
-    return jint(fragment.source_begin);
-  }
-  return -1;
+  return jint(doc->page_first_anchor[std::size_t(page)]);
 }
 
 JNIEXPORT jint JNICALL
@@ -907,8 +997,13 @@ Java_chimahon_nativeepub_NativeEpub_selectionRects(JNIEnv* env, jclass, jlong ha
                                               jint begin, jint end) {
   try {
     auto* doc = from_doc(handle);
-    if (page < 0 || page >= doc->pages) return env->NewFloatArray(0);
-    const auto& slice = doc->page_layouts[std::size_t(page)];
+    if (page < 0 || page >= doc->pages || end <= begin) return env->NewFloatArray(0);
+    const std::size_t pi = std::size_t(page);
+    if (doc->page_max_source[pi] < 0 || int(end) <= doc->page_min_source[pi] ||
+        int(begin) >= doc->page_max_source[pi]) {
+      return env->NewFloatArray(0);
+    }
+    const auto& slice = doc->page_layouts[pi];
     const auto rects = epub::selection_rects(slice.fragments, std::size_t(std::max(0, int(begin))),
                                              std::size_t(std::max(0, int(end))), doc->vertical);
     auto result = env->NewFloatArray(jsize(rects.size() * 4));
@@ -942,8 +1037,29 @@ Java_chimahon_nativeepub_NativeEpub_wordAt(JNIEnv*, jclass, jlong handle, jint p
     auto* doc = from_doc(handle);
     if (page < 0 || page >= doc->pages) return -1;
     const auto& fragments = doc->page_layouts[std::size_t(page)].fragments;
-    // Strict hit. Mode 0 = word, 1 = forward phrase.
+    // Mode 1 (single-tap lookup): strict glyph hit so margin/whitespace taps
+    // keep opening HUD / turning pages. Mode 0 (long-press selection): try
+    // strict hit first, then allow a small finger-radius snap to the nearest
+    // base fragment so long-pressing near text works like TextView/WebView.
     auto hit = epub::hit_test(fragments, {x, y}, {}, false);
+    if (!hit && mode == 0) {
+      std::size_t best = fragments.size();
+      double best_d2 = 0.0;
+      for (std::size_t i = 0; i < fragments.size(); ++i) {
+        const auto& f = fragments[i];
+        if (f.ruby || f.source_end <= f.source_begin) continue;
+        const double max_r = std::max(24.0, f.font_size * 1.25);
+        const double d2 = f.bounds.distance_squared({x, y});
+        if (d2 <= max_r * max_r && (best == fragments.size() || d2 < best_d2)) {
+          best = i;
+          best_d2 = d2;
+        }
+      }
+      if (best < fragments.size()) {
+        const auto& f = fragments[best];
+        hit = epub::Hit{best, f.source_begin, f.source_end, f.href};
+      }
+    }
     if (!hit) return -1;
     const auto usable = [&fragments](std::size_t index) {
       if (index >= fragments.size()) return false;
@@ -957,8 +1073,8 @@ Java_chimahon_nativeepub_NativeEpub_wordAt(JNIEnv*, jclass, jlong handle, jint p
         if (std::strchr(".,!?;:\"'()[]", char(c))) return false;
         return true;
       }
-      static const char* marks[] = {"ã€‚", "ã€", "ï¼", "ï¼Ÿ", "ã€Œ", "ã€", "ã€Ž", "ã€",
-                                    "â€¦", "â€•", "ï¼ˆ", "ï¼‰", "ã€€", "ï¼š", "ï¼›"};
+      static const char* marks[] = {"\xE3\x80\x82", "\xE3\x80\x81", "\xEF\xBC\x81", "\xEF\xBC\x9F", "\xE3\x80\x8C", "\xE3\x80\x8D", "\xE3\x80\x8E", "\xE3\x80\x8F",
+                                    "\xE2\x80\xA6", "\xE2\x80\x95", "\xEF\xBC\x88", "\xEF\xBC\x89", "\xE3\x80\x80", "\xEF\xBC\x9A", "\xEF\xBC\x9B"};
       for (const char* mark : marks) {
         if (fragment.text.compare(0, std::strlen(mark), mark) == 0) return false;
       }
@@ -1000,10 +1116,19 @@ Java_chimahon_nativeepub_NativeEpub_wordAt(JNIEnv*, jclass, jlong handle, jint p
       if (end <= begin) return -1;
       return (jlong(begin) << 32) | jlong(end);
     }
-    // WORD: same script class both ways, ignoring ruby.
-    if (!usable(first)) return -1;
+    // WORD: same script class both ways, ignoring ruby. If the user long-pressed
+    // directly on punctuation/quotes/symbols, select that single fragment so
+    // handles still appear and can be dragged (matching normal Android selection).
+    if (!usable(first)) {
+      if (fragments[first].source_end > fragments[first].source_begin) {
+        return (jlong(fragments[first].source_begin) << 32) | jlong(fragments[first].source_end);
+      }
+      return -1;
+    }
     const epub::CharClass cls = frag_class(first);
-    if (cls == epub::CharClass::Other) return -1;
+    if (cls == epub::CharClass::Other) {
+      return (jlong(fragments[first].source_begin) << 32) | jlong(fragments[first].source_end);
+    }
     std::size_t lo = first, hi = first;
     {
       std::size_t rightBegin = fragments[first].source_begin;
@@ -1182,7 +1307,7 @@ Java_chimahon_nativeepub_NativeEpub_selectionLookup(JNIEnv* env, jclass, jlong h
 
     // Sentence bounds around begin..end in joined-text space.
     const auto boundary = [](const std::string& v, std::size_t idx) {
-      static const char* marks[] = {"ã€‚", "ã€", "ï¼", "ï¼Ÿ", "!", "?", "\n", "."};
+      static const char* marks[] = {"\xE3\x80\x82", "\xE3\x80\x81", "\xEF\xBC\x81", "\xEF\xBC\x9F", "!", "?", "\n", "."};
       for (const char* m : marks) {
         const std::size_t n = std::strlen(m);
         if (idx + n <= v.size() && v.compare(idx, n, m) == 0) return true;
@@ -1270,17 +1395,32 @@ Java_chimahon_nativeepub_NativeEpub_renderPageInto(JNIEnv* env, jclass, jlong ha
     auto* doc = from_doc(handle);
     if (page < 0 || page >= doc->pages) throw std::runtime_error("page index out of range");
     const auto& slice = doc->page_layouts[std::size_t(page)];
-    if (!doc->canvas)
+    if (!doc->canvas) {
       doc->canvas = std::make_unique<epub::Canvas>(doc->width, doc->height, doc->background);
+    } else {
+      doc->canvas->clear(doc->background);
+    }
     epub::Canvas& canvas = *doc->canvas;
-    canvas.clear(doc->background);
     for (const auto& box : slice.boxes) canvas.fill_rect(box.rect, box.color);
     for (const auto& image : slice.images) {
       auto it = doc->images.find(image.resource);
       if (it == doc->images.end()) {
         try {
-          it = doc->images.emplace(image.resource,
-                                   epub::decode_image(doc->book->read_resource(image.resource))).first;
+          auto decoded = epub::decode_image(doc->book->read_resource(image.resource));
+          // Cap decoded image RAM per document at 64 MB so illustration-heavy
+          // books never OOM.
+          constexpr std::size_t kMaxImageBytes = 64u * 1024u * 1024u;
+          while (!doc->image_lru.empty() && doc->image_bytes + decoded.rgba.size() > kMaxImageBytes) {
+            auto old = doc->images.find(doc->image_lru.front());
+            if (old != doc->images.end()) {
+              doc->image_bytes -= old->second.rgba.size();
+              doc->images.erase(old);
+            }
+            doc->image_lru.erase(doc->image_lru.begin());
+          }
+          doc->image_bytes += decoded.rgba.size();
+          doc->image_lru.push_back(image.resource);
+          it = doc->images.emplace(image.resource, std::move(decoded)).first;
         } catch (...) {
           continue;
         }
@@ -1288,8 +1428,18 @@ Java_chimahon_nativeepub_NativeEpub_renderPageInto(JNIEnv* env, jclass, jlong ha
       canvas.draw_image(it->second, image.bounds);
     }
     std::size_t glyph_count = 0;
+    double last_size = -1.0;
+    bool last_bold = false, last_italic = false;
+    epub::text::FontFace* last_face = nullptr;
     for (const auto& fragment : slice.fragments) {
-      auto& face = doc->lookup(fragment.font_size, fragment.bold, fragment.italic);
+      if (!last_face || fragment.font_size != last_size ||
+          fragment.bold != last_bold || fragment.italic != last_italic) {
+        last_face = &doc->lookup(fragment.font_size, fragment.bold, fragment.italic);
+        last_size = fragment.font_size;
+        last_bold = fragment.bold;
+        last_italic = fragment.italic;
+      }
+      auto& face = *last_face;
       for (const auto& glyph : fragment.glyphs) {
         const auto& mask = face.rasterize(glyph.glyph_id);
         ++glyph_count;

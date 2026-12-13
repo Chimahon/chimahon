@@ -24,7 +24,7 @@ bool hidden_tag(const std::string& tag){return tag=="head"||tag=="style"||tag=="
 bool ascii_space(char c){return c==' '||c=='\t'||c=='\r'||c=='\n'||c=='\f';}
 bool whitespace(const std::string& s){return !s.empty()&&std::all_of(s.begin(),s.end(),[](unsigned char c){return ascii_space(char(c));});}
 bool ideographic_space(const std::string& s){return s=="\xE3\x80\x80";}
-std::uint32_t first_codepoint(const std::string& s){
+std::uint32_t first_codepoint(std::string_view s){
   if(s.empty())return 0;
   const unsigned char c0=static_cast<unsigned char>(s[0]);
   if(c0<0x80)return c0;
@@ -37,7 +37,7 @@ bool space_separator(std::uint32_t cp){
   return cp==0x00a0||cp==0x1680||(cp>=0x2000&&cp<=0x200a)||cp==0x2028||cp==0x2029||
          cp==0x202f||cp==0x205f||cp==0x3000;
 }
-std::uint32_t last_codepoint(const std::string& s){
+std::uint32_t last_codepoint(std::string_view s){
   if(s.empty())return 0;
   std::size_t i=s.size()-1;
   while(i>0&&(static_cast<unsigned char>(s[i])&0xc0)==0x80)--i;
@@ -836,9 +836,8 @@ void shaped_visit(const Node& n,LayoutResult& out,double w,double h,Flow& flow,
       try{resource=resolve_resource(href);}
       catch(const std::exception&){out.diagnostics.push_back("unsupported image source skipped: "+href);return;}
       try{
-        if(image_size){int probe_width=0,probe_height=0;image_size(resource,probe_width,probe_height);}
         if(iw<=0||ih<=0){
-          if(!image_size(resource,iw,ih)||iw<=0||ih<=0){out.diagnostics.push_back("cannot determine image size: "+href);return;}
+          if(!image_size||!image_size(resource,iw,ih)||iw<=0||ih<=0){out.diagnostics.push_back("cannot determine image size: "+href);return;}
         }
       }catch(const std::exception&){out.diagnostics.push_back("cannot determine image size: "+href);return;}
       double css_w=st.width,css_h=st.height;
@@ -1282,22 +1281,35 @@ void shift_fragment(Fragment& f,bool vertical,double delta){
 // spreading the remaining inline space across the line's gaps; it also
 // justifies CJK text that has no spaces. Ruby annotations follow their base.
 void apply_text_alignment(LayoutResult& out,double width,double height,bool rtl){
-  std::map<int,int> align;
-  std::map<int,const BlockInfo*> block_info;
-  for(const auto& b:out.blocks){align[b.id]=b.text_align;block_info[b.id]=&b;}
-  std::map<int,std::vector<std::size_t>> frags_by_block;
+  int max_block=0;
+  bool any_aligned=false;
+  for(const auto& b:out.blocks){
+    if(b.id>max_block)max_block=b.id;
+    if(b.text_align!=0)any_aligned=true;
+  }
+  if(!any_aligned)return;
+  const std::size_t bslots=std::size_t(max_block)+1;
+  std::vector<int> align(bslots,0);
+  std::vector<const BlockInfo*> block_info(bslots,nullptr);
+  for(const auto& b:out.blocks){
+    if(b.id>0){align[std::size_t(b.id)]=b.text_align;block_info[std::size_t(b.id)]=&b;}
+  }
+  std::vector<std::vector<std::size_t>> frags_by_block(bslots);
+  std::vector<int> active_blocks;
   std::vector<bool> vertical(out.fragments.size(),false);
   for(std::size_t i=0;i<out.fragments.size();++i){
     const auto& f=out.fragments[i];
-    if(f.ruby||f.block==0)continue;
-    const auto it=align.find(f.block);
-    if(it==align.end()||it->second==0)continue;
+    if(f.ruby||f.block<=0||std::size_t(f.block)>=bslots)continue;
+    if(align[std::size_t(f.block)]==0)continue;
     vertical[i]=f.writing==Writing::vertical;
-    frags_by_block[f.block].push_back(i);
+    auto& bucket=frags_by_block[std::size_t(f.block)];
+    if(bucket.empty())active_blocks.push_back(f.block);
+    bucket.push_back(i);
   }
   std::vector<double> shift(out.fragments.size(),0.0);
-  for(auto& [block,all]:frags_by_block){
-    const int mode=align[block];
+  for(const int block:active_blocks){
+    auto& all=frags_by_block[std::size_t(block)];
+    const int mode=align[std::size_t(block)];
     // Group into lines/columns by overlap on the block axis, like the
     // fragmenter: exact-axis keys split mixed-size runs (drop caps, shifted
     // inline runs) into bogus one-fragment lines that then align wrongly.
@@ -1337,7 +1349,7 @@ void apply_text_alignment(LayoutResult& out,double width,double height,bool rtl)
         const auto& b=out.fragments[i].bounds;
         end=std::max(end,v?b.y+b.height:b.x+b.width);
       }
-      const BlockInfo* info=block_info.count(block)?block_info[block]:nullptr;
+      const BlockInfo* info=block_info[std::size_t(block)];
       const double origin=info?info->origin:0.0;
       const double extent=(info&&info->limit>0)?info->limit:(v?height:width);
       const double span=std::max(1.0,extent-origin);

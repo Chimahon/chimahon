@@ -40,8 +40,12 @@ Canvas::Canvas(unsigned w,unsigned h,std::uint32_t bg):width(w),height(h) {
 }
 
 void Canvas::clear(std::uint32_t bg) {
-  const std::array<std::uint8_t,4> c{std::uint8_t(bg>>24),std::uint8_t(bg>>16),std::uint8_t(bg>>8),std::uint8_t(bg)};
-  for(std::size_t i=0;i<rgba.size();i+=4)std::copy(c.begin(),c.end(),rgba.begin()+std::ptrdiff_t(i));
+  const std::uint8_t c[4]{std::uint8_t(bg>>24),std::uint8_t(bg>>16),std::uint8_t(bg>>8),std::uint8_t(bg)};
+  std::uint32_t packed;
+  std::memcpy(&packed, c, 4);
+  auto* p = reinterpret_cast<std::uint32_t*>(rgba.data());
+  const std::size_t count = rgba.size() / 4;
+  std::fill(p, p + count, packed);
 }
 
 void Canvas::fill_rect(const Rect& rect,std::uint32_t color) {
@@ -106,47 +110,55 @@ void Canvas::draw_image(const Image& image,const Rect& rect) {
     }
     return;
   }
-  // Interpolation coordinates only change per column/row. Precompute them so a
-  // full-page image does not repeat the same divisions for every pixel.
+  // Pre-compute horizontal interpolation coordinates in 16-bit fixed point (0..256).
   std::vector<int> x0s(static_cast<std::size_t>(output_width));
   std::vector<int> x1s(static_cast<std::size_t>(output_width));
-  std::vector<double> fxs(static_cast<std::size_t>(output_width));
+  std::vector<int> fxs(static_cast<std::size_t>(output_width));
   for(int px=0;px<output_width;++px){
     const double sx=(left+px+0.5-rect.x)/rect.width*image.width-0.5;
     const int x0=int(std::floor(sx));
     x0s[std::size_t(px)]=std::clamp(x0,0,image.width-1);
     x1s[std::size_t(px)]=std::clamp(x0+1,0,image.width-1);
-    fxs[std::size_t(px)]=sx-x0;
+    fxs[std::size_t(px)]=std::clamp(int((sx-x0)*256.0+0.5),0,256);
   }
+  const std::size_t img_stride=std::size_t(image.width)*4;
+  const std::size_t dst_stride=std::size_t(width)*4;
   for(int y=top;y<bottom;++y){
     const double sy=(y+0.5-rect.y)/rect.height*image.height-0.5;
     const int y0=int(std::floor(sy));
-    const double fy=sy-y0;
+    const int wy1=std::clamp(int((sy-y0)*256.0+0.5),0,256);
+    const int wy0=256-wy1;
     const int row0=std::clamp(y0,0,image.height-1);
     const int row1=std::clamp(y0+1,0,image.height-1);
-    const std::uint8_t* pixels0=image.rgba.data()+std::size_t(row0)*image.width*4;
-    const std::uint8_t* pixels1=image.rgba.data()+std::size_t(row1)*image.width*4;
-    for(int px=0;px<output_width;++px){
-      const int x0=x0s[std::size_t(px)],x1=x1s[std::size_t(px)];
-      const double fx=fxs[std::size_t(px)];
-      const auto* p00=pixels0+std::size_t(x0)*4;
-      const auto* p10=pixels0+std::size_t(x1)*4;
-      const auto* p01=pixels1+std::size_t(x0)*4;
-      const auto* p11=pixels1+std::size_t(x1)*4;
-      const double top_left=1.0-fx,top_right=fx;
-      const double p0=(p00[0]*top_left+p10[0]*top_right)*(1.0-fy)+(p01[0]*top_left+p11[0]*top_right)*fy;
-      const double p1=(p00[1]*top_left+p10[1]*top_right)*(1.0-fy)+(p01[1]*top_left+p11[1]*top_right)*fy;
-      const double p2=(p00[2]*top_left+p10[2]*top_right)*(1.0-fy)+(p01[2]*top_left+p11[2]*top_right)*fy;
-      const double p3=(p00[3]*top_left+p10[3]*top_right)*(1.0-fy)+(p01[3]*top_left+p11[3]*top_right)*fy;
-      const int alpha=int(std::clamp(p3,0.0,255.0));
+    const std::uint8_t* pixels0=image.rgba.data()+std::size_t(row0)*img_stride;
+    const std::uint8_t* pixels1=image.rgba.data()+std::size_t(row1)*img_stride;
+    std::uint8_t* dst=rgba.data()+std::size_t(y)*dst_stride+std::size_t(left)*4;
+    for(int px=0;px<output_width;++px,dst+=4){
+      const int wx1=fxs[std::size_t(px)];
+      const int wx0=256-wx1;
+      const auto* p00=pixels0+std::size_t(x0s[std::size_t(px)])*4;
+      const auto* p10=pixels0+std::size_t(x1s[std::size_t(px)])*4;
+      const auto* p01=pixels1+std::size_t(x0s[std::size_t(px)])*4;
+      const auto* p11=pixels1+std::size_t(x1s[std::size_t(px)])*4;
+      const int w00=wx0*wy0, w10=wx1*wy0, w01=wx0*wy1, w11=wx1*wy1;
+      const int alpha=(p00[3]*w00+p10[3]*w10+p01[3]*w01+p11[3]*w11+32768)>>16;
       if(alpha<=0)continue;
-      const auto at=(std::size_t(y)*width+unsigned(left+px))*4;
-      for(int c=0;c<3;++c){
-        const double value=c==0?p0:c==1?p1:p2;
-        rgba[at+c]=std::uint8_t(
-            (int(std::clamp(value,0.0,255.0))*alpha+rgba[at+c]*(255-alpha)+127)/255);
+      const int r=(p00[0]*w00+p10[0]*w10+p01[0]*w01+p11[0]*w11+32768)>>16;
+      const int g=(p00[1]*w00+p10[1]*w10+p01[1]*w01+p11[1]*w11+32768)>>16;
+      const int b=(p00[2]*w00+p10[2]*w10+p01[2]*w01+p11[2]*w11+32768)>>16;
+      if(alpha>=255){
+        dst[0]=std::uint8_t(r);
+        dst[1]=std::uint8_t(g);
+        dst[2]=std::uint8_t(b);
+        dst[3]=255;
+      }else{
+        const unsigned inv=unsigned(255-alpha);
+        const unsigned a=unsigned(alpha);
+        dst[0]=std::uint8_t(((unsigned(r)*a+dst[0]*inv+128)*0x8081u)>>23);
+        dst[1]=std::uint8_t(((unsigned(g)*a+dst[1]*inv+128)*0x8081u)>>23);
+        dst[2]=std::uint8_t(((unsigned(b)*a+dst[2]*inv+128)*0x8081u)>>23);
+        dst[3]=255;
       }
-      rgba[at+3]=255;
     }
   }
 }
@@ -156,17 +168,35 @@ template <typename Mask>
 void blend_mask(std::vector<std::uint8_t>& rgba,unsigned width,unsigned height,
                 const Mask& b,double pen_x,double baseline_y,std::uint32_t color){
   if(b.pixels.size()<std::size_t(b.width)*b.height)throw std::invalid_argument("short glyph mask");
-  const double left=pen_x+b.left, top=baseline_y-b.top;
-  const std::array<unsigned,3> fg{color>>24,(color>>16)&255,(color>>8)&255};
-  // Division by 255 via multiply-shift ((v+128)*0x8081)>>23 == v/255
-  // rounded); the per-pixel loop itself is unchanged from the proven path.
-  for(unsigned gy=0;gy<b.height;++gy)for(unsigned gx=0;gx<b.width;++gx){
-    const int x=int(left+gx),y=int(top+gy);if(x<0||y<0||x>=int(width)||y>=int(height))continue;
-    const unsigned alpha=b.pixels[std::size_t(gy)*b.width+gx];if(!alpha)continue;
-    const auto at=(std::size_t(y)*width+unsigned(x))*4;
-    const unsigned inv=255-alpha;
-    for(int c=0;c<3;++c)rgba[at+c]=std::uint8_t(((fg[c]*alpha+rgba[at+c]*inv+128)*0x8081u)>>23);
-    rgba[at+3]=255;
+  if(b.width==0||b.height==0)return;
+  const int ix=int(pen_x+b.left);
+  const int iy=int(baseline_y-b.top);
+  const int gx0=ix<0?-ix:0;
+  const int gy0=iy<0?-iy:0;
+  const int gx1=std::min(int(b.width),int(width)-ix);
+  const int gy1=std::min(int(b.height),int(height)-iy);
+  if(gx0>=gx1||gy0>=gy1)return;
+  const unsigned fg0=color>>24, fg1=(color>>16)&255u, fg2=(color>>8)&255u;
+  const std::size_t dst_stride=std::size_t(width)*4;
+  for(int gy=gy0;gy<gy1;++gy){
+    const std::uint8_t* src=b.pixels.data()+std::size_t(gy)*b.width+std::size_t(gx0);
+    std::uint8_t* dst=rgba.data()+std::size_t(iy+gy)*dst_stride+std::size_t(ix+gx0)*4;
+    for(int gx=gx0;gx<gx1;++gx,++src,dst+=4){
+      const unsigned alpha=*src;
+      if(!alpha)continue;
+      if(alpha==255u){
+        dst[0]=std::uint8_t(fg0);
+        dst[1]=std::uint8_t(fg1);
+        dst[2]=std::uint8_t(fg2);
+        dst[3]=255;
+      }else{
+        const unsigned inv=255u-alpha;
+        dst[0]=std::uint8_t(((fg0*alpha+dst[0]*inv+128u)*0x8081u)>>23);
+        dst[1]=std::uint8_t(((fg1*alpha+dst[1]*inv+128u)*0x8081u)>>23);
+        dst[2]=std::uint8_t(((fg2*alpha+dst[2]*inv+128u)*0x8081u)>>23);
+        dst[3]=255;
+      }
+    }
   }
 }
 } // namespace

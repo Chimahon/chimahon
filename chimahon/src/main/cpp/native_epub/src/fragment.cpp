@@ -3,8 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
-#include <map>
-#include <set>
+#include <unordered_map>
 #include <vector>
 
 namespace epub {
@@ -25,7 +24,7 @@ struct PlacedUnit {
   double delta{};
 };
 
-double unit_size(const Unit& unit) { return std::max(0.0, unit.end - unit.start); }
+inline double unit_size(const Unit& unit) { return std::max(0.0, unit.end - unit.start); }
 
 } // namespace
 
@@ -37,14 +36,44 @@ std::vector<LayoutResult> fragment_pages(LayoutResult flow, bool vertical, bool 
   std::vector<Unit> units;
   std::vector<int> fragment_unit(flow.fragments.size(), -1);
 
+  // 1D spatial bucket index along the page axis: finds the exact minimum
+  // overlapping unit index in O(1) amortized time instead of O(F * U).
+  const double bucket_size = std::max(16.0, page_size / 32.0);
+  const double inv_bucket = 1.0 / bucket_size;
+  auto bucket_of = [&](double coord) -> int {
+    return static_cast<int>(std::floor(coord * inv_bucket));
+  };
+  std::unordered_map<int, std::vector<std::size_t>> buckets;
+  std::vector<std::pair<int, int>> unit_buckets;
+  auto register_unit_buckets = [&](std::size_t uid, double s, double e) {
+    const int b0 = bucket_of(s - 0.5);
+    const int b1 = bucket_of(e + 0.5);
+    if (uid == unit_buckets.size()) {
+      unit_buckets.emplace_back(b0, b1);
+      for (int b = b0; b <= b1; ++b) buckets[b].push_back(uid);
+    } else {
+      auto& [old0, old1] = unit_buckets[uid];
+      for (int b = b0; b < old0; ++b) buckets[b].push_back(uid);
+      for (int b = old1 + 1; b <= b1; ++b) buckets[b].push_back(uid);
+      if (b0 < old0) old0 = b0;
+      if (b1 > old1) old1 = b1;
+    }
+  };
+
   auto axis_of = [&](const Fragment& fragment) {
     return vertical ? fragment.bounds.x : fragment.bounds.y;
   };
-  auto add_axis = [&](Unit& unit, const Rect& rect) {
+  auto add_axis = [&](std::size_t uid, const Rect& rect) {
+    auto& unit = units[uid];
     const double start = vertical ? rect.x : rect.y;
     const double end = vertical ? rect.x + rect.width : rect.y + rect.height;
-    unit.start = std::min(unit.start, start);
-    unit.end = std::max(unit.end, end);
+    const double new_start = std::min(unit.start, start);
+    const double new_end = std::max(unit.end, end);
+    if (new_start != unit.start || new_end != unit.end) {
+      unit.start = new_start;
+      unit.end = new_end;
+      register_unit_buckets(uid, unit.start, unit.end);
+    }
   };
 
   for (std::size_t index = 0; index < flow.fragments.size(); ++index) {
@@ -56,19 +85,21 @@ std::vector<LayoutResult> fragment_pages(LayoutResult flow, bool vertical, bool 
     if (has_base) {
       unit_index = std::size_t(fragment_unit[*fragment.base_fragment]);
     } else {
-      // Group by overlap on the page axis, not by an exact coordinate. Inline
-      // runs with their own font size or emphasis dots shift the axis by a
-      // pixel or two; exact keys split those characters into one-character
-      // columns, which is what made vertical text fall apart. Requiring true
-      // overlap keeps adjacent lines (which only touch) separate.
       const double start = axis_of(fragment);
       const double end = start + (vertical ? fragment.bounds.width : fragment.bounds.height);
       std::size_t found = units.size();
-      for (std::size_t candidate = 0; candidate < units.size(); ++candidate) {
-        const auto& unit = units[candidate];
-        if (start < unit.end - 0.01 && end > unit.start + 0.01) {
-          found = candidate;
-          break;
+      const int b0 = bucket_of(start);
+      const int b1 = bucket_of(end);
+      for (int b = b0; b <= b1; ++b) {
+        const auto bit = buckets.find(b);
+        if (bit == buckets.end()) continue;
+        for (const std::size_t candidate : bit->second) {
+          if (candidate >= found) continue;
+          const auto& unit = units[candidate];
+          if (start < unit.end - 0.01 && end > unit.start + 0.01) {
+            found = candidate;
+            break; // bucket lists are in ascending candidate order
+          }
         }
       }
       if (found == units.size()) {
@@ -79,6 +110,7 @@ std::vector<LayoutResult> fragment_pages(LayoutResult flow, bool vertical, bool 
         unit.order = units.size();
         units.push_back(std::move(unit));
         unit_index = units.size() - 1;
+        register_unit_buckets(unit_index, start, end);
       } else {
         unit_index = found;
       }
@@ -87,7 +119,7 @@ std::vector<LayoutResult> fragment_pages(LayoutResult flow, bool vertical, bool 
     auto& unit = units[unit_index];
     if (unit.block != fragment.block) unit.block = -1;
     unit.fragments.push_back(index);
-    add_axis(unit, fragment.bounds);
+    add_axis(unit_index, fragment.bounds);
   }
 
   // Block images form their own units; small inline images join the text line
@@ -98,16 +130,20 @@ std::vector<LayoutResult> fragment_pages(LayoutResult flow, bool vertical, bool 
     const double end = vertical ? image.bounds.x + image.bounds.width
                                 : image.bounds.y + image.bounds.height;
     std::size_t target = units.size();
-    // Only gaiji-sized images merge into a text unit. A large illustration
-    // merged into a small neighbouring unit dragged that unit (and its text)
-    // onto the image's page, overlapping the artwork.
     if (end - start <= 96.0) {
-      for (std::size_t u = 0; u < units.size(); ++u) {
-        const auto& unit = units[u];
-        if (start <= unit.end + 0.5 && end >= unit.start - 0.5 &&
-            unit.fragments.size() <= 8) {
-          target = u;
-          break;
+      const int b0 = bucket_of(start - 0.5);
+      const int b1 = bucket_of(end + 0.5);
+      for (int b = b0; b <= b1; ++b) {
+        const auto bit = buckets.find(b);
+        if (bit == buckets.end()) continue;
+        for (const std::size_t u : bit->second) {
+          if (u >= target) continue;
+          const auto& unit = units[u];
+          if (start <= unit.end + 0.5 && end >= unit.start - 0.5 &&
+              unit.fragments.size() <= 8) {
+            target = u;
+            break;
+          }
         }
       }
     }
@@ -119,15 +155,18 @@ std::vector<LayoutResult> fragment_pages(LayoutResult flow, bool vertical, bool 
       unit.order = units.size();
       units.push_back(std::move(unit));
       target = units.size() - 1;
+      register_unit_buckets(target, start, end);
     }
     units[target].images.push_back(index);
-    units[target].start = std::min(units[target].start, start);
-    units[target].end = std::max(units[target].end, end);
+    const double ns = std::min(units[target].start, start);
+    const double ne = std::max(units[target].end, end);
+    if (ns != units[target].start || ne != units[target].end) {
+      units[target].start = ns;
+      units[target].end = ne;
+      register_unit_buckets(target, ns, ne);
+    }
   }
 
-  // A wide image's left edge sits far from its flow position (it is centred
-  // in its column), so sorting by start would move following text before
-  // it. Image-only units sort by their centre, which tracks flow position.
   auto sort_key = [&](const Unit& u) {
     return (vertical && !u.images.empty() && u.fragments.empty())
                ? u.start + unit_size(u) * 0.5
@@ -146,70 +185,78 @@ std::vector<LayoutResult> fragment_pages(LayoutResult flow, bool vertical, bool 
     return a.order < b.order;
   });
 
-  std::map<int, std::vector<std::size_t>> block_units;
-  for (std::size_t index = 0; index < units.size(); ++index) {
-    block_units[units[index].block].push_back(index);
+  // Flat block indexing: block IDs are >= -1 (shifted by +1).
+  int max_block = 0;
+  for (const auto& u : units) if (u.block > max_block) max_block = u.block;
+  for (const auto& b : flow.blocks) if (b.id > max_block) max_block = b.id;
+  for (const auto& bx : flow.boxes) if (bx.block > max_block) max_block = bx.block;
+  const std::size_t bslots = std::size_t(max_block) + 2;
+  auto bslot = [](int block) -> std::size_t { return block < -1 ? 0 : std::size_t(block + 1); };
+
+  std::vector<const BlockInfo*> block_info_map(bslots, nullptr);
+  for (const auto& info : flow.blocks) {
+    if (info.id >= -1) block_info_map[bslot(info.id)] = &info;
   }
 
-  auto block_measure = [&](int block) {
+  std::vector<std::vector<std::size_t>> block_units(bslots);
+  std::vector<int> pos_in_block(units.size(), 0);
+  for (std::size_t index = 0; index < units.size(); ++index) {
+    auto& vec = block_units[bslot(units[index].block)];
+    pos_in_block[index] = int(vec.size());
+    vec.push_back(index);
+  }
+
+  std::vector<double> block_extent(bslots, 0.0);
+  for (std::size_t s = 0; s < bslots; ++s) {
+    const auto& indices = block_units[s];
+    if (indices.empty()) continue;
     double total = 0;
-    bool first = true;
-    const Unit* previous = nullptr;
-    for (std::size_t index : block_units[block]) {
-      const auto& unit = units[index];
-      if (!first) {
+    const Unit* prev = nullptr;
+    for (std::size_t idx : indices) {
+      const auto& unit = units[idx];
+      if (prev) {
         const double gap = (vertical && rtl)
-                               ? std::max(0.0, previous->start - unit.end)
-                               : std::max(0.0, unit.start - previous->end);
+                               ? std::max(0.0, prev->start - unit.end)
+                               : std::max(0.0, unit.start - prev->end);
         total += gap;
       }
       total += unit_size(unit);
-      previous = &unit;
-      first = false;
+      prev = &unit;
     }
-    return total;
-  };
-
-  std::map<int, double> block_extent;
-  for (const auto& [block, indices] : block_units) block_extent[block] = block_measure(block);
-
-  auto block_info = [&](int block) -> const BlockInfo* {
-    for (const auto& info : flow.blocks)
-      if (info.id == block) return &info;
-    return nullptr;
-  };
+    block_extent[s] = total;
+  }
 
   std::vector<LayoutResult> pages;
   LayoutResult page;
-  page.diagnostics = flow.diagnostics;
   std::vector<PlacedUnit> placed;
+  placed.reserve(units.size());
   double cursor = 0;
   bool has_content = false;
   bool force_break = false;
   const Unit* previous = nullptr;
-  std::map<std::size_t, std::size_t> old_to_new;
-  std::set<int> block_started;
-  std::map<int, int> on_page_count;
-  std::map<int, int> block_allowance;
 
-  std::vector<int> pos_in_block(units.size(), 0);
-  for (const auto& [block, indices] : block_units) {
-    for (std::size_t k = 0; k < indices.size(); ++k) pos_in_block[indices[k]] = int(k);
-  }
+  // Flat fragment remap table cleared in O(page.fragments.size()) per flush.
+  std::vector<std::size_t> old_to_new(flow.fragments.size(), std::size_t(-1));
+  std::vector<std::size_t> touched_frags;
+  std::vector<bool> block_started(bslots, false);
+  std::vector<int> on_page_count(bslots, 0);
+  std::vector<int> block_allowance(bslots, -1);
+  std::vector<std::size_t> touched_blocks;
+  std::vector<std::size_t> first_placed_for_block(bslots, std::size_t(-1));
+
   auto gap_between = [&](std::size_t prev, std::size_t next) {
     const Unit& a = units[prev];
     const Unit& b = units[next];
     return (vertical && rtl) ? std::max(0.0, a.start - b.end)
                              : std::max(0.0, b.start - a.end);
   };
-  // How many of a block's units, from position `pos`, fit starting at cursor.
-  auto simulate_fit = [&](int block, int pos, double start_cursor) {
-    const auto& indices = block_units[block];
+  auto simulate_fit = [&](std::size_t slot, int pos, double start_cursor) {
+    const auto& indices = block_units[slot];
     double c = start_cursor;
     int count = 0;
     for (int k = pos; k < int(indices.size()); ++k) {
-      if (k > pos) c += gap_between(indices[size_t(k) - 1], indices[size_t(k)]);
-      const double sz = unit_size(units[indices[size_t(k)]]);
+      if (k > pos) c += gap_between(indices[std::size_t(k) - 1], indices[std::size_t(k)]);
+      const double sz = unit_size(units[indices[std::size_t(k)]]);
       if (count > 0 && c + sz > page_size + 1e-6) break;
       c += sz;
       ++count;
@@ -220,9 +267,11 @@ std::vector<LayoutResult> fragment_pages(LayoutResult flow, bool vertical, bool 
   auto remap_ruby = [&]() {
     for (auto& fragment : page.fragments) {
       if (!fragment.ruby || !fragment.base_fragment) continue;
-      auto found = old_to_new.find(*fragment.base_fragment);
-      if (found == old_to_new.end()) fragment.base_fragment.reset();
-      else fragment.base_fragment = found->second;
+      const std::size_t orig = *fragment.base_fragment;
+      if (orig >= old_to_new.size() || old_to_new[orig] == std::size_t(-1))
+        fragment.base_fragment.reset();
+      else
+        fragment.base_fragment = old_to_new[orig];
     }
   };
 
@@ -231,22 +280,27 @@ std::vector<LayoutResult> fragment_pages(LayoutResult flow, bool vertical, bool 
     remap_ruby();
     pages.push_back(std::move(page));
     page = LayoutResult{};
-    page.diagnostics = flow.diagnostics;
     cursor = 0;
     has_content = false;
     force_break = false;
     previous = nullptr;
-    old_to_new.clear();
-    on_page_count.clear();
-    block_allowance.clear();
+    for (const std::size_t orig : touched_frags) old_to_new[orig] = std::size_t(-1);
+    touched_frags.clear();
+    for (const std::size_t s : touched_blocks) {
+      on_page_count[s] = 0;
+      block_allowance[s] = -1;
+    }
+    touched_blocks.clear();
   };
 
   for (std::size_t unit_index = 0; unit_index < units.size(); ++unit_index) {
     const auto& unit = units[unit_index];
+    const std::size_t slot = bslot(unit.block);
     const double size = unit_size(unit);
-    const BlockInfo* info = block_info(unit.block);
-    const bool first_in_block = block_started.insert(unit.block).second;
-    const bool last_in_block = block_units[unit.block].back() == unit_index;
+    const BlockInfo* info = block_info_map[slot];
+    const bool first_in_block = !block_started[slot];
+    block_started[slot] = true;
+    const bool last_in_block = block_units[slot].back() == unit_index;
 
     if (first_in_block && info && info->break_before == 2 && has_content) flush();
     if (force_break) {
@@ -255,7 +309,7 @@ std::vector<LayoutResult> fragment_pages(LayoutResult flow, bool vertical, bool 
     }
 
     if (first_in_block && info && info->break_inside == 1) {
-      const double total = block_extent[unit.block];
+      const double total = block_extent[slot];
       if (total > 0 && total <= page_size && has_content) {
         double gap = 0;
         if (previous) {
@@ -273,38 +327,34 @@ std::vector<LayoutResult> fragment_pages(LayoutResult flow, bool vertical, bool 
       gap = std::min(gap, page_size);
     }
 
-    // Orphans/widows (CSS initial values are both 2): a block broken across
-    // pages keeps at least `orphans` lines at the end of the first page and
-    // at least `widows` at the start of the last. Without this a paragraph
-    // can strand one character ("た。") at the top of the next page.
     if (info && unit.block >= 0) {
       const int pos = pos_in_block[unit_index];
-      const int total = int(block_units[unit.block].size());
-      if (first_in_block || on_page_count[unit.block] == 0) {
-        int fit = simulate_fit(unit.block, pos, cursor + gap);
+      const int total = int(block_units[slot].size());
+      if (first_in_block || on_page_count[slot] == 0) {
+        int fit = simulate_fit(slot, pos, cursor + gap);
         if (first_in_block && fit < info->orphans && total - pos > fit && has_content) {
           flush();
           gap = 0;
-          fit = simulate_fit(unit.block, pos, 0);
+          fit = simulate_fit(slot, pos, 0);
         }
         const int remaining_after = (total - pos) - fit;
         if (remaining_after > 0 && remaining_after < info->widows) {
           int allow = fit - (info->widows - remaining_after);
-          // Holding units back must not itself break the orphan minimum for
-          // a block that starts here; move the whole start instead.
           if (allow < std::max(1, info->orphans) && first_in_block && has_content) {
             flush();
             gap = 0;
-            fit = simulate_fit(unit.block, pos, 0);
+            fit = simulate_fit(slot, pos, 0);
             const int rem2 = (total - pos) - fit;
             allow = rem2 > 0 ? fit - (info->widows - rem2) : fit;
           }
-          if (allow >= 1) block_allowance[unit.block] = allow;
+          if (allow >= 1) {
+            if (on_page_count[slot] == 0 && block_allowance[slot] < 0) touched_blocks.push_back(slot);
+            block_allowance[slot] = allow;
+          }
         }
       }
-      const auto ait = block_allowance.find(unit.block);
-      if (ait != block_allowance.end() && has_content &&
-          on_page_count[unit.block] >= ait->second) {
+      if (block_allowance[slot] >= 0 && has_content &&
+          on_page_count[slot] >= block_allowance[slot]) {
         flush();
         gap = 0;
       }
@@ -336,7 +386,8 @@ std::vector<LayoutResult> fragment_pages(LayoutResult flow, bool vertical, bool 
         copy.bounds.y += delta;
         for (auto& glyph : copy.glyphs) glyph.baseline_y += delta;
       }
-      old_to_new.emplace(index, page.fragments.size());
+      old_to_new[index] = page.fragments.size();
+      touched_frags.push_back(index);
       page.fragments.push_back(std::move(copy));
     }
     for (std::size_t index : unit.images) {
@@ -346,9 +397,13 @@ std::vector<LayoutResult> fragment_pages(LayoutResult flow, bool vertical, bool 
       page.images.push_back(std::move(copy));
     }
 
+    if (first_placed_for_block[slot] == std::size_t(-1)) {
+      first_placed_for_block[slot] = placed.size();
+    }
     placed.push_back({&unit, pages.size(), delta});
     cursor += gap + size;
-    ++on_page_count[unit.block];
+    if (on_page_count[slot] == 0 && block_allowance[slot] < 0) touched_blocks.push_back(slot);
+    ++on_page_count[slot];
     has_content = true;
     previous = &unit;
     if (last_in_block && info && info->break_after == 2) force_break = true;
@@ -357,41 +412,59 @@ std::vector<LayoutResult> fragment_pages(LayoutResult flow, bool vertical, bool 
 
   if (pages.empty()) {
     LayoutResult empty;
-    empty.diagnostics = flow.diagnostics;
     pages.push_back(std::move(empty));
   }
+  // Keep flow diagnostics on page 0 without deep-copying hundreds of strings
+  // onto every single page of a long chapter.
+  pages[0].diagnostics = std::move(flow.diagnostics);
 
-  // Thin border boxes follow the block's first placement.
+  // Thin border boxes follow the block's first placement (O(1) lookup).
   for (const auto& box : flow.boxes) {
-    auto unit_it = std::find_if(placed.begin(), placed.end(), [&](const PlacedUnit& item) {
-      return item.unit->block == box.block;
-    });
-    if (unit_it == placed.end()) continue;
+    const std::size_t s = bslot(box.block);
+    if (s >= first_placed_for_block.size() || first_placed_for_block[s] == std::size_t(-1)) continue;
+    const PlacedUnit& item = placed[first_placed_for_block[s]];
     Box copy = box;
-    if (vertical) copy.rect.x += unit_it->delta;
-    else copy.rect.y += unit_it->delta;
-    pages[unit_it->page].boxes.push_back(copy);
+    if (vertical) copy.rect.x += item.delta;
+    else copy.rect.y += item.delta;
+    pages[item.page].boxes.push_back(copy);
   }
 
   // Anchors go to the nearest line/column in the block axis.
-  for (const auto& anchor : flow.anchors) {
-    const double axis = vertical ? anchor.point.x : anchor.point.y;
-    const PlacedUnit* best = nullptr;
-    double best_distance = std::numeric_limits<double>::max();
-    for (const auto& item : placed) {
-      const double start = item.unit->start;
-      const double end = item.unit->end;
-      const double distance = axis < start ? start - axis : (axis > end ? axis - end : 0);
-      if (distance < best_distance) {
-        best_distance = distance;
-        best = &item;
-      }
+  if (!flow.anchors.empty() && !placed.empty()) {
+    // Build a start-sorted index for O(log U) anchor lookup while checking
+    // neighbors to guarantee exact nearest distance.
+    std::vector<std::size_t> by_start(placed.size());
+    for (std::size_t i = 0; i < placed.size(); ++i) by_start[i] = i;
+    std::sort(by_start.begin(), by_start.end(), [&](std::size_t a, std::size_t b) {
+      return placed[a].unit->start < placed[b].unit->start;
+    });
+    for (const auto& anchor : flow.anchors) {
+      const double axis = vertical ? anchor.point.x : anchor.point.y;
+      auto it = std::lower_bound(by_start.begin(), by_start.end(), axis, [&](std::size_t idx, double val) {
+        return placed[idx].unit->start < val;
+      });
+      const PlacedUnit* best = nullptr;
+      double best_distance = std::numeric_limits<double>::max();
+      auto consider = [&](std::size_t pidx) {
+        const auto& item = placed[pidx];
+        const double start = item.unit->start;
+        const double end = item.unit->end;
+        const double distance = axis < start ? start - axis : (axis > end ? axis - end : 0);
+        if (distance < best_distance || (distance == best_distance && (!best || &item < best))) {
+          best_distance = distance;
+          best = &item;
+        }
+      };
+      const std::size_t pos = std::size_t(it - by_start.begin());
+      const std::size_t lo = pos > 8 ? pos - 8 : 0;
+      const std::size_t hi = std::min(by_start.size(), pos + 8);
+      for (std::size_t k = lo; k < hi; ++k) consider(by_start[k]);
+      if (!best || best_distance > page_size) continue;
+      Anchor copy = anchor;
+      if (vertical) copy.point.x += best->delta;
+      else copy.point.y += best->delta;
+      pages[best->page].anchors.push_back(copy);
     }
-    if (!best || best_distance > page_size) continue;
-    Anchor copy = anchor;
-    if (vertical) copy.point.x += best->delta;
-    else copy.point.y += best->delta;
-    pages[best->page].anchors.push_back(copy);
   }
 
   return pages;

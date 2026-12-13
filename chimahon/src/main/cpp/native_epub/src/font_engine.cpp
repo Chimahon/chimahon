@@ -280,6 +280,66 @@ std::vector<Glyph> FontFace::shape(std::string_view utf8,
     throw std::runtime_error("HarfBuzz shaping failed");
   }
 
+  std::vector<Glyph> result;
+  result.reserve(count);
+  if (count == 0) return result;
+  // HB_BUFFER_CLUSTER_LEVEL_MONOTONE_GRAPHEMES produces monotonic clusters:
+  // non-decreasing for LTR/TTB (99.9% of text) and non-increasing for RTL.
+  // Verify monotonicity in O(N) to skip allocating/sorting/binary-searching
+  // `boundaries` on every text run.
+  bool non_decreasing = true;
+  bool non_increasing = true;
+  for (unsigned int i = 1; i < count; ++i) {
+    if (infos[i].cluster < infos[i - 1].cluster) non_decreasing = false;
+    if (infos[i].cluster > infos[i - 1].cluster) non_increasing = false;
+  }
+  if (non_decreasing) {
+    for (unsigned int i = 0; i < count;) {
+      const std::size_t begin = std::min<std::size_t>(infos[i].cluster, input.size());
+      unsigned int j = i + 1;
+      while (j < count && std::min<std::size_t>(infos[j].cluster, input.size()) == begin) ++j;
+      const std::size_t end = j < count ? std::min<std::size_t>(infos[j].cluster, input.size()) : input.size();
+      for (unsigned int k = i; k < j; ++k) {
+        Glyph glyph;
+        glyph.id = infos[k].codepoint;
+        glyph.cluster_begin = begin;
+        glyph.cluster_end = end;
+        glyph.x_advance = from_hb_fixed(positions[k].x_advance);
+        glyph.y_advance = from_hb_fixed(positions[k].y_advance);
+        glyph.x_offset = from_hb_fixed(positions[k].x_offset);
+        glyph.y_offset = from_hb_fixed(positions[k].y_offset);
+        glyph.missing = glyph.id == 0;
+        result.push_back(glyph);
+      }
+      i = j;
+    }
+    return result;
+  }
+  if (non_increasing) {
+    // RTL visual order: infos[0].cluster is the largest offset (ends at input.size()),
+    // decreasing monotonically toward 0 at infos[count - 1].
+    std::size_t next_boundary = input.size();
+    for (unsigned int i = 0; i < count;) {
+      const std::size_t begin = std::min<std::size_t>(infos[i].cluster, input.size());
+      unsigned int j = i + 1;
+      while (j < count && std::min<std::size_t>(infos[j].cluster, input.size()) == begin) ++j;
+      for (unsigned int k = i; k < j; ++k) {
+        Glyph glyph;
+        glyph.id = infos[k].codepoint;
+        glyph.cluster_begin = begin;
+        glyph.cluster_end = next_boundary;
+        glyph.x_advance = from_hb_fixed(positions[k].x_advance);
+        glyph.y_advance = from_hb_fixed(positions[k].y_advance);
+        glyph.x_offset = from_hb_fixed(positions[k].x_offset);
+        glyph.y_offset = from_hb_fixed(positions[k].y_offset);
+        glyph.missing = glyph.id == 0;
+        result.push_back(glyph);
+      }
+      next_boundary = begin;
+      i = j;
+    }
+    return result;
+  }
   std::vector<std::size_t> boundaries;
   boundaries.reserve(count + 1);
   for (unsigned int i = 0; i < count; ++i)
@@ -289,8 +349,6 @@ std::vector<Glyph> FontFace::shape(std::string_view utf8,
   boundaries.erase(std::unique(boundaries.begin(), boundaries.end()),
                    boundaries.end());
 
-  std::vector<Glyph> result;
-  result.reserve(count);
   for (unsigned int i = 0; i < count; ++i) {
     const std::size_t begin = std::min<std::size_t>(infos[i].cluster, input.size());
     auto next = std::upper_bound(boundaries.begin(), boundaries.end(), begin);

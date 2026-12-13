@@ -8,15 +8,20 @@
 
 namespace epub {
 std::string Node::attr(std::string_view key) const {
-  auto it = attrs.find(std::string(key)); return it == attrs.end() ? std::string{} : it->second;
+  auto it = attrs.find(key);
+  return it == attrs.end() ? std::string{} : it->second;
 }
 std::string_view Node::attr_view(std::string_view key) const {
-  auto it = attrs.find(std::string(key));
+  auto it = attrs.find(key);
   return it == attrs.end() ? std::string_view{} : std::string_view(it->second);
 }
 namespace {
-std::string lower(std::string s) { for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c))); return s; }
-bool space(char c) { return std::isspace(static_cast<unsigned char>(c)); }
+std::string lower(std::string_view s) {
+  std::string out(s);
+  for (char& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return out;
+}
+inline bool space(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v'; }
 // Common HTML named character references. XHTML books use these even though XML
 // only predefines amp/lt/gt/quot/apos; unknown names stay literal text.
 std::uint32_t named_entity(std::string_view name) {
@@ -45,68 +50,228 @@ std::uint32_t named_entity(std::string_view name) {
   return it == table.end() ? 0u : it->second;
 }
 void emit_utf8(std::string& out, std::vector<std::size_t>& map, std::uint32_t cp, std::size_t a, std::size_t b) {
-  std::string bytes;
-  if(cp<=0x7f)bytes.push_back(char(cp));else if(cp<=0x7ff){bytes.push_back(char(0xc0|(cp>>6)));bytes.push_back(char(0x80|(cp&63)));}else if(cp<=0xffff){bytes.push_back(char(0xe0|(cp>>12)));bytes.push_back(char(0x80|((cp>>6)&63)));bytes.push_back(char(0x80|(cp&63)));}else{bytes.push_back(char(0xf0|(cp>>18)));bytes.push_back(char(0x80|((cp>>12)&63)));bytes.push_back(char(0x80|((cp>>6)&63)));bytes.push_back(char(0x80|(cp&63)));}
-  for(std::size_t k=0;k<bytes.size();++k){out.push_back(bytes[k]);map.push_back(k+1==bytes.size()?b:a);}
+  char bytes[4];
+  std::size_t n = 0;
+  if (cp <= 0x7f) { bytes[n++] = char(cp); }
+  else if (cp <= 0x7ff) { bytes[n++] = char(0xc0 | (cp >> 6)); bytes[n++] = char(0x80 | (cp & 63)); }
+  else if (cp <= 0xffff) { bytes[n++] = char(0xe0 | (cp >> 12)); bytes[n++] = char(0x80 | ((cp >> 6) & 63)); bytes[n++] = char(0x80 | (cp & 63)); }
+  else { bytes[n++] = char(0xf0 | (cp >> 18)); bytes[n++] = char(0x80 | ((cp >> 12) & 63)); bytes[n++] = char(0x80 | ((cp >> 6) & 63)); bytes[n++] = char(0x80 | (cp & 63)); }
+  for (std::size_t k = 0; k < n; ++k) {
+    out.push_back(bytes[k]);
+    map.push_back(k + 1 == n ? b : a);
+  }
 }
-std::string decode_text(std::string_view raw,std::size_t absolute,std::vector<std::size_t>& map) {
-  std::string out; map.clear(); map.push_back(absolute);
-  for(std::size_t i=0;i<raw.size();) {
-    if(raw[i]=='&') { auto semi=raw.find(';',i+1); if(semi!=raw.npos&&semi-i<16) { std::string ent(raw.substr(i+1,semi-i-1));std::uint32_t cp=0;bool known=true;
-      if(ent=="amp")cp='&';else if(ent=="lt")cp='<';else if(ent=="gt")cp='>';else if(ent=="quot")cp='"';else if(ent=="apos")cp='\'';else if(!ent.empty()&&ent[0]=='#'){int base=10;auto digits=std::string_view(ent).substr(1);if(!digits.empty()&&(digits[0]=='x'||digits[0]=='X')){base=16;digits.remove_prefix(1);}auto [ptr,ec]=std::from_chars(digits.data(),digits.data()+digits.size(),cp,base);known=ec==std::errc{}&&ptr==digits.data()+digits.size()&&cp<=0x10ffff&&!(cp>=0xd800&&cp<=0xdfff);}else{auto named=named_entity(ent);known=named!=0;cp=named;}
-      if(known){emit_utf8(out,map,cp,absolute+i,absolute+semi+1);i=semi+1;continue;}
-    }}
-    // Copy one valid UTF-8 sequence; emit U+FFFD for an invalid byte, as
-    // browsers do, so a stray bad byte cannot later fail text shaping.
-    const auto lead=static_cast<unsigned char>(raw[i]);
-    std::size_t count=0;std::uint32_t cp=0;
-    if(lead<=0x7f){count=1;cp=lead;}
-    else if(lead>=0xc2&&lead<=0xdf){count=2;cp=lead&0x1f;}
-    else if(lead>=0xe0&&lead<=0xef){count=3;cp=lead&0x0f;}
-    else if(lead>=0xf0&&lead<=0xf4){count=4;cp=lead&0x07;}
-    bool valid=count>0&&i+count<=raw.size();
-    for(std::size_t j=1;valid&&j<count;++j){
-      const auto cb=static_cast<unsigned char>(raw[i+j]);
-      if((cb&0xc0)!=0x80)valid=false;
-      else cp=(cp<<6)|(cb&0x3f);
+bool is_identity_utf8_no_amp(std::string_view raw) {
+  for (std::size_t i = 0; i < raw.size();) {
+    const auto lead = static_cast<unsigned char>(raw[i]);
+    if (lead == '&') return false;
+    if (lead <= 0x7f) { ++i; continue; }
+    std::size_t count = 0;
+    std::uint32_t cp = 0;
+    if (lead >= 0xc2 && lead <= 0xdf) { count = 2; cp = lead & 0x1f; }
+    else if (lead >= 0xe0 && lead <= 0xef) { count = 3; cp = lead & 0x0f; }
+    else if (lead >= 0xf0 && lead <= 0xf4) { count = 4; cp = lead & 0x07; }
+    else return false;
+    if (i + count > raw.size()) return false;
+    for (std::size_t j = 1; j < count; ++j) {
+      const auto cb = static_cast<unsigned char>(raw[i + j]);
+      if ((cb & 0xc0) != 0x80) return false;
+      cp = (cp << 6) | (cb & 0x3f);
     }
-    if(valid&&((count==3&&cp<0x800)||(count==4&&cp<0x10000)||(cp>=0xd800&&cp<=0xdfff)||cp>0x10ffff))valid=false;
-    if(valid){
-      for(std::size_t k=0;k<count;++k){out.push_back(raw[i+k]);map.push_back(absolute+i+k+1);}
-      i+=count;
-    }else{
-      emit_utf8(out,map,0xFFFD,absolute+i,absolute+i+1);++i;
+    if ((count == 3 && cp < 0x800) || (count == 4 && cp < 0x10000) ||
+        (cp >= 0xd800 && cp <= 0xdfff) || cp > 0x10ffff) return false;
+    i += count;
+  }
+  return true;
+}
+std::string decode_text(std::string_view raw, std::size_t absolute, std::vector<std::size_t>& map) {
+  map.clear();
+  if (raw.empty()) return {};
+  // Fast path: 99%+ of novel text nodes are valid UTF-8 with no entities.
+  // Leaving text_source_map empty signals identity mapping (source_begin + i),
+  // saving 8 bytes per byte of chapter text and millions of vector pushes.
+  if (is_identity_utf8_no_amp(raw)) {
+    return std::string(raw);
+  }
+  std::string out;
+  out.reserve(raw.size());
+  map.reserve(raw.size() + 1);
+  map.push_back(absolute);
+  for (std::size_t i = 0; i < raw.size();) {
+    if (raw[i] == '&') {
+      auto semi = raw.find(';', i + 1);
+      if (semi != raw.npos && semi - i < 16) {
+        std::string_view ent = raw.substr(i + 1, semi - i - 1);
+        std::uint32_t cp = 0;
+        bool known = true;
+        if (ent == "amp") cp = '&';
+        else if (ent == "lt") cp = '<';
+        else if (ent == "gt") cp = '>';
+        else if (ent == "quot") cp = '"';
+        else if (ent == "apos") cp = '\'';
+        else if (!ent.empty() && ent[0] == '#') {
+          int base = 10;
+          auto digits = ent.substr(1);
+          if (!digits.empty() && (digits[0] == 'x' || digits[0] == 'X')) {
+            base = 16;
+            digits.remove_prefix(1);
+          }
+          auto [ptr, ec] = std::from_chars(digits.data(), digits.data() + digits.size(), cp, base);
+          known = ec == std::errc{} && ptr == digits.data() + digits.size() && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff);
+        } else {
+          auto named = named_entity(ent);
+          known = named != 0;
+          cp = named;
+        }
+        if (known) {
+          emit_utf8(out, map, cp, absolute + i, absolute + semi + 1);
+          i = semi + 1;
+          continue;
+        }
+      }
+    }
+    const auto lead = static_cast<unsigned char>(raw[i]);
+    std::size_t count = 0;
+    std::uint32_t cp = 0;
+    if (lead <= 0x7f) { count = 1; cp = lead; }
+    else if (lead >= 0xc2 && lead <= 0xdf) { count = 2; cp = lead & 0x1f; }
+    else if (lead >= 0xe0 && lead <= 0xef) { count = 3; cp = lead & 0x0f; }
+    else if (lead >= 0xf0 && lead <= 0xf4) { count = 4; cp = lead & 0x07; }
+    bool valid = count > 0 && i + count <= raw.size();
+    for (std::size_t j = 1; valid && j < count; ++j) {
+      const auto cb = static_cast<unsigned char>(raw[i + j]);
+      if ((cb & 0xc0) != 0x80) valid = false;
+      else cp = (cp << 6) | (cb & 0x3f);
+    }
+    if (valid && ((count == 3 && cp < 0x800) || (count == 4 && cp < 0x10000) || (cp >= 0xd800 && cp <= 0xdfff) || cp > 0x10ffff)) valid = false;
+    if (valid) {
+      for (std::size_t k = 0; k < count; ++k) {
+        out.push_back(raw[i + k]);
+        map.push_back(absolute + i + k + 1);
+      }
+      i += count;
+    } else {
+      emit_utf8(out, map, 0xFFFD, absolute + i, absolute + i + 1);
+      ++i;
     }
   }
   return out;
 }
-const std::vector<std::string> voids{"area","base","br","col","embed","hr","img","input","link","meta","param","source","track","wbr"};
+inline bool is_void_tag(std::string_view tag) {
+  switch (tag.size()) {
+    case 2: return tag == "br" || tag == "hr";
+    case 3: return tag == "img" || tag == "col" || tag == "wbr";
+    case 4: return tag == "meta" || tag == "link" || tag == "area" || tag == "base";
+    case 5: return tag == "input" || tag == "embed" || tag == "param" || tag == "track";
+    case 6: return tag == "source";
+    default: return false;
+  }
+}
 }
 Document parse_xhtml(std::string_view s) {
-  Document d; d.root = std::make_unique<Node>(); d.root->tag = "#document";
+  Document d;
+  d.root = std::make_unique<Node>();
+  d.root->tag = "#document";
   std::vector<Node*> stack{d.root.get()};
-  auto append = [&](std::unique_ptr<Node> n) { n->parent = stack.back(); auto* p=n.get(); stack.back()->children.push_back(std::move(n)); return p; };
-  std::size_t i=0;
-  while (i<s.size()) {
+  stack.reserve(32);
+  auto append = [&](std::unique_ptr<Node> n) {
+    n->parent = stack.back();
+    auto* p = n.get();
+    stack.back()->children.push_back(std::move(n));
+    return p;
+  };
+  std::size_t i = 0;
+  while (i < s.size()) {
     if (s[i] != '<') {
-      auto e=s.find('<',i); if(e==s.npos)e=s.size();
-      auto n=std::make_unique<Node>(); n->kind=Node::Kind::text; n->text=decode_text(s.substr(i,e-i),i,n->text_source_map); n->source_begin=i;n->source_end=e; append(std::move(n)); i=e; continue;
+      auto e = s.find('<', i);
+      if (e == s.npos) e = s.size();
+      auto n = std::make_unique<Node>();
+      n->kind = Node::Kind::text;
+      n->text = decode_text(s.substr(i, e - i), i, n->text_source_map);
+      n->source_begin = i;
+      n->source_end = e;
+      append(std::move(n));
+      i = e;
+      continue;
     }
-    if (s.substr(i,4)=="<!--") { auto e=s.find("-->",i+4); i=e==s.npos?s.size():e+3; continue; }
-    if (s.substr(i,2)=="<!" || s.substr(i,2)=="<?") { auto e=s.find('>',i+2); i=e==s.npos?s.size():e+1; continue; }
-    std::size_t end=i+1; bool quote=false; char q=0;
-    for(;end<s.size();++end){char c=s[end];if(quote){if(c==q)quote=false;}else if(c=='\''||c=='"'){quote=true;q=c;}else if(c=='>')break;}
-    if(end==s.size()){d.diagnostics.push_back("unterminated tag at byte "+std::to_string(i));break;}
-    std::size_t p=i+1; bool closing=p<s.size()&&s[p]=='/'; if(closing)++p;
-    while(p<end&&space(s[p]))++p; std::size_t ns=p; while(p<end&&!space(s[p])&&s[p]!='/'&&s[p]!='>')++p;
-    std::string tag=lower(std::string(s.substr(ns,p-ns)));
-    if(tag.empty()){i=end+1;continue;}
-    if(closing){for(std::size_t k=stack.size();k>1;--k)if(stack[k-1]->tag==tag){stack.resize(k-1);break;} i=end+1;continue;}
-    auto n=std::make_unique<Node>();n->tag=tag;n->source_begin=i;n->source_end=end+1;
-    while(p<end){while(p<end&&(space(s[p])||s[p]=='/'))++p;if(p>=end)break;std::size_t as=p;while(p<end&&!space(s[p])&&s[p]!='='&&s[p]!='/'&&s[p]!='>')++p;if(as==p){++p;continue;}std::string key=lower(std::string(s.substr(as,p-as)));while(p<end&&space(s[p]))++p;std::string val;if(p<end&&s[p]=='='){++p;while(p<end&&space(s[p]))++p;if(p<end&&(s[p]=='\''||s[p]=='"')){char aq=s[p++];auto vs=p;while(p<end&&s[p]!=aq)++p;val=std::string(s.substr(vs,p-vs));if(p<end)++p;}else{auto vs=p;while(p<end&&!space(s[p]))++p;val=std::string(s.substr(vs,p-vs));}}n->attrs.emplace(std::move(key),std::move(val));}
-    bool self=s[end-1]=='/'||std::find(voids.begin(),voids.end(),tag)!=voids.end();Node* added=append(std::move(n));if(!self)stack.push_back(added);i=end+1;
+    if (i + 4 <= s.size() && s.compare(i, 4, "<!--") == 0) {
+      auto e = s.find("-->", i + 4);
+      i = e == s.npos ? s.size() : e + 3;
+      continue;
+    }
+    if (i + 2 <= s.size() && (s.compare(i, 2, "<!") == 0 || s.compare(i, 2, "<?") == 0)) {
+      auto e = s.find('>', i + 2);
+      i = e == s.npos ? s.size() : e + 1;
+      continue;
+    }
+    std::size_t end = i + 1;
+    bool quote = false;
+    char q = 0;
+    for (; end < s.size(); ++end) {
+      char c = s[end];
+      if (quote) {
+        if (c == q) quote = false;
+      } else if (c == '\'' || c == '"') {
+        quote = true;
+        q = c;
+      } else if (c == '>') {
+        break;
+      }
+    }
+    if (end == s.size()) {
+      d.diagnostics.push_back("unterminated tag at byte " + std::to_string(i));
+      break;
+    }
+    std::size_t p = i + 1;
+    bool closing = p < s.size() && s[p] == '/';
+    if (closing) ++p;
+    while (p < end && space(s[p])) ++p;
+    std::size_t ns = p;
+    while (p < end && !space(s[p]) && s[p] != '/' && s[p] != '>') ++p;
+    std::string tag = lower(s.substr(ns, p - ns));
+    if (tag.empty()) { i = end + 1; continue; }
+    if (closing) {
+      for (std::size_t k = stack.size(); k > 1; --k)
+        if (stack[k - 1]->tag == tag) { stack.resize(k - 1); break; }
+      i = end + 1;
+      continue;
+    }
+    auto n = std::make_unique<Node>();
+    n->tag = std::move(tag);
+    n->source_begin = i;
+    n->source_end = end + 1;
+    while (p < end) {
+      while (p < end && (space(s[p]) || s[p] == '/')) ++p;
+      if (p >= end) break;
+      std::size_t as = p;
+      while (p < end && !space(s[p]) && s[p] != '=' && s[p] != '/' && s[p] != '>') ++p;
+      if (as == p) { ++p; continue; }
+      std::string key = lower(s.substr(as, p - as));
+      while (p < end && space(s[p])) ++p;
+      std::string val;
+      if (p < end && s[p] == '=') {
+        ++p;
+        while (p < end && space(s[p])) ++p;
+        if (p < end && (s[p] == '\'' || s[p] == '"')) {
+          char aq = s[p++];
+          auto vs = p;
+          while (p < end && s[p] != aq) ++p;
+          val.assign(s.data() + vs, p - vs);
+          if (p < end) ++p;
+        } else {
+          auto vs = p;
+          while (p < end && !space(s[p])) ++p;
+          val.assign(s.data() + vs, p - vs);
+        }
+      }
+      n->attrs.emplace(std::move(key), std::move(val));
+    }
+    const bool self = s[end - 1] == '/' || is_void_tag(n->tag);
+    Node* added = append(std::move(n));
+    if (!self) stack.push_back(added);
+    i = end + 1;
   }
-  if(stack.size()>1)d.diagnostics.push_back("unclosed element(s) at end of document");
+  if (stack.size() > 1) d.diagnostics.push_back("unclosed element(s) at end of document");
   return d;
 }
 }
