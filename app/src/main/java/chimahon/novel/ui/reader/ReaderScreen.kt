@@ -397,6 +397,9 @@ fun ReaderScreen(
                                 viewModel.onPageTurned()
                                 if (viewModel.einkRefreshOnPageTurn) einkRefreshHost.trigger()
                             },
+                            onScrollMoved = {
+                                if (viewModel.einkRefreshOnScroll) einkRefreshHost.triggerScroll()
+                            },
                             onImageTapped = { uri -> tappedImageUri = uri },
                         )
                     }
@@ -455,9 +458,7 @@ fun ReaderScreen(
                 visible = showHud,
                 enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(),
                 exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut(),
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
+                modifier = Modifier.align(Alignment.TopCenter)
             ) {
                 ReaderTopBar(
                     title = readyVm.document.title().orEmpty(),
@@ -466,12 +467,7 @@ fun ReaderScreen(
                     onOpenSearch = { activeSheet = ActiveSheet.Search },
                     backgroundColor = currentSettings.backgroundColor,
                     contentColor = currentSettings.textColor,
-                    // Background first (edge-to-edge, behind the status bar),
-                    // then inset padding for the content.
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color(currentSettings.backgroundColor).copy(alpha = 0.9f))
-                        .statusBarsPadding()
+                    modifier = Modifier.statusBarsPadding()
                 )
             }
 
@@ -515,7 +511,7 @@ fun ReaderScreen(
                 exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.navigationBars)
             ) {
                 ReaderBottomBar(
                     focusMode = focusMode,
@@ -634,9 +630,7 @@ private fun ReaderTopBar(
             }
         },
         colors = TopAppBarDefaults.topAppBarColors(
-            // Transparent: the caller draws the edge-to-edge background
-            // behind the status-bar inset.
-            containerColor = Color.Transparent
+            containerColor = Color(backgroundColor).copy(alpha = 0.9f)
         )
     )
 }
@@ -659,7 +653,6 @@ private fun ReaderBottomBar(
         modifier = modifier
             .fillMaxWidth()
             .background(Color(backgroundColor).copy(alpha = 0.9f))
-            .navigationBarsPadding()
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null

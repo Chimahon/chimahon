@@ -82,6 +82,7 @@ fun NativeReaderView(
     onInternalLinkClicked: (url: String) -> Unit = {},
     onSelectionRectsReceived: ((String) -> Unit)? = null,
     onPageTurned: () -> Unit = {},
+    onScrollMoved: () -> Unit = {},
     onImageTapped: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -200,7 +201,7 @@ fun NativeReaderView(
                         onTapTop, onTapBottom, swipeThresholdPx, tapZonePercent,
                         isPopupActive, onTextSelected, onSentenceReady,
                         onDismissPopupRequested, onInternalLinkClicked, onPageTurned,
-                        onImageTapped, onSelectionActionsRequested)
+                        onImageTapped, onSelectionActionsRequested, onScrollMoved)
                 }
             },
             update = { view ->
@@ -258,6 +259,7 @@ private class NativeReaderSession(private val appContext: Context) {
     private var onDismissPopupRequested: () -> Unit = {}
     private var onInternalLinkClicked: (String) -> Unit = {}
     private var onPageTurned: () -> Unit = {}
+    private var onScrollMoved: () -> Unit = {}
     private var onImageTapped: (String) -> Unit = {}
 
     // Selection state (source-byte range in the current chapter)
@@ -288,6 +290,15 @@ private class NativeReaderSession(private val appContext: Context) {
     private var scrollSwipeStartY = 0f
     private var scrollSwipeTracking = false
 
+    // Reading position as a native source offset: survives relayouts and
+    // mode/writing-mode switches, unlike page numbers or fractions.
+    private data class ScrollPos(val offset: Int, val intraFraction: Float)
+
+    private var pendingRestorePos: ScrollPos? = null
+    private var pendingIntraFraction = 0f
+    private var suppressPageTurned = false
+    private var suppressToken = 0
+
     fun attach(
         page: NativeReaderContainer,
         viewModel: ReaderViewModel,
@@ -309,6 +320,7 @@ private class NativeReaderSession(private val appContext: Context) {
         onPageTurned: () -> Unit,
         onImageTapped: (String) -> Unit,
         onSelectionActionsRequested: (begin: Int, end: Int, text: String) -> Unit = { _, _, _ -> },
+        onScrollMoved: () -> Unit = {},
     ) {
         this.container = page
         this.page = page.pagedView
@@ -333,6 +345,7 @@ private class NativeReaderSession(private val appContext: Context) {
         this.onDismissPopupRequested = onDismissPopupRequested
         this.onInternalLinkClicked = onInternalLinkClicked
         this.onPageTurned = onPageTurned
+        this.onScrollMoved = onScrollMoved
         this.onImageTapped = onImageTapped
         this.onSelectionActionsRequested = onSelectionActionsRequested
         continuous = settings.continuousMode
@@ -421,6 +434,12 @@ private class NativeReaderSession(private val appContext: Context) {
     fun updateSettings(viewModel: ReaderViewModel, settings: ReaderSettings, isPopupActive: Boolean, hudVisible: Boolean = false) {
         this.viewModel = viewModel
         val changed = settings != this.settings
+        val hudChanged = this.hudVisible != hudVisible
+        // Capture by source offset before anything (mode switch, relayout
+        // from appearance/HUD/writing-mode changes) moves the surface.
+        if ((changed || hudChanged) && documentHandle != 0L && pageCount > 0) {
+            captureScrollPos()?.let { pendingRestorePos = it }
+        }
         this.settings = settings
         popupActive = isPopupActive
         this.hudVisible = hudVisible
@@ -450,12 +469,21 @@ private class NativeReaderSession(private val appContext: Context) {
 
     private fun switchScrollSurface() {
         val root = container ?: return
+        // Restore by source offset from the surface being left.
+        val pos = if (documentHandle != 0L && pageCount > 0) {
+            captureScrollPos(fromContinuous = !continuous)
+        } else {
+            null
+        }
+        if (pos != null) {
+            pageIndex = NativeEpub.pageForSource(documentHandle, pos.offset)
+                .coerceIn(0, pageCount - 1)
+            pendingIntraFraction = if (continuous) pos.intraFraction else 0f
+        }
         if (continuous) {
             page?.visibility = View.GONE
             setupScrollWindow()
         } else {
-            // Restore from the page visible at screen center.
-            if (pageCount > 0) pageIndex = visibleScrollPageAtCenter()
             clearScrollWindow()
             page?.visibility = View.VISIBLE
             if (documentHandle != 0L) {
@@ -493,11 +521,14 @@ private class NativeReaderSession(private val appContext: Context) {
             // Appearance-only change (theme/font/margins): coalesce bursts
             // (theme picker drags, slider moves) into one relayout instead
             // of a full parse+layout per tick behind the settings sheet.
+            // Restore by source offset, captured before the relayout.
+            val restorePos = pendingRestorePos.also { pendingRestorePos = null }
+                ?: captureScrollPos()
             val token = ++pendingLayoutToken
             android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
                 if (token == pendingLayoutToken) {
                     scrollWorker.execute {
-                        layoutChapter(spine, pageIndex)
+                        layoutChapter(spine, restorePos = restorePos)
                         if (!fragment.isNullOrEmpty()) jumpToFragment(fragment)
                     }
                 }
@@ -505,6 +536,7 @@ private class NativeReaderSession(private val appContext: Context) {
             return
         }
         pendingLayoutToken++
+        pendingRestorePos = null
         // Virtual books: hand the override in before layout (the loader has
         // already produced the XHTML; the bridge's LoadChapterHtml carries it,
         // and contentOverride holds the same string).
@@ -512,15 +544,12 @@ private class NativeReaderSession(private val appContext: Context) {
         if (overrideHtml != null) {
             runCatching { NativeEpub.setChapterOverride(bookHandle, spine, overrideHtml) }
         }
-        val targetPage = if (progress >= 0.0 && pageCount > 0) {
-            (progress * (pageCount - 1)).toInt().coerceIn(0, pageCount - 1)
-        } else 0
-        layoutChapter(spine, targetPage)
+        layoutChapter(spine, progress)
         loadedUrl = url
         if (!fragment.isNullOrEmpty()) jumpToFragment(fragment)
     }
 
-    private fun layoutChapter(spine: Int, targetPage: Int) {
+    private fun layoutChapter(spine: Int, progress: Double = -1.0, restorePos: ScrollPos? = null) {
         val root = container ?: page ?: return
         val w = root.width.coerceAtLeast(1)
         val h = root.height.coerceAtLeast(1)
@@ -592,7 +621,37 @@ private class NativeReaderSession(private val appContext: Context) {
             loadedSpine = spine
             vertical = NativeEpub.isVertical(doc)
             pageCount = NativeEpub.pageCount(doc).coerceAtLeast(1)
-            pageIndex = targetPage.coerceIn(0, pageCount - 1)
+            // Convert to a page only now, against the new document: a
+            // captured source offset maps directly; a saved fraction uses
+            // the new document's anchor total (never the previous doc's).
+            var restoredIntra = restorePos?.intraFraction ?: 0f
+            pageIndex = when {
+                restorePos != null && restorePos.offset >= 0 ->
+                    NativeEpub.pageForSource(doc, restorePos.offset)
+                progress >= 0.0 -> {
+                    val total = NativeEpub.pageAnchor(doc, pageCount - 1)
+                    if (total > 0) {
+                        val offset = (progress * total).toInt()
+                        val pg = NativeEpub.pageForSource(doc, offset)
+                        val anchor = NativeEpub.pageAnchor(doc, pg)
+                        val next = if (pg < pageCount - 1) {
+                            NativeEpub.pageAnchor(doc, pg + 1)
+                        } else {
+                            total
+                        }
+                        restoredIntra = if (anchor >= 0 && next > anchor) {
+                            ((offset - anchor).toFloat() / (next - anchor)).coerceIn(0f, 1f)
+                        } else {
+                            0f
+                        }
+                        pg
+                    } else {
+                        (progress * (pageCount - 1)).toInt()
+                    }
+                }
+                else -> pageIndex
+            }.coerceIn(0, pageCount - 1)
+            pendingIntraFraction = restoredIntra
             if (oldBitmap != null && oldBitmap !== currentBitmap) oldBitmap?.recycle()
             if (continuous) {
                 setupScrollWindow()
@@ -769,10 +828,15 @@ private class NativeReaderSession(private val appContext: Context) {
         hsv.visibility = if (vertical) View.VISIBLE else View.GONE
         updateScrollWindow(scrollCurrentPage)
         val target = scrollCurrentPage
+        val intraX = (pendingIntraFraction * viewportWidth).toInt()
+        val intraY = (pendingIntraFraction * viewportHeight).toInt()
+        pendingIntraFraction = 0f
         if (vertical) {
             hsv.post {
                 if (!continuous || pageCount <= 0) return@post
-                hsv.scrollTo(scrollXForPage(target), 0)
+                suppressPageTurned = true
+                hsv.scrollTo(scrollXForPage(target) + intraX, 0)
+                suppressPageTurned = false
                 updateScrollWindow(target)
                 // Slot renders are async; retry once after they land.
                 hsv.postDelayed({ if (continuous) updateScrollWindow(target) }, 300)
@@ -780,13 +844,15 @@ private class NativeReaderSession(private val appContext: Context) {
         } else {
             sv.post {
                 if (continuous && pageCount > 0) {
-                    sv.scrollTo(0, scrollYForPage(target))
+                    suppressPageTurned = true
+                    sv.scrollTo(0, scrollYForPage(target) + intraY)
+                    suppressPageTurned = false
                 }
                 updateScrollWindow(target)
                 sv.postDelayed({ if (continuous) updateScrollWindow(target) }, 300)
             }
         }
-        reportScrollProgress()
+        reportScrollProgress(force = true)
     }
 
     private fun clearScrollWindow() {
@@ -857,13 +923,58 @@ private class NativeReaderSession(private val appContext: Context) {
     }
 
     private fun onScrollVisible() {
+        onScrollMoved()
         val target = visibleScrollPageAtCenter()
         if (pageIndex != target) pageIndex = target
-        if (target == scrollCurrentPage) return
-        scrollCurrentPage = target
-        updateScrollWindow(target)
-        onPageTurned()
+        if (target != scrollCurrentPage) {
+            scrollCurrentPage = target
+            updateScrollWindow(target)
+            if (!suppressPageTurned) onPageTurned()
+        }
         reportScrollProgress()
+    }
+
+    /** Top/bottom tap band height, fixed like the old reader (sides use %). */
+    private fun tapTopZonePx(): Float =
+        (appContext.resources.displayMetrics.density * 64f).coerceAtLeast(1f)
+
+    /** Fraction of the center page already scrolled past, along the scroll axis. */
+    private fun scrollIntraFraction(center: Int): Float {
+        return if (vertical) {
+            val hsv = hScrollView ?: return 0f
+            if (viewportWidth <= 0) {
+                0f
+            } else {
+                ((hsv.scrollX - scrollXForPage(center)).toFloat() / viewportWidth).coerceIn(0f, 1f)
+            }
+        } else {
+            val sv = scrollView ?: return 0f
+            if (viewportHeight <= 0) {
+                0f
+            } else {
+                ((sv.scrollY - scrollYForPage(center)).toFloat() / viewportHeight).coerceIn(0f, 1f)
+            }
+        }
+    }
+
+    /** Current reading position as a source offset (+ intra-page scroll fraction). */
+    private fun captureScrollPos(fromContinuous: Boolean = continuous): ScrollPos? {
+        val doc = documentHandle
+        if (doc == 0L || pageCount <= 0) return null
+        if (!fromContinuous) {
+            return synchronized(lock) {
+                if (documentHandle != doc) return null
+                val anchor = NativeEpub.pageAnchor(doc, pageIndex)
+                if (anchor >= 0) ScrollPos(anchor, 0f) else null
+            }
+        }
+        val center = visibleScrollPageAtCenter()
+        val intra = scrollIntraFraction(center)
+        return synchronized(lock) {
+            if (documentHandle != doc) return null
+            val anchor = NativeEpub.pageAnchor(doc, center)
+            if (anchor >= 0) ScrollPos(anchor, intra) else null
+        }
     }
 
     private fun visibleScrollPageAtCenter(): Int {
@@ -1041,7 +1152,7 @@ private class NativeReaderSession(private val appContext: Context) {
         }
         // HUD open + center tap closes the HUD (see handleTap).
         if (hudVisible) {
-            val zoneY = (viewportHeight * tapZonePercent / 100f).coerceAtLeast(1f)
+            val zoneY = tapTopZonePx()
             val zoneX = (viewportWidth * tapZonePercent / 100f).coerceAtLeast(1f)
             if (x >= zoneX && x <= viewportWidth - zoneX &&
                 y >= zoneY && y <= viewportHeight - zoneY) {
@@ -1055,7 +1166,7 @@ private class NativeReaderSession(private val appContext: Context) {
             return
         }
         val root = container ?: return
-        val zoneY = (viewportHeight * tapZonePercent / 100f).coerceAtLeast(1f)
+        val zoneY = tapTopZonePx()
         val zoneX = (viewportWidth * tapZonePercent / 100f).coerceAtLeast(1f)
         if (y < zoneY || y > viewportHeight - zoneY) {
             onTapTop()
@@ -1086,12 +1197,14 @@ private class NativeReaderSession(private val appContext: Context) {
         scrollCurrentPage = t
         pageIndex = t
         updateScrollWindow(t)
+        suppressPageTurned = true
         if (vertical) {
             hScrollView?.scrollTo(scrollXForPage(t), 0)
         } else {
             scrollView?.scrollTo(0, scrollYForPage(t))
         }
-        reportScrollProgress()
+        suppressPageTurned = false
+        reportScrollProgress(force = true)
     }
 
     private fun scrollByPage(delta: Int) {
@@ -1109,31 +1222,50 @@ private class NativeReaderSession(private val appContext: Context) {
         scrollCurrentPage = target
         pageIndex = target
         updateScrollWindow(target)
+        // The smooth scroll reports its own page turn via the listener;
+        // fire exactly one here and suppress the listener's.
+        val token = ++suppressToken
+        suppressPageTurned = true
+        val scroller = if (vertical) hScrollView else scrollView
         if (vertical) {
             hScrollView?.smoothScrollTo(scrollXForPage(target), 0)
         } else {
             scrollView?.smoothScrollTo(0, scrollYForPage(target))
         }
         onPageTurned()
-        reportScrollProgress()
+        reportScrollProgress(force = true)
+        scroller?.postDelayed({ if (suppressToken == token) suppressPageTurned = false }, 800)
     }
 
     private var lastReportedProgress = -1.0
 
-    private fun reportScrollProgress() {
+    private fun reportScrollProgress(force: Boolean = false) {
         if (pageCount <= 0 || documentHandle == 0L) return
+        val doc = documentHandle
         val anchor = scrollAnchors[scrollCurrentPage]
-            ?: NativeEpub.pageAnchor(documentHandle, scrollCurrentPage)
-        val total = NativeEpub.pageAnchor(documentHandle, pageCount - 1)
+            ?: NativeEpub.pageAnchor(doc, scrollCurrentPage)
+        val total = NativeEpub.pageAnchor(doc, pageCount - 1)
         val p = if (anchor >= 0 && total > 0) {
-            (anchor.toDouble() / total).coerceIn(0.0, 1.0)
+            // Smooth: interpolate within the center page toward the next
+            // page's anchor, so progress tracks the scroll position.
+            val nextAnchor = if (scrollCurrentPage < pageCount - 1) {
+                NativeEpub.pageAnchor(doc, scrollCurrentPage + 1)
+            } else {
+                total
+            }
+            val span = if (nextAnchor > anchor) (nextAnchor - anchor).toDouble() else 0.0
+            val intra = scrollIntraFraction(scrollCurrentPage).toDouble()
+            ((anchor + intra * span) / total).coerceIn(0.0, 1.0)
         } else if (pageCount == 1) {
             0.0
         } else {
             scrollCurrentPage.toDouble() / (pageCount - 1)
         }
-        // Same value: skip (avoids recomposition -> relayout loops).
+        // Scroll-driven ticks are delta-throttled (the old reader reported
+        // at most ~1/s); explicit reports bypass. Skipping near-identical
+        // values also avoids recomposition -> relayout loops.
         if (p == lastReportedProgress) return
+        if (!force && kotlin.math.abs(p - lastReportedProgress) < 0.0005) return
         lastReportedProgress = p
         onProgressChanged(p)
     }
@@ -1154,12 +1286,14 @@ private class NativeReaderSession(private val appContext: Context) {
                 if (continuous) {
                     scrollCurrentPage = p
                     updateScrollWindow(p)
+                    suppressPageTurned = true
                     if (vertical) {
                         hScrollView?.scrollTo(scrollXForPage(p), 0)
                     } else {
                         scrollView?.scrollTo(0, scrollYForPage(p))
                     }
-                    reportScrollProgress()
+                    suppressPageTurned = false
+                    reportScrollProgress(force = true)
                 } else {
                     showPage(p, animate = false)
                     reportProgress()
@@ -1375,8 +1509,9 @@ private class NativeReaderSession(private val appContext: Context) {
         if (hudVisible) {
             val v = page
             if (v != null) {
-                val zone = (v.width * tapZonePercent / 100f).coerceAtLeast(1f)
-                if (x >= zone && x <= v.width - zone && y >= zone && y <= v.height - zone) {
+                val zoneX = (v.width * tapZonePercent / 100f).coerceAtLeast(1f)
+                val zoneY = tapTopZonePx()
+                if (x >= zoneX && x <= v.width - zoneX && y >= zoneY && y <= v.height - zoneY) {
                     onTap()
                     return
                 }
@@ -1388,20 +1523,21 @@ private class NativeReaderSession(private val appContext: Context) {
             return
         }
         val view = page ?: return
-        val zone = (view.width * tapZonePercent / 100f).coerceAtLeast(1f)
+        val zoneX = (view.width * tapZonePercent / 100f).coerceAtLeast(1f)
+        val zoneY = tapTopZonePx()
         when {
             vertical -> {
-                if (x < zone) turnForward()
-                else if (x > view.width - zone) turnBackward()
-                else if (y < zone) onTapTop()
-                else if (y > view.height - zone) onTapBottom()
+                if (x < zoneX) turnForward()
+                else if (x > view.width - zoneX) turnBackward()
+                else if (y < zoneY) onTapTop()
+                else if (y > view.height - zoneY) onTapBottom()
                 else onTap()
             }
             else -> {
-                if (x > view.width - zone) turnForward()
-                else if (x < zone) turnBackward()
-                else if (y < zone) onTapTop()
-                else if (y > view.height - zone) onTapBottom()
+                if (x > view.width - zoneX) turnForward()
+                else if (x < zoneX) turnBackward()
+                else if (y < zoneY) onTapTop()
+                else if (y > view.height - zoneY) onTapBottom()
                 else onTap()
             }
         }
