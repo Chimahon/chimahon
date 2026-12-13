@@ -21,7 +21,12 @@ import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -33,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import chimahon.nativeepub.LongPressGate
 import chimahon.nativeepub.NativeEpub
@@ -157,14 +163,34 @@ fun NativeReaderView(
 
     // React to chapter-state changes from the drain (update{} alone is not
     // reliably re-invoked on state read only inside it). Layout on IO.
-    LaunchedEffect(chapterUrl, chapterProgress, jumpFragment, readerSettings) {
+    // In continuous mode the HUD bars inset the viewport (below), so
+    // toggling them changes the layout size and forces a relayout.
+    val hudInsetActive = hudVisible && readerSettings.continuousMode
+    var prevHudInset by remember { mutableStateOf(hudInsetActive) }
+    val hudInsetForce = hudInsetActive != prevHudInset
+    androidx.compose.runtime.SideEffect { prevHudInset = hudInsetActive }
+    LaunchedEffect(chapterUrl, chapterProgress, jumpFragment, readerSettings, hudInsetActive) {
         val url = chapterUrl ?: return@LaunchedEffect
         withContext(Dispatchers.IO) {
-            session.loadChapterIfNeeded(url, chapterProgress, jumpFragment)
+            session.loadChapterIfNeeded(url, chapterProgress, jumpFragment, hudInsetForce)
         }
     }
 
-    Box(modifier = modifier.background(Color(readerSettings.backgroundColor))) {
+    val hudTopPad = if (hudInsetActive) {
+        WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 64.dp
+    } else {
+        0.dp
+    }
+    val hudBottomPad = if (hudInsetActive) {
+        WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 72.dp
+    } else {
+        0.dp
+    }
+    Box(
+        modifier = modifier
+            .background(Color(readerSettings.backgroundColor))
+            .padding(top = hudTopPad, bottom = hudBottomPad),
+    ) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
