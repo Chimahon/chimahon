@@ -37,7 +37,7 @@ fun HighlightsSheet(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val highlights = viewModel.highlights.sortedBy { it.spine }
+    val highlights = viewModel.highlights.sortedWith(compareBy({ it.spine }, { it.begin }))
     val grouped = highlights.groupBy { it.spine }
 
     ModalBottomSheet(
@@ -84,12 +84,16 @@ fun HighlightsSheet(
                                 .padding(horizontal = 24.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            val displayColor = when (highlight.color) {
+                                0, 0xFFFFFF00.toInt() -> 0xFFFFC107.toInt()
+                                else -> highlight.color
+                            }
                             Box(
                                 modifier = Modifier
                                     .padding(end = 12.dp)
                                     .size(width = 4.dp, height = 28.dp)
                                     .clip(RoundedCornerShape(2.dp))
-                                    .background(Color(highlight.color)),
+                                    .background(Color(displayColor)),
                             )
                             Text(
                                 text = highlight.text,
@@ -114,8 +118,5 @@ fun HighlightsSheet(
 }
 
 fun chapterTitle(viewModel: ReaderViewModel, spine: Int): String {
-    val tocTitle = viewModel.getFlattenedToc()
-        .firstOrNull { it.href?.let { href -> viewModel.getSpineIndexForHref(href) } == spine }
-        ?.label
-    return tocTitle?.takeIf { it.isNotBlank() } ?: "Chapter ${spine + 1}"
+    return viewModel.getChapterTitle(spine)?.takeIf { it.isNotBlank() } ?: "Chapter ${spine + 1}"
 }

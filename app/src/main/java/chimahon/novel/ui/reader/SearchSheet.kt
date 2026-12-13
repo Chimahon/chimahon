@@ -28,8 +28,9 @@ fun SearchSheet(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var query by remember { mutableStateOf("") }
+    var query by remember { mutableStateOf(viewModel.lastSearchQuery) }
     val results = viewModel.searchResults
+    val searching = viewModel.isSearching
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -57,14 +58,14 @@ fun SearchSheet(
             )
             if (query.isNotBlank()) {
                 Text(
-                    text = "${results.size} result${if (results.size == 1) "" else "s"}",
+                    text = if (searching) "Searching…" else "${results.size} result${if (results.size == 1) "" else "s"}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
                 )
             }
             LazyColumn(modifier = Modifier.fillMaxWidth()) {
-                items(results) { hit ->
+                items(results, key = { "${it.spine}:${it.offset}" }) { hit ->
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()

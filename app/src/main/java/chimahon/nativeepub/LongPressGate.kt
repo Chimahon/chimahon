@@ -1,6 +1,5 @@
 ﻿package chimahon.nativeepub
 
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -10,23 +9,17 @@ import android.view.ViewConfiguration
 import kotlin.math.hypot
 
 /**
- * A deliberately firm long press for text selection.
+ * Standard Android long press detector for text selection.
  *
- * This mirrors how Android itself resolves the same gesture in
- * `View.checkForLongClick` / `GestureDetector` / the TextView editor:
- * a press becomes a long press only after the system long-press timeout
- * (400 ms by default, user-adjustable) *without* the finger leaving the
- * touch slop, and gestures the input classifier marks ambiguous get both
- * thresholds multiplied (2x timeout, 2x slop). GestureDetector exposes none
- * of that per-view, so the timing lives here; the callback then decides
- * whether there is actually a word under the down point (a strict glyph hit,
- * not the nearest glyph). Readers that select text in a scroll view
- * (KOReader's 500 ms hold, WebView's selection) use the same ingredients:
- * hold still, then drag.
+ * Uses the system long-press timeout (`ViewConfiguration.getLongPressTimeout()`,
+ * 400 ms by default and user-adjustable in Accessibility settings) and standard
+ * touch slop (`scaledTouchSlop`), firing immediately when the hold completes
+ * without extra delay multipliers so long-pressing feels identical to normal
+ * Android apps (TextView / WebView / Chrome).
  */
 class LongPressGate(
     private val view: View,
-    private val delayMs: Long = DEFAULT_DELAY_MS,
+    private val delayMs: Long = SYSTEM_DEFAULT,
     private val onLongPress: (x: Float, y: Float) -> Boolean,
 ) {
     private val handler = Handler(Looper.getMainLooper())
@@ -35,10 +28,9 @@ class LongPressGate(
     private var downX = 0f
     private var downY = 0f
     private var downAt = 0L
-    private var effectiveDelayMs = delayMs
+    private var effectiveDelayMs = 0L
     private var pointerId = -1
     private var armed = false
-    private var ambiguousExtended = false
 
     private val fire = object : Runnable {
         override fun run() {
@@ -61,11 +53,10 @@ class LongPressGate(
         downX = event.x
         downY = event.y
         downAt = event.downTime
-        effectiveDelayMs = delayMs
-        ambiguousExtended = false
+        effectiveDelayMs = if (delayMs >= 0L) delayMs else ViewConfiguration.getLongPressTimeout().toLong()
         pointerId = event.getPointerId(0)
         armed = true
-        handler.postDelayed(fire, delayMs)
+        handler.postDelayed(fire, effectiveDelayMs)
     }
 
     fun onMove(event: MotionEvent) {
@@ -79,25 +70,9 @@ class LongPressGate(
             cancel()
             return
         }
-        // The input classifier flags gestures it cannot yet tell apart from a
-        // scroll. Android responds by doubling both thresholds; do the same
-        // once per press instead of guessing.
-        if (!ambiguousExtended && Build.VERSION.SDK_INT >= 29 &&
-            event.classification == MotionEvent.CLASSIFICATION_AMBIGUOUS_GESTURE
-        ) {
-            ambiguousExtended = true
-            @Suppress("DEPRECATION")
-            val multiplier = ViewConfiguration.getAmbiguousGestureMultiplier()
-                .coerceIn(1f, 3f)
-            effectiveDelayMs = (delayMs * multiplier).toLong()
-            val remaining = downAt + effectiveDelayMs - SystemClock.uptimeMillis()
-            handler.removeCallbacks(fire)
-            handler.postDelayed(fire, remaining.coerceAtLeast(0L))
-        }
-        val limit = slop * if (ambiguousExtended) 2f else 1f
         val dx = event.getX(index) - downX
         val dy = event.getY(index) - downY
-        if (hypot(dx, dy) > limit) cancel()
+        if (hypot(dx, dy) > slop) cancel()
     }
 
     fun onUp() = cancel()
@@ -111,8 +86,6 @@ class LongPressGate(
     }
 
     private companion object {
-        // 400 ms is the system default; 650 ms is still a comfortable hold but
-        // much harder to trigger while reading.
-        const val DEFAULT_DELAY_MS = 650L
+        const val SYSTEM_DEFAULT = -1L
     }
 }

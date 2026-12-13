@@ -51,16 +51,20 @@ class SourceNovelRestorer(
     ) {
         if (backupHighlights.isEmpty()) return
         val current = novelHighlightRepository.getByNovelIdIncludingDeleted(novel.id)
-        val byKey = current.associateBy {
-            listOf(it.chapterUrl, it.spine, it.begin, it.end, it.text.hashCode())
+        val byKey = current.associateByTo(mutableMapOf()) {
+            listOf<Any>(it.chapterUrl, it.spine, it.begin, it.end, it.text)
         }
         backupHighlights.forEach { backup ->
-            val key = listOf(backup.chapterUrl, backup.spine, backup.begin, backup.end, backup.text.hashCode())
+            val key = listOf<Any>(backup.chapterUrl, backup.spine, backup.begin, backup.end, backup.text)
             val existingRow = byKey[key]
             if (existingRow == null) {
-                novelHighlightRepository.insert(backup.toNovelHighlight(novel.id))
+                val row = backup.toNovelHighlight(novel.id)
+                val insertedId = novelHighlightRepository.insert(row)
+                byKey[key] = row.copy(id = insertedId)
             } else if (backup.updatedAt > existingRow.updatedAt) {
-                novelHighlightRepository.update(backup.toNovelHighlight(novel.id).copy(id = existingRow.id))
+                val updated = backup.toNovelHighlight(novel.id).copy(id = existingRow.id)
+                novelHighlightRepository.update(updated)
+                byKey[key] = updated
             }
         }
     }

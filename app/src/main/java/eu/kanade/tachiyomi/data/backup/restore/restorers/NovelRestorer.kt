@@ -159,11 +159,12 @@ class NovelRestorer(
                 val ordered = novelChapterRepository.getChaptersByNovelId(novelId)
                     .sortedBy { it.chapterNumber }
                 val target = ordered.getOrNull(backupNovel.chapterIndex) ?: return@runCatching
-                if (novelHistoryRepository.getHistoryByChapterId(target.id) == null) {
+                val existingHistory = novelHistoryRepository.getHistoryByChapterId(target.id)
+                if (existingHistory == null || backupNovel.lastModified > existingHistory.lastRead) {
                     novelHistoryRepository.upsertHistory(
                         chapterId = target.id,
                         lastRead = backupNovel.lastModified,
-                        timeRead = 0L,
+                        timeRead = existingHistory?.timeRead ?: 0L,
                     )
                 }
             }.onFailure {
@@ -176,18 +177,20 @@ class NovelRestorer(
         if (backupNovel.highlights.isNotEmpty()) {
             runCatching {
                 val current = novelHighlightRepository.getByNovelIdIncludingDeleted(novelId)
-                val byKey = current.associateBy {
-                    listOf(it.chapterUrl, it.spine, it.begin, it.end, it.text.hashCode())
+                val byKey = current.associateByTo(mutableMapOf()) {
+                    listOf<Any>(it.chapterUrl, it.spine, it.begin, it.end, it.text)
                 }
                 backupNovel.highlights.forEach { backup ->
-                    val key = listOf(backup.chapterUrl, backup.spine, backup.begin, backup.end, backup.text.hashCode())
+                    val key = listOf<Any>(backup.chapterUrl, backup.spine, backup.begin, backup.end, backup.text)
                     val existingRow = byKey[key]
                     if (existingRow == null) {
-                        novelHighlightRepository.insert(backup.toNovelHighlight(novelId))
+                        val row = backup.toNovelHighlight(novelId)
+                        val insertedId = novelHighlightRepository.insert(row)
+                        byKey[key] = row.copy(id = insertedId)
                     } else if (backup.updatedAt > existingRow.updatedAt) {
-                        novelHighlightRepository.update(
-                            backup.toNovelHighlight(novelId).copy(id = existingRow.id),
-                        )
+                        val updated = backup.toNovelHighlight(novelId).copy(id = existingRow.id)
+                        novelHighlightRepository.update(updated)
+                        byKey[key] = updated
                     }
                 }
             }.onFailure {

@@ -64,6 +64,35 @@ fun NativeImageChapterView(
     var loadFailed by remember(imageUrl) { mutableStateOf(false) }
     val holder = remember { mutableListOf<ImageChapterView>() }
 
+    fun wireCallbacks(view: ImageChapterView) {
+        view.onTap = { x, y ->
+            if (isPopupActive) {
+                onDismissPopupRequested()
+            } else {
+                val w = view.width.toFloat().coerceAtLeast(1f)
+                val h = view.height.toFloat().coerceAtLeast(1f)
+                val zoneX = (w * tapZonePercent / 100f).coerceAtLeast(1f)
+                val zoneY = (64f * context.resources.displayMetrics.density).coerceAtLeast(1f)
+                when {
+                    y < zoneY || y > h - zoneY -> onTapTop()
+                    verticalWriting -> {
+                        if (x < zoneX) onNextChapter()
+                        else if (x > w - zoneX) onPreviousChapter()
+                        else onTap()
+                    }
+                    else -> {
+                        if (x > w - zoneX) onNextChapter()
+                        else if (x < zoneX) onPreviousChapter()
+                        else onTap()
+                    }
+                }
+            }
+        }
+        view.onSwipe = { forward -> if (forward) onNextChapter() else onPreviousChapter() }
+        view.verticalWriting = verticalWriting
+        view.flingThresholdPx = swipeThresholdPx
+    }
+
     DisposableEffect(imageUrl) {
         onDispose {
             holder.firstOrNull()?.clearImage()
@@ -79,32 +108,7 @@ fun NativeImageChapterView(
                     ImageChapterView(ctx).also { view ->
                         holder.clear()
                         holder += view
-                        view.onTap = { x, y ->
-                            if (isPopupActive) {
-                                onDismissPopupRequested()
-                            } else {
-                                val w = view.width.toFloat().coerceAtLeast(1f)
-                                val h = view.height.toFloat().coerceAtLeast(1f)
-                                val zoneX = (w * tapZonePercent / 100f).coerceAtLeast(1f)
-                                val zoneY = (64f * ctx.resources.displayMetrics.density).coerceAtLeast(1f)
-                                when {
-                                    y < zoneY || y > h - zoneY -> onTapTop()
-                                    verticalWriting -> {
-                                        if (x < zoneX) onNextChapter()
-                                        else if (x > w - zoneX) onPreviousChapter()
-                                        else onTap()
-                                    }
-                                    else -> {
-                                        if (x > w - zoneX) onNextChapter()
-                                        else if (x < zoneX) onPreviousChapter()
-                                        else onTap()
-                                    }
-                                }
-                            }
-                        }
-                        view.onSwipe = { forward -> if (forward) onNextChapter() else onPreviousChapter() }
-                        view.flingThresholdPx = swipeThresholdPx
-                        view.verticalWriting = verticalWriting
+                        wireCallbacks(view)
                         view.loadImage(ctx, imageUrl) { ok ->
                             loading = false
                             loadFailed = !ok
@@ -112,8 +116,7 @@ fun NativeImageChapterView(
                     }
                 },
                 update = { view ->
-                    view.verticalWriting = verticalWriting
-                    view.flingThresholdPx = swipeThresholdPx
+                    wireCallbacks(view)
                     if (view.loadedUri != imageUrl) {
                         loading = true
                         loadFailed = false
@@ -172,22 +175,17 @@ private class ImageChapterView(context: Context) : FrameLayout(context) {
             velocityY: Float,
         ): Boolean {
             val start = e1 ?: return false
+            // Don't turn chapters while the user is panning a zoomed-in illustration.
+            if (ssiv.minScale > 0f && ssiv.scale > ssiv.minScale * 1.05f) return false
             val dx = e2.x - start.x
             val dy = e2.y - start.y
-            // Only the reading axis turns chapters; the other axis is pan/zoom.
-            if (verticalWriting) {
-                if (abs(dx) < abs(dy)) return false
-                if (abs(dx) < flingThresholdPx || abs(velocityX) < 400f) return false
-                // Vertical RTL: swipe right -> forward.
-                onSwipe?.invoke(dx > 0f)
-                return true
-            } else {
-                if (abs(dy) < abs(dx)) return false
-                if (abs(dy) < flingThresholdPx || abs(velocityY) < 400f) return false
-                // Horizontal LTR: swipe up -> forward.
-                onSwipe?.invoke(dy < 0f)
-                return true
-            }
+            // Horizontal swipe turns chapters (WebView parity: right -> forward
+            // in vertical-rl, left -> forward in horizontal-ltr).
+            if (abs(dx) < abs(dy)) return false
+            if (abs(dx) < flingThresholdPx || abs(velocityX) < 400f) return false
+            val forward = if (verticalWriting) dx > 0f else dx < 0f
+            onSwipe?.invoke(forward)
+            return true
         }
     })
 
@@ -217,8 +215,8 @@ private class ImageChapterView(context: Context) : FrameLayout(context) {
             onDone(loadedBitmap != null)
             return
         }
-        loadedUri = uri
         clearImage()
+        loadedUri = uri
         val req = ImageRequest.Builder(context)
             .data(uri)
             .size(Size.ORIGINAL)

@@ -74,7 +74,12 @@ class NovelHighlightRepositoryImpl(
     }
 
     override suspend fun softDelete(id: Long) {
-        handler.await { novel_highlightsQueries.softDelete(id) }
+        handler.await {
+            novel_highlightsQueries.softDelete(
+                updatedAt = System.currentTimeMillis(),
+                id = id,
+            )
+        }
     }
 
     override suspend fun getByNovelId(novelId: Long): List<NovelHighlight> {

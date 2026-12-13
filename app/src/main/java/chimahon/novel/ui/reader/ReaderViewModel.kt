@@ -343,24 +343,39 @@ class ReaderViewModel(
 
     var searchResults by mutableStateOf<List<SearchHit>>(emptyList())
         private set
+    var isSearching by mutableStateOf(false)
+        private set
+    var lastSearchQuery by mutableStateOf("")
+        private set
 
     // Search runs against a VM-owned native book handle so it also works
     // while an image-only chapter is showing (no reader session then).
     private var searchBookHandle = 0L
     private val searchHandleLock = Any()
+    private var searchJob: Job? = null
     @Volatile private var searchToken = 0
 
     fun searchInBook(query: String) {
         val q = query.trim()
+        lastSearchQuery = query
+        searchJob?.cancel()
         if (q.isEmpty()) {
+            searchToken++
+            isSearching = false
             searchResults = emptyList()
             return
         }
         val token = ++searchToken
-        scope.launch(Dispatchers.IO) {
+        isSearching = true
+        searchJob = scope.launch(Dispatchers.IO) {
+            delay(180)
+            if (token != searchToken) return@launch
             val hits = runCatching { searchNative(q) }.getOrDefault(emptyList())
             withContext(Dispatchers.Main) {
-                if (token == searchToken) searchResults = hits
+                if (token == searchToken) {
+                    searchResults = hits
+                    isSearching = false
+                }
             }
         }
     }
@@ -382,7 +397,14 @@ class ReaderViewModel(
                             document.author.orEmpty(),
                             document.contentDirectory,
                             spineHrefs,
-                        )
+                        ).also { h ->
+                            if (h != 0L) {
+                                // Seed virtual/web-source chapter XHTML overrides so search works on them too.
+                                for ((spine, html) in document.contentOverride) {
+                                    runCatching { NativeEpub.setChapterOverride(h, spine, html) }
+                                }
+                            }
+                        }
                     }
                 } catch (_: Exception) {
                     0L
@@ -402,11 +424,14 @@ class ReaderViewModel(
         }
     }
 
-    private fun closeSearchHandle() {
-        synchronized(searchHandleLock) {
-            if (searchBookHandle != 0L) {
-                runCatching { NativeEpub.closeBook(searchBookHandle) }
-                searchBookHandle = 0L
+    private fun closeSearchHandleAsync() {
+        searchJob?.cancel()
+        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+            synchronized(searchHandleLock) {
+                if (searchBookHandle != 0L) {
+                    runCatching { NativeEpub.closeBook(searchBookHandle) }
+                    searchBookHandle = 0L
+                }
             }
         }
     }
@@ -929,7 +954,7 @@ class ReaderViewModel(
     }
 
     fun flushReaderState() {
-        closeSearchHandle()
+        closeSearchHandleAsync()
         if (incognitoMode) return
         if (progressChangedInSession) {
             persistBookmark(currentProgress, force = true)
@@ -1254,26 +1279,69 @@ class ReaderViewModel(
      * silently ignored: the reader only forwards in-book targets.
      */
     fun jumpToUrl(url: String) {
-        val fragment = url.substringAfter("#", missingDelimiterValue = "")
-        val targetPath = url.substringBefore("#")
+        val raw = url.trim()
+        if (raw.isEmpty()) return
+        // Ignore external web/mailto links.
+        if (raw.startsWith("http://", ignoreCase = true) ||
+            raw.startsWith("https://", ignoreCase = true) ||
+            raw.startsWith("mailto:", ignoreCase = true)
+        ) return
+        val fragment = runCatching {
+            java.net.URLDecoder.decode(raw.substringAfter("#", missingDelimiterValue = ""), "UTF-8")
+        }.getOrDefault(raw.substringAfter("#", missingDelimiterValue = ""))
+        val rawPath = runCatching {
+            java.net.URLDecoder.decode(raw.substringBefore("#"), "UTF-8")
+        }.getOrDefault(raw.substringBefore("#"))
             .removePrefix("file://")
             .replace("\\", "/")
+
+        // Same-chapter fragment link (e.g. "#fn1").
+        if (rawPath.isEmpty()) {
+            if (fragment.isNotEmpty()) {
+                bridge.send(ReaderCommand.JumpToFragment(fragment))
+            }
+            return
+        }
+
+        // Resolve relative hrefs (e.g. "p-002.xhtml" or "../xhtml/p-002.xhtml")
+        // against the current chapter's href, normalizing "." and "..".
+        val normalizedTarget = if (rawPath.startsWith("/")) {
+            rawPath
+        } else {
+            val baseHref = currentChapterUrl().replace("\\", "/")
+            val baseDir = baseHref.substringBeforeLast("/", "")
+            val combined = if (baseDir.isEmpty()) rawPath else "$baseDir/$rawPath"
+            val stack = ArrayDeque<String>()
+            for (seg in combined.split('/')) {
+                when {
+                    seg.isEmpty() || seg == "." -> Unit
+                    seg == ".." -> if (stack.isNotEmpty()) stack.removeLast()
+                    else -> stack.addLast(seg)
+                }
+            }
+            stack.joinToString("/")
+        }
 
         val spineCount = document.linearSpineItems.size
         for (i in 0 until spineCount) {
             val chapterPath = document.chapterAbsolutePath(i.toUInt())
                 ?.replace("\\", "/")
-            val href = document.getChapterHref(i)
-            if ((chapterPath != null && chapterPath == targetPath) ||
-                (href != null && (targetPath == href || targetPath.endsWith("/$href")))
-            ) {
-                // Save progress before jumping so stats are consistent
-                saveBookmark(currentProgress)
-                jumpToChapter(i, fragment.ifEmpty { null })
+            val href = document.getChapterHref(i)?.replace("\\", "/")
+            val matched = (chapterPath != null && (chapterPath == rawPath || chapterPath.endsWith("/$normalizedTarget"))) ||
+                (href != null && (normalizedTarget == href || rawPath == href || rawPath.endsWith("/$href") || href.endsWith("/$normalizedTarget")))
+            if (matched) {
+                if (i == index) {
+                    if (fragment.isNotEmpty()) {
+                        bridge.send(ReaderCommand.JumpToFragment(fragment))
+                    }
+                } else {
+                    saveBookmark(currentProgress)
+                    jumpToChapter(i, fragment.ifEmpty { null })
+                }
                 return
             }
         }
-        android.util.Log.w("ReaderViewModel", "jumpToUrl: no spine match for $url")
+        android.util.Log.w("ReaderViewModel", "jumpToUrl: no spine match for $url (resolved=$normalizedTarget)")
     }
 
     /**
@@ -1504,10 +1572,11 @@ class ReaderViewModel(
     fun addHighlight(spine: Int, begin: Int, end: Int, text: String, color: Int = 0xFFFFC107.toInt()) {
         if (incognitoMode || end <= begin || text.isBlank()) return
         val now = System.currentTimeMillis()
+        val chapterHref = document.getChapterHref(spine) ?: currentChapterUrl()
         val entry = tachiyomi.domain.novel.model.NovelHighlight(
             id = 0L,
             novelId = openNovel?.id ?: -1L,
-            chapterUrl = currentChapterUrl(),
+            chapterUrl = chapterHref,
             spine = spine,
             begin = begin,
             end = end,
@@ -1522,9 +1591,25 @@ class ReaderViewModel(
             val novelId = openNovel?.id
             val repo = highlightRepository
             if (novelId != null && repo != null) {
-                runCatching { repo.insert(entry) }
+                runCatching {
+                    // Revive/update an existing (or soft-deleted) row with the
+                    // same identity key instead of creating duplicate sync rows.
+                    val existing = repo.getByNovelIdIncludingDeleted(novelId).firstOrNull {
+                        it.chapterUrl == chapterHref && it.spine == spine &&
+                            it.begin == begin && it.end == end && it.text == text
+                    }
+                    if (existing != null) {
+                        repo.update(existing.copy(color = color, updatedAt = now, deleted = false))
+                    } else {
+                        repo.insert(entry)
+                    }
+                }
             } else {
-                highlights = highlights + entry.copy(id = -System.nanoTime())
+                val filtered = highlights.filterNot {
+                    it.chapterUrl == chapterHref && it.spine == spine &&
+                        it.begin == begin && it.end == end && it.text == text
+                }
+                highlights = filtered + entry.copy(id = -System.nanoTime())
                 runCatching { BookStorage.saveHighlights(highlights, rootUrl) }
                 bridge.send(ReaderCommand.SetHighlights(highlights))
             }
@@ -1564,7 +1649,7 @@ class ReaderViewModel(
     private suspend fun currentProgressForChapter(spine: Int): Double {
         val chapters = runCatching {
             novelRepos?.second?.getChaptersByNovelId(openNovel?.id ?: -1L)
-        }.getOrNull().orEmpty()
+        }.getOrNull()?.sortedBy { it.chapterNumber }.orEmpty()
         return chapters.getOrNull(spine)?.progress?.coerceIn(0.0, 1.0) ?: 0.0
     }
 

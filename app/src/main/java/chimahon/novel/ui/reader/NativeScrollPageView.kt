@@ -20,6 +20,7 @@ class NativeScrollPageView(
     context: Context,
     private val bitmap: Bitmap,
     val pageIndex: Int,
+    private val verticalWriting: Boolean,
     private val onTap: (page: Int, x: Float, y: Float) -> Unit,
     private val onLongPress: (page: Int, x: Float, y: Float) -> Unit,
     private val selectionCallbacks: SelectionCallbacks? = null,
@@ -29,7 +30,7 @@ class NativeScrollPageView(
         fun onSelectStart(page: Int, x: Float, y: Float): Boolean
         fun onSelectExtend(page: Int, x: Float, y: Float)
         fun onSelectEnd(page: Int)
-        fun onSelectHandle(page: Int, handle: Int, x: Float, y: Float)
+        fun onSelectHandle(page: Int, handle: Int, x: Float, y: Float): Int
         fun onSelectCleared(page: Int)
     }
 
@@ -55,6 +56,9 @@ class NativeScrollPageView(
     private var lastDragY = 0f
     private var selecting = false
     private var draggingHandle = -1
+    private var handleOffsetX = 0f
+    private var handleOffsetY = 0f
+    private var swallowingTap = false
     private var downX = 0f
     private var downY = 0f
     private val swipeThreshold = resources.displayMetrics.density * 56f
@@ -159,14 +163,9 @@ class NativeScrollPageView(
         canvas.restore()
     }
 
-    private fun isVerticalText(): Boolean {
-        val pair = handles ?: return false
-        return kotlin.math.abs(pair.second.y - pair.first.y) > kotlin.math.abs(pair.second.x - pair.first.x)
-    }
-
     /** Centre of the visible handle body; mirrors [drawHandle]. */
     private fun handleBodyCentre(point: PointF, isStart: Boolean): Pair<Float, Float> =
-        if (isVerticalText()) {
+        if (verticalWriting) {
             val side = if (isStart) -1f else 1f
             (point.x + side * handleRadius * 1.35f) to point.y
         } else {
@@ -229,19 +228,24 @@ class NativeScrollPageView(
                 downX = event.x
                 downY = event.y
                 longPressFired = false
+                swallowingTap = false
                 if (selectionCallbacks != null && point != null) {
                     val handle = handleAt(point.first, point.second)
                     if (handle >= 0) {
                         draggingHandle = handle
                         lastDragX = event.x
                         lastDragY = event.y
+                        val tip = if (handle == 0) handles?.first else handles?.second
+                        handleOffsetX = if (tip != null) tip.x - point.first else 0f
+                        handleOffsetY = if (tip != null) tip.y - point.second else 0f
                         parent?.requestDisallowInterceptTouchEvent(true)
                         // Not firing on DOWN: the finger still covers the
                         // handle, and caretAt there would jump the selection
                         // before the drag starts.
                         return true
                     }
-                    if (selectionRects.isNotEmpty()) {
+                    if (handles != null) {
+                        swallowingTap = true
                         parent?.requestDisallowInterceptTouchEvent(true)
                         selectionCallbacks.onSelectCleared(pageIndex)
                         return true
@@ -250,6 +254,7 @@ class NativeScrollPageView(
                 longPressGate.onDown(event)
             }
             MotionEvent.ACTION_MOVE -> {
+                if (swallowingTap) return true
                 longPressGate.onMove(event)
                 val moved = Math.hypot(
                     (event.x - lastDragX).toDouble(),
@@ -259,9 +264,20 @@ class NativeScrollPageView(
                     if (!moved) return true
                     lastDragX = event.x
                     lastDragY = event.y
-                    selectionCallbacks.onSelectHandle(
-                        pageIndex, draggingHandle, point.first, point.second,
+                    val newHandle = selectionCallbacks.onSelectHandle(
+                        pageIndex,
+                        draggingHandle,
+                        point.first + handleOffsetX,
+                        point.second + handleOffsetY,
                     )
+                    if (newHandle != draggingHandle) {
+                        draggingHandle = newHandle
+                        val tip = if (newHandle == 0) handles?.first else handles?.second
+                        if (tip != null) {
+                            handleOffsetX = tip.x - point.first
+                            handleOffsetY = tip.y - point.second
+                        }
+                    }
                     return true
                 }
                 if (selecting && point != null && selectionCallbacks != null) {
@@ -275,6 +291,11 @@ class NativeScrollPageView(
             }
             MotionEvent.ACTION_UP -> {
                 longPressGate.onUp()
+                if (swallowingTap) {
+                    swallowingTap = false
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    return true
+                }
                 if (draggingHandle >= 0 && selectionCallbacks != null) {
                     selectionCallbacks.onSelectEnd(pageIndex)
                     draggingHandle = -1
@@ -296,12 +317,6 @@ class NativeScrollPageView(
                 ) {
                     // Horizontal swipes stay with the scroll view.
                 }
-                if (event.eventTime - event.downTime >
-                    ViewConfiguration.getLongPressTimeout()
-                ) {
-                    longPressFired = false
-                    return true
-                }
                 if (longPressFired) {
                     longPressFired = false
                     return true
@@ -310,6 +325,7 @@ class NativeScrollPageView(
             MotionEvent.ACTION_CANCEL -> {
                 longPressGate.onCancel()
                 longPressFired = false
+                swallowingTap = false
                 if (selecting && selectionCallbacks != null) {
                     selecting = false
                     selectionCallbacks.onSelectEnd(pageIndex)

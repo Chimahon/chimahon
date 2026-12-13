@@ -1,5 +1,8 @@
 package tachiyomi.domain.novel.model
 
+import kotlinx.serialization.Serializable
+
+@Serializable
 data class NovelHighlight(
     val id: Long,
     val novelId: Long,

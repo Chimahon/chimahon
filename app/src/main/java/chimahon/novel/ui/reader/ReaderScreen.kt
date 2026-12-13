@@ -7,6 +7,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.*
 import androidx.compose.material.icons.automirrored.filled.*
 import androidx.compose.material.icons.filled.*
@@ -14,6 +15,7 @@ import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.layout.*
 import androidx.compose.ui.platform.*
@@ -52,6 +54,16 @@ enum class ActiveSheet {
     Appearance, Chapters, Statistics, Highlights, Search
 }
 
+private data class SelectionActionState(
+    val begin: Int,
+    val end: Int,
+    val text: String,
+    val anchorX: Float,
+    val anchorY: Float,
+    val anchorW: Float,
+    val anchorH: Float,
+)
+
 @Composable
 fun ReaderScreen(
     book: BookMetadata,
@@ -80,8 +92,9 @@ fun ReaderScreen(
     var activeSheet by remember { mutableStateOf<ActiveSheet?>(null) }
     var tappedImageUri by remember { mutableStateOf<String?>(null) }
     var selectionAction by remember {
-        mutableStateOf<Triple<Int, Int, String>?>(null)
+        mutableStateOf<SelectionActionState?>(null)
     }
+    var rootPosInWindow by remember { mutableStateOf(Offset.Zero) }
     var showSearch by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val settings = remember(settingsNamespace) { chimahon.novel.data.NovelReaderSettings(context, settingsNamespace) }
@@ -288,6 +301,7 @@ fun ReaderScreen(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
+            .onGloballyPositioned { rootPosInWindow = it.positionInWindow() }
             .background(bgColor)
     ) {
         Log.d("ReaderScreen", "BoxWithConstraints: maxHeight=$maxHeight, maxWidth=$maxWidth")
@@ -341,6 +355,25 @@ fun ReaderScreen(
                     // image-only chapters show their page image. There is no
                     // WebView fallback anymore.
                     if (viewModel.isCurrentChapterImageOnly) {
+                        // Drain hardware/volume paginate commands on image-only chapters
+                        // so volume/DPAD keys still turn chapters and never queue stale commands.
+                        LaunchedEffect(viewModel.bridge) {
+                            while (true) {
+                                if (viewModel.bridge.pendingCommands.isEmpty()) {
+                                    viewModel.bridge.awaitCommandSignal()
+                                    continue
+                                }
+                                val pending = viewModel.bridge.pendingCommands.toList()
+                                for (cmd in pending) {
+                                    if (cmd is ReaderCommand.Paginate) {
+                                        viewModel.bridge.pendingCommands.remove(cmd)
+                                        viewModel.onChapterEdge(
+                                            if (cmd.forward) NovelTurnDirection.NEXT else NovelTurnDirection.PREV,
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         NativeImageChapterView(
                             modifier = Modifier.fillMaxWidth(),
                             imageUrl = viewModel.currentImageUrl,
@@ -385,19 +418,25 @@ fun ReaderScreen(
                             tapZonePercent = viewModel.tapZonePercent,
                             isPopupActive = isPopupActive,
                             hudVisible = showHud,
-                            onTextSelected = { word, sentence, x, y, w, h -> onLookupRequested(word, sentence, x, y, w, h) },
-                            onSelectionActionsRequested = { begin, end, text ->
-                                selectionAction = Triple(begin, end, text)
+                            onTextSelected = { word, sentence, x, y, w, h ->
+                                selectionAction = null
+                                onLookupRequested(word, sentence, x, y, w, h)
                             },
+                            onSelectionActionsRequested = { begin, end, text, x, y, w, h ->
+                                selectionAction = SelectionActionState(begin, end, text, x, y, w, h)
+                            },
+                            onSelectionCleared = { selectionAction = null },
                             onSentenceReady = onSentenceReady,
                             onDismissPopupRequested = onDismissPopupRequested,
                             onInternalLinkClicked = { viewModel.jumpToUrl(it) },
                             onSelectionRectsReceived = onSelectionRectsReceived,
                             onPageTurned = {
+                                selectionAction = null
                                 viewModel.onPageTurned()
                                 if (viewModel.einkRefreshOnPageTurn) einkRefreshHost.trigger()
                             },
                             onScrollMoved = {
+                                selectionAction = null
                                 if (viewModel.einkRefreshOnScroll) einkRefreshHost.triggerScroll()
                             },
                             onImageTapped = { uri -> tappedImageUri = uri },
@@ -494,36 +533,152 @@ fun ReaderScreen(
                 )
             }
 
-            // Selection action bar (long-press): above the bottom HUD so
-            // its buttons stay tappable while the HUD is up.
-            selectionAction?.let { (begin, end, text) ->
+            // Floating selection action popup anchored beside the selected text
+            // (matches Android's native text-selection floating toolbar).
+            selectionAction?.let { sel ->
+                val density = LocalDensity.current
+                val containerW = constraints.maxWidth.toFloat()
+                val containerH = constraints.maxHeight.toFloat()
+                val statusTopPx = WindowInsets.statusBars.getTop(density).toFloat()
+                val navBottomPx = WindowInsets.navigationBars.getBottom(density).toFloat()
+                var popupSize by remember { mutableStateOf(IntSize.Zero) }
+
+                val localX = sel.anchorX - rootPosInWindow.x
+                val localY = sel.anchorY - rootPosInWindow.y
+                val edgePadPx = with(density) { 12.dp.toPx() }
+                val gapAbovePx = with(density) { 12.dp.toPx() }
+                val gapBelowPx = with(density) { 38.dp.toPx() }
+                val hudClearancePx = with(density) { 64.dp.toPx() }
+                val topBound = statusTopPx + (if (showHud) hudClearancePx else 0f) + with(density) { 8.dp.toPx() }
+                val bottomBound = (containerH - navBottomPx - (if (showHud) hudClearancePx else 0f) - with(density) { 8.dp.toPx() })
+                    .coerceAtLeast(topBound + 1f)
+
+                val pw = popupSize.width.toFloat()
+                val ph = popupSize.height.toFloat()
+                val (posX, posY) = if (pw > 0f && ph > 0f) {
+                    val isTallVertical = sel.anchorH > sel.anchorW * 2.2f && sel.anchorH > with(density) { 80.dp.toPx() }
+                    val sideGapPx = with(density) { 14.dp.toPx() }
+                    val maxX = (containerW - pw - edgePadPx).coerceAtLeast(edgePadPx)
+                    val maxY = (bottomBound - ph).coerceAtLeast(topBound)
+                    if (isTallVertical) {
+                        val centerY = (localY + sel.anchorH / 2f - ph / 2f).coerceIn(topBound, maxY)
+                        val leftX = localX - sideGapPx - pw
+                        val rightX = localX + sel.anchorW + sideGapPx
+                        when {
+                            leftX >= edgePadPx -> leftX to centerY
+                            rightX <= maxX -> rightX to centerY
+                            else -> {
+                                val cx = (localX + sel.anchorW / 2f - pw / 2f).coerceIn(edgePadPx, maxX)
+                                val aboveY = localY - gapAbovePx - ph
+                                val belowY = localY + sel.anchorH + gapBelowPx
+                                val y = when {
+                                    aboveY >= topBound -> aboveY
+                                    belowY + ph <= bottomBound -> belowY
+                                    else -> topBound
+                                }
+                                cx to y.coerceIn(topBound, maxY)
+                            }
+                        }
+                    } else {
+                        val cx = (localX + sel.anchorW / 2f - pw / 2f).coerceIn(edgePadPx, maxX)
+                        val aboveY = localY - gapAbovePx - ph
+                        val belowY = localY + sel.anchorH + gapBelowPx
+                        val y = when {
+                            aboveY >= topBound -> aboveY
+                            belowY + ph <= bottomBound -> belowY
+                            else -> topBound
+                        }
+                        cx to y.coerceIn(topBound, maxY)
+                    }
+                } else {
+                    0f to 0f
+                }
+
+                val isDarkBg = Color(currentSettings.backgroundColor).luminance() < 0.5f
+                val pillSurface = if (isDarkBg) Color(0xFF2B2B2E) else Color(0xFFFFFFFF)
+                val pillText = if (isDarkBg) Color(0xFFF2F2F7) else Color(0xFF1C1C1E)
+                val pillDivider = pillText.copy(alpha = 0.14f)
+
                 Surface(
-                    color = Color(currentSettings.backgroundColor).copy(alpha = 0.95f),
+                    shape = RoundedCornerShape(24.dp),
+                    color = pillSurface,
+                    contentColor = pillText,
+                    shadowElevation = 8.dp,
+                    border = BorderStroke(1.dp, pillText.copy(alpha = 0.12f)),
                     modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .windowInsetsPadding(WindowInsets.navigationBars),
+                        .align(Alignment.TopStart)
+                        .offset { IntOffset(posX.toInt(), posY.toInt()) }
+                        .onSizeChanged { popupSize = it }
+                        .graphicsLayer { alpha = if (popupSize.width > 0) 1f else 0f }
+                        .zIndex(15f),
                 ) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+                        modifier = Modifier.height(IntrinsicSize.Min),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        TextButton(onClick = {
-                            readyVm.addHighlight(readyVm.index, begin, end, text)
-                            selectionAction = null
-                        }) { Text("Highlight") }
-                        TextButton(onClick = {
-                            val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("text", text))
-                            selectionAction = null
-                        }) { Text("Copy") }
-                        TextButton(onClick = {
-                            readyVm.bridge.send(ReaderCommand.ClearSelection)
-                            selectionAction = null
-                        }) { Text("Clear") }
+                        Box(
+                            modifier = Modifier
+                                .clickable {
+                                    readyVm.addHighlight(readyVm.index, sel.begin, sel.end, sel.text)
+                                    readyVm.bridge.send(ReaderCommand.ClearSelection)
+                                    selectionAction = null
+                                }
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "Highlight",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = pillText,
+                                maxLines = 1,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .width(1.dp)
+                                .fillMaxHeight(0.55f)
+                                .background(pillDivider),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clickable {
+                                    val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText("text", sel.text))
+                                    readyVm.bridge.send(ReaderCommand.ClearSelection)
+                                    selectionAction = null
+                                }
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "Copy",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = pillText,
+                                maxLines = 1,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .width(1.dp)
+                                .fillMaxHeight(0.55f)
+                                .background(pillDivider),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clickable {
+                                    readyVm.bridge.send(ReaderCommand.ClearSelection)
+                                    selectionAction = null
+                                }
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "Clear",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = pillText,
+                                maxLines = 1,
+                            )
+                        }
                     }
                 }
             }
@@ -632,7 +787,8 @@ private fun ReaderTopBar(
         },
         colors = TopAppBarDefaults.topAppBarColors(
             containerColor = Color(backgroundColor).copy(alpha = 0.9f)
-        )
+        ),
+        windowInsets = WindowInsets(0, 0, 0, 0),
     )
 }
 

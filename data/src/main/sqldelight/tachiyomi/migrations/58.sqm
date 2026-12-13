@@ -17,13 +17,10 @@ CREATE TABLE novel_highlights(
 CREATE INDEX novel_highlights_novel_id_index ON novel_highlights(novel_id);
 CREATE INDEX novel_highlights_chapter_url_index ON novel_highlights(chapter_url);
 
-CREATE TRIGGER update_novel_highlight_last_modified
-AFTER UPDATE ON novel_highlights
-FOR EACH ROW
+CREATE TRIGGER insert_novel_highlight_version AFTER INSERT ON novel_highlights
 BEGIN
-  UPDATE novel_highlights
-  SET updated_at = strftime('%s', 'now') * 1000
-  WHERE _id = new._id;
+    UPDATE novels SET version = version + 1
+    WHERE _id = new.novel_id;
 END;
 
 CREATE TRIGGER update_novel_highlight_version AFTER UPDATE ON novel_highlights
@@ -31,6 +28,7 @@ WHEN (
     new.text != old.text OR
     new.begin != old.begin OR
     new.end != old.end OR
+    new.color != old.color OR
     new.deleted != old.deleted
 )
 BEGIN
