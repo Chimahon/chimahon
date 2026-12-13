@@ -591,7 +591,8 @@ void shaped_ruby(const Node& n,LayoutResult& out,double w,double h,Flow& flow,
       }
       flow.x+=envelope;flow.last_line=line;
       flow.cur_line_height=std::max(flow.cur_line_height,line);
-      flow.cur_line_ascent=std::max(flow.cur_line_ascent,double(extra+base_metrics.ascent));
+      // Plain ascent only: consumers add flow.extra themselves.
+      flow.cur_line_ascent=std::max(flow.cur_line_ascent,double(base_metrics.ascent));
       flow.cur_column_width=std::max(flow.cur_column_width,line);
     }else{
       if(flow.y>0&&flow.y+envelope>h){flow.y=0;flow.x+=mode==WritingMode::vertical_rl?-line:line;flow.cur_line_height=0;flow.cur_line_ascent=0;flow.cur_column_width=0;}
@@ -633,7 +634,7 @@ void shaped_ruby(const Node& n,LayoutResult& out,double w,double h,Flow& flow,
       }
       flow.y+=envelope;flow.last_line=line;
       flow.cur_line_height=std::max(flow.cur_line_height,line);
-      flow.cur_line_ascent=std::max(flow.cur_line_ascent,double(extra+base_metrics.ascent));
+      flow.cur_line_ascent=std::max(flow.cur_line_ascent,double(base_metrics.ascent));
       flow.cur_column_width=std::max(flow.cur_column_width,line);
     }
   }
