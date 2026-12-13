@@ -4,6 +4,23 @@ All notable changes to Chimahon are documented here.
 
 The format follows a Keep a Changelog style and uses Semantic Versioning.
 
+## [v2.5.8]
+
+### Changed
+
+- `{selected-glossary}` now falls back to all definitions when no dictionary was selected; new `{selected-glossary-first-fallback}` marker keeps the old first-definition fallback
+- Lapis template's main definition now uses the selected dictionary, or the first dictionary when none is selected
+
+### Fixed
+
+- Dictionary entries not honoring CSS that hides ruby text or other text, zero font sizes, and some Yomitan selectors
+- Your dictionary order not being respected in results after updating a dictionary, and expanded cards losing their state when navigating between results
+- Apps offering text-selection actions (e.g. Translate) not appearing in the long-press sentence selection panel
+- Dictionary popup and Dictionary tab showing no results on e-readers with e-ink mode enabled (and with custom CSS containing universal `::before`/`::after` rules)
+- Anki cards exporting only the selected dictionary's definitions in fields like `{glossary}` after selecting a dictionary in the popup
+- Opening an existing card in Anki from screen lookup doing nothing
+- Swiping the dictionary popup to dismiss it often scrolling the contents instead
+
 ## [v2.5.7]
 
 ### Added
