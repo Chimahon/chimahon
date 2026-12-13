@@ -13,6 +13,9 @@ import android.view.View
 import android.view.ViewConfiguration
 import chimahon.nativeepub.LongPressGate
 
+/** A stored-highlight rect with its paint color (ARGB, alpha pre-applied). */
+data class HighlightRect(val rect: RectF, val color: Int)
+
 class NativeScrollPageView(
     context: Context,
     private val bitmap: Bitmap,
@@ -31,7 +34,7 @@ class NativeScrollPageView(
     }
 
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
-    private var highlightRects: List<RectF> = emptyList()
+    private var highlightRects: List<HighlightRect> = emptyList()
     private var selectionRects: List<RectF> = emptyList()
     private var handles: Pair<PointF, PointF>? = null
     private val highlightPaint = Paint().apply { color = 0x66FFC107; style = Paint.Style.FILL }
@@ -99,7 +102,7 @@ class NativeScrollPageView(
         detector.setIsLongpressEnabled(false)
     }
 
-    fun setHighlights(rects: List<RectF>) {
+    fun setHighlights(rects: List<HighlightRect>) {
         highlightRects = rects
         invalidate()
     }
@@ -141,7 +144,10 @@ class NativeScrollPageView(
         val scale = if (bitmap.width > 0) width.toFloat() / bitmap.width else 1f
         canvas.save()
         canvas.scale(scale, scale)
-        for (rect in highlightRects) canvas.drawRect(rect, highlightPaint)
+        for (hr in highlightRects) {
+            highlightPaint.color = hr.color
+            canvas.drawRect(hr.rect, highlightPaint)
+        }
         for (rect in selectionRects) {
             val corner = (minOf(rect.width(), rect.height()) * 0.22f).coerceAtMost(resources.displayMetrics.density * 6f)
             canvas.drawRoundRect(rect, corner, corner, selectionPaint)

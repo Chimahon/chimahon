@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import chimahon.nativeepub.NativeEpub
 import chimahon.novel.data.BookMetadata
 import chimahon.novel.data.BookStorage
 import chimahon.novel.data.Bookmark
@@ -70,7 +71,6 @@ sealed interface ReaderCommand {
     data class DeleteHighlight(val id: Long) : ReaderCommand
     data class SetHighlights(val highlights: List<tachiyomi.domain.novel.model.NovelHighlight>) : ReaderCommand
     data class JumpToOffset(val spine: Int, val offset: Int) : ReaderCommand
-    data class SearchBook(val query: String, val limit: Int = 100) : ReaderCommand
 }
 
 data class ReaderSettings(
@@ -344,16 +344,71 @@ class ReaderViewModel(
     var searchResults by mutableStateOf<List<SearchHit>>(emptyList())
         private set
 
+    // Search runs against a VM-owned native book handle so it also works
+    // while an image-only chapter is showing (no reader session then).
+    private var searchBookHandle = 0L
+    private val searchHandleLock = Any()
+    @Volatile private var searchToken = 0
+
     fun searchInBook(query: String) {
-        if (query.isBlank()) {
+        val q = query.trim()
+        if (q.isEmpty()) {
             searchResults = emptyList()
             return
         }
-        bridge.send(ReaderCommand.SearchBook(query))
+        val token = ++searchToken
+        scope.launch(Dispatchers.IO) {
+            val hits = runCatching { searchNative(q) }.getOrDefault(emptyList())
+            withContext(Dispatchers.Main) {
+                if (token == searchToken) searchResults = hits
+            }
+        }
     }
 
-    fun onSearchResults(hits: List<SearchHit>) {
-        searchResults = hits
+    private fun searchNative(query: String): List<SearchHit> {
+        synchronized(searchHandleLock) {
+            if (searchBookHandle == 0L) {
+                val spineHrefs = Array(document.linearSpineItems.size) { i ->
+                    document.getChapterHref(i).orEmpty()
+                }
+                val baseDir = (document.extractedDir ?: rootUrl).absolutePath
+                searchBookHandle = try {
+                    if (document.zipPath.isNotBlank()) {
+                        NativeEpub.openBook(document.zipPath)
+                    } else {
+                        NativeEpub.openExternal(
+                            baseDir,
+                            document.title.orEmpty(),
+                            document.author.orEmpty(),
+                            document.contentDirectory,
+                            spineHrefs,
+                        )
+                    }
+                } catch (_: Exception) {
+                    0L
+                }
+            }
+            val handle = searchBookHandle
+            if (handle == 0L) return emptyList()
+            val arr = org.json.JSONArray(NativeEpub.search(handle, query, 100))
+            return List(arr.length()) { i ->
+                val o = arr.optJSONObject(i) ?: org.json.JSONObject()
+                SearchHit(
+                    spine = o.optInt("spine", -1),
+                    offset = o.optInt("offset", 0),
+                    snippet = o.optString("snippet", ""),
+                )
+            }
+        }
+    }
+
+    private fun closeSearchHandle() {
+        synchronized(searchHandleLock) {
+            if (searchBookHandle != 0L) {
+                runCatching { NativeEpub.closeBook(searchBookHandle) }
+                searchBookHandle = 0L
+            }
+        }
     }
 
     fun jumpToSearchHit(spine: Int, offset: Int) {
@@ -874,6 +929,7 @@ class ReaderViewModel(
     }
 
     fun flushReaderState() {
+        closeSearchHandle()
         if (incognitoMode) return
         if (progressChangedInSession) {
             persistBookmark(currentProgress, force = true)
@@ -1445,7 +1501,7 @@ class ReaderViewModel(
         return count
     }
 
-    fun addHighlight(spine: Int, begin: Int, end: Int, text: String, color: Int = android.graphics.Color.YELLOW) {
+    fun addHighlight(spine: Int, begin: Int, end: Int, text: String, color: Int = 0xFFFFC107.toInt()) {
         if (incognitoMode || end <= begin || text.isBlank()) return
         val now = System.currentTimeMillis()
         val entry = tachiyomi.domain.novel.model.NovelHighlight(

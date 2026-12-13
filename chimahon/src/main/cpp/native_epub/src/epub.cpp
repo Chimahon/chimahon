@@ -229,9 +229,9 @@ std::string snippet_around(const std::string& text, std::size_t at, std::size_t 
     while (begin < at && (static_cast<unsigned char>(text[begin]) & 0xc0) == 0x80) ++begin;
     while (end < text.size() && (static_cast<unsigned char>(text[end]) & 0xc0) == 0x80) ++end;
     std::string out;
-    if (begin > 0) out += "â€¦";
+    if (begin > 0) out += "…";
     out += text.substr(begin, end - begin);
-    if (end < text.size()) out += "â€¦";
+    if (end < text.size()) out += "…";
     return out;
 }
 }
@@ -547,7 +547,7 @@ std::string Book::text_around(int spine, std::size_t offset, std::size_t limit) 
         while (at < sources.size() && sources[at] <= offset) ++at;
         if (at >= text.size()) at = text.size() - 1;
         auto boundary = [](const std::string& value, std::size_t index) {
-            const std::string markers = "ã€‚ï¼Žï¼ï¼Ÿ!?\n.";
+            const std::string markers = "。．！？!?\n.";
             return markers.find(value[index]) != std::string::npos;
         };
         std::size_t begin = at;
@@ -616,8 +616,8 @@ std::pair<std::size_t, std::size_t> Book::word_range(int spine, std::size_t offs
         const auto boundary = [&text](std::size_t pos) {
             const unsigned char c = static_cast<unsigned char>(text[pos]);
             if (c < 0x80) return std::isspace(c) || std::strchr(".,!?;:\"'()[]", char(c)) != nullptr;
-            static const char* marks[] = {"ã€‚", "ã€", "ï¼", "ï¼Ÿ", "ã€Œ", "ã€", "ã€Ž", "ã€",
-                                          "â€¦", "â€•", "ï¼ˆ", "ï¼‰", "ã€€", "ï¼š", "ï¼›"};
+            static const char* marks[] = {"。", "、", "！", "？", "「", "」", "『", "』",
+                                          "…", "―", "（", "）", "　", "：", "；"};
             for (const char* mark : marks) {
                 const auto length = std::strlen(mark);
                 if (text.compare(pos, length, mark) == 0) return true;

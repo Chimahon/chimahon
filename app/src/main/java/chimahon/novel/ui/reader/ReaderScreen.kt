@@ -471,7 +471,31 @@ fun ReaderScreen(
                 )
             }
 
-            // Selection action bar (long-press): Highlight / Copy / Clear.
+            // Bottom HUD
+            AnimatedVisibility(
+                visible = showHud,
+                enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
+                exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .windowInsetsPadding(WindowInsets.navigationBars)
+            ) {
+                ReaderBottomBar(
+                    focusMode = focusMode,
+                    progressText = "${(readyVm.currentProgress * 100).toInt()}%",
+                    backgroundColor = currentSettings.backgroundColor,
+                    contentColor = currentSettings.textColor,
+                    onToggleHud = { onShowHudChanged(false) },
+                    onToggleFocusMode = { focusMode = true },
+                    onOpenChapters = { activeSheet = ActiveSheet.Chapters },
+                    onOpenAppearance = { activeSheet = ActiveSheet.Appearance },
+                    onOpenStatistics = { activeSheet = ActiveSheet.Statistics },
+                    onOpenHighlights = { activeSheet = ActiveSheet.Highlights },
+                )
+            }
+
+            // Selection action bar (long-press): above the bottom HUD so
+            // its buttons stay tappable while the HUD is up.
             selectionAction?.let { (begin, end, text) ->
                 Surface(
                     color = Color(currentSettings.backgroundColor).copy(alpha = 0.95f),
@@ -502,29 +526,6 @@ fun ReaderScreen(
                         }) { Text("Clear") }
                     }
                 }
-            }
-
-            // Bottom HUD
-            AnimatedVisibility(
-                visible = showHud,
-                enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
-                exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .windowInsetsPadding(WindowInsets.navigationBars)
-            ) {
-                ReaderBottomBar(
-                    focusMode = focusMode,
-                    progressText = "${(readyVm.currentProgress * 100).toInt()}%",
-                    backgroundColor = currentSettings.backgroundColor,
-                    contentColor = currentSettings.textColor,
-                    onToggleHud = { onShowHudChanged(false) },
-                    onToggleFocusMode = { focusMode = true },
-                    onOpenChapters = { activeSheet = ActiveSheet.Chapters },
-                    onOpenAppearance = { activeSheet = ActiveSheet.Appearance },
-                    onOpenStatistics = { activeSheet = ActiveSheet.Statistics },
-                    onOpenHighlights = { activeSheet = ActiveSheet.Highlights },
-                )
             }
         }
 

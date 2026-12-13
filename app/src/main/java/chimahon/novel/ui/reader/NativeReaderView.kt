@@ -149,14 +149,6 @@ fun NativeReaderView(
                     is ReaderCommand.DeleteHighlight -> viewModel.deleteHighlight(cmd.id)
                     is ReaderCommand.SetHighlights -> session.setHighlights(cmd.highlights)
                     is ReaderCommand.JumpToOffset -> session.jumpToOffset(cmd.spine, cmd.offset)
-                    is ReaderCommand.SearchBook -> {
-                        val hits = withContext(Dispatchers.IO) {
-                            session.searchInBook(cmd.query, cmd.limit)
-                        }
-                        viewModel.onSearchResults(
-                            hits.map { ReaderViewModel.SearchHit(it.spine, it.offset, it.snippet) },
-                        )
-                    }
                 }
             }
         }
@@ -298,6 +290,10 @@ private class NativeReaderSession(private val appContext: Context) {
     private var pendingIntraFraction = 0f
     private var suppressPageTurned = false
     private var suppressToken = 0
+    // Jump target waiting for its chapter layout to install (cross-chapter
+    // jumps race the async chapter load; consumed at install).
+    private var pendingJump: Pair<Int, Int>? = null
+    private var jumpToken = 0
 
     fun attach(
         page: NativeReaderContainer,
@@ -394,6 +390,7 @@ private class NativeReaderSession(private val appContext: Context) {
     }
 
     fun close() {
+        pendingJump = null
         clearScrollWindow()
         synchronized(lock) {
             closeDocumentOnly()
@@ -633,17 +630,7 @@ private class NativeReaderSession(private val appContext: Context) {
                     if (total > 0) {
                         val offset = (progress * total).toInt()
                         val pg = NativeEpub.pageForSource(doc, offset)
-                        val anchor = NativeEpub.pageAnchor(doc, pg)
-                        val next = if (pg < pageCount - 1) {
-                            NativeEpub.pageAnchor(doc, pg + 1)
-                        } else {
-                            total
-                        }
-                        restoredIntra = if (anchor >= 0 && next > anchor) {
-                            ((offset - anchor).toFloat() / (next - anchor)).coerceIn(0f, 1f)
-                        } else {
-                            0f
-                        }
+                        restoredIntra = intraFractionForOffset(doc, offset, pg, total)
                         pg
                     } else {
                         (progress * (pageCount - 1)).toInt()
@@ -651,6 +638,17 @@ private class NativeReaderSession(private val appContext: Context) {
                 }
                 else -> pageIndex
             }.coerceIn(0, pageCount - 1)
+            // A queued search/highlight jump for this spine wins.
+            pendingJump?.let { (jumpSpine, jumpOffset) ->
+                pendingJump = null
+                jumpToken++
+                if (jumpSpine == spine) {
+                    val total = NativeEpub.pageAnchor(doc, pageCount - 1)
+                    val pg = NativeEpub.pageForSource(doc, jumpOffset)
+                    pageIndex = pg.coerceIn(0, pageCount - 1)
+                    restoredIntra = intraFractionForOffset(doc, jumpOffset, pageIndex, total)
+                }
+            }
             pendingIntraFraction = restoredIntra
             if (oldBitmap != null && oldBitmap !== currentBitmap) oldBitmap?.recycle()
             if (continuous) {
@@ -977,6 +975,17 @@ private class NativeReaderSession(private val appContext: Context) {
         }
     }
 
+    /** Intra-page position (0..1) of a source offset within its page's anchor span. */
+    private fun intraFractionForOffset(doc: Long, offset: Int, page: Int, total: Int): Float {
+        val anchor = NativeEpub.pageAnchor(doc, page)
+        val next = if (page < pageCount - 1) NativeEpub.pageAnchor(doc, page + 1) else total
+        return if (anchor >= 0 && next > anchor) {
+            ((offset - anchor).toFloat() / (next - anchor)).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+    }
+
     private fun visibleScrollPageAtCenter(): Int {
         val scroll = if (vertical) hScrollView else scrollView
         if (scroll == null || scroll.width <= 0 || scroll.height <= 0) return scrollCurrentPage
@@ -1126,6 +1135,7 @@ private class NativeReaderSession(private val appContext: Context) {
         parent.removeView(slot)
         scrollSlots[page] = view
         scrollPageViews[page] = view
+        view.setHighlights(highlightRectsFor(page, applyMargin = false))
         if (page == scrollCurrentPage) refreshScrollSelectionVisuals()
     }
 
@@ -1381,27 +1391,54 @@ private class NativeReaderSession(private val appContext: Context) {
     private var reusableContent: Bitmap? = null
 
     private fun showPage(index: Int, animate: Boolean, forward: Boolean = true) {
-        val view = page ?: return
-        val doc = documentHandle
-        if (doc == 0L) return
         // Own the index here: every paged entry point (tap zones, fling via
         // paginate(), TOC jumps) funnels through showPage, but turnForward/
         // turnBackward only pass pageIndex +/- 1 without storing it. Without
         // this the next tap re-renders the same page forever (forward stuck
         // on page 1, e.g. the TOC page right after a cover illustration).
         val target = index.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
-        pageIndex = target
+        queuePagedRender(target, animate, forward, attempt = 0)
+    }
+
+    private fun queuePagedRender(target: Int, animate: Boolean, forward: Boolean, attempt: Int) {
+        val view = page ?: return
+        val doc = documentHandle
+        if (doc == 0L) return
+        val page1 = target.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
+        pageIndex = page1
         val token = ++pagedRenderToken
+        // Snapshot sizes with the doc: a relayout landing between queue and
+        // render must not change the expected buffer size under this render.
+        val cw = contentWidth
+        val ch = contentHeight
+        val vw = viewportWidth
+        val vh = viewportHeight
+        val mx = marginX
+        val my = marginY
         scrollWorker.execute {
             val bitmap = try {
                 synchronized(lock) {
-                    if (documentHandle != doc || token != pagedRenderToken) null
-                    else renderBitmap(doc, target)
+                    if (documentHandle != doc || token != pagedRenderToken) {
+                        null
+                    } else {
+                        renderBitmap(doc, page1, cw, ch, vw, vh, mx, my).also {
+                        }
+                    }
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 null
             }
-            if (bitmap == null) return@execute
+            if (bitmap == null) {
+                // Still the latest request but the render failed (e.g. the
+                // doc was swapped mid-queue): retry against current state
+                // instead of leaving a blank page.
+                if (attempt < 2 && token == pagedRenderToken) {
+                    view.post {
+                        if (token == pagedRenderToken) queuePagedRender(page1, animate, forward, attempt + 1)
+                    }
+                }
+                return@execute
+            }
             view.post {
                 if (token != pagedRenderToken || documentHandle != doc) {
                     // Superseded by a newer turn: hand the buffer back.
@@ -1435,8 +1472,10 @@ private class NativeReaderSession(private val appContext: Context) {
         reusableOut = bitmap
     }
 
-    private fun renderBitmap(handle: Long, page: Int): Bitmap? {
-        val bytes = contentWidth * contentHeight * 4
+    private fun renderBitmap(
+        handle: Long, page: Int, cw: Int, ch: Int, vw: Int, vh: Int, mx: Int, my: Int,
+    ): Bitmap? {
+        val bytes = cw * ch * 4
         val buf = renderBufferFor(bytes)
         val written = try {
             NativeEpub.renderPageInto(handle, page, buf)
@@ -1448,17 +1487,17 @@ private class NativeReaderSession(private val appContext: Context) {
         // Fresh content bitmap per render: the parked output buffer may
         // still be referenced by the page view's animation, and overwriting
         // a recycled/reused content buffer corrupted rows on device.
-        val content = Bitmap.createBitmap(contentWidth, contentHeight, Bitmap.Config.ARGB_8888)
+        val content = Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888)
         content.copyPixelsFromBuffer(buf)
         // Zero-copy fast path is only taken when there is no inset: the
         // content bitmap is already the full page, so the composed output
         // bitmap (and its erase+draw) is pure waste.
-        if (marginX == 0 && marginY == 0) return content
+        if (mx == 0 && my == 0) return content
         val out = reusableOut?.takeIf {
-            !it.isRecycled && it.width == viewportWidth && it.height == viewportHeight
-        } ?: Bitmap.createBitmap(viewportWidth, viewportHeight, Bitmap.Config.ARGB_8888)
+            !it.isRecycled && it.width == vw && it.height == vh
+        } ?: Bitmap.createBitmap(vw, vh, Bitmap.Config.ARGB_8888)
         out.eraseColor(settings.backgroundColor)
-        Canvas(out).drawBitmap(content, marginX.toFloat(), marginY.toFloat(), null)
+        Canvas(out).drawBitmap(content, mx.toFloat(), my.toFloat(), null)
         content.recycle()
         return out
     }
@@ -1904,37 +1943,24 @@ private class NativeReaderSession(private val appContext: Context) {
         }
     }
 
-    data class SearchHit(val spine: Int, val offset: Int, val snippet: String)
-
-    fun searchInBook(query: String, limit: Int = 100): List<SearchHit> {
-        val handle = synchronized(lock) { bookHandle }
-        if (handle == 0L || query.isBlank()) return emptyList()
-        return try {
-            val json = NativeEpub.search(handle, query, limit)
-            val arr = org.json.JSONArray(json)
-            List(arr.length()) { i ->
-                val o = arr.optJSONObject(i) ?: org.json.JSONObject()
-                SearchHit(
-                    spine = o.optInt("spine", -1),
-                    offset = o.optInt("offset", 0),
-                    snippet = o.optString("snippet", ""),
-                )
-            }
-        } catch (_: Exception) {
-            emptyList()
-        }
-    }
-
     fun setHighlights(list: List<tachiyomi.domain.novel.model.NovelHighlight>) {
         storedHighlights = list
         refreshHighlightVisuals()
     }
 
     fun jumpToOffset(spine: Int, offset: Int) {
+        val token = ++jumpToken
+        pendingJump = spine to offset
         if (documentHandle == 0L || loadedSpine != spine) return
         val target = NativeEpub.pageForSource(documentHandle, offset)
-        if (target !in 0 until pageCount) return
+        if (target !in 0 until pageCount) {
+            pendingJump = null
+            return
+        }
         (container ?: page)?.post {
+            // Superseded by a newer jump, or already applied at install.
+            if (token != jumpToken) return@post
+            pendingJump = null
             if (continuous) {
                 scrollByPageTo(target)
             } else {
@@ -1955,17 +1981,27 @@ private class NativeReaderSession(private val appContext: Context) {
         }
     }
 
-    private fun highlightRectsFor(page: Int, applyMargin: Boolean): List<RectF> {
+    private fun highlightRectsFor(page: Int, applyMargin: Boolean): List<HighlightRect> {
         if (documentHandle == 0L || page !in 0 until pageCount) return emptyList()
-        val out = ArrayList<RectF>()
+        val out = ArrayList<HighlightRect>()
         for (h in storedHighlights) {
             if (h.spine != loadedSpine || h.end <= h.begin) continue
+            // Stored color as a translucent wash; legacy pure-yellow reads
+            // as amber (more visible on light/sepia themes).
+            val stored = when (h.color) {
+                0, 0xFFFFFF00.toInt() -> 0xFFFFC107.toInt()
+                else -> h.color
+            }
+            val argb = androidx.core.graphics.ColorUtils.setAlphaComponent(stored, 0x66)
             val flat = NativeEpub.selectionRects(documentHandle, page, h.begin, h.end)
             val mx = if (applyMargin) marginX.toFloat() else 0f
             val my = if (applyMargin) marginY.toFloat() else 0f
             var i = 0
             while (i + 3 < flat.size) {
-                out += RectF(flat[i] + mx, flat[i + 1] + my, flat[i] + flat[i + 2] + mx, flat[i + 1] + flat[i + 3] + my)
+                out += HighlightRect(
+                    RectF(flat[i] + mx, flat[i + 1] + my, flat[i] + flat[i + 2] + mx, flat[i + 1] + flat[i + 3] + my),
+                    argb,
+                )
                 i += 4
             }
         }
@@ -2095,7 +2131,7 @@ private class NativePageView(context: Context) : View(context) {
     private var draggingHandle = -1
     private var longPressFired = false
     private var selectionRects: List<RectF> = emptyList()
-    private var highlights: List<RectF> = emptyList()
+    private var highlights: List<HighlightRect> = emptyList()
     private var handles: Pair<PointF, PointF>? = null
     private val selectionPaint = Paint().apply { color = 0x553F7DFF; style = Paint.Style.FILL }
     private val highlightPaint = Paint().apply { color = 0x66FFC107; style = Paint.Style.FILL }
@@ -2216,7 +2252,7 @@ private class NativePageView(context: Context) : View(context) {
         invalidate()
     }
 
-    fun setHighlights(rects: List<RectF>) {
+    fun setHighlights(rects: List<HighlightRect>) {
         highlights = rects
         invalidate()
     }
@@ -2246,8 +2282,9 @@ private class NativePageView(context: Context) : View(context) {
         } else {
             canvas.drawBitmap(bmp, offsetX, offsetY, bitmapPaint)
         }
-        for (rect in highlights) {
-            canvas.drawRect(rect, highlightPaint)
+        for (hr in highlights) {
+            highlightPaint.color = hr.color
+            canvas.drawRect(hr.rect, highlightPaint)
         }
         for (rect in selectionRects) {
             val corner = (minOf(rect.width(), rect.height()) * 0.22f).coerceAtMost(resources.displayMetrics.density * 6f)
