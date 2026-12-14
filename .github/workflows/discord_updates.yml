@@ -1,0 +1,176 @@
+name: Discord Updates
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to post (leave empty for latest published release)'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  post_changelog:
+    name: Post changelog to Discord
+    if: github.repository == 'Chimahon/chimahon'
+    runs-on: 'ubuntu-24.04'
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Send release changelog embed to Discord
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_UPDATES_WEBHOOK }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_INPUT: ${{ inputs.tag }}
+        run: |
+          python3 - <<'EOF'
+          import json
+          import os
+          import pathlib
+          import re
+          import sys
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+
+          webhook_url = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
+          if not webhook_url:
+              print("::error::DISCORD_UPDATES_WEBHOOK secret is not set.", file=sys.stderr)
+              sys.exit(1)
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          event_name = os.environ["GITHUB_EVENT_NAME"]
+          api_url = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
+          gh_token = os.environ.get("GITHUB_TOKEN", "").strip()
+
+          def github_get(url: str) -> dict:
+              headers = {
+                  "Accept": "application/vnd.github+json",
+                  "User-Agent": "Chimahon-Discord-Updates/1.0",
+              }
+              if gh_token:
+                  headers["Authorization"] = f"Bearer {gh_token}"
+              req = urllib.request.Request(url, headers=headers)
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  return json.loads(resp.read().decode("utf-8"))
+
+          if event_name == "release":
+              with open(os.environ["GITHUB_EVENT_PATH"], "r", encoding="utf-8") as f:
+                  release = json.load(f).get("release") or {}
+          else:
+              tag_input = os.environ.get("TAG_INPUT", "").strip()
+              if tag_input:
+                  encoded = urllib.parse.quote(tag_input, safe="")
+                  release = github_get(f"{api_url}/repos/{repo}/releases/tags/{encoded}")
+              else:
+                  release = github_get(f"{api_url}/repos/{repo}/releases/latest")
+
+          if not release:
+              print("::error::No release payload found.", file=sys.stderr)
+              sys.exit(1)
+
+          if release.get("draft"):
+              print("Skipping draft release.")
+              sys.exit(0)
+
+          tag_name = release.get("tag_name") or ""
+          version_name = tag_name.lstrip("v")
+          name = (release.get("name") or tag_name or "New Release").strip()
+          html_url = release.get("html_url") or f"https://github.com/{repo}/releases/tag/{tag_name}"
+          published_at = release.get("published_at") or ""
+          prerelease = bool(release.get("prerelease", False))
+
+          def clean_notes(text: str) -> str:
+              text = text.replace("\r\n", "\n").replace("\r", "\n")
+              text = re.sub(r"<!--[\s\S]*?-->|<!-->", "", text)
+              lines = [line.rstrip() for line in text.split("\n")]
+              return "\n".join(lines).strip()
+
+          def read_changelog_fallback(tag: str, ver: str) -> str:
+              path = pathlib.Path("CHANGELOG.md")
+              if not path.is_file():
+                  return ""
+              pattern = re.compile(
+                  rf"^## \[(?:{re.escape(tag)}|v?{re.escape(ver)})\]\s*$"
+              )
+              collecting = False
+              out = []
+              for line in path.read_text(encoding="utf-8").splitlines():
+                  if not collecting:
+                      if pattern.match(line.strip()):
+                          collecting = True
+                  else:
+                      if line.startswith("## ["):
+                          break
+                      out.append(line)
+              return clean_notes("\n".join(out))
+
+          body = clean_notes(release.get("body") or "")
+          if not body:
+              body = read_changelog_fallback(tag_name, version_name)
+          if not body:
+              body = f"Release `{tag_name}` is now available."
+
+          footer_link = f"[Download APK & View Release]({html_url})"
+          max_desc_len = 4096
+          reserved = len("\n\n" + footer_link)
+          budget = max_desc_len - reserved
+
+          if len(body) > budget:
+              trunc_suffix = f"\n\n… *(truncated)*"
+              cut_budget = budget - len(trunc_suffix)
+              cut_idx = body.rfind("\n", 0, cut_budget)
+              if cut_idx < cut_budget // 2:
+                  cut_idx = cut_budget
+              body = body[:cut_idx].rstrip() + trunc_suffix
+
+          description = f"{body}\n\n{footer_link}"
+          title = f"{name} (Pre-release)" if prerelease else name
+          if len(title) > 256:
+              title = title[:253] + "..."
+
+          embed = {
+              "title": title,
+              "url": html_url,
+              "description": description,
+              "color": 0xFAA61A if prerelease else 0x5865F2,
+              "footer": {
+                  "text": f"{repo} • {tag_name}" if tag_name else repo,
+              },
+          }
+          if published_at:
+              embed["timestamp"] = published_at
+
+          payload = {
+              "embeds": [embed],
+              "allowed_mentions": {"parse": []},
+          }
+
+          data = json.dumps(payload).encode("utf-8")
+          req = urllib.request.Request(
+              webhook_url,
+              data=data,
+              method="POST",
+              headers={
+                  "Content-Type": "application/json",
+                  "User-Agent": "Chimahon-Discord-Updates/1.0",
+              },
+          )
+          try:
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  print(f"Posted changelog for {tag_name or name} to Discord (HTTP {resp.status}).")
+          except urllib.error.HTTPError as e:
+              err_body = e.read().decode("utf-8", errors="replace")
+              print(f"::error::Discord webhook returned HTTP {e.code}: {err_body}", file=sys.stderr)
+              sys.exit(1)
+          EOF
