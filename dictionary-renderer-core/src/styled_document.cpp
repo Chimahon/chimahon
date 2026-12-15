@@ -2146,8 +2146,10 @@ struct SourceCompiler {
         };
         for(size_t candidate_at=0;candidate_at<candidates.size();++candidate_at) {
             const auto& candidate=candidates[candidate_at];
-            bool possible=false;
-            if(candidate_at<alternative_slots.size()) {
+            // If build_index() overflowed (>64 classes), index.resolved is incomplete;
+            // keep all rules eligible so they fall through to full Lexbor matching.
+            bool possible=index.overflow;
+            if(!possible && candidate_at<alternative_slots.size()) {
                 for(const auto& required:alternative_slots[candidate_at]) {
                     bool all=true;
                     for(const auto slot:required) if(index.resolved[slot]==MatchIndex::kNone){all=false;break;}
@@ -2247,8 +2249,10 @@ struct SourceCompiler {
         std::vector<uint32_t> gen_matched;
         for(const auto& entry:generated_rules) {
             bool possible = true;
-            for(const auto slot : entry.required_slots) {
-                if(index.resolved[slot] == MatchIndex::kNone) { possible = false; break; }
+            if (!index.overflow) {
+                for(const auto slot : entry.required_slots) {
+                    if(index.resolved[slot] == MatchIndex::kNone) { possible = false; break; }
+                }
             }
             if(!possible) continue;
             const auto& candidate=candidates[entry.candidate];
