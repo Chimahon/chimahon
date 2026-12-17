@@ -1,0 +1,88 @@
+# Desktop (Windows/Linux) build of Chimahon's native runtime libraries:
+#   dictionary_core.dll/.so       — dictionary renderer + hoshidicts lookup + native EPUB
+#   word_audio_jni.dll/.so        — stub (until SQLite audio support is added on desktop)
+#   chimahon_screenai_jni.dll/.so — tiny JNI bridge loading downloaded chromescreenai.{dll,so}
+#
+# PaddleOCR and ScreenAI engines themselves are built once and published in
+# Chimahon/chimahon-local-models releases.
+cmake_minimum_required(VERSION 3.22)
+project(chimahon_native_desktop LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+set(MIHON_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../.." CACHE PATH "Chimahon repository root")
+set(CHIMAHON_CPP "${MIHON_DIR}/chimahon/src/main/cpp" CACHE PATH "Chimahon cpp directory")
+
+if(NOT JAVA_HOME AND DEFINED ENV{JAVA_HOME})
+    set(JAVA_HOME "$ENV{JAVA_HOME}")
+endif()
+if(NOT JAVA_HOME)
+    message(FATAL_ERROR "JAVA_HOME not set: point it at a JDK for jni.h")
+endif()
+set(JNI_INCLUDE_DIRS "${JAVA_HOME}/include")
+if(WIN32)
+    list(APPEND JNI_INCLUDE_DIRS "${JAVA_HOME}/include/win32")
+elseif(APPLE)
+    list(APPEND JNI_INCLUDE_DIRS "${JAVA_HOME}/include/darwin")
+else()
+    list(APPEND JNI_INCLUDE_DIRS "${JAVA_HOME}/include/linux")
+endif()
+if(NOT EXISTS "${JAVA_HOME}/include/jni.h")
+    message(FATAL_ERROR "jni.h not found under JAVA_HOME=${JAVA_HOME}")
+endif()
+
+set(DC_PORTABLE_RENDERER ON CACHE BOOL "" FORCE)
+set(DC_BUILD_BENCHMARK OFF CACHE BOOL "" FORCE)
+
+add_subdirectory("${MIHON_DIR}/dictionary-renderer-core" dictionary-renderer-core)
+add_subdirectory("${CHIMAHON_CPP}/hoshidicts" hoshidicts)
+
+target_sources(dictionary_core PRIVATE
+    "${CHIMAHON_CPP}/dictionary_core_jni.cpp"
+    "${CHIMAHON_CPP}/hoshidicts_jni.cpp"
+    "${CHIMAHON_CPP}/native_epub_jni.cpp"
+    "${CHIMAHON_CPP}/native_epub/src/epub.cpp"
+    "${CHIMAHON_CPP}/native_epub/src/xhtml.cpp"
+    "${CHIMAHON_CPP}/native_epub/src/style.cpp"
+    "${CHIMAHON_CPP}/native_epub/src/layout.cpp"
+    "${CHIMAHON_CPP}/native_epub/src/fragment.cpp"
+    "${CHIMAHON_CPP}/native_epub/src/font_engine.cpp"
+    "${CHIMAHON_CPP}/native_epub/src/render.cpp"
+    "${CHIMAHON_CPP}/native_epub/src/image.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/desktop_dictionary_fonts.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/bitmap_shim.cpp"
+)
+target_include_directories(dictionary_core PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/shim"
+    ${JNI_INCLUDE_DIRS}
+    "${CHIMAHON_CPP}"
+    "${CHIMAHON_CPP}/native_epub/src"
+    "${CHIMAHON_CPP}/native_epub/third_party/stb"
+)
+target_link_libraries(dictionary_core PRIVATE hoshidicts)
+if(TARGET zlibstatic)
+    target_link_libraries(dictionary_core PRIVATE zlibstatic)
+endif()
+
+add_library(word_audio_jni SHARED "${CMAKE_CURRENT_SOURCE_DIR}/word_audio_stub.cpp")
+target_include_directories(word_audio_jni PRIVATE ${JNI_INCLUDE_DIRS})
+
+add_library(chimahon_screenai_jni SHARED "${CMAKE_CURRENT_SOURCE_DIR}/screenai_jni.cpp")
+target_include_directories(chimahon_screenai_jni PRIVATE ${JNI_INCLUDE_DIRS})
+if(UNIX AND NOT APPLE)
+    target_link_libraries(chimahon_screenai_jni PRIVATE dl)
+endif()
+
+if(MINGW)
+    target_link_options(dictionary_core PRIVATE -static-libgcc -static-libstdc++)
+    target_link_options(word_audio_jni PRIVATE -static-libgcc -static-libstdc++)
+    target_link_options(chimahon_screenai_jni PRIVATE -static-libgcc -static-libstdc++)
+    set_target_properties(dictionary_core word_audio_jni chimahon_screenai_jni PROPERTIES PREFIX "")
+elseif(UNIX AND NOT APPLE)
+    target_link_options(dictionary_core PRIVATE -static-libgcc -static-libstdc++)
+    target_link_options(word_audio_jni PRIVATE -static-libgcc -static-libstdc++)
+    target_link_options(chimahon_screenai_jni PRIVATE -static-libgcc -static-libstdc++)
+endif()
