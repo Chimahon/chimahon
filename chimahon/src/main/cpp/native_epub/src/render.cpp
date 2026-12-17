@@ -48,16 +48,66 @@ void Canvas::clear(std::uint32_t bg) {
   std::fill(p, p + count, packed);
 }
 
-void Canvas::fill_rect(const Rect& rect,std::uint32_t color) {
-  const int left=std::max(0,int(std::floor(rect.x)));
-  const int top=std::max(0,int(std::floor(rect.y)));
-  const int right=std::min(int(width),int(std::ceil(rect.x+rect.width)));
-  const int bottom=std::min(int(height),int(std::ceil(rect.y+rect.height)));
-  const std::array<std::uint8_t,4> c{std::uint8_t(color>>24),std::uint8_t(color>>16),std::uint8_t(color>>8),std::uint8_t(color)};
-  for(int y=top;y<bottom;++y)for(int x=left;x<right;++x){
-    const auto at=(std::size_t(y)*width+unsigned(x))*4;
-    rgba[at]=c[0];rgba[at+1]=c[1];rgba[at+2]=c[2];rgba[at+3]=c[3];
+namespace {
+void paint_box(std::vector<std::uint8_t>& rgba, unsigned width, unsigned height,
+               const Rect& rect, double radius, std::uint32_t color) {
+  const std::uint8_t src_a = std::uint8_t(color & 0xffu);
+  if (src_a == 0 || rect.width <= 0 || rect.height <= 0) return;
+  const int left = std::max(0, int(std::floor(rect.x)));
+  const int top = std::max(0, int(std::floor(rect.y)));
+  const int right = std::min(int(width), int(std::ceil(rect.x + rect.width)));
+  const int bottom = std::min(int(height), int(std::ceil(rect.y + rect.height)));
+  if (left >= right || top >= bottom) return;
+  const std::uint8_t r0 = std::uint8_t(color >> 24);
+  const std::uint8_t g0 = std::uint8_t(color >> 16);
+  const std::uint8_t b0 = std::uint8_t(color >> 8);
+  const double r = std::clamp(radius, 0.0, std::min(rect.width, rect.height) * 0.5);
+  const double inner_l = rect.x + r;
+  const double inner_r = rect.x + rect.width - r;
+  const double inner_t = rect.y + r;
+  const double inner_b = rect.y + rect.height - r;
+
+  auto blend_px = [&](std::size_t at, unsigned a) {
+    if (a == 255u) {
+      rgba[at] = r0; rgba[at + 1] = g0; rgba[at + 2] = b0; rgba[at + 3] = 255;
+    } else if (a > 0u) {
+      const unsigned inv = 255u - a;
+      rgba[at]     = std::uint8_t((r0 * a + rgba[at] * inv + 127u) / 255u);
+      rgba[at + 1] = std::uint8_t((g0 * a + rgba[at + 1] * inv + 127u) / 255u);
+      rgba[at + 2] = std::uint8_t((b0 * a + rgba[at + 2] * inv + 127u) / 255u);
+      rgba[at + 3] = 255;
+    }
+  };
+
+  for (int y = top; y < bottom; ++y) {
+    const double py = y + 0.5;
+    const bool in_corner_y = (r > 0.5) && (py < inner_t || py > inner_b);
+    const double cy = py < inner_t ? inner_t : inner_b;
+    for (int x = left; x < right; ++x) {
+      unsigned eff_a = src_a;
+      if (in_corner_y) {
+        const double px = x + 0.5;
+        if (px < inner_l || px > inner_r) {
+          const double cx = px < inner_l ? inner_l : inner_r;
+          const double dist = std::hypot(px - cx, py - cy);
+          const double cov = std::clamp(r + 0.5 - dist, 0.0, 1.0);
+          if (cov <= 0.0) continue;
+          eff_a = static_cast<unsigned>(std::lround(cov * src_a));
+        }
+      }
+      const auto at = (std::size_t(y) * width + unsigned(x)) * 4;
+      blend_px(at, eff_a);
+    }
   }
+}
+} // namespace
+
+void Canvas::fill_rect(const Rect& rect, std::uint32_t color) {
+  paint_box(rgba, width, height, rect, 0.0, color);
+}
+
+void Canvas::fill_rounded_rect(const Rect& rect, double radius, std::uint32_t color) {
+  paint_box(rgba, width, height, rect, radius, color);
 }
 
 void Canvas::fill_circle(double cx,double cy,double radius,std::uint32_t color) {

@@ -25,6 +25,7 @@ struct Canvas {
   void blend(const text::GlyphMask& bitmap, double pen_x, double baseline_y,
              std::uint32_t color = 0x000000ffu);
   void fill_rect(const Rect& rect, std::uint32_t color = 0x000000ffu);
+  void fill_rounded_rect(const Rect& rect, double radius, std::uint32_t color = 0x000000ffu);
   void draw_image(const Image& image, const Rect& rect);
   void fill_circle(double cx, double cy, double radius, std::uint32_t color = 0x000000ffu);
 };

@@ -441,8 +441,14 @@ private class NovelImageView(context: Context) : FrameLayout(context) {
         if (uri == lastLoadedUri) return
         lastLoadedUri = uri
 
+        val data: Any = if (uri.startsWith("file:") && !uri.startsWith("file:///android_asset/")) {
+            runCatching { java.io.File(java.net.URI(uri)).takeIf { it.isFile } }.getOrNull() ?: uri
+        } else {
+            uri
+        }
+
         val req = ImageRequest.Builder(context)
-            .data(uri)
+            .data(data)
             .size(Size.ORIGINAL)
             .memoryCachePolicy(CachePolicy.DISABLED)
             .diskCachePolicy(CachePolicy.DISABLED)

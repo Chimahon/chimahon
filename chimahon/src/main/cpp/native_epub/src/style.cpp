@@ -75,6 +75,13 @@ enum class PropId : std::uint8_t {
   WordBreak,
   OverflowWrap,
   Hyphens,
+  BackgroundColor,
+  Background,
+  BorderRadius,
+  Float,
+  Clear,
+  FontFamily,
+  Position,
   Count,
   Unknown = 255
 };
@@ -232,6 +239,13 @@ PropId map_longhand_prop(std::string_view k) {
   if (k == "word-break" || k == "-epub-word-break" || k == "-webkit-word-break") return PropId::WordBreak;
   if (k == "overflow-wrap" || k == "word-wrap") return PropId::OverflowWrap;
   if (k == "hyphens" || k == "-epub-hyphens" || k == "-webkit-hyphens" || k == "-moz-hyphens") return PropId::Hyphens;
+  if (k == "background-color") return PropId::BackgroundColor;
+  if (k == "background") return PropId::Background;
+  if (k == "border-radius" || k == "-webkit-border-radius") return PropId::BorderRadius;
+  if (k == "float") return PropId::Float;
+  if (k == "clear") return PropId::Clear;
+  if (k == "font-family") return PropId::FontFamily;
+  if (k == "position") return PropId::Position;
   return PropId::Unknown;
 }
 
@@ -896,9 +910,21 @@ void apply_decl(ComputedStyle& c, PropId prop, std::string_view v, double parent
       else if (iequals(tv, "ltr")) c.direction = 0;
       break;
     case PropId::MarginTop: c.margin_top = iequals(tv, "auto") ? 0.0 : number(tv, c.font_size); break;
-    case PropId::MarginRight: c.margin_right = iequals(tv, "auto") ? 0.0 : number(tv, c.font_size); break;
+    case PropId::MarginRight:
+      if (iequals(tv, "auto")) { c.margin_right = 0.0; c.margin_right_percent = false; }
+      else {
+        double val = 0; bool pct = false;
+        if (parse_dimension(tv, c.font_size, val, pct)) { c.margin_right = val; c.margin_right_percent = pct; }
+      }
+      break;
     case PropId::MarginBottom: c.margin_bottom = iequals(tv, "auto") ? 0.0 : number(tv, c.font_size); break;
-    case PropId::MarginLeft: c.margin_left = iequals(tv, "auto") ? 0.0 : number(tv, c.font_size); break;
+    case PropId::MarginLeft:
+      if (iequals(tv, "auto")) { c.margin_left = 0.0; c.margin_left_percent = false; }
+      else {
+        double val = 0; bool pct = false;
+        if (parse_dimension(tv, c.font_size, val, pct)) { c.margin_left = val; c.margin_left_percent = pct; }
+      }
+      break;
     case PropId::MarginInlineStart: {
       const double x = iequals(tv, "auto") ? 0.0 : number(tv, c.font_size);
       if (c.writing == WritingMode::vertical_lr) c.margin_left = x;
@@ -1009,7 +1035,10 @@ void apply_decl(ComputedStyle& c, PropId prop, std::string_view v, double parent
     case PropId::BorderRightColor: c.border_right_color = color_value(tv, c.color); c.border_right_color_current = iequals(tv, "currentcolor"); break;
     case PropId::BorderTopColor: c.border_top_color = color_value(tv, c.color); c.border_top_color_current = iequals(tv, "currentcolor"); break;
     case PropId::BorderBottomColor: c.border_bottom_color = color_value(tv, c.color); c.border_bottom_color_current = iequals(tv, "currentcolor"); break;
-    case PropId::Color: c.color = color_value(tv, c.color); break;
+    case PropId::Color:
+      c.color = color_value(tv, c.color);
+      c.color_set = true;
+      break;
     case PropId::LetterSpacing: c.letter_spacing = iequals(tv, "normal") ? 0.0 : number(tv, c.font_size); break;
     case PropId::WordSpacing: c.word_spacing = iequals(tv, "normal") ? 0.0 : number(tv, c.font_size); break;
     case PropId::TextAlign:
@@ -1025,7 +1054,11 @@ void apply_decl(ComputedStyle& c, PropId prop, std::string_view v, double parent
       if (icontains(tv, "line-through")) c.text_decoration |= 4;
       break;
     case PropId::VerticalAlign:
-      c.vertical_align = iequals(tv, "super") ? 1 : iequals(tv, "sub") ? 2 : iequals(tv, "top") ? 3 : iequals(tv, "middle") ? 4 : iequals(tv, "text-bottom") ? 5 : 0;
+      c.vertical_align = iequals(tv, "super") ? 1 : iequals(tv, "sub") ? 2 :
+                         iequals(tv, "top") || iequals(tv, "text-top") ? 3 :
+                         iequals(tv, "middle") ? 4 :
+                         iequals(tv, "text-bottom") ? 5 :
+                         iequals(tv, "bottom") ? 6 : 0;
       break;
     case PropId::EmphasisStyle:
       c.emphasis_style = icontains(tv, "sesame") ? 3 : icontains(tv, "circle") ? 2 : icontains(tv, "dot") ? 1 : 0;
@@ -1088,6 +1121,107 @@ void apply_decl(ComputedStyle& c, PropId prop, std::string_view v, double parent
     case PropId::Hyphens:
       if (!iequals(tv, "inherit")) c.hyphens = iequals(tv, "none") ? 1 : iequals(tv, "auto") ? 2 : 0;
       break;
+    case PropId::BackgroundColor:
+      c.background_color = iequals(tv, "currentcolor") ? c.color : color_value(tv, 0u);
+      c.background_gradient_color = 0;
+      c.background_gradient_stop = 0;
+      break;
+    case PropId::Background: {
+      if (iequals(tv, "none") || iequals(tv, "transparent")) {
+        c.background_color = 0;
+        c.background_gradient_color = 0;
+        c.background_gradient_stop = 0;
+        break;
+      }
+      if (icontains(tv, "linear-gradient")) {
+        const auto open = tv.find('(');
+        const auto close = tv.rfind(')');
+        if (open != std::string_view::npos && close != std::string_view::npos && close > open) {
+          const std::string_view body = tv.substr(open + 1, close - open - 1);
+          std::vector<std::string_view> segs;
+          std::size_t s = 0;
+          int depth = 0;
+          for (std::size_t i = 0; i <= body.size(); ++i) {
+            if (i == body.size() || (body[i] == ',' && depth == 0)) {
+              segs.push_back(trim_view(body.substr(s, i - s)));
+              s = i + 1;
+            } else if (body[i] == '(') ++depth;
+            else if (body[i] == ')' && depth > 0) --depth;
+          }
+          if (segs.size() >= 2) {
+            std::size_t idx = 0;
+            bool to_top = true;
+            if (icontains(segs[0], "to ")) {
+              to_top = icontains(segs[0], "top");
+              idx = 1;
+            }
+            if (idx + 1 < segs.size()) {
+              const auto toks1 = split_tokens_view(segs[idx]);
+              const auto toks2 = split_tokens_view(segs[idx + 1]);
+              const std::uint32_t col1 = toks1.empty() ? 0u : color_value(toks1[0], 0u);
+              const std::uint32_t col2 = toks2.empty() ? 0u : color_value(toks2[0], 0u);
+              double stop = 0.4;
+              if (toks1.size() >= 2) {
+                double pct = 0; bool is_pct = false;
+                if (parse_dimension(toks1[1], 100.0, pct, is_pct) && is_pct) stop = std::clamp(pct / 100.0, 0.0, 1.0);
+              }
+              if (to_top && (col1 & 0xffu) != 0 && (col2 & 0xffu) == 0) {
+                c.background_gradient_color = col1;
+                c.background_gradient_stop = stop;
+              } else if ((col1 & 0xffu) != 0) {
+                c.background_color = col1;
+              }
+            }
+          }
+        }
+        break;
+      }
+      c.background_gradient_color = 0;
+      c.background_gradient_stop = 0;
+      for (const std::string_view tok : split_tokens_view(tv)) {
+        if (iequals(tok, "currentcolor")) { c.background_color = c.color; break; }
+        if (iequals(tok, "transparent") || iequals(tok, "none")) { c.background_color = 0; break; }
+        constexpr std::uint32_t kMiss = 0x01020300u;
+        const std::uint32_t col = color_value(tok, kMiss);
+        if (col != kMiss) { c.background_color = col; break; }
+      }
+      break;
+    }
+    case PropId::BorderRadius: {
+      const auto toks = split_tokens_view(tv);
+      if (!toks.empty()) {
+        double val = 0; bool pct = false;
+        if (parse_dimension(toks[0], c.font_size, val, pct)) {
+          c.border_radius = std::max(0.0, pct ? val * c.font_size / 100.0 : val);
+        }
+      }
+      break;
+    }
+    case PropId::Float:
+      c.float_mode = iequals(tv, "left") ? 1 : iequals(tv, "right") ? 2 : 0;
+      break;
+    case PropId::Clear:
+      c.clear_mode = iequals(tv, "left") ? 1 : iequals(tv, "right") ? 2 : iequals(tv, "both") ? 3 : 0;
+      break;
+    case PropId::FontFamily: {
+      c.font_family.clear();
+      std::size_t pos = 0;
+      while (pos < tv.size()) {
+        auto comma = tv.find(',', pos);
+        if (comma == std::string_view::npos) comma = tv.size();
+        std::string_view part = trim_view(tv.substr(pos, comma - pos));
+        if (part.size() >= 2 && ((part.front() == '\'' && part.back() == '\'') || (part.front() == '"' && part.back() == '"')))
+          part = trim_view(part.substr(1, part.size() - 2));
+        if (!part.empty()) {
+          if (!c.font_family.empty()) c.font_family.push_back(',');
+          c.font_family += lower(part);
+        }
+        pos = comma + 1;
+      }
+      break;
+    }
+    case PropId::Position:
+      break;
     default:
       break;
   }
@@ -1134,6 +1268,7 @@ inline ComputedStyle inherit_style(const ComputedStyle& parent) {
   c.text_indent = parent.text_indent;
   c.ruby_align = parent.ruby_align;
   c.color = parent.color;
+  c.color_set = parent.color_set;
   c.font_weight = parent.font_weight;
   c.italic = parent.italic;
   c.letter_spacing = parent.letter_spacing;
@@ -1155,6 +1290,7 @@ inline ComputedStyle inherit_style(const ComputedStyle& parent) {
   c.orphans = parent.orphans;
   c.widows = parent.widows;
   c.direction = parent.direction;
+  c.font_family = parent.font_family;
   return c;
 }
 
@@ -1313,9 +1449,11 @@ void walk(Node& n, const std::vector<Rule>& rules, const RuleIndex& index,
       apply_decl(c, PropId::WritingMode, chosen[static_cast<std::size_t>(PropId::WritingMode)].value, parent.font_size);
     if (chosen[static_cast<std::size_t>(PropId::Direction)].set)
       apply_decl(c, PropId::Direction, chosen[static_cast<std::size_t>(PropId::Direction)].value, parent.font_size);
+    if (chosen[static_cast<std::size_t>(PropId::Color)].set)
+      apply_decl(c, PropId::Color, chosen[static_cast<std::size_t>(PropId::Color)].value, parent.font_size);
     for (int ti = 0; ti < touched_count; ++ti) {
       const PropId prop = static_cast<PropId>(touched[ti]);
-      if (prop == PropId::FontSize || prop == PropId::WritingMode || prop == PropId::Direction) continue;
+      if (prop == PropId::FontSize || prop == PropId::WritingMode || prop == PropId::Direction || prop == PropId::Color) continue;
       apply_decl(c, prop, chosen[touched[ti]].value, parent.font_size);
     }
   }

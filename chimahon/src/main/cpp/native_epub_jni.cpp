@@ -267,7 +267,11 @@ bool hidden_text_tag(const std::string& tag) {
 void collect_text_sample(const epub::Node& node, std::string& out, std::size_t limit) {
   if (out.size() >= limit) return;
   if (node.kind == epub::Node::Kind::text) {
-    if (out.size() + node.text.size() <= limit) out += node.text;
+    for (unsigned char ch : node.text) {
+      if (out.size() >= limit) break;
+      if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\f') continue;
+      out.push_back(char(ch));
+    }
     return;
   }
   if (node.kind == epub::Node::Kind::element && hidden_text_tag(node.tag)) return;
@@ -341,11 +345,14 @@ struct FontCache {
   std::string family;
   std::vector<std::uint8_t> bytes;
   std::map<std::pair<int, int>, std::unique_ptr<epub::text::FontFace>> embedded_faces;
+  std::map<std::string, std::vector<std::uint8_t>> family_bytes;
+  std::map<std::tuple<std::string, int, int>, std::unique_ptr<epub::text::FontFace>> family_faces;
 
   std::size_t maskCount() const {
     std::size_t count = 0;
     for (const auto& [key, face] : faces) count += face->mask_count();
     for (const auto& [key, face] : embedded_faces) count += face->mask_count();
+    for (const auto& [key, face] : family_faces) count += face->mask_count();
     return count;
   }
 };
@@ -383,6 +390,7 @@ struct Document {
   std::map<std::string, int> anchor_sources;
   std::unique_ptr<epub::Canvas> canvas;
   epub::FontLookup lookup;
+  epub::FamilyFontLookup family_lookup;
   epub::ResourceResolver resolve;
   epub::ImageSizeLookup image_size;
 };
@@ -403,11 +411,15 @@ void resolve_embedded_font(const std::shared_ptr<FontCache>& fonts, const epub::
     try {
       auto bytes = book.read_resource(rule.url);
       if (bytes.empty()) continue;
-      fonts->family = rule.family;
-      fonts->bytes = std::move(bytes);
-      __android_log_print(ANDROID_LOG_DEBUG, "NativeEpub", "embedded font '%s' %zu bytes from %s",
-                          rule.family.c_str(), fonts->bytes.size(), rule.url.c_str());
-      return;
+      if (fonts->bytes.empty()) {
+        fonts->family = rule.family;
+        fonts->bytes = bytes;
+      }
+      if (!fonts->family_bytes.count(rule.family)) {
+        fonts->family_bytes.emplace(rule.family, std::move(bytes));
+      }
+      __android_log_print(ANDROID_LOG_DEBUG, "NativeEpub", "embedded font '%s' from %s",
+                          rule.family.c_str(), rule.url.c_str());
     } catch (const std::exception&) {
     }
   }
@@ -608,6 +620,26 @@ Java_chimahon_nativeepub_NativeEpub_closeBook(JNIEnv*, jclass, jlong handle) {
   delete from_handle(handle);
 }
 
+JNIEXPORT jbyteArray JNICALL
+Java_chimahon_nativeepub_NativeEpub_readResource(JNIEnv* env, jclass, jlong handle,
+                                                 jstring resource) {
+  try {
+    if (!handle || !resource) return nullptr;
+    auto* book_handle = from_handle(handle);
+    const std::string res = jstring_to_string(env, resource);
+    if (res.empty() || !book_handle->book) return nullptr;
+    const auto bytes = book_handle->book->read_resource(res);
+    if (bytes.empty()) return nullptr;
+    jbyteArray out = env->NewByteArray(jsize(bytes.size()));
+    if (!out) return nullptr;
+    env->SetByteArrayRegion(out, 0, jsize(bytes.size()),
+                            reinterpret_cast<const jbyte*>(bytes.data()));
+    return out;
+  } catch (const std::exception&) {
+    return nullptr;
+  }
+}
+
 // Chimahon virtual/extracted book: spine order and package directory come
 // from Chimahon's EpubBook; resources read from base_dir on disk.
 JNIEXPORT jlong JNICALL
@@ -765,11 +797,40 @@ Java_chimahon_nativeepub_NativeEpub_openDocument(JNIEnv* env, jclass, jlong hand
       }
     }
     Document* raw = doc.get();
-    doc->lookup = [fonts = doc->fonts, font, use_embedded](
-                      double px, bool bold, bool italic) -> epub::text::FontFace& {
+    doc->family_lookup = [fonts = doc->fonts, font, use_embedded](
+                             const std::string& family_list, double px, bool bold,
+                             bool italic) -> epub::text::FontFace& {
       const int qpx = int(std::lround(px * 64.0));
       const int style_bits = int(bold) | (int(italic) << 1);
       if (use_embedded) {
+        std::string matched;
+        std::size_t pos = 0;
+        while (pos < family_list.size()) {
+          auto comma = family_list.find(',', pos);
+          if (comma == std::string::npos) comma = family_list.size();
+          const std::string fam = family_list.substr(pos, comma - pos);
+          if (fonts->family_bytes.count(fam)) {
+            matched = fam;
+            break;
+          }
+          pos = comma + 1;
+        }
+        if (!matched.empty()) {
+          try {
+            const auto fkey = std::make_tuple(matched, qpx, style_bits);
+            auto& ff = fonts->family_faces;
+            auto it = ff.find(fkey);
+            if (it == ff.end()) {
+              if (ff.size() > 64) ff.clear();
+              const auto& bytes = fonts->family_bytes.at(matched);
+              it = ff.emplace(fkey, std::make_unique<epub::text::FontFace>(
+                                        bytes.data(), bytes.size(), float(px), 0, bold, italic))
+                       .first;
+            }
+            return *it->second;
+          } catch (const std::exception&) {
+          }
+        }
         try {
           const auto ekey = std::make_pair(qpx, style_bits);
           auto& embedded = fonts->embedded_faces;
@@ -796,6 +857,10 @@ Java_chimahon_nativeepub_NativeEpub_openDocument(JNIEnv* env, jclass, jlong hand
                                      font, float(px), 0, bold, italic)).first;
       }
       return *it->second;
+    };
+    doc->lookup = [fl = doc->family_lookup](
+                      double px, bool bold, bool italic) -> epub::text::FontFace& {
+      return fl(std::string{}, px, bold, italic);
     };
     doc->resolve = [raw](const std::string& href) {
       return Book::resolve_href(raw->href, href);
@@ -846,7 +911,8 @@ Java_chimahon_nativeepub_NativeEpub_openDocument(JNIEnv* env, jclass, jlong hand
     doc->layout = epub::layout_shaped_document(*parsed.root, layout_w, layout_h, doc->lookup,
                                               doc->resolve, doc->image_size,
                                               doc->width, doc->height,
-                                              font_scale, to_rgba(text_color), false);
+                                              font_scale, to_rgba(text_color), false,
+                                              doc->family_lookup);
     doc->page_layouts = epub::fragment_pages(std::move(doc->layout), doc->vertical, doc->vertical_rtl,
                                              doc->width, doc->height);
     doc->pages = int(doc->page_layouts.size());
@@ -1401,7 +1467,7 @@ Java_chimahon_nativeepub_NativeEpub_renderPageInto(JNIEnv* env, jclass, jlong ha
       doc->canvas->clear(doc->background);
     }
     epub::Canvas& canvas = *doc->canvas;
-    for (const auto& box : slice.boxes) canvas.fill_rect(box.rect, box.color);
+    for (const auto& box : slice.boxes) canvas.fill_rounded_rect(box.rect, box.radius, box.color);
     for (const auto& image : slice.images) {
       auto it = doc->images.find(image.resource);
       if (it == doc->images.end()) {
@@ -1430,14 +1496,17 @@ Java_chimahon_nativeepub_NativeEpub_renderPageInto(JNIEnv* env, jclass, jlong ha
     std::size_t glyph_count = 0;
     double last_size = -1.0;
     bool last_bold = false, last_italic = false;
+    std::string last_family;
     epub::text::FontFace* last_face = nullptr;
     for (const auto& fragment : slice.fragments) {
       if (!last_face || fragment.font_size != last_size ||
-          fragment.bold != last_bold || fragment.italic != last_italic) {
-        last_face = &doc->lookup(fragment.font_size, fragment.bold, fragment.italic);
+          fragment.bold != last_bold || fragment.italic != last_italic ||
+          fragment.font_family != last_family) {
+        last_face = &doc->family_lookup(fragment.font_family, fragment.font_size, fragment.bold, fragment.italic);
         last_size = fragment.font_size;
         last_bold = fragment.bold;
         last_italic = fragment.italic;
+        last_family = fragment.font_family;
       }
       auto& face = *last_face;
       for (const auto& glyph : fragment.glyphs) {

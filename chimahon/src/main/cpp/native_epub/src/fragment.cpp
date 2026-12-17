@@ -26,6 +26,33 @@ struct PlacedUnit {
 
 inline double unit_size(const Unit& unit) { return std::max(0.0, unit.end - unit.start); }
 
+inline bool is_whitespace_fragment(const std::string& s) {
+  if (s.empty()) return false;
+  std::size_t i = 0;
+  while (i < s.size()) {
+    char32_t cp = 0;
+    const unsigned char c0 = static_cast<unsigned char>(s[i]);
+    std::size_t len = 1;
+    if (c0 < 0x80) cp = c0;
+    else if ((c0 & 0xe0) == 0xc0 && i + 1 < s.size()) { cp = ((c0 & 0x1f) << 6) | (static_cast<unsigned char>(s[i + 1]) & 0x3f); len = 2; }
+    else if ((c0 & 0xf0) == 0xe0 && i + 2 < s.size()) { cp = ((c0 & 0x0f) << 12) | ((static_cast<unsigned char>(s[i + 1]) & 0x3f) << 6) | (static_cast<unsigned char>(s[i + 2]) & 0x3f); len = 3; }
+    else if ((c0 & 0xf8) == 0xf0 && i + 3 < s.size()) { cp = ((c0 & 0x07) << 18) | ((static_cast<unsigned char>(s[i + 1]) & 0x3f) << 12) | ((static_cast<unsigned char>(s[i + 2]) & 0x3f) << 6) | (static_cast<unsigned char>(s[i + 3]) & 0x3f); len = 4; }
+    i += len;
+    if (cp == ' ' || cp == '\t' || cp == '\r' || cp == '\n' || cp == '\f' ||
+        cp == 0x00a0 || cp == 0x200b || cp == 0x3000) continue;
+    return false;
+  }
+  return true;
+}
+
+inline bool page_has_visible_content(const LayoutResult& page) {
+  if (!page.images.empty()) return true;
+  for (const auto& f : page.fragments) {
+    if (!is_whitespace_fragment(f.text)) return true;
+  }
+  return false;
+}
+
 } // namespace
 
 std::vector<LayoutResult> fragment_pages(LayoutResult flow, bool vertical, bool rtl,
@@ -130,19 +157,27 @@ std::vector<LayoutResult> fragment_pages(LayoutResult flow, bool vertical, bool 
     const double end = vertical ? image.bounds.x + image.bounds.width
                                 : image.bounds.y + image.bounds.height;
     std::size_t target = units.size();
-    if (end - start <= 96.0) {
+    if (image.is_inline || end - start <= 96.0) {
       const int b0 = bucket_of(start - 0.5);
       const int b1 = bucket_of(end + 0.5);
+      double best_overlap = -1.0;
+      bool best_same_block = false;
       for (int b = b0; b <= b1; ++b) {
         const auto bit = buckets.find(b);
         if (bit == buckets.end()) continue;
         for (const std::size_t u : bit->second) {
-          if (u >= target) continue;
           const auto& unit = units[u];
           if (start <= unit.end + 0.5 && end >= unit.start - 0.5 &&
-              unit.fragments.size() <= 8) {
-            target = u;
-            break;
+              (image.is_inline || unit.fragments.size() <= 8)) {
+            const double overlap = std::min(end, unit.end) - std::max(start, unit.start);
+            const bool same_block = (image.block >= 0 && unit.block == image.block);
+            if (same_block > best_same_block ||
+                (same_block == best_same_block && (overlap > best_overlap + 1e-6 ||
+                 (std::abs(overlap - best_overlap) <= 1e-6 && u < target)))) {
+              best_overlap = overlap;
+              best_same_block = same_block;
+              target = u;
+            }
           }
         }
       }
@@ -277,8 +312,10 @@ std::vector<LayoutResult> fragment_pages(LayoutResult flow, bool vertical, bool 
 
   auto flush = [&]() {
     if (!has_content) return;
-    remap_ruby();
-    pages.push_back(std::move(page));
+    if (page_has_visible_content(page)) {
+      remap_ruby();
+      pages.push_back(std::move(page));
+    }
     page = LayoutResult{};
     cursor = 0;
     has_content = false;
@@ -418,15 +455,71 @@ std::vector<LayoutResult> fragment_pages(LayoutResult flow, bool vertical, bool 
   // onto every single page of a long chapter.
   pages[0].diagnostics = std::move(flow.diagnostics);
 
-  // Thin border boxes follow the block's first placement (O(1) lookup).
+  // Place background, gradient, <hr>, and border boxes on the page(s) where
+  // their flow coordinates landed. Using unit axis overlap handles container
+  // blocks, inline spans, floats merged into shared units, and multi-page boxes.
   for (const auto& box : flow.boxes) {
-    const std::size_t s = bslot(box.block);
-    if (s >= first_placed_for_block.size() || first_placed_for_block[s] == std::size_t(-1)) continue;
-    const PlacedUnit& item = placed[first_placed_for_block[s]];
-    Box copy = box;
-    if (vertical) copy.rect.x += item.delta;
-    else copy.rect.y += item.delta;
-    pages[item.page].boxes.push_back(copy);
+    if (placed.empty()) continue;
+    const double bstart = vertical ? box.rect.x : box.rect.y;
+    const double bend = bstart + (vertical ? box.rect.width : box.rect.height);
+    std::vector<const PlacedUnit*> hits;
+    for (const auto& item : placed) {
+      if (item.unit->start < bend - 0.01 && item.unit->end > bstart + 0.01) {
+        hits.push_back(&item);
+      }
+    }
+    if (hits.empty()) {
+      const std::size_t s = bslot(box.block);
+      if (s < first_placed_for_block.size() && first_placed_for_block[s] != std::size_t(-1)) {
+        hits.push_back(&placed[first_placed_for_block[s]]);
+      } else {
+        const PlacedUnit* nearest = nullptr;
+        double best_dist = std::numeric_limits<double>::max();
+        for (const auto& item : placed) {
+          const double d = bend <= item.unit->start ? item.unit->start - bend
+                         : (bstart >= item.unit->end ? bstart - item.unit->end : 0.0);
+          if (d < best_dist) { best_dist = d; nearest = &item; }
+        }
+        if (nearest && best_dist <= page_size) hits.push_back(nearest);
+      }
+    }
+    if (hits.empty()) continue;
+    std::vector<std::size_t> hit_pages;
+    for (const auto* item : hits) {
+      if (hit_pages.empty() || hit_pages.back() != item->page) {
+        if (std::find(hit_pages.begin(), hit_pages.end(), item->page) == hit_pages.end())
+          hit_pages.push_back(item->page);
+      }
+    }
+    if (hit_pages.size() == 1) {
+      const PlacedUnit* item = hits.front();
+      Box copy = box;
+      if (vertical) copy.rect.x += item->delta;
+      else copy.rect.y += item->delta;
+      pages[item->page].boxes.push_back(copy);
+    } else {
+      for (const std::size_t p : hit_pages) {
+        double p_delta = 0, p_min = std::numeric_limits<double>::max(), p_max = std::numeric_limits<double>::lowest();
+        for (const auto* item : hits) {
+          if (item->page != p) continue;
+          p_delta = item->delta;
+          p_min = std::min(p_min, item->unit->start);
+          p_max = std::max(p_max, item->unit->end);
+        }
+        const double clip_s = (p == hit_pages.front()) ? bstart : p_min;
+        const double clip_e = (p == hit_pages.back()) ? bend : p_max;
+        if (clip_e <= clip_s) continue;
+        Box copy = box;
+        if (vertical) {
+          copy.rect.x = clip_s + p_delta;
+          copy.rect.width = clip_e - clip_s;
+        } else {
+          copy.rect.y = clip_s + p_delta;
+          copy.rect.height = clip_e - clip_s;
+        }
+        pages[p].boxes.push_back(copy);
+      }
+    }
   }
 
   // Anchors go to the nearest line/column in the block axis.
@@ -464,6 +557,26 @@ std::vector<LayoutResult> fragment_pages(LayoutResult flow, bool vertical, bool 
       if (vertical) copy.point.x += best->delta;
       else copy.point.y += best->delta;
       pages[best->page].anchors.push_back(copy);
+    }
+  }
+
+  // Center standalone single-image pages (covers, full-page illustrations)
+  // within the page bounds after flow fragmentation.
+  for (auto& pg : pages) {
+    if (pg.fragments.empty() && pg.boxes.empty() &&
+        pg.images.size() == 1 && !pg.images[0].is_inline) {
+      auto& im = pg.images[0];
+      if (!vertical) {
+        if (page_width > 0 && im.bounds.width < page_width - 1.0)
+          im.bounds.x = (page_width - im.bounds.width) * 0.5;
+        if (page_height > 0 && im.bounds.height < page_height - 1.0)
+          im.bounds.y = (page_height - im.bounds.height) * 0.5;
+      } else {
+        if (page_width > 0 && im.bounds.width < page_width - 1.0)
+          im.bounds.x = (page_width - im.bounds.width) * 0.5;
+        if (page_height > 0 && im.bounds.height < page_height - 1.0)
+          im.bounds.y = (page_height - im.bounds.height) * 0.5;
+      }
     }
   }
 

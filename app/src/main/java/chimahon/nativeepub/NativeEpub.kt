@@ -27,6 +27,7 @@ object NativeEpub {
 
     @JvmStatic external fun setChapterOverride(handle: Long, spine: Int, xhtml: String)
     @JvmStatic external fun closeBook(handle: Long)
+    @JvmStatic external fun readResource(book: Long, resource: String): ByteArray?
     @JvmStatic external fun search(book: Long, query: String, limit: Int): String
     @JvmStatic external fun textAround(book: Long, spine: Int, offset: Int, limit: Int): String
     @JvmStatic external fun openDocument(

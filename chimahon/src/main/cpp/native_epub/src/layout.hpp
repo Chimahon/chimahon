@@ -6,8 +6,21 @@
 #include <string>
 namespace epub::text { class FontFace; }
 namespace epub {
-struct Box { Rect rect; int block{}; std::uint32_t color{0x000000ffu}; };
-struct ImagePlacement { Rect bounds; std::string resource; std::string href; int block{}; };
+struct Box {
+  Rect rect;
+  int block{};
+  std::uint32_t color{0x000000ffu};
+  double radius{0};
+  std::size_t frag_begin{0};
+  std::size_t frag_end{0};
+};
+struct ImagePlacement {
+  Rect bounds;
+  std::string resource;
+  std::string href;
+  int block{};
+  bool is_inline{false};
+};
 struct Anchor { std::string id; Point point; };
 struct BlockInfo {
   int id{};
@@ -36,6 +49,7 @@ LayoutResult layout_document(const Node& root, double viewport_width, double vie
 // to decide the pagination axis.
 WritingMode principal_writing_mode(const Node& root);
 using FontLookup = std::function<text::FontFace&(double pixel_size, bool bold, bool italic)>;
+using FamilyFontLookup = std::function<text::FontFace&(const std::string& family, double pixel_size, bool bold, bool italic)>;
 using ResourceResolver = std::function<std::string(const std::string& href)>;
 using ImageSizeLookup = std::function<bool(const std::string& resource, int& width, int& height)>;
 // Shapes all visible text with the supplied real font faces and returns cluster geometry
@@ -46,7 +60,8 @@ LayoutResult layout_shaped_document(const Node& root, double viewport_width,
                                     const ImageSizeLookup& image_size = {},
                                     double page_width = 0, double page_height = 0,
                                     double font_scale = 1.0, std::uint32_t text_color = 0,
-                                    bool snap_pages = false);
+                                    bool snap_pages = false,
+                                    const FamilyFontLookup& font_for_family = {});
 
 // Splits a continuous shaped flow into page/column fragmentainers without
 // cutting a line box (horizontal) or a column (vertical). The returned pages

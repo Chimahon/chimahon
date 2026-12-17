@@ -103,6 +103,7 @@ struct Fragment {
   std::uint32_t emphasis_color{0x000000ffu};
   std::string href; // link target when the fragment is inside <a href>
   int block{};      // block grouping used by the page fragmenter
+  std::string font_family;
 };
 struct Hit { std::size_t fragment_index; std::size_t source_begin; std::size_t source_end; std::string href; };
 

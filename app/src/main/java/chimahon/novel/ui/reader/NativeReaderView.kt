@@ -753,10 +753,11 @@ private class NativeReaderSession(private val appContext: Context) {
     private fun buildNativeBaseCss(): String {
         val pSpacing = settings.paragraphSpacing
         return buildString {
-            // Single font: the reader's chosen face wins over publisher
-            // @font-face stacks (except the engine's embedded-font path,
-            // which the JNI layer resolves separately).
-            appendLine("body * { font-family: inherit !important; }")
+            // Only override publisher font families when the user picked an
+            // explicit external font file; otherwise keep @font-face families.
+            if (!settings.fontUrl.isNullOrEmpty()) {
+                appendLine("body * { font-family: inherit !important; }")
+            }
             appendLine("html, body { margin: 0 !important; padding: 0 !important; }")
             // Calibre books: line-height stripped by the sanitizer; the
             // WebView injects 1.65. The settings line-height rule in JNI
@@ -1295,7 +1296,7 @@ private class NativeReaderSession(private val appContext: Context) {
                 val res = JSONObject(json).optString("resource", "")
                 if (res.isNotEmpty()) {
                     if (popupActive) onDismissPopupRequested()
-                    onImageTapped(resolveImageUri(res))
+                    openImageViewer(res)
                     return
                 }
             }
@@ -1679,22 +1680,79 @@ private class NativeReaderSession(private val appContext: Context) {
 
     // â”€â”€ Tap / swipe â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
+    private fun cachedZipImageFile(resource: String): File? {
+        val vm = viewModel ?: return null
+        val bookKey = vm.document.zipPath.ifBlank { vm.rootUrl.absolutePath }
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest("$bookKey|$resource".toByteArray(Charsets.UTF_8))
+            .take(12)
+            .joinToString("") { "%02x".format(it) }
+        val cleanName = resource.substringBefore('?').substringBefore('#')
+        val ext = cleanName.substringAfterLast('.', "").lowercase()
+            .takeIf { it.length in 1..6 && it.all { ch -> ch.isLetterOrDigit() } }
+            ?: "bin"
+        return File(File(appContext.cacheDir, "native_epub_images"), "${digest}.$ext")
+    }
+
     /**
-     * imageAt returns a book-relative resource ("item/image/cover.jpg")
-     * from the native resolver. The illustration viewer (Coil) needs a
-     * loadable Uri, so anchor it at the extracted book directory.
+     * Resolves an EPUB resource path to a loadable URI for [NovelImageViewer].
+     * Extracted/virtual books resolve directly on disk; ZIP-backed EPUBs read
+     * the image bytes on a worker thread into a cache file preserving extension.
      */
-    private fun resolveImageUri(resource: String): String {
-        if (resource.startsWith("file://") || resource.startsWith("content://") ||
+    private fun openImageViewer(resource: String) {
+        if (resource.startsWith("file:") || resource.startsWith("content://") ||
             resource.startsWith("http://") || resource.startsWith("https://") ||
             resource.startsWith("data:")
         ) {
-            return resource
+            onImageTapped(resource)
+            return
         }
-        val vm = viewModel ?: return resource
-        val base = vm.document.extractedDir ?: vm.rootUrl
-        val file = File(base, resource)
-        return if (file.isFile) file.toURI().toString() else resource
+        val vm = viewModel
+        if (vm != null) {
+            val base = vm.document.extractedDir ?: vm.rootUrl
+            val onDisk = File(base, resource)
+            if (onDisk.isFile) {
+                onImageTapped(android.net.Uri.fromFile(onDisk).toString())
+                return
+            }
+        }
+        val cached = cachedZipImageFile(resource)
+        if (cached != null && cached.isFile && cached.length() > 0L) {
+            onImageTapped(android.net.Uri.fromFile(cached).toString())
+            return
+        }
+        val handle = bookHandle
+        if (handle == 0L || cached == null) {
+            onImageTapped(resource)
+            return
+        }
+        runOnWorker {
+            val uri = try {
+                val bytes = synchronized(lock) {
+                    if (bookHandle != handle) null else NativeEpub.readResource(handle, resource)
+                }
+                if (bytes != null && bytes.isNotEmpty()) {
+                    cached.parentFile?.mkdirs()
+                    val tmp = File(cached.parentFile, "${cached.name}.tmp")
+                    try {
+                        tmp.writeBytes(bytes)
+                        if (!tmp.renameTo(cached)) {
+                            cached.writeBytes(bytes)
+                        }
+                    } finally {
+                        tmp.delete()
+                    }
+                    android.net.Uri.fromFile(cached).toString()
+                } else {
+                    resource
+                }
+            } catch (_: Exception) {
+                resource
+            }
+            mainHandler.post {
+                if (bookHandle == handle) onImageTapped(uri)
+            }
+        }
     }
 
     private fun handleTap(x: Float, y: Float) {
@@ -1707,7 +1765,7 @@ private class NativeReaderSession(private val appContext: Context) {
                 val res = JSONObject(json).optString("resource", "")
                 if (res.isNotEmpty()) {
                     if (popupActive) onDismissPopupRequested()
-                    onImageTapped(resolveImageUri(res))
+                    openImageViewer(res)
                     return
                 }
             }
