@@ -1,0 +1,218 @@
+package desktop
+
+import android.view.View
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.application
+import androidx.compose.ui.window.rememberWindowState
+import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
+import androidx.navigationevent.compose.rememberNavigationEventDispatcherOwner
+import cafe.adriel.voyager.navigator.Navigator
+import cafe.adriel.voyager.navigator.NavigatorDisposeBehavior
+import desktop.reader.DesktopReaderVoyagerScreen
+import desktopand.ResourceTable
+import eu.kanade.presentation.theme.TachiyomiTheme
+import eu.kanade.presentation.util.DefaultNavigatorScreenTransition
+import eu.kanade.domain.base.BasePreferences
+import eu.kanade.tachiyomi.ui.browse.extension.ExtensionsScreen
+import eu.kanade.tachiyomi.ui.browse.source.browse.BrowseSourceScreen
+import eu.kanade.tachiyomi.ui.home.HomeScreen
+import eu.kanade.tachiyomi.ui.manga.MangaScreen
+import eu.kanade.tachiyomi.ui.more.OnboardingScreen
+import kotlinx.coroutines.runBlocking
+import tachiyomi.domain.source.interactor.GetRemoteManga
+import tachiyomi.presentation.core.util.collectAsState
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.get
+
+/**
+ * Desktop entry point: boots the real Chimahon dependency graph and hosts the
+ * real app screens in the app's own theme.
+ *
+ * Optional route arguments are used for verification screenshots:
+ * `extensions`, `source:<sourceId>`, `manga:<mangaId>`, `favorite:<mangaId>`,
+ * `reader:<mangaId>:<chapterId>`.
+ */
+fun main(args: Array<String>) {
+    // Patch R id fields before moko's MR.strings initializes (R jars ship zero ids).
+    ResourceTable.warm()
+    val startExtensions = args.firstOrNull() == "extensions"
+    val startSourceId = args.firstOrNull()?.removePrefix("source:")?.toLongOrNull()
+    val startMangaId = args.firstOrNull()?.removePrefix("manga:")?.toLongOrNull()
+    val favoriteMangaId = args.firstOrNull()?.removePrefix("favorite:")?.toLongOrNull()
+    val initialReaderRoute = args.firstOrNull()?.removePrefix("reader:")?.split(":")?.mapNotNull { it.toLongOrNull() }
+        ?.takeIf { it.size == 2 }?.let { it[0] to it[1] }
+    // First launch on the default route: choose the Chimahon folder here,
+    // before anything is created, so internal and normal files are born in
+    // it. No migration is ever needed (or performed).
+    if (!startExtensions && startSourceId == null && startMangaId == null && favoriteMangaId == null && initialReaderRoute == null) {
+        chooseChimahonRoot()
+    }
+    val app = bootDesktop()
+    if (favoriteMangaId != null) {
+        // Same interactor the Add-to-library button calls.
+        runBlocking {
+            Injekt.get<eu.kanade.domain.manga.interactor.UpdateManga>()
+                .awaitUpdateFavorite(favoriteMangaId, true)
+        }
+    }
+    application {
+        Window(
+            onCloseRequest = ::exitApplication,
+            title = "Chimahon Desktop",
+            state = rememberWindowState(width = 1100.dp, height = 800.dp),
+        ) {
+            CompositionLocalProvider(
+                LocalContext provides app,
+                LocalView provides View(app),
+                LocalResources provides app.resources,
+            ) {
+                val navigationEventOwner = rememberNavigationEventDispatcherOwner(parent = null)
+                CompositionLocalProvider(
+                    LocalNavigationEventDispatcherOwner provides navigationEventOwner,
+                ) {
+                    TachiyomiTheme {
+                        DisposableEffect(Unit) {
+                            desktop.input.DesktopKeyRouting.install()
+                            onDispose {
+                                desktop.input.DesktopKeyRouting.uninstall()
+                            }
+                        }
+                        Navigator(
+                            screen = when {
+                                initialReaderRoute != null -> DesktopReaderVoyagerScreen(
+                                    initialReaderRoute.first,
+                                    initialReaderRoute.second,
+                                    onExitAtRoot = { exitApplication() },
+                                )
+                                startExtensions -> ExtensionsScreen()
+                                startMangaId != null -> MangaScreen(startMangaId, true)
+                                favoriteMangaId != null -> MangaScreen(favoriteMangaId, true)
+                                startSourceId != null -> BrowseSourceScreen(startSourceId, GetRemoteManga.QUERY_POPULAR)
+                                else -> HomeScreen
+                            },
+                            disposeBehavior = NavigatorDisposeBehavior(
+                                disposeNestedNavigators = false,
+                                disposeSteps = true,
+                            ),
+                        ) { navigator ->
+                            // Upstream code opens the reader via
+                            // ReaderActivity.newIntent + startActivity; push it
+                            // as a screen so exit pops back to the screen that
+                            // opened it instead of resetting to Home.
+                            DisposableEffect(navigator) {
+                                desktopand.ActivityStarter.setHandler { intent ->
+                                    val mangaId = intent.getLongExtra("manga", -1L)
+                                    val chapterId = intent.getLongExtra("chapter", -1L)
+                                    if (mangaId >= 0 && chapterId >= 0) {
+                                        val top = navigator.lastItem
+                                        if (top !is DesktopReaderVoyagerScreen ||
+                                            top.mangaId != mangaId || top.chapterId != chapterId
+                                        ) {
+                                            navigator.push(DesktopReaderVoyagerScreen(mangaId, chapterId))
+                                        }
+                                    }
+                                }
+                                onDispose {
+                                    desktopand.ActivityStarter.setHandler(null)
+                                }
+                            }
+                            // First installs only: mirror upstream
+                            // MainActivity.ShowOnboarding() so the storage
+                            // folder can be picked before anything else.
+                            // Verification routes skip the gate.
+                            if (!startExtensions && startMangaId == null && favoriteMangaId == null && startSourceId == null && initialReaderRoute == null) {
+                                ShowDesktopOnboarding(navigator)
+                            }
+                            DefaultNavigatorScreenTransition(navigator, Modifier.fillMaxSize())
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Resolves the single Chimahon root folder before any app state is created.
+ * An explicit `-Dchimahon.root` (tests/launcher) wins; otherwise a tiny
+ * pointer file (`~/.chimahon-desktop/chimahon.properties`, the only file in
+ * the bootstrap dir) remembers the first-launch choice. With neither, the
+ * user picks the folder here in a chooser (default `~/Chimahon`); headless
+ * runs take the default. Cancel also takes the default so first launch is
+ * never blocked. Sets the `chimahon.root` system property that
+ * `android.os.Environment` and `android.content.Context` both derive from.
+ */
+private fun chooseChimahonRoot() {
+    if (System.getProperty("chimahon.root") != null || System.getProperty("chimahon.dataDir") != null) {
+        return
+    }
+    val home = java.io.File(System.getProperty("user.home"))
+    val bootstrapDir = java.io.File(home, ".chimahon-desktop")
+    val pointer = java.io.File(bootstrapDir, "chimahon.properties")
+    if (pointer.isFile) {
+        try {
+            val props = java.util.Properties()
+            pointer.inputStream().use { props.load(it) }
+            val saved = props.getProperty("root")?.takeIf { it.isNotBlank() }
+            if (saved != null) {
+                System.setProperty("chimahon.root", saved)
+                System.err.println("[desktop] chimahon root (saved): $saved")
+                return
+            }
+        } catch (t: Throwable) {
+            System.err.println("[desktop] chimahon root pointer unreadable, re-choosing: $t")
+        }
+    }
+    var chosen = java.io.File(home, "Chimahon")
+    if (!java.awt.GraphicsEnvironment.isHeadless()) {
+        var picked: java.io.File? = null
+        javax.swing.SwingUtilities.invokeAndWait {
+            val chooser = javax.swing.JFileChooser(chosen).apply {
+                dialogTitle = "Choose Chimahon folder"
+                fileSelectionMode = javax.swing.JFileChooser.DIRECTORIES_ONLY
+                isAcceptAllFileFilterUsed = false
+            }
+            if (chooser.showOpenDialog(null) == javax.swing.JFileChooser.APPROVE_OPTION) {
+                picked = chooser.selectedFile
+            }
+        }
+        if (picked != null) {
+            chosen = picked!!
+        }
+    }
+    chosen.mkdirs()
+    bootstrapDir.mkdirs()
+    try {
+        val props = java.util.Properties()
+        props.setProperty("root", chosen.absolutePath)
+        pointer.outputStream().use { props.store(it, "chimahon-desktop") }
+    } catch (t: Throwable) {
+        System.err.println("[desktop] chimahon root pointer write failed (folder still applies this run): $t")
+    }
+    System.setProperty("chimahon.root", chosen.absolutePath)
+    System.err.println("[desktop] chimahon root: ${chosen.absolutePath}")
+}
+
+/** Desktop equivalent of upstream `MainActivity.ShowOnboarding()`. */
+@Composable
+private fun ShowDesktopOnboarding(navigator: Navigator) {
+    val basePreferences = remember { Injekt.get<BasePreferences>() }
+    val shown by basePreferences.shownOnboardingFlow().collectAsState()
+    LaunchedEffect(shown) {
+        if (!shown && navigator.lastItem !is OnboardingScreen) {
+            navigator.push(OnboardingScreen())
+        }
+    }
+}
