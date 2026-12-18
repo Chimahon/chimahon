@@ -1,8 +1,13 @@
-# Native C++ packages audit — Chimahon (`F:\sohil\github\mihon`)
+# Native C++ packages — Desktop Build Status & Upstream Source Audit
 
-> **Status note (2026-12-16):** all Kotlin callers (`NativeEpub`, `HoshiDicts`, `DictionaryCore`, `WordAudioDatabase`, `OcrEngineSelector`, `AniyomiMPVView`) now compile into `chimahon-desktop/app/`. Desktop `libdictionary_core.dll` standalone C++ build is proven (`6.31 MB` in `tools/native-dictionary/out/portable-renderer/`); Novels, Lookup, and Anime playback integration sit in [handoff.md](handoff.md) Plan 4.
+> **Handoff Status (2026-12-18):** **BUILT & INTEGRATED.**
+> - `desktop/native-build/CMakeLists.txt` (`:apprun:buildNativeLibs`) compiles `dictionary_core` (`native_epub` + `hoshidicts` + `dictionary-renderer-core` with `DC_PORTABLE_RENDERER=ON`), `word_audio_jni` (`word_audio_desktop.cpp` + SQLite amalgamation `chimahon/src/main/cpp/sqlite/sqlite3.c`), and `chimahon_screenai_jni` (`screenai_jni.cpp`) cleanly on Windows (`MinGW`/`Ninja`) and Linux (`GCC`/`Clang`).
+> - All 10 C/C++ third-party dependencies (`hoshidicts` plus 9 libraries under `dictionary-renderer-core/third_party/*`) live in `.gitmodules` — `tools/native-dictionary/.deps` is no longer used.
+> - OCR engines (`chromescreenai.{dll,so}` + Chromium `gocr/gocr_models/` multiscript models, and `libpaddle_ocr.{dll,so}` + Paddle models) are built via `Chimahon/chimahon-local-models` (`v2.9` release), downloaded at runtime by `DesktopModelDownloader.kt`, and verified live (`test-results.md` §57).
+>
+> Below is the original read-only upstream source inventory for reference.
 
-Read-only audit for a desktop port under **LEAST WORK**: compile the C++ as-is, change only build glue + thin JNI/host adapters. Sizes are bytes on disk. All paths below are under `F:\sohil\github\mihon\` unless noted.
+Original read-only audit under **LEAST WORK**: compile C++ as-is behind thin build/JNI adapters. Sizes reflect bytes at audit time; paths sit under `<repo-root>/`.
 
 ## Verdict summary
 

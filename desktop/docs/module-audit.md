@@ -1,8 +1,8 @@
 # Chimahon / Mihon — Module Audit for a JVM Desktop Port (Least-Work Principle)
 
-> **Status note (2026-12-16):** historical pre-port audit. All shared modules now compile directly from `F:\sohil\github\mihon` via `F:\sohil\github\pc-port\desktop\`; see [architecture.md](architecture.md) and [handoff.md](handoff.md) for current build, download, OCR, dictionary, novel, and anime status.
+> **Handoff notice (2026-12-18):** historical pre-port audit. All shared modules now compile directly from `<repo-root>/` (`mihonDir()`) via `<repo-root>/desktop/`; see [architecture.md](architecture.md), [handoff.md](handoff.md), and [test-results.md](test-results.md) for current build, download, OCR, dictionary, novel, and anime status.
 
-**Source tree audited (read-only):** `F:\sohil\github\mihon` (root project name `Komikku`, `settings.gradle.kts:56`)
+**Source tree audited (baseline upstream tree):** `<repo-root>/` (root project name `Komikku`)
 **Target assumed throughout:** Kotlin Multiplatform `jvm("desktop")` library modules + a Compose Desktop application module, Kotlin **2.4.0** (unchanged), JVM target **17**. Android targets are dropped in the port tree rather than dual-maintained; where a module is already KMP, its `androidMain` is simply not compiled and a `desktopMain` actual is added.
 
 ## How the numbers were measured

@@ -1,14 +1,11 @@
 # Reader hybrid port — design
 
-> **Status update (2026-12-15):** the Compose pager/webtoon shell described in
-> L3 below is **superseded**. `apprun/.../desktop/reader/DesktopReaderScreen.kt`
-> now drives the real `ReaderViewModel` and hosts the **real**
+> **Handoff notice (2026-12-18):** **SUPERSEDED.** The Compose pager/webtoon shell described in
+> L3 below is superseded. `desktop/apprun/src/jvmMain/kotlin/desktop/reader/DesktopReaderScreen.kt`
+> drives the real `ReaderViewModel`, hosts the **real**
 > `PagerViewer`/`WebtoonViewer`/`ReaderPageImageView`/SSIV hierarchy through a
-> desktop `ReaderActivity` leaf; the hierarchy renders into a Skia surface
-> that Compose draws on its own canvas (see
-> [test-results.md](test-results.md) §36 and [architecture.md](architecture.md)).
-> L0–L3 are retained as the original design rationale and behaviour map, not
-> as the current rendering plan.
+> desktop `ReaderActivity` leaf rendered into Skia (`ViewHooks.render`), and wires full reader OCR UI (`test-results.md` §§36, 57; [architecture.md](architecture.md)).
+> L0–L3 are retained purely as the historical design rationale and behaviour map.
 
 Hybrid = **verbatim logic core + salvaged decision logic + new display shell +
 verbatim native engine**, all in one KMP codebase (Android and desktop targets
