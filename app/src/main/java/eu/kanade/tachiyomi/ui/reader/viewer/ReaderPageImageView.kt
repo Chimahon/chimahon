@@ -94,8 +94,6 @@ open class ReaderPageImageView @JvmOverloads constructor(
             logcat { "OCR toggle: enabled=$value blocks=${ocrBlocks.size}" }
             if (!value) {
                 activeOcrBlock = null
-                ocrLayoutCache = null
-                ocrPopupLookupString = null
                 onDismissOcrPopup?.invoke()
             }
             (pageView as? SubsamplingScaleImageView)?.invalidate()
@@ -143,11 +141,20 @@ open class ReaderPageImageView @JvmOverloads constructor(
 
     internal var ocrBlocks: List<OcrTextBlock> = emptyList()
     internal var activeOcrBlock: OcrTextBlock? = null
+        set(value) {
+            field = value
+            activeOcrLookup = null
+            ocrLayoutCache = null
+        }
     val hasActiveOcrBlock: Boolean get() = activeOcrBlock != null
-    internal var activeOcrCharOffset: Int = 0
-    internal var activeOcrMatchedCount: Int = 0
+    internal var activeOcrLookup: OcrTapLookup? = null
+        set(value) {
+            field = value
+            ocrHighlightRanges = emptyList()
+        }
+    internal var ocrHighlightRanges: List<IntRange> = emptyList()
+        private set
     internal var ocrLayoutCache: Pair<OcrTextBlock, StaticLayout>? = null
-    internal var ocrPopupLookupString: String? = null
 
     var onOcrLookup: ((String) -> Unit)? = null
     var onDismissOcrPopup: (() -> Unit)? = null
@@ -768,7 +775,6 @@ open class ReaderPageImageView @JvmOverloads constructor(
     fun setOcrBlocks(blocks: List<OcrTextBlock>) {
         ocrBlocks = blocks
         activeOcrBlock = null
-        ocrLayoutCache = null
         logcat { "OCR blocks attached: count=${blocks.size}" }
         (pageView as? SubsamplingScaleImageView)?.invalidate()
     }
@@ -805,24 +811,27 @@ open class ReaderPageImageView @JvmOverloads constructor(
         }
         ocrBlocks = emptyList()
         activeOcrBlock = null
-        activeOcrCharOffset = 0
-        activeOcrMatchedCount = 0
-        ocrLayoutCache = null
-        ocrPopupLookupString = null
         onDismissOcrPopup?.invoke()
     }
 
     fun refineActiveOcrBlock(charCount: Int): RectF? {
-        activeOcrMatchedCount = charCount
-        (pageView as? SubsamplingScaleImageView)?.invalidate()
-
         val block = activeOcrBlock ?: return null
-        return getTermRect(block, activeOcrCharOffset, charCount)
-    }
-
-    private fun getTermRect(block: OcrTextBlock, startOffset: Int, count: Int): RectF? {
+        val lookup = activeOcrLookup ?: return null
         val ssiv = pageView as? OcrSubsamplingImageView ?: return null
-        return ssiv.getMatchedWordRect(block, startOffset, count, ocrBoxScaleX, ocrBoxScaleY)
+        ocrHighlightRanges = lookup.highlightRanges(charCount)
+        ssiv.invalidate()
+        var anchor: RectF? = null
+        for (range in ocrHighlightRanges) {
+            val rect = ssiv.getMatchedWordRect(
+                block,
+                range.first,
+                range.last - range.first + 1,
+                ocrBoxScaleX,
+                ocrBoxScaleY,
+            ) ?: continue
+            if (anchor == null) anchor = rect else anchor.union(rect)
+        }
+        return anchor
     }
 
     override fun onDetachedFromWindow() {
@@ -838,9 +847,6 @@ open class ReaderPageImageView @JvmOverloads constructor(
         if (activeOcrBlock != null) {
             logcat { "OCR dismiss active block on pan/zoom" }
             activeOcrBlock = null
-            activeOcrCharOffset = 0
-            activeOcrMatchedCount = 0
-            ocrLayoutCache = null
             onDismissOcrPopup?.invoke()
             (pageView as? SubsamplingScaleImageView)?.invalidate()
         }
@@ -901,10 +907,6 @@ open class ReaderPageImageView @JvmOverloads constructor(
         }
 
         activeOcrBlock = block
-        activeOcrCharOffset = 0
-        activeOcrMatchedCount = 0
-        ocrLayoutCache = null
-        ocrPopupLookupString = null
         onDismissOcrPopup?.invoke()
 
         val ssiv = pageView as? SubsamplingScaleImageView ?: return true
@@ -940,54 +942,27 @@ open class ReaderPageImageView @JvmOverloads constructor(
                 "OCR tap: activate block vertical=${block.vertical} chars=${block.fullText.length} x=$viewX y=$viewY"
             }
             activeOcrBlock = block
-            activeOcrCharOffset = 0
-            activeOcrMatchedCount = 0
-            ocrLayoutCache = null
-            ocrPopupLookupString = null
             (pageView as? SubsamplingScaleImageView)?.invalidate()
         }
 
         // Immediately trigger dictionary popup at the tapped character position
         val ssiv = pageView as? SubsamplingScaleImageView ?: return true
-        val charOffset = getCharOffset(block, viewX, viewY, ssiv) ?: 0
-        
-        if (wasActive == block && activeOcrCharOffset == charOffset) {
-            logcat { "OCR tap: same character tapped, dismissing popup" }
+        val charOffset = getCharOffset(block, viewX, viewY, ssiv) ?: return true
+        if (wasActive == block && activeOcrLookup?.tapOffset == charOffset) {
             dismissActiveOcrBlock()
-            onDismissOcrPopup?.invoke()
-            return true // Consume the tap so it doesn't trigger pagination/HUD
-        }
-        
-        activeOcrCharOffset = charOffset
-        activeOcrMatchedCount = 0 // Reset until dictionary matches
-        if (charOffset !in block.fullText.indices) {
-            logcat(LogPriority.WARN) { "OCR char offset out of bounds: offset=$charOffset len=${block.fullText.length}" }
             return true
         }
-        val tappedChar = block.fullText[charOffset]
-        if (!isLookupStartChar(tappedChar)) {
-            logcat { "OCR tap ignored on punctuation/non-word char '$tappedChar' at offset=$charOffset" }
-            return true
-        }
-        val lookupString = block.extractLookupString(charOffset, ocrWholeWordScan(block))
-        logcat {
-            "OCR tap: lookup offset=$charOffset remainingChars=${lookupString.length} x=$viewX y=$viewY"
-        }
-        if (lookupString.isBlank()) {
-            logcat(LogPriority.WARN) { "OCR lookup string is blank" }
-            return true
-        }
-        val sentenceText = block.orderedDisplayText
-        val sentenceOffset = block.toOrderedOffset(charOffset)
 
-        ocrPopupLookupString = lookupString
+        val lookup = block.lookupAt(charOffset, ocrWholeWordScan(block)) ?: return true
+        activeOcrLookup = lookup
+        ssiv.invalidate()
 
         val anchorBounds = getOcrBlockScreenBounds(block, viewX, viewY, ssiv)
 
         onShowOcrPopup?.invoke(
-            lookupString, sentenceText, sentenceOffset,
+            lookup.query, lookup.sentence, lookup.sentenceOffset,
             anchorBounds.left, anchorBounds.top, anchorBounds.width(), anchorBounds.height(),
-            block.vertical, null, block
+            block.vertical, null, block,
         )
         return true
     }
@@ -1003,7 +978,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
     /**
      * Get character offset at tap position using StaticLayout or fallback uniform grid.
      *
-     * Returns the byte offset in [block.fullText] for the character at the tap point.
+     * Returns the UTF-16 offset in [block.fullText] for the character at the tap point.
      * Used to determine what text to pass to hoshidicts for lookup.
      */
     private fun getCharOffset(
