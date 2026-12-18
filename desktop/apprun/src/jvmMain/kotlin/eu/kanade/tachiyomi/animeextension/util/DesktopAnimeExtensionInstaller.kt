@@ -41,20 +41,31 @@ internal class AnimeExtensionInstaller(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val activeSteps = ConcurrentHashMap<Long, MutableStateFlow<InstallStep>>()
+    private val activeFlows = ConcurrentHashMap<String, MutableStateFlow<InstallStep>>()
     private val httpClient: okhttp3.OkHttpClient = Injekt.get<NetworkHelper>().client
 
     fun downloadAndInstall(url: String, extension: AnimeExtension): Flow<InstallStep> {
         val basePkgName = stripSourceIdSuffix(extension.pkgName, extension)
         val jobKey = "$basePkgName:${extension.signatureHash}"
         val downloadId = (basePkgName + "_" + extension.signatureHash).toDownloadId()
+        // A second click / duplicate request for an install already in flight
+        // joins that job: cancelling the coroutine would not stop the blocking
+        // HTTP download + dex2jvm conversion, so two runs would race on the
+        // same bundle directory (and convert the APK twice).
+        val inFlight = activeFlows[jobKey]
+        if (inFlight != null && activeJobs[jobKey]?.isActive == true) {
+            return inFlight.asStateFlow()
+        }
         cancelInstall(jobKey)
 
         val step = MutableStateFlow(InstallStep.Pending)
         activeSteps[downloadId] = step
+        activeFlows[jobKey] = step
 
         val job = scope.launch {
             val bundleDir = File(File(context.filesDir, "exts-anime"), basePkgName)
             try {
+                val existed = File(bundleDir, "meta.json").isFile
                 step.value = InstallStep.Downloading
                 val downloadDir = File(context.cacheDir, "ext-downloads").apply { mkdirs() }
                 // JVM jar if the repo publishes one; otherwise download the APK
@@ -73,6 +84,15 @@ internal class AnimeExtensionInstaller(
                 }
                 cacheBundleIcon(bundleDir, iconUrl)
                 writeMeta(bundleDir, extension)
+                // Same notification contract as the manga leaf: upstream
+                // AnimeExtensionManager updates its installed map (and the
+                // anime SourceManager refreshes Browse sources) only from
+                // AnimeExtensionInstallReceiver broadcasts.
+                if (existed) {
+                    AnimeExtensionInstallReceiver.notifyReplaced(context, basePkgName)
+                } else {
+                    AnimeExtensionInstallReceiver.notifyAdded(context, basePkgName)
+                }
                 step.value = InstallStep.Installed
             } catch (e: Exception) {
                 if (e is InterruptedException) {
@@ -92,6 +112,7 @@ internal class AnimeExtensionInstaller(
                 activeJobs.remove(jobKey)
                 activeJobs.remove(basePkgName)
                 activeSteps.remove(downloadId)
+                activeFlows.remove(jobKey)
                 job.cancel()
             }
     }
@@ -101,8 +122,10 @@ internal class AnimeExtensionInstaller(
     }
 
     fun uninstallApk(pkgName: String) {
-        File(File(context.filesDir, "exts-anime"), stripSourceIdSuffix(pkgName)).deleteRecursively()
+        val basePkgName = stripSourceIdSuffix(pkgName)
+        File(File(context.filesDir, "exts-anime"), basePkgName).deleteRecursively()
         activeJobs.remove(pkgName)?.cancel()
+        AnimeExtensionInstallReceiver.notifyRemoved(context, basePkgName)
     }
 
     fun updateInstallStep(downloadId: Long, step: InstallStep) {

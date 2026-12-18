@@ -55,6 +55,12 @@ target_sources(dictionary_core PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/desktop_dictionary_fonts.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/bitmap_shim.cpp"
 )
+# Desktop NativeEpub leaf resolves desktop font paths before JNI; rename this
+# one upstream export so the leaf's wrapper can call it (upstream source stays
+# verbatim). dictionary_core is defined in the dictionary-renderer-core
+# subdirectory, so the property is attached in that target's directory scope.
+set_property(SOURCE "${CHIMAHON_CPP}/native_epub_jni.cpp" TARGET_DIRECTORY dictionary_core PROPERTY
+    COMPILE_DEFINITIONS "Java_chimahon_nativeepub_NativeEpub_openDocument=Java_chimahon_nativeepub_NativeEpub_openDocumentNative")
 target_include_directories(dictionary_core PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/shim"
     ${JNI_INCLUDE_DIRS}
