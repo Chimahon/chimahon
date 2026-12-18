@@ -7,10 +7,7 @@ import eu.kanade.tachiyomi.data.sync.SyncNotifier
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.PUT
 import eu.kanade.tachiyomi.network.await
-import exh.log.xLogD
 import exh.log.xLogE
-import exh.log.xLogI
-import exh.log.xLogW
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.protobuf.ProtoBuf
 import okhttp3.ConnectionPool
@@ -100,93 +97,52 @@ class WebDavSyncService(
     }
 
     override suspend fun doSync(syncData: SyncData): Backup? {
-        ensureFolderExists()
-        try {
-            val (remoteData, etag) = pullSyncData()
-
-            val finalSyncData = if (remoteData != null) {
-                assert(etag.isNotEmpty()) { "ETag should never be empty if remote data is not null" }
-                xLogD("Try update remote data with ETag(%s)", etag)
-                mergeSyncData(syncData, remoteData)
-            } else {
-                xLogD("Try overwrite remote data with ETag(%s)", etag)
-                syncData
-            }
-
-            pushSyncData(finalSyncData, etag)
-            return finalSyncData.backup
+        if (!validateSettings()) return null
+        return try {
+            ensureFolderExists()
+            val (remote, etag) = pullSyncData()
+            val merged = remote?.let { mergeSyncData(syncData, it) } ?: syncData
+            val backup = checkNotNull(merged.backup)
+            pushSyncData(backup, etag)
+            backup
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
-            xLogE("WebDAV sync error:", e)
+            xLogE("WebDAV sync error", e)
             notifier.showSyncError(e.message)
-            return null
+            null
         }
     }
 
-    private suspend fun pullSyncData(): Pair<SyncData?, String> {
-        if (!validateSettings()) return Pair(null, "")
-
-        val lastETag = syncPreferences.lastSyncEtag().get()
-        val headersBuilder = Headers.Builder().add("Authorization", credentials)
-        if (lastETag.isNotEmpty()) headersBuilder.add("If-None-Match", lastETag)
-
-        val requestUrl = buildWebDavFileUrl()
-        val request = GET(requestUrl, headers = headersBuilder.build())
-        val response = client.newCall(request).await()
-
-        return when (response.code) {
-            HttpStatus.SC_NOT_MODIFIED -> Pair(null, lastETag)
-            HttpStatus.SC_NOT_FOUND -> Pair(null, "")
-            else -> {
-                if (response.isSuccessful) {
-                    val newETag = response.headers["ETag"]?.trim('"') ?: ""
-                    val bytes = response.body.byteStream().use { it.readBytes() }
-                    try {
-                        val backup = protoBuf.decodeFromByteArray(Backup.serializer(), bytes)
-                        Pair(SyncData(backup = backup), newETag)
-                    } catch (e: Exception) {
-                        xLogE("Invalid backup format:", e)
-                        Pair(null, "")
-                    }
-                } else {
-                    val body = response.body.string()
-                    throw WebDavException("Failed to download: $body")
-                }
-            }
+    // Always read the full snapshot. A previous upload may have succeeded
+    // before its local restore finished, or with a different sync scope.
+    private suspend fun pullSyncData(): Pair<SyncData?, String?> {
+        val headers = Headers.Builder().add("Authorization", credentials).build()
+        return client.newCall(GET(buildWebDavFileUrl(), headers = headers)).await().use { response ->
+            if (response.code == HttpStatus.SC_NOT_FOUND) return@use null to null
+            if (response.code != 200) throw WebDavException("WebDAV download failed (HTTP ${response.code})")
+            val etag = response.headers["ETag"]?.takeIf { it.isNotBlank() && !it.startsWith("W/") }
+                ?: throw WebDavException("Cannot safely update a backup without a strong ETag")
+            val bytes = response.body.bytes()
+            check(bytes.isNotEmpty()) { "Empty WebDAV backup" }
+            val backup = protoBuf.decodeFromByteArray(Backup.serializer(), bytes)
+            SyncData(backup = backup) to etag
         }
     }
 
-    private suspend fun pushSyncData(syncData: SyncData, eTag: String) {
-        val backup = syncData.backup ?: return
-
-        if (!validateSettings()) return
-
-        val byteArray = protoBuf.encodeToByteArray(Backup.serializer(), backup)
-        if (byteArray.isEmpty()) throw IllegalStateException(context.stringResource(MR.strings.empty_backup_error))
-
-        val body = byteArray.toRequestBody("application/octet-stream".toMediaType())
-        val headersBuilder = Headers.Builder().add("Authorization", credentials)
-        if (eTag.isNotEmpty()) headersBuilder.add("If-Match", eTag)
-
-        val requestUrl = buildWebDavFileUrl()
-        val request = PUT(requestUrl, headers = headersBuilder.build(), body = body)
-        val response = client.newCall(request).await()
-
-        when {
-            response.isSuccessful -> {
-                val newETag = response.headers["ETag"]?.trim('"') ?: ""
-                if (newETag.isNotEmpty()) syncPreferences.lastSyncEtag().set(newETag)
-                xLogI("WebDAV sync completed")
+    private suspend fun pushSyncData(backup: Backup, etag: String?) {
+        val bytes = protoBuf.encodeToByteArray(Backup.serializer(), backup)
+        check(bytes.isNotEmpty()) { context.stringResource(MR.strings.empty_backup_error) }
+        val headers = Headers.Builder().add("Authorization", credentials)
+        if (etag == null) headers.add("If-None-Match", "*") else headers.add("If-Match", etag)
+        val body = bytes.toRequestBody("application/octet-stream".toMediaType())
+        val request = PUT(buildWebDavFileUrl(), headers = headers.build(), body = body)
+        client.newCall(request).await().use { response ->
+            if (response.code == HttpStatus.SC_PRECONDITION_FAILED) {
+                throw WebDavException("Remote backup changed during sync. Retry to merge the latest changes.")
             }
-            response.code == HttpStatus.SC_PRECONDITION_FAILED -> {
-                val message = "Sync conflict detected. Another device may have updated the remote backup. " +
-                    "Please retry syncing or check your WebDAV folder."
-                xLogW(message)
-                notifier.showSyncError(message)
-            }
-            else -> {
-                val bodyStr = response.body.string()
-                throw WebDavException("Upload failed: $bodyStr")
-            }
+            if (!response.isSuccessful) throw WebDavException("WebDAV upload failed (HTTP ${response.code})")
+            syncPreferences.lastSyncEtag().set(response.headers["ETag"].orEmpty())
         }
     }
 }
