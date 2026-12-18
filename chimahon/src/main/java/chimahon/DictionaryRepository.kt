@@ -576,7 +576,7 @@ class DictionaryRepository(
         @Synchronized
         fun ensureDictionaryTypes(
             dictionariesDir: File,
-            probe: (String) -> LongArray = HoshiDicts::probeEntryTypes,
+            probe: ((String) -> LongArray)? = null,
         ) {
             if (!dictionariesDir.isDirectory) return
             val marker = File(dictionariesDir, DICTIONARY_TYPES_MARKER)

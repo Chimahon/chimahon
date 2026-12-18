@@ -14,8 +14,8 @@ fun hasNewerRevision(current: String?, latest: String?): Boolean {
         return cur < lat
     }
 
-    val currentParts = cur.split(".").map { it.toInt() }
-    val latestParts = lat.split(".").map { it.toInt() }
+    val currentParts = cur.split(".").map { it.toBigInteger() }
+    val latestParts = lat.split(".").map { it.toBigInteger() }
 
     for (i in 0 until maxOf(currentParts.size, latestParts.size)) {
         val c = currentParts.getOrNull(i)

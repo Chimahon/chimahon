@@ -95,7 +95,7 @@ object DictionaryBackupManager {
         dictionariesDir: File,
     ): ImportResult {
         try {
-            input.use { it.copyTo(tempZip.outputStream()) }
+            input.use { source -> tempZip.outputStream().use { source.copyTo(it) } }
             if (!tempZip.isFile || tempZip.length() == 0L) {
                 return ImportResult.Failure("Backup file is empty or could not be read")
             }
@@ -239,7 +239,68 @@ object DictionaryBackupManager {
         }
     }
 
+    @Synchronized
     private fun extractZip(
+        zipFile: File,
+        dictionariesDir: File,
+        decisions: Map<String, Action>,
+    ): ImportReport {
+        // Read the central directory too. A truncated archive can otherwise
+        // appear to end cleanly between two entries in ZipInputStream.
+        ZipFile(zipFile).use { check(it.size() > 0) }
+        val parent = checkNotNull(dictionariesDir.absoluteFile.parentFile)
+        val work = File(parent, ".restore-${java.util.UUID.randomUUID()}")
+        val staged = File(work, "new")
+        val saved = File(work, "old")
+        val moved = mutableListOf<Pair<File, File>>()
+        val installed = mutableListOf<File>()
+        var keepBackup = false
+        try {
+            val report = unpack(zipFile, staged, decisions)
+            val names = decisions.filterValues { it == Action.IMPORT || it == Action.UPDATE }.keys
+            for (name in names) {
+                require(name.isNotBlank() && name != "." && name != ".." && File(name).name == name)
+                val folders = types.map { File(staged, "$it/$name") }.filter { it.isDirectory }
+                check(folders.isNotEmpty()) { "Missing dictionary $name" }
+                for (folder in folders) {
+                    val index = File(folder, "index.json")
+                    check(!index.exists() || readDictionaryIndex(folder) != null) { "Invalid dictionary index for $name" }
+                    check(folder.walkTopDown().any { it.isFile && it != index && it.length() > 0 }) {
+                        "Missing dictionary data for $name"
+                    }
+                }
+            }
+            for (name in names) {
+                for (type in types) {
+                    val path = "$type/$name"
+                    val live = File(dictionariesDir, path)
+                    val replacement = File(staged, path)
+                    if (live.exists()) {
+                        val old = File(saved, path)
+                        old.parentFile?.mkdirs()
+                        check(live.renameTo(old)) { "Could not preserve $name" }
+                        moved += old to live
+                    }
+                    if (replacement.isDirectory) {
+                        live.parentFile?.mkdirs()
+                        check(replacement.renameTo(live)) { "Could not install $name" }
+                        installed += live
+                    }
+                }
+            }
+            return report
+        } catch (failure: Throwable) {
+            keepBackup = true
+            installed.asReversed().forEach { it.deleteRecursively() }
+            keepBackup = moved.asReversed().map { (old, live) -> old.renameTo(live) }.any { !it }
+            if (keepBackup) error("Rollback incomplete. Previous dictionaries retained at $saved")
+            throw failure
+        } finally {
+            if (!keepBackup) work.deleteRecursively()
+        }
+    }
+
+    private fun unpack(
         zipFile: File,
         dictionariesDir: File,
         decisions: Map<String, Action>,

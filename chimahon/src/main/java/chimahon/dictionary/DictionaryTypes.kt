@@ -108,13 +108,15 @@ private fun readTypesFromIndexCounts(dictDir: File): List<DictionaryType>? {
  */
 fun probeDictionaryTypes(
     dictDir: File,
-    probe: (String) -> LongArray = HoshiDicts::probeEntryTypes,
+    probe: ((String) -> LongArray)? = null,
 ): List<DictionaryType> {
-    if (probe == HoshiDicts::probeEntryTypes) {
+    // A bound reference to HoshiDicts initializes JNI before the metadata
+    // fast path and outside the recovery block below.
+    if (probe == null) {
         readTypesFromIndexCounts(dictDir)?.let { return it }
     }
     val counts = try {
-        probe(dictDir.absolutePath)
+        probe?.invoke(dictDir.absolutePath) ?: HoshiDicts.probeEntryTypes(dictDir.absolutePath)
     } catch (e: Throwable) {
         // Deliberately broad: a folder written by an older format can also make the native probe
         // fail outright, and that must not abort a pass over the other dictionaries.

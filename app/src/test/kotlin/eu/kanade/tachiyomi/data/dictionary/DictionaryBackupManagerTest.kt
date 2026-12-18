@@ -1,7 +1,16 @@
 package eu.kanade.tachiyomi.data.dictionary
 
+import android.util.Log
+import chimahon.dictionary.DictionaryType
+import chimahon.dictionary.probeDictionaryTypes
+import chimahon.dictionary.readDictionaryTypes
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import io.mockk.every
+import io.mockk.mockkStatic
+import io.mockk.unmockkStatic
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -10,6 +19,18 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 class DictionaryBackupManagerTest {
+
+    @BeforeEach
+    fun setUpLogging() {
+        mockkStatic(Log::class)
+        every { Log.w(any<String>(), any<String>()) } returns 0
+        every { Log.i(any<String>(), any<String>()) } returns 0
+    }
+
+    @AfterEach
+    fun resetLogging() {
+        unmockkStatic(Log::class)
+    }
 
     private fun makeTempDir(): File {
         val dir = java.nio.file.Files.createTempDirectory("dict-test").toFile()
@@ -22,6 +43,14 @@ class DictionaryBackupManagerTest {
         real.mkdirs()
         revision?.let { File(real, "index.json").writeText("""{"title":"$name","revision":"$it"}""") }
         File(real, "hash.table").writeText("blob-content")
+    }
+
+    @Test
+    fun `index counts resolve types without loading JNI`() {
+        val dir = makeTempDir()
+        File(dir, "index.json").writeText("""{"counts":{"terms":{"total":2},"termMeta":{"pitch":1}}}""")
+        probeDictionaryTypes(dir) shouldBe listOf(DictionaryType.TERM, DictionaryType.PITCH)
+        probeDictionaryTypes(dir) { longArrayOf(0, 1, 0, 0) } shouldBe listOf(DictionaryType.FREQUENCY)
     }
 
     @Test
@@ -44,6 +73,7 @@ class DictionaryBackupManagerTest {
             DictionaryBackupManager.ImportReport(imported = listOf("jmdict")),
         )
         File(target, "term/jmdict/hash.table").readText() shouldBe "blob-content"
+        readDictionaryTypes(File(target, "term/jmdict")) shouldBe listOf(DictionaryType.TERM)
         File(target, "term/jmdict/index.json").readText() shouldContain "\"revision\":\"5\""
     }
 
@@ -73,6 +103,26 @@ class DictionaryBackupManagerTest {
 
         // A duplicate with the same revision must not overwrite existing files.
         File(target, "term/jmdict/hash.table").readText() shouldBe "old-content"
+    }
+
+    @Test
+    fun `truncated update leaves the installed revision intact`() {
+        val source = makeTempDir()
+        val target = makeTempDir()
+        dictFolder(source, "term", "jmdict", "6")
+        dictFolder(target, "term", "jmdict", "5")
+        val original = File(target, "term/jmdict/hash.table").apply { writeText("previous") }
+        val bytes = ByteArrayOutputStream().also { DictionaryBackupManager.export(source, it) }.toByteArray()
+
+        val result = DictionaryBackupManager.import(
+            ByteArrayInputStream(bytes.copyOf(bytes.size - 20)),
+            File(target, "pending.zip"),
+            target,
+        )
+
+        (result is DictionaryBackupManager.ImportResult.Failure) shouldBe true
+        original.readText() shouldBe "previous"
+        File(target, "term/jmdict/index.json").readText() shouldContain "\"revision\":\"5\""
     }
 
     @Test
