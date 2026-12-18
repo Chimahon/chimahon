@@ -229,6 +229,12 @@ struct FreeTypeLibrary {
         if (handle) FT_Done_FreeType(handle);
     }
 };
+struct GlyphPath {
+    agg::path_storage path;
+    FT_BBox bounds{};
+    uint64_t key = 0;
+};
+
 struct CachedFace {
     std::shared_ptr<FreeTypeLibrary> library;
     FT_Face ft = nullptr;
@@ -237,7 +243,7 @@ struct CachedFace {
     std::unordered_map<uint32_t, uint8_t> punct_kinds;
     /* Persistent thread-local glyph outline cache keyed by (glyph_id, qsize_64, style_bits).
        Avoids re-decomposing FreeType outlines across lookups on the same thread. */
-    std::unordered_map<uint64_t, agg::path_storage> glyph_paths;
+    std::unordered_map<uint64_t, GlyphPath> glyph_paths;
     ~CachedFace() {
         if (hb) hb_font_destroy(hb);
         if (ft) FT_Done_Face(ft);
@@ -295,6 +301,85 @@ using Renderer = agg::renderer_base<PixelFormat>;
 agg::rgba8 color(uint32_t argb) {
     return agg::rgba8((argb >> 16) & 255, (argb >> 8) & 255, argb & 255, argb >> 24).premultiply();
 }
+// Cache AGG's coverage spans, never the composited pixels. Integer translations
+// with the same device-space fractional origin use exactly the same scanlines.
+// Keep this per worker (like FontCache), bounded independently of font count.
+struct GlyphMask {
+    FT_Face face = nullptr;
+    uint64_t path_key = 0;
+    double phase_x = 0, phase_y = 0;
+    float scale = 0;
+    // Each span stores biased x, biased y, length and that many cover bytes.
+    std::vector<uint8_t> spans;
+
+    void paint(Renderer& renderer, int x, int y, const agg::rgba8& ink) const {
+        for (size_t i = 0; i < spans.size();) {
+            const int dx = spans[i] - 128, dy = spans[i+1] - 128;
+            const int len = spans[i+2];
+            renderer.blend_solid_hspan(x + dx, y + dy, len, ink, spans.data() + i + 3);
+            i += len + 3;
+        }
+    }
+
+    void capture(agg::rasterizer_scanline_aa<>& rasterizer, agg::scanline_u8& scanline,
+                 Renderer& renderer, int x, int y, const agg::rgba8& ink, FT_Face owner) {
+        bool fits = true;
+        if (rasterizer.rewind_scanlines()) {
+            scanline.reset(rasterizer.min_x(), rasterizer.max_x());
+            while (rasterizer.sweep_scanline(scanline)) {
+                auto span = scanline.begin();
+                for (unsigned n = scanline.num_spans(); n; --n, ++span) {
+                    renderer.blend_solid_hspan(span->x, scanline.y(), span->len, ink, span->covers);
+                    if (!fits) continue;
+                    const int dx = span->x - x, dy = scanline.y() - y;
+                    if (dx < -128 || dx > 127 || dy < -128 || dy > 127 ||
+                        span->len > 255 || spans.size() + 3 + span->len > 1024) {
+                        fits = false;
+                        continue;
+                    }
+                    spans.push_back(static_cast<uint8_t>(dx + 128));
+                    spans.push_back(static_cast<uint8_t>(dy + 128));
+                    spans.push_back(static_cast<uint8_t>(span->len));
+                    spans.insert(spans.end(), span->covers, span->covers + span->len);
+                }
+            }
+        }
+        // Do not publish a partial mask on overflow or allocation failure.
+        if (fits) face = owner;
+    }
+};
+
+GlyphMask* mask_slot(const GlyphPath& glyph, FT_Face face, float scale, double x, double y,
+                     unsigned width, unsigned height, Renderer& renderer, const agg::rgba8& ink, bool& hit) {
+    // Clipping can alter boundary coverage. Require the entire control box
+    // inside both viewports. Large glyphs take the normal vector path.
+    const auto& b = glyph.bounds;
+    const double unit = scale / 64.;
+    if (!(x + b.xMin * unit >= 1 && y - b.yMax * unit >= 1 &&
+          x + b.xMax * unit < width - 1 && y - b.yMin * unit < height - 1 &&
+          std::max({std::abs(b.xMin),std::abs(b.xMax),std::abs(b.yMin),std::abs(b.yMax)}) * unit < 64 &&
+          x >= 0 && y >= 0 && x < 32000 && y < 32000)) return nullptr;
+    const int ix = static_cast<int>(x), iy = static_cast<int>(y);
+    const double fx = x - ix, fy = y - iy;
+    static thread_local std::vector<GlyphMask> masks(2048);
+    const uint64_t hash = glyph.key ^ (glyph.key >> 32) ^
+        static_cast<uint64_t>(fx * 65536) ^ (static_cast<uint64_t>(fy * 65536) << 16);
+    auto& slot = masks[(hash * 0x9e3779b97f4a7c15ull) >> 53];
+    if (slot.face == face && slot.path_key == glyph.key && slot.scale == scale &&
+        slot.phase_x == fx && slot.phase_y == fy) {
+        slot.paint(renderer, ix, iy, ink);
+        hit = true;
+        return nullptr;
+    }
+    slot.face = nullptr;
+    slot.path_key = glyph.key;
+    slot.scale = scale;
+    slot.phase_x = fx;
+    slot.phase_y = fy;
+    slot.spans.clear();
+    return &slot;
+}
+
 struct Outline {
     agg::path_storage path;
     double x = 0, y = 0;
@@ -767,9 +852,9 @@ struct dc_portable_document {
         std::sort(runs.begin(), runs.end(), [](const Run &a, const Run &b) { return a.start < b.start; });
         measured = true;
     }
-    agg::path_storage &glyph_path(uint32_t face_index, uint32_t glyph, const dc_drawing_font &font) {
+    GlyphPath &glyph_path(uint32_t face_index, uint32_t glyph, const dc_drawing_font &font) {
         if (font.size <= 0.f) {
-            static agg::path_storage empty;
+            static GlyphPath empty;
             return empty;
         }
         faces[face_index]->load();
@@ -796,9 +881,11 @@ struct dc_portable_document {
         require(FT_Outline_Decompose(&face->glyph->outline, &funcs, &result) == 0, "Cannot decompose glyph");
         if (result.contour) result.path.close_polygon();
         agg::conv_curve<agg::path_storage> curve(result.path);
-        agg::path_storage flattened;
-        flattened.concat_path(curve);
-        return cf.glyph_paths.emplace(key, std::move(flattened)).first->second;
+        auto& entry = cf.glyph_paths[key];
+        entry.key = key;
+        FT_Outline_Get_CBox(&face->glyph->outline, &entry.bounds);
+        entry.path.concat_path(curve);
+        return entry;
     }
     void raster(uint32_t source, float scale, float sx, float sy, uint32_t width, uint32_t height, uint8_t *pixels, size_t stride,
                 const uint32_t *text_color = nullptr) {
@@ -849,12 +936,29 @@ struct dc_portable_document {
                                 pen += g.advance;
                                 continue;
                             }
-                            auto &path = glyph_path(g.face, glyph.id, font);
-                            agg::trans_affine position;
-                            position.translate(c.x + pen + glyph.dx, c.baseline + glyph.dy);
-                            agg::conv_transform<agg::path_storage> placed(path, position);
-                            fill(placed, draw_color);
+                            auto& outline = glyph_path(g.face, glyph.id, font);
+                            const double gx = c.x + pen + glyph.dx, gy = c.baseline + glyph.dy;
                             pen += g.advance;
+                            const double x = gx * scale - sx * scale, y = gy * scale - sy * scale;
+                            auto face = faces[g.face]->ft;
+                            auto ink = color(draw_color);
+                            bool hit = false;
+                            auto* mask = mask_slot(outline, face, scale, x, y, width, height, renderer, ink, hit);
+                            if (hit) continue;
+                            agg::trans_affine position;
+                            position.translate(gx, gy);
+                            agg::conv_transform<agg::path_storage> placed(outline.path, position);
+                            if (!mask) {
+                                fill(placed, draw_color);
+                                continue;
+                            }
+                            agg::trans_affine transform(scale, 0, 0, scale, -sx * scale, -sy * scale);
+                            agg::conv_transform<decltype(placed)> transformed(placed, transform);
+                            rasterizer.reset();
+                            rasterizer.filling_rule(agg::fill_non_zero);
+                            rasterizer.add_path(transformed);
+                            mask->capture(rasterizer, scanline, renderer, static_cast<int>(x),
+                                          static_cast<int>(y), ink, face);
                         }
                     }
                 }

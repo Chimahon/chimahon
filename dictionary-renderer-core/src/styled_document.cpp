@@ -291,7 +291,6 @@ struct Declaration {
     size_t offset;
     std::string_view text;
     uint32_t name_id = UINT32_MAX;
-    uint32_t sheet_decl_idx = UINT32_MAX;
     uint8_t flags = 0;
 };
 /* `text` is the exact signature contribution of this declaration, "<len>:<name><len>:<value>",
@@ -302,7 +301,6 @@ struct SheetDecl {
     const lxb_css_rule_declaration_t* raw = nullptr;
     std::string name, value, text;
     uint32_t name_id = 0;
-    uint32_t text_id = 0;
     size_t offset = 0;
     uint8_t flags = 0;
 };
@@ -349,7 +347,7 @@ lxb_status_t declaration(lxb_dom_element_t*, const lxb_css_rule_declaration_t* v
         if (collector.sheet_ptr_index && collector.sheet_decls) {
             if (auto it = collector.sheet_ptr_index->find(value); it != collector.sheet_ptr_index->end()) {
                 const auto& sd = (*collector.sheet_decls)[it->second];
-                collector.declarations.emplace_back(sd.name, Declaration{sd.value, specificity, sd.offset, sd.text, sd.name_id, it->second, sd.flags});
+                collector.declarations.emplace_back(sd.name, Declaration{sd.value, specificity, sd.offset, sd.text, sd.name_id, sd.flags});
                 dc_profile::close(collector.callback_span);
                 return LXB_STATUS_OK;
             }
@@ -360,7 +358,7 @@ lxb_status_t declaration(lxb_dom_element_t*, const lxb_css_rule_declaration_t* v
         if (found == collector.inline_text.end())
             found = collector.inline_text.emplace(value, declaration_text(value)).first;
         const auto& text = found->second;
-        collector.declarations.emplace_back(text.name, Declaration{text.value, specificity, value->offset.name_begin, text.text, UINT32_MAX, UINT32_MAX, text.flags});
+        collector.declarations.emplace_back(text.name, Declaration{text.value, specificity, value->offset.name_begin, text.text, UINT32_MAX, text.flags});
         dc_profile::close(collector.callback_span);
         return LXB_STATUS_OK;
     } catch (...) { return LXB_STATUS_ERROR; }
@@ -1064,7 +1062,7 @@ ParsedSheet* parse_sheet(const dc_css_source& source) {
                     auto dt = declaration_text(value);
                     const auto idx = static_cast<uint32_t>(parsed->sheet_decls.size());
                     parsed->sheet_decls.push_back({value, std::move(dt.name), std::move(dt.value), std::move(dt.text),
-                        0, 0, value->offset.name_begin, dt.flags});
+                        0, value->offset.name_begin, dt.flags});
                     parsed->decl_ptr_index.emplace(value, idx);
                 }
             }
@@ -1125,19 +1123,11 @@ ParsedSheet* parse_sheet(const dc_css_source& source) {
         parsed->alternative_slots.push_back(std::move(slots));
         parsed->candidates.push_back(std::move(candidate));
     }
-    /* Assign canonical lexicographical name_id and deduplicated text_id per sheet declaration. */
+    /* Assign canonical lexicographical name_id per sheet declaration. */
     if (!parsed->sheet_decls.empty()) {
         std::vector<std::string_view> unique_names;
         unique_names.reserve(parsed->sheet_decls.size());
-        std::unordered_map<std::string_view, uint32_t, fastmatch::SvHash, fastmatch::SvEq> text_to_id;
-        text_to_id.reserve(parsed->sheet_decls.size() * 2);
-        uint32_t next_text_id = 0;
-        for (auto& sd : parsed->sheet_decls) {
-            unique_names.emplace_back(sd.name);
-            auto [it, inserted] = text_to_id.emplace(sd.text, next_text_id);
-            if (inserted) ++next_text_id;
-            sd.text_id = it->second;
-        }
+        for (const auto& sd : parsed->sheet_decls) unique_names.emplace_back(sd.name);
         std::sort(unique_names.begin(), unique_names.end());
         unique_names.erase(std::unique(unique_names.begin(), unique_names.end()), unique_names.end());
         std::unordered_map<std::string_view, uint32_t, fastmatch::SvHash, fastmatch::SvEq> name_to_id;
@@ -1286,6 +1276,17 @@ struct Element {
     uint32_t disclosure = none;
     bool has_summary = false;
 };
+// Batch-local only. With one nonempty text node, the wrapper tree and
+// selector inputs repeat. Never reuse generated content or disclosure state.
+struct TextTemplate {
+    const ParsedSheet* sheet = nullptr;
+    std::string_view dictionary;
+    float width = 0, root_size = 0;
+    bool json = false;
+    uint32_t style = 0;
+    size_t elements = 0;
+};
+
 struct SourceCompiler {
     const Storage& input;
     dc_prepared_document& output;
@@ -1703,6 +1704,7 @@ struct SourceCompiler {
         const auto whitespace = output.info[style].white_space;
         const bool preserve = whitespace == "pre" || whitespace == "pre-wrap" || whitespace == "break-spaces";
         std::string normalized;
+        normalized.reserve(text.size());
         if (forced_break || preserve) normalized = text;
         else {
             bool previous_cr=false;
@@ -1753,7 +1755,6 @@ struct SourceCompiler {
         dc_profile::Span walk, key, computed_span, intern, find, reset, store, hit;
         std::string signature;
         signature.reserve(128);
-        char digits[24];
         DeclarationCollector collector{{}, declaration_cache, sheet_decls, sheet_ptr_index};
         collector.declarations.reserve(24);
         const auto& decls = *sheet_decls;
@@ -1770,14 +1771,75 @@ struct SourceCompiler {
                     require_status(lxb_dom_element_style_walk(node.dom, declaration, &collector, false), "CSS cascade extraction failed");
                 const uint32_t f_begin = flat_ranges[element], f_end = flat_ranges[element + 1];
                 collector.declaration_count += static_cast<int64_t>(f_end - f_begin);
-                for (uint32_t at = f_begin; at < f_end; ++at) {
-                    const auto& flat = flat_declarations[at];
-                    const auto& sd = decls[flat.decl_idx];
-                    collector.declarations.emplace_back(sd.name, Declaration{sd.value, flat.specificity, sd.offset, sd.text, sd.name_id, flat.decl_idx, sd.flags});
-                }
                 dc_profile::close(walk);
             }
             dc_profile::open(key);
+            const auto parent_style = node.parent == none ? none : elements[node.parent].style;
+            const bool primary_summary = node.tag == "summary" && node.disclosure != none;
+            bool flex_has_next = false;
+            if (node.parent != none) {
+                const auto pdisp = output.info[parent_style].display;
+                if (pdisp == "flex" || pdisp == "inline-flex") {
+                    for (auto* sib = lxb_dom_interface_node(node.dom)->next; sib; sib = sib->next) {
+                        if (sib->type == LXB_DOM_NODE_TYPE_ELEMENT) { flex_has_next = true; break; }
+                    }
+                }
+            }
+            unsigned list_depth = 0;
+            if (node.tag == "ul") {
+                for (auto ancestor = node.parent; ancestor != none && list_depth < 2; ancestor = elements[ancestor].parent) {
+                    const auto& tag = elements[ancestor].tag;
+                    if (tag == "ul" || tag == "ol") ++list_depth;
+                }
+            }
+            // Probe before expanding/sorting matched sheet declarations. A sheet
+            // index identifies the declaration including its source order. Keep
+            // specificity too: different selector branches can win on siblings.
+            signature.clear();
+            auto append_pod = [&](const auto& v) {
+                signature.append(reinterpret_cast<const char*>(&v), sizeof(v));
+            };
+            append_pod(sheet_tag);
+            append_pod(parent_style);
+            if (node.parent != none) append_pod(output.base_font_size_px);
+            const bool table_row = node.tag == "tr" && node.parent != none && elements[node.parent].tag == "table";
+            signature.push_back(static_cast<char>(node.sizing_only | (flex_has_next << 1) | (table_row << 2) | (list_depth << 3) | (primary_summary << 5)));
+            append_pod(node.tag.size());
+            signature.append(node.tag);
+            const uint32_t first = flat_ranges[element], end = flat_ranges[element + 1];
+            append_pod(end - first);
+            for (auto at = first; at < end; ++at) {
+                const auto& flat = flat_declarations[at];
+                append_pod(flat.decl_idx);
+                append_pod(flat.specificity);
+            }
+            // The inline/generated walk above has no stable cross-source pointer.
+            for (const auto& [name, decl] : collector.declarations) {
+                append_pod(decl.specificity);
+                append_pod(decl.offset);
+                signature.append(decl.text);
+            }
+            dc_profile::close(key);
+            dc_profile::open(find);
+            auto found = output.resolved_styles.find(signature);
+            dc_profile::close(find);
+            if (found != output.resolved_styles.end()) {
+                dc_profile::open(hit);
+                node.style = found->second;
+                node.computed_font_size = output.font_sizes[node.style];
+                if(node.parent==none)output.base_font_size_px=node.computed_font_size;
+                node.hidden = node.disclosure_hidden || (node.parent != none && elements[node.parent].hidden) || output.info[node.style].display == "none";
+                dc_profile::close(hit);
+                ++resolved_hits;
+                ++output.elements;
+                continue;
+            }
+            dc_profile::open(key);
+            for (auto at = first; at < end; ++at) {
+                const auto& flat = flat_declarations[at];
+                const auto& sd = decls[flat.decl_idx];
+                collector.declarations.emplace_back(sd.name, Declaration{sd.value, flat.specificity, sd.offset, sd.text, sd.name_id, sd.flags});
+            }
             auto& all = collector.declarations;
             if (all.size() > 1) {
                 if (collector.all_sheet) {
@@ -1817,67 +1879,7 @@ struct SourceCompiler {
                     all.resize(kept);
                 }
             }
-            const auto parent_style = node.parent == none ? none : elements[node.parent].style;
-            const bool primary_summary = node.tag == "summary" && node.disclosure != none;
-            bool flex_has_next = false;
-            if (node.parent != none) {
-                const auto pdisp = output.info[parent_style].display;
-                if (pdisp == "flex" || pdisp == "inline-flex") {
-                    for (auto* sib = lxb_dom_interface_node(node.dom)->next; sib; sib = sib->next) {
-                        if (sib->type == LXB_DOM_NODE_TYPE_ELEMENT) { flex_has_next = true; break; }
-                    }
-                }
-            }
-            signature.clear();
-            if (collector.all_sheet) {
-                auto append_pod = [&](const auto& v) {
-                    signature.append(reinterpret_cast<const char*>(&v), sizeof(v));
-                };
-                signature.push_back('\x01');
-                append_pod(sheet_tag);
-                append_pod(parent_style);
-                const uint8_t meta = static_cast<uint8_t>((node.sizing_only ? 1 : 0) | (flex_has_next ? 2 : 0) | (primary_summary ? 4 : 0));
-                signature.push_back(static_cast<char>(meta));
-                const uint16_t tag_len = static_cast<uint16_t>(node.tag.size());
-                append_pod(tag_len);
-                signature.append(node.tag);
-                for (const auto& [name, decl] : all) {
-                    append_pod(decls[decl.sheet_decl_idx].text_id);
-                    if (decl.flags & (kDeclSpacing | kDeclBorder | kDeclRadius)) {
-                        append_pod(decl.specificity);
-                        append_pod(decl.offset);
-                    }
-                }
-            } else {
-                auto put = [&](size_t n) { auto r = std::to_chars(digits, digits + sizeof digits, n); signature.append(digits, r.ptr); };
-                signature.push_back('\x02');
-                put(parent_style); signature.push_back(':'); signature.append(node.tag);
-                if (node.sizing_only) signature += ":sizing";
-                if (flex_has_next) signature += ":fn";
-                if (primary_summary) signature += ":summary";
-                signature.push_back(';');
-                for (const auto& [name, decl] : all) {
-                    signature.append(decl.text);
-                    if (decl.flags & (kDeclSpacing | kDeclBorder | kDeclRadius)) {
-                        signature.push_back('@'); put(decl.specificity); signature.push_back(':'); put(decl.offset);
-                    }
-                }
-            }
             dc_profile::close(key);
-            dc_profile::open(find);
-            auto found = output.resolved_styles.find(signature);
-            dc_profile::close(find);
-            if (found != output.resolved_styles.end()) {
-                dc_profile::open(hit);
-                node.style = found->second;
-                node.computed_font_size = output.font_sizes[node.style];
-                if(node.parent==none)output.base_font_size_px=node.computed_font_size;
-                node.hidden = node.disclosure_hidden || (node.parent != none && elements[node.parent].hidden) || output.info[node.style].display == "none";
-                dc_profile::close(hit);
-                ++resolved_hits;
-                ++output.elements;
-                continue;
-            }
             dc_profile::open(computed_span);
             Properties computed;
             const Properties* parent_props = node.parent != none ? &output.computed[parent_style] : nullptr;
@@ -1964,13 +1966,8 @@ struct SourceCompiler {
                 computed["text-align"] = "center";
             if ((node.tag == "ul" || node.tag == "ol") &&
                 !collector.contains("list-style-type") && !collector.contains("list-style")) {
-                unsigned depth = 0;
-                for (auto ancestor = node.parent; ancestor != none && depth < 2; ancestor = elements[ancestor].parent) {
-                    const auto& tag = elements[ancestor].tag;
-                    if (tag == "ul" || tag == "ol") ++depth;
-                }
                 computed["list-style-type"] = node.tag == "ol" ? "decimal" :
-                    depth == 0 ? "disc" : depth == 1 ? "circle" : "square";
+                    list_depth == 0 ? "disc" : list_depth == 1 ? "circle" : "square";
             }
             if (node.tag == "ruby" || node.tag == "rt" || node.tag == "table") {
                 if (!collector.contains("text-indent")) computed["text-indent"] = "0px";
@@ -2091,16 +2088,32 @@ struct SourceCompiler {
         dc_profile::count("resolve.elements", static_cast<int64_t>(elements.size()));
         dc_profile::count("resolve.hits", static_cast<int64_t>(resolved_hits));
     }
-    void compile(const SourceRange& range, const std::vector<RuleCandidate>& candidates,
-        const std::vector<fastmatch::Rule>& programs, const fastmatch::Table& match_table,
-        const std::vector<std::vector<std::vector<uint32_t>>>& alternative_slots,
-        const std::vector<GeneratedRule>& generated_rules, const std::vector<SheetDecl>& decls,
-        const DeclPtrIndex& ptr_index, bool verify_candidates) {
+    void compile(const SourceRange& range, const ParsedSheet* sheet, TextTemplate& previous, bool verify_candidates) {
         dc_profile::Span styled_dom, styled_attach, styled_resolve, styled_hidden, styled_flow;
-        sheet_decls = &decls;
-        sheet_ptr_index = &ptr_index;
-        matcher = &match_table;
+        const auto& candidates = sheet->candidates;
+        const auto& programs = sheet->programs;
+        const auto& alternative_slots = sheet->alternative_slots;
+        const auto& generated_rules = sheet->generated;
+        sheet_decls = &sheet->sheet_decls;
+        sheet_ptr_index = &sheet->decl_ptr_index;
+        matcher = &sheet->matcher;
         structured_line_breaks=range.json;
+        const char* dict_name = (options.dictionary_names && source < options.dictionary_names_count)
+            ? options.dictionary_names[source] : nullptr;
+        const std::string_view dictionary = dict_name ? dict_name : "";
+        const bool simple = !verify_candidates && !range.card && range.end_operation == range.first_operation + 1 &&
+            input.operations[range.first_operation].kind == OpKind::text &&
+            !input.value(input.operations[range.first_operation].token).empty();
+        if (simple && previous.sheet == sheet && previous.dictionary == dictionary &&
+            previous.width == viewport_width && previous.json == range.json) {
+            output.base_font_size_px = previous.root_size;
+            output.elements += previous.elements;
+            block_style = previous.style;
+            output.flow.push_back({2, block_style, source, none});
+            add_text(input.value(input.operations[range.first_operation].token), block_style, 0);
+            output.flow.push_back({3, block_style, source, none});
+            return;
+        }
         dc_profile::Span doc_create;
         dc_profile::open(doc_create);
         Dom doc;
@@ -2134,6 +2147,7 @@ struct SourceCompiler {
         append(lxb_dom_interface_node(popup), lxb_dom_interface_node(entries));
         append(lxb_dom_interface_node(entries), lxb_dom_interface_node(article));
         append(lxb_dom_interface_node(article), lxb_dom_interface_node(entry_body));
+        elements.reserve(range.end_operation - range.first_operation + 12);
         elements.push_back({html,none,none,0,"html"});
         elements.push_back({body,0,none,0,"body"});
         elements.push_back({popup,1,none,0,"div"});
@@ -2143,8 +2157,6 @@ struct SourceCompiler {
         uint32_t root_element = 5;
         uint32_t definition_list_id = none, definition_item_id = none;
         if (!range.card) {
-            const char* dict_name = (options.dictionary_names && source < options.dictionary_names_count)
-                ? options.dictionary_names[source] : nullptr;
             // Mirror the WebView ancestry of one glossary so custom CSS written against
             // .yomitan-popup / .yomitan-glossary / .gloss-content / .definition-item and
             // [data-dictionary="..."] resolves the same way.
@@ -2188,7 +2200,6 @@ struct SourceCompiler {
         std::vector<uint32_t> stack{root_element};
         const size_t first = range.first_operation, last = range.end_operation;
         operation_elements.reserve(last - first);
-        elements.reserve(last - first + 8);
         uint32_t next_disclosure = 0;
         dc_profile::open(styled_dom);
         for (size_t at = first; at < last; ++at) {
@@ -2350,7 +2361,7 @@ struct SourceCompiler {
         };
         dc_profile::Span index_span;
         dc_profile::open(index_span);
-        build_index(match_table);
+        build_index(*matcher);
         dc_profile::close(index_span);
         dc_profile::add("attach.index", index_span.total);
         flat_declarations.reserve(elements.size() * 8);
@@ -2763,6 +2774,9 @@ struct SourceCompiler {
                 wrap_definition_item = true;
             }
         }
+        if (simple && !wrap_definition_item && elements.size() == base_element_count)
+            previous = {sheet, dictionary, viewport_width, output.base_font_size_px, range.json,
+                        elements[root_element].style, base_element_count};
         block_style = wrap_definition_item ? elements[definition_item_id].style : elements[root_element].style;
         output.flow.push_back({2,block_style,source,none});
         if (wrap_definition_item) generated(elements[definition_item_id].before, definition_item_id);
@@ -3112,14 +3126,14 @@ int dc_compile_styled_for_widths(const dc_document* input, dc_stylesheets* sheet
         if(!std::isfinite(options->minimum_font_size_px) || options->minimum_font_size_px<0)throw std::invalid_argument("Invalid minimum font size");
         auto result=std::make_unique<dc_prepared_document>();
         result->source_count=count;
+        TextTemplate previous;
         for(size_t i=0;i<count;++i) {
             if(error) error->source=static_cast<uint32_t>(i);
             if(indices[i]>=sheets->sheets.size()) throw std::out_of_range("Invalid stylesheet index");
             const auto* sheet=sheets->sheets[indices[i]];
             result->unsupported += sheet->unsupported;
             SourceCompiler compiler{input->storage,*result,static_cast<uint32_t>(i),*options,widths ? widths[i] : 0};
-            compiler.compile(input->storage.sources[i],sheet->candidates,sheet->programs,sheet->matcher,sheet->alternative_slots,
-        sheet->generated,sheet->sheet_decls,sheet->decl_ptr_index,sheets->verify_candidates);
+            compiler.compile(input->storage.sources[i], sheet, previous, sheets->verify_candidates);
         }
         result->resolved=std::make_unique<dictionary_core::ResolvedStyles>(dc_prepared_document_view(result.get()));
         *output=result.release();return 0;
