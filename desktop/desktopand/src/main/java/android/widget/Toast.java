@@ -1,8 +1,9 @@
 package android.widget;
 
 import android.content.Context;
+import desktopand.ToastHooks;
 
-/** Desktop Android runtime leaf: Toast message emitter (logs to stderr). */
+/** Desktop Android runtime leaf: Toast message emitter (stderr log plus Compose overlay hook). */
 public class Toast {
     public static final int LENGTH_SHORT = 0;
     public static final int LENGTH_LONG = 1;
@@ -33,7 +34,9 @@ public class Toast {
 
     public void show() {
         if (text != null && text.length() > 0) {
-            System.err.println("[toast] " + text);
+            String msg = text.toString();
+            System.err.println("[toast] " + msg);
+            ToastHooks.post(msg);
         }
     }
 

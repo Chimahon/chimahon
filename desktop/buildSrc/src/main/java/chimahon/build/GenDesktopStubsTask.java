@@ -252,7 +252,7 @@ public abstract class GenDesktopStubsTask extends DefaultTask {
                 const val COMMIT_SHA: String = ""
                 const val DEBUG: Boolean = false
                 const val DICTIONARY_RENDERER_SOURCE_SHA256: String = ""
-                const val HAS_LOCAL_OCR: Boolean = false
+                const val HAS_LOCAL_OCR: Boolean = true
                 const val NATIVE_RENDERER_DIAGNOSTICS: Boolean = false
                 const val UPDATER_ENABLED: Boolean = false
                 const val VERSION_CODE: Int = 0

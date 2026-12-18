@@ -251,3 +251,6 @@ savedstate = { module = "androidx.savedstate:savedstate", version.ref = "vsaveds
 skikoAwt = { module = "org.jetbrains.skiko:skiko-awt", version.ref = "vskiko" }
 kxml2 = { module = "net.sf.kxml:kxml2", version = "2.3.0" }
 pagingCommon = { module = "androidx.paging:paging-common", version = "3.4.1" }
+mp3spi = { module = "com.googlecode.soundlibs:mp3spi", version = "1.9.5.4" }
+vorbisspi = { module = "com.googlecode.soundlibs:vorbisspi", version = "1.0.3.3" }
+concentus = { module = "io.github.jaredmdobson:concentus", version = "1.0.2" }

@@ -76,7 +76,12 @@ implementation to keep/complete, not a deletion.
 Rule from section C still applies: none of these are committed as copied
 Chimahon code; the fork's `:app-desktop` owns them as platform implementation.
 
-## E. Leaves added for covers/reader (2026-12-15)
+## E. Leaves added for covers/reader (2026-12-15 -> 2026-12-18)
+
+- `android.media.MediaPlayer` + `android.os.ParcelFileDescriptor` desktop audio/fd helpers (`mp3spi`/`vorbisspi`/`concentus` over `javax.sound.sampled` for WAV/MP3/Ogg Vorbis/Ogg Opus, local files and `http(s)://` streams) backing real SQLite `word_audio_jni`.
+- `android.widget.Toast` + `desktopand.ToastHooks` driving `DesktopToastOverlay` in `Main.kt`, giving visual bottom-center toast feedback across OCR downloads/imports and app actions.
+- `android.widget.ScrollView`, `android.widget.HorizontalScrollView`, `android.view.View`, `android.view.ViewGroup`, `desktopand.ViewHooks` multi-listener invalidation/layout hooks, and `DesktopViewHost` / `AndroidView` scroll wheel + direct canvas repainting for native EPUB (`DesktopNovelReaderScreen`).
+- `GenDesktopStubsTask` emits `BuildConfig.HAS_LOCAL_OCR = true` feeding `DesktopModelDownloader` (`v2.8` desktop zip URLs), `desktop.ocr.ScreenAiNative`, `chimahon.local.ocr.LensEngine`, and `chimahon.local.ocr.PaddleOcrEngine`.
 
 - `android.app.ActivityManager` + `MemoryInfo` (host memory); `Context.getSystemService(ACTIVITY_SERVICE/class)`.
 - `android.provider.Settings.Global.getFloat/getInt/getString` (fallback defaults).
