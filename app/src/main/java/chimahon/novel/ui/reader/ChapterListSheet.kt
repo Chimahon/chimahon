@@ -1,141 +1,162 @@
 package chimahon.novel.ui.reader
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import eu.kanade.presentation.components.AdaptiveSheet
+import tachiyomi.i18n.MR
+import tachiyomi.i18n.kmk.KMR
+import tachiyomi.presentation.core.i18n.stringResource
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChapterListSheet(
     viewModel: ReaderViewModel,
     onDismiss: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val chapters = viewModel.document.linearSpineItems
+    val toc = remember(viewModel.document) { viewModel.getFlattenedToc() }
+    val useToc = toc.isNotEmpty()
+    val initialIndex = remember(toc, chapters, viewModel.index) {
+        if (useToc) {
+            toc.indexOfFirst { entry ->
+                entry.href?.let { viewModel.getSpineIndexForHref(it) } == viewModel.index
+            }.coerceAtLeast(0)
+        } else {
+            viewModel.index.coerceIn(0, (chapters.size - 1).coerceAtLeast(0))
+        }
+    }
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialIndex)
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-    ) {
-        Column(modifier = Modifier.padding(bottom = 32.dp)) {
-            Text(
-                text = "Chapters",
-                style = MaterialTheme.typography.titleLarge,
-                modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp),
-            )
+    AdaptiveSheet(onDismissRequest = onDismiss) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 16.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(MR.strings.chapters),
+                    style = MaterialTheme.typography.titleLarge,
+                )
+                Text(
+                    text = "${if (useToc) toc.size else chapters.size}",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            HorizontalDivider()
 
-            val toc = viewModel.getFlattenedToc()
-            if (toc.isNotEmpty()) {
-                LazyColumn(
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    items(toc) { entry ->
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 160.dp, max = 500.dp),
+                contentPadding = PaddingValues(vertical = 8.dp),
+            ) {
+                if (useToc) {
+                    itemsIndexed(toc) { _, entry ->
                         val spineIndex = entry.href?.let { viewModel.getSpineIndexForHref(it) } ?: 0
                         val isCurrent = spineIndex == viewModel.index
-                        val title = entry.label
                         val fragment = entry.href?.substringAfter('#', "")?.takeIf { it.isNotEmpty() }
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    viewModel.jumpToChapter(spineIndex, fragment)
-                                    onDismiss()
-                                }
-                                .padding(horizontal = 24.dp, vertical = 16.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = title,
-                                style = if (isCurrent) {
-                                    MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold)
-                                } else {
-                                    MaterialTheme.typography.bodyLarge
-                                },
-                                color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.weight(1f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (viewModel.isLocalBook) {
-                                Spacer(modifier = Modifier.width(16.dp))
-                                val charCount = viewModel.accumulatedCharCounts[spineIndex]
-                                Text(
-                                    text = charCount?.toString() ?: "...",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
+                        ChapterRow(
+                            title = entry.label,
+                            isCurrent = isCurrent,
+                            charCount = if (viewModel.isLocalBook) viewModel.accumulatedCharCounts[spineIndex] else null,
+                            showCharCount = viewModel.isLocalBook,
+                            onClick = {
+                                viewModel.jumpToChapter(spineIndex, fragment)
+                                onDismiss()
+                            },
+                        )
                     }
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
+                } else {
                     itemsIndexed(chapters) { index, _ ->
                         val isCurrent = index == viewModel.index
-                        val title = viewModel.getChapterTitle(index) ?: viewModel.document.getChapterHref(index) ?: "Chapter $index"
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    viewModel.jumpToChapter(index)
-                                    onDismiss()
-                                }
-                                .padding(horizontal = 24.dp, vertical = 16.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = title,
-                                style = if (isCurrent) {
-                                    MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold)
-                                } else {
-                                    MaterialTheme.typography.bodyLarge
-                                },
-                                color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.weight(1f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (viewModel.isLocalBook) {
-                                Spacer(modifier = Modifier.width(16.dp))
-                                val charCount = viewModel.accumulatedCharCounts[index]
-                                Text(
-                                    text = charCount?.toString() ?: "...",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
+                        val title = viewModel.getChapterTitle(index)
+                            ?: viewModel.document.getChapterHref(index)
+                            ?: stringResource(KMR.strings.novel_chapter_fallback, index + 1)
+                        ChapterRow(
+                            title = title,
+                            isCurrent = isCurrent,
+                            charCount = if (viewModel.isLocalBook) viewModel.accumulatedCharCounts[index] else null,
+                            showCharCount = viewModel.isLocalBook,
+                            onClick = {
+                                viewModel.jumpToChapter(index)
+                                onDismiss()
+                            },
+                        )
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ChapterRow(
+    title: String,
+    isCurrent: Boolean,
+    charCount: Int?,
+    showCharCount: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (isCurrent) {
+                    Modifier.background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f))
+                } else {
+                    Modifier
+                },
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 24.dp, vertical = 14.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = title,
+            style = if (isCurrent) {
+                MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold)
+            } else {
+                MaterialTheme.typography.bodyLarge
+            },
+            color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (showCharCount) {
+            Spacer(modifier = Modifier.width(16.dp))
+            Text(
+                text = charCount?.toString() ?: "—",
+                style = MaterialTheme.typography.labelMedium,
+                color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
