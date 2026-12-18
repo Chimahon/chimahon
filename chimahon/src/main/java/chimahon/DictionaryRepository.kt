@@ -3,19 +3,23 @@ package chimahon
 import android.util.Base64
 import android.util.Log
 import chimahon.anki.AnkiProfile
+import chimahon.diagnostics.LookupProfiler
 import chimahon.dictionary.DICTIONARY_TYPES_MARKER
+import chimahon.dictionary.DeinflectorRegistry
 import chimahon.dictionary.DictionaryCommitter
 import chimahon.dictionary.DictionaryType
+import chimahon.dictionary.ko.KoreanAnalyzerDeinflector
+import chimahon.dictionary.ko.KoreanParserMode
+import chimahon.dictionary.lookupDeinflectedTerms
 import chimahon.dictionary.probeDictionaryTypes
 import chimahon.dictionary.readDictionaryTypes
 import chimahon.dictionary.resolveDictionaryDeinflections
 import chimahon.dictionary.touchDictionariesDir
 import chimahon.dictionary.writeDictionaryTypes
-import chimahon.diagnostics.LookupProfiler
-import chimahon.dictionary.ko.KoreanAnalyzerDeinflector
-import chimahon.dictionary.ko.KoreanParserMode
 import chimahon.ocr.effectiveSearchResolution
+import chimahon.ocr.isLanguageWholeWordScan
 import chimahon.ocr.nextWordBoundarySubstring
+import chimahon.ocr.normalizeOcrLanguageCode
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -107,13 +111,15 @@ class DictionaryRepository(
             val pathsChanged = paths != configuredPaths
             val profileChanged = profileId.isNotEmpty() && profileId != lastWarmedProfileId
             if (!pathsChanged && !profileChanged) return
-            LookupProfiler.section(profilingId, "engine.rebuild") { HoshiDicts.rebuildQuery(
-                session = activeSession,
-                termPaths = paths.termPaths.toTypedArray(),
-                freqPaths = paths.freqPaths.toTypedArray(),
-                pitchPaths = paths.pitchPaths.toTypedArray(),
-                kanjiPaths = paths.kanjiPaths.toTypedArray(),
-            ) }
+            LookupProfiler.section(profilingId, "engine.rebuild") {
+                HoshiDicts.rebuildQuery(
+                    session = activeSession,
+                    termPaths = paths.termPaths.toTypedArray(),
+                    freqPaths = paths.freqPaths.toTypedArray(),
+                    pitchPaths = paths.pitchPaths.toTypedArray(),
+                    kanjiPaths = paths.kanjiPaths.toTypedArray(),
+                )
+            }
             cachedStyles = LookupProfiler.section(profilingId, "engine.styles") { HoshiDicts.getStyles(activeSession).toList() }
             configuredPaths = paths
             if (profileId.isNotEmpty()) lastWarmedProfileId = profileId
@@ -129,6 +135,7 @@ class DictionaryRepository(
         languageCode: String = "",
         profilingId: Long = 0,
         maxResults: Int = 20,
+        wholeWordPrefixes: Boolean = false,
     ): LookupResult2 {
         val requestId = profilingId.takeIf { it != 0L } ?: LookupProfiler.start(query)
 
@@ -137,116 +144,71 @@ class DictionaryRepository(
         // rebuild turned out to be needed - which is exactly the case warmUp exists for.
         LookupProfiler.section(requestId, "repo.warmup") { warmUp(paths, profilingId = requestId) }
 
-        return LookupProfiler.section(requestId, "repo.lookup") { readLocked(requestId) {
-            // warmUp above always creates the session (it treats session == null as "needs
-            // rebuild"), so by here it exists. Creating it here instead would be a bug: this is a
-            // read lock, so two concurrent lookups could both observe null and each call
-            // createLookupObject, leaking a native session. Taking the write lock to create it would
-            // deadlock against the read lock already held.
-            val activeSession = session ?: return@readLocked LookupResult2(
-                results = emptyList(),
-                styles = emptyList(),
-                mediaDataUris = emptyMap(),
-                error = null,
-                profilingId = requestId,
-            )
-
-        val effectiveLang = languageCode.lowercase()
-
-        val genericDeinflector = if (effectiveLang == "ja") null else LookupProfiler.section(requestId, "deinflector.init") { if (effectiveLang == "ko" && koreanParserMode() == KoreanParserMode.Analyzer) {
-            KoreanAnalyzerDeinflector
-        } else {
-            chimahon.dictionary.DeinflectorRegistry.get(effectiveLang)
-        } }
-
-        val usedNativeLookup = effectiveLang == "ja" || genericDeinflector == null
-
-        fun nativeLookup() = LookupProfiler.section(requestId, "jni.lookup") {
-            if (requestId != 0L) HoshiDicts.lookupProfiled(activeSession, query, maxResults, 25, requestId).toList()
-            else HoshiDicts.lookup(activeSession, query, maxResults, 25).toList()
-        }
-
-        var dictionaryDeinflectionsApplied = false
-        val results = if (usedNativeLookup) {
-            val nativeRaw = nativeLookup()
-            val resolution = resolveDictionaryDeinflections(
-                rawResults = nativeRaw,
-                queryTerms = { candidate ->
-                    LookupProfiler.section(requestId, "jni.query") { HoshiDicts.query(activeSession, candidate) }
-                },
-                preProcess = null,
-                maxResults = maxResults,
-            )
-            dictionaryDeinflectionsApplied = resolution.modified
-            resolution.results
-        } else {
-            val deinflector = checkNotNull(genericDeinflector)
-            val finalResults = mutableListOf<chimahon.LookupResult>()
-            for (i in query.length downTo 1) {
-                val substring = query.substring(0, i)
-                val candidates = mutableMapOf<String, chimahon.dictionary.DeinflectionResult>()
-                for (preprocessed in deinflector.preProcess(substring).distinct()) {
-                    for (deinflected in deinflector.deinflect(preprocessed, effectiveLang)) {
-                        if (deinflected.text !in candidates) {
-                            candidates[deinflected.text] = deinflected
-                        }
-                    }
-                }
-                if (candidates.isNotEmpty()) {
-                    val substringResults = candidates.flatMap { (candidateText, deinflected) ->
-                        LookupProfiler.section(requestId, "jni.query") { HoshiDicts.query(activeSession, candidateText) }.map { termResult ->
-                            chimahon.LookupResult(
-                                matched = substring,
-                                deinflected = candidateText,
-                                process = emptyArray(),
-                                term = termResult,
-                                preprocessorSteps = 0,
-                            )
-                        }
-                    }
-                    finalResults.addAll(substringResults)
-                }
-            }
-            val resolution = resolveDictionaryDeinflections(
-                rawResults = finalResults,
-                queryTerms = { candidate ->
-                    LookupProfiler.section(requestId, "jni.query") { HoshiDicts.query(activeSession, candidate) }
-                },
-                preProcess = { deinflector.preProcess(it) },
-                maxResults = maxResults,
-            )
-            if (resolution.modified) {
-                resolution.results
-            } else {
-                finalResults.distinctBy { it.term.expression to it.term.reading }.take(maxResults)
+        return LookupProfiler.section(requestId, "repo.lookup") {
+            readLocked(requestId) {
+                lookupInSession(query, normalizeOcrLanguageCode(languageCode), requestId, maxResults, wholeWordPrefixes)
             }
         }
-
-        // Media loading is now deferred — don't block on I/O here
-        // Last expression, not a `return`: a non-local return would make the lambda's inferred type
-        // Nothing and `readLocked` would fail to unify with LookupResult2.
-        LookupResult2(
-            results = results,
-            styles = cachedStyles,
-            mediaDataUris = emptyMap(),  // Empty on critical path
-            error = null,
-            profilingId = requestId,
-            session = if (usedNativeLookup && !dictionaryDeinflectionsApplied) activeSession else 0L,
-        )
-        } }
     }
 
-    /**
-     * Runs [lookup] honoring the profile's effective search resolution.
-     * With "word" resolution (yomitan `translation.searchResolution='word'`), when
-     * a query yields no results it is retried cutting at word boundaries. Returns
-     * the last empty (or first non-empty) result.
-     *
-     * This is also the duplicate-query handoff used by reader hosts and [OcrLookupPopup]:
-     * both call the same canonical query, so the popup can consume the host's immediately
-     * preceding identical lookup instead of repeating the native query. Only the latest
-     * successful result is retained, and a hit is consumed rather than cached indefinitely.
-     */
+    private fun deinflectorFor(language: String) = when {
+        language == "ja" -> null
+        language == "ko" && koreanParserMode() == KoreanParserMode.Analyzer -> KoreanAnalyzerDeinflector
+        else -> DeinflectorRegistry.get(language)
+    }
+
+    /** Called under the session read lock. Only warmUp may create a session. */
+    private fun lookupInSession(
+        query: String,
+        language: String,
+        requestId: Long,
+        maxResults: Int,
+        wholeWordPrefixes: Boolean,
+    ): LookupResult2 {
+        val activeSession = session ?: return LookupResult2(
+            results = emptyList(),
+            styles = emptyList(),
+            mediaDataUris = emptyMap(),
+            error = null,
+            profilingId = requestId,
+        )
+        val deinflector = LookupProfiler.section(requestId, "deinflector.init") { deinflectorFor(language) }
+        fun queryTerms(candidate: String) = LookupProfiler.section(requestId, "jni.query") {
+            HoshiDicts.query(activeSession, candidate)
+        }
+
+        val raw = if (deinflector == null) {
+            LookupProfiler.section(requestId, "jni.lookup") {
+                if (requestId != 0L) {
+                    HoshiDicts.lookupProfiled(activeSession, query, maxResults, 25, requestId).toList()
+                } else {
+                    HoshiDicts.lookup(activeSession, query, maxResults, 25).toList()
+                }
+            }
+        } else {
+            lookupDeinflectedTerms(query, language, deinflector, wholeWordPrefixes, ::queryTerms)
+        }
+        val resolution = resolveDictionaryDeinflections(
+            rawResults = raw,
+            queryTerms = ::queryTerms,
+            preProcess = deinflector?.let { it::preProcess },
+            maxResults = maxResults,
+        )
+        val results = if (deinflector == null || resolution.modified) {
+            resolution.results
+        } else {
+            raw.distinctBy { it.term.expression to it.term.reading }.take(maxResults)
+        }
+        return LookupResult2(
+            results = results,
+            styles = cachedStyles,
+            mediaDataUris = emptyMap(),
+            error = null,
+            profilingId = requestId,
+            session = if (deinflector == null && !resolution.modified) activeSession else 0L,
+        )
+    }
+
     /**
      * Returns the longest matched code-point length at the start of [query] without materializing
      * glossaries, frequencies, pitches, or overwriting the active lookup / coalesced cache.
@@ -261,15 +223,9 @@ class DictionaryRepository(
         warmUp(paths)
         return readLocked {
             val activeSession = session ?: return@readLocked 0
-            val effectiveLang = languageCode.lowercase()
-            val genericDeinflector = if (effectiveLang == "ja") null else {
-                if (effectiveLang == "ko" && koreanParserMode() == KoreanParserMode.Analyzer) {
-                    KoreanAnalyzerDeinflector
-                } else {
-                    chimahon.dictionary.DeinflectorRegistry.get(effectiveLang)
-                }
-            }
-            if (effectiveLang == "ja" || genericDeinflector == null) {
+            val effectiveLang = normalizeOcrLanguageCode(languageCode)
+            val genericDeinflector = deinflectorFor(effectiveLang)
+            if (genericDeinflector == null) {
                 HoshiDicts.matchLength(activeSession, query, scanLength)
             } else {
                 val maxCp = minOf(scanLength, query.codePointCount(0, query.length))
@@ -293,6 +249,10 @@ class DictionaryRepository(
         }
     }
 
+    /**
+     * Search space-delimited terms by complete prefixes when the profile requests words.
+     * The reader and popup share one result for identical consecutive requests.
+     */
     fun lookupWithSearchResolution(
         query: String,
         paths: DictionaryPaths,
@@ -323,8 +283,14 @@ class DictionaryRepository(
         paths.termPaths.forEachIndexed { index, path -> LookupProfiler.mark(requestId, "dictionary.term.$index", path) }
         paths.freqPaths.forEachIndexed { index, path -> LookupProfiler.mark(requestId, "dictionary.freq.$index", path) }
         paths.pitchPaths.forEachIndexed { index, path -> LookupProfiler.mark(requestId, "dictionary.pitch.$index", path) }
-        fun lookupOne(text: String) = lookup(text, paths, activeProfile.languageCode, requestId, maxResults = maxResults)
-        val result = if (effectiveSearchResolution(activeProfile.searchResolution, activeProfile.languageCode) != AnkiProfile.SEARCH_RESOLUTION_WORD) {
+        val language = normalizeOcrLanguageCode(activeProfile.languageCode)
+        val wordSearch = effectiveSearchResolution(activeProfile.searchResolution, language) ==
+            AnkiProfile.SEARCH_RESOLUTION_WORD
+        // Generic lookup can visit every word prefix in a single pass. Keep the
+        // native and CJK fallback paths independent of space-delimited tokenization.
+        val wholeWordPrefixes = wordSearch && isLanguageWholeWordScan(language) && DeinflectorRegistry.get(language) != null
+        fun lookupOne(text: String) = lookup(text, paths, language, requestId, maxResults, wholeWordPrefixes)
+        val result = if (!wordSearch || wholeWordPrefixes) {
             lookupOne(query)
         } else {
             var current = query
