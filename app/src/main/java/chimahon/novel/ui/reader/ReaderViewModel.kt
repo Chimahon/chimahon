@@ -464,21 +464,8 @@ class ReaderViewModel(
 
         val stats = runBlocking(Dispatchers.IO) { loadPersistedStatistics() }
         if (stats != null) {
-            fullStatistics.addAll(stats)
-
-            // Migration: Heuristic to detect milliseconds stored as seconds
-            val migrated = fullStatistics.map {
-                val speed = if (it.readingTime > 0) (it.charactersRead / it.readingTime * 3600) else 10000.0
-                if (speed < 500.0 && it.readingTime > 0) {
-                    Log.i("ReaderViewModel", "TTSU-STATS: Migrating entry '${it.dateKey}' from MS to Seconds (Speed: $speed)")
-                    it.copy(readingTime = it.readingTime / 1000.0)
-                } else {
-                    it
-                }
-            }
-            fullStatistics.clear()
-            // Deduplicate: keep the entry with the latest lastStatisticModified per dateKey
-            val deduplicated = migrated.groupBy { it.dateKey }.mapValues { (_, entries) ->
+            // Persisted duration is in seconds. Reading speed cannot identify legacy units.
+            val deduplicated = stats.groupBy { it.dateKey }.mapValues { (_, entries) ->
                 entries.maxBy { it.lastStatisticModified }
             }.values.toList()
             fullStatistics.addAll(deduplicated)
@@ -1494,9 +1481,8 @@ class ReaderViewModel(
                         entry to (charDelta to timeDelta)
                     }
                 }
-                flushedStatsByDate = seed + stats.associate {
-                    it.dateKey to (it.charactersRead to it.readingTime)
-                }
+                val committed = seed.toMutableMap()
+                flushedStatsByDate = committed
                 deltas.forEach { (entry, delta) ->
                     repo.upsert(
                         novelId = novelId,
@@ -1509,6 +1495,8 @@ class ReaderViewModel(
                         maxReadingSpeed = entry.maxReadingSpeed,
                         completedBook = entry.completedBook,
                     )
+                    val previous = committed[entry.dateKey] ?: (0 to 0.0)
+                    committed[entry.dateKey] = (previous.first + delta.first) to (previous.second + delta.second)
                 }
             }.onFailure { Log.w("NovelReader", "stats persist failed", it) }
         }

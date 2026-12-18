@@ -31,10 +31,11 @@ BEGIN
 END;
 
 CREATE TRIGGER update_novel_chapter_and_novel_version AFTER UPDATE ON novel_chapters
-WHEN (
+WHEN new.version = old.version AND (
     new.read != old.read OR
     new.bookmark != old.bookmark OR
-    new.last_page_read != old.last_page_read
+    new.last_page_read != old.last_page_read OR
+    new.progress != old.progress
 )
 BEGIN
     UPDATE novel_chapters SET version = version + 1
