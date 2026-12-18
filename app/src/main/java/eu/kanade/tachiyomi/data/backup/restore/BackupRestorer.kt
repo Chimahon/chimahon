@@ -54,7 +54,7 @@ class BackupRestorer(
     private val animeExtensionRepoRestorer: AnimeExtensionRepoRestorer = AnimeExtensionRepoRestorer(),
     private val novelExtensionRepoRestorer: NovelExtensionRepoRestorer = NovelExtensionRepoRestorer(),
     private val mangaRestorer: MangaRestorer = MangaRestorer(isSync),
-    private val animeRestorer: AnimeRestorer = AnimeRestorer(),
+    private val animeRestorer: AnimeRestorer = AnimeRestorer(isSync = isSync),
     // SY -->
     private val savedSearchRestorer: SavedSearchRestorer = SavedSearchRestorer(),
     // SY <--
@@ -190,10 +190,19 @@ class BackupRestorer(
             }
             // Chimahon -->
             if (options.novels) {
-                restoreNovels(backup.backupNovels, backup.backupNovelCategories)
+                // Legacy snapshots sometimes included an online novel twice.
+                val online = backup.backupSourceNovels.filter { it.source != tachiyomi.domain.novel.model.Novel.LOCAL_SOURCE_ID }
+                val local = backup.backupNovels.filterNot { book ->
+                    book.localFolder == null && book.chapters.isNotEmpty() &&
+                        book.chapters.none { it.url.startsWith("local://") } &&
+                        online.any { it.title == book.title && it.author == book.author }
+                }
+                restoreNovels(local, backup.backupNovelCategories).join()
             }
             if (options.sourceNovelLibrary) {
-                restoreSourceNovels(backup.backupSourceNovels)
+                restoreSourceNovels(backup.backupSourceNovels.filterNot {
+                    it.source == tachiyomi.domain.novel.model.Novel.LOCAL_SOURCE_ID && options.novels
+                })
             }
             if (options.history && backup.backupSearchHistory.isNotEmpty()) {
                 restoreSearchHistory(backup.backupSearchHistory)

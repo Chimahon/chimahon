@@ -5,20 +5,17 @@ import android.util.Log
 import chimahon.novel.data.BookMetadata
 import chimahon.novel.data.BookStorage
 import chimahon.novel.data.NovelCategory
-import chimahon.novel.manager.NovelSourceManager
-import chimahon.novel.ui.detail.SourceChapterBookBuilder
 import eu.kanade.tachiyomi.data.backup.models.BackupChapter
-import eu.kanade.tachiyomi.util.lang.Hash
 import eu.kanade.tachiyomi.data.backup.models.BackupNovel
 import eu.kanade.tachiyomi.data.backup.models.BackupNovelCategory
 import eu.kanade.tachiyomi.data.backup.models.BackupNovelHistory
 import eu.kanade.tachiyomi.data.backup.models.BackupStatEntry
 import eu.kanade.tachiyomi.data.backup.models.toBackupChapter
+import eu.kanade.tachiyomi.util.lang.Hash
 import tachiyomi.domain.novel.model.Novel
-import tachiyomi.domain.novel.model.toSNNovel
-import java.io.File
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
+import java.io.File
 
 class NovelBackupCreator(
     private val context: Context,
@@ -38,23 +35,15 @@ class NovelBackupCreator(
         // Keyed by dir name; sidecar content reads hit the same dir either way.
         val entries = linkedMapOf<String, BookEntry>()
         BookStorage.loadAllBooks(context).mapNotNull { metadata ->
+            if (metadata.novelSourceId != null || metadata.id.startsWith("src_")) return@mapNotNull null
             val bookDir = BookStorage.getBookDirectory(context, metadata.id)
             if (!bookDir.isDirectory) return@mapNotNull null
             BookEntry(bookDir, metadata)
         }.forEach { entries[it.directory.name] = it }
-        runCatching {
-            val manager = Injekt.get<NovelSourceManager>()
-            novelRepository.getFavorites().forEach { novel ->
-                val dirName = if (novel.isLocal || novel.source == Novel.LOCAL_SOURCE_ID) {
-                    novel.localFolder?.takeIf { it.isNotBlank() }
-                } else {
-                    val source = runCatching { manager.getNovelSource(novel.source) }.getOrNull()
-                        ?: return@forEach
-                    SourceChapterBookBuilder.bookId(source, novel.toSNNovel())
-                } ?: return@forEach
-                val bookDir = BookStorage.getBookDirectory(context, dirName)
-                entries[dirName] = BookEntry(bookDir, BookMetadata.fromRow(novel, dirName))
-            }
+        novelRepository.getFavorites().filter { it.source == Novel.LOCAL_SOURCE_ID }.forEach { novel ->
+            val dirName = novel.localFolder?.takeIf { it.isNotBlank() } ?: return@forEach
+            val bookDir = BookStorage.getBookDirectory(context, dirName)
+            entries[dirName] = BookEntry(bookDir, BookMetadata.fromRow(novel, dirName))
         }
 
         for (entry in entries.values) {
@@ -166,6 +155,7 @@ class NovelBackupCreator(
 
         return BackupNovel(
             id = stableId,
+            localFolder = metadata.id,
             title = metadata.title ?: "",
             author = metadata.author,
             cover = metadata.cover,

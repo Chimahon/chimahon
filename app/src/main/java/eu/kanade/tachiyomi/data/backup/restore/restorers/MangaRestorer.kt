@@ -196,6 +196,7 @@ class MangaRestorer(
 
                 when {
                     dbChapter == null -> chapter // New chapter
+                    isSync && chapter.version < dbChapter.version -> null
                     chapter.forComparison() == dbChapter.forComparison() -> null // Same state; skip
                     else -> updateChapterBasedOnSyncState(chapter, dbChapter) // Update existed chapter
                 }
@@ -210,7 +211,7 @@ class MangaRestorer(
         return if (isSync) {
             chapter.copy(
                 id = dbChapter.id,
-                bookmark = chapter.bookmark || dbChapter.bookmark,
+                bookmark = chapter.bookmark,
                 read = chapter.read,
                 lastPageRead = chapter.lastPageRead,
                 // KMK -->

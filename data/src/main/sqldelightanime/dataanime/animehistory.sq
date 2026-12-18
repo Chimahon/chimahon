@@ -22,6 +22,9 @@ JOIN episodes EP
 ON H.episode_id = EP._id
 WHERE EP.anime_id = :animeId AND EP._id = H.episode_id;
 
+getHistoryByEpisodeId:
+SELECT * FROM animehistory WHERE episode_id = :episodeId;
+
 getHistoryByEpisodeUrl:
 SELECT
 H._id,

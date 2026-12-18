@@ -39,6 +39,15 @@ class SourceNovelRestorer(
             restoreExistingNovel(backupNovel.getNovelImpl(), dbNovel)
         }
         restoreChapters(restoredNovel, backupNovel.chapters)
+        restoreNovelActivity(restoredNovel.id, backupNovel.history, backupNovel.stats)
+        if (backupNovel.categoryNames.isNotEmpty()) {
+            val categories = Injekt.get<tachiyomi.domain.novel.repository.NovelCategoryRepository>()
+            val existing = categories.getAll().associateBy { it.name.trim().lowercase() }
+            val ids = backupNovel.categoryNames.distinctBy { it.trim().lowercase() }.mapIndexed { index, name ->
+                existing[name.trim().lowercase()]?.id ?: categories.create(name, existing.size + index, false)
+            }
+            categories.setNovelCategories(restoredNovel.id, ids)
+        }
     }
 
     private suspend fun restoreNewNovel(novel: Novel): Novel {
@@ -52,7 +61,7 @@ class SourceNovelRestorer(
         } else {
             backupNovel.copyFrom(dbNovel).copy(id = dbNovel.id)
         }
-        novelRepository.update(merged.toUpdate())
+        check(novelRepository.update(merged.toUpdate()))
         return novelRepository.getNovelById(dbNovel.id)
     }
 
@@ -112,12 +121,14 @@ class SourceNovelRestorer(
         val newChapters = mutableListOf<NovelChapter>()
         val updatedChapters = mutableListOf<NovelChapterUpdate>()
 
-        backupChapters.forEach { backupChapter ->
+        backupChapters.groupBy { it.url }.values.forEach { versions ->
+            val backupChapter = versions.maxBy { it.version }
             val chapter = backupChapter.toNovelChapter(novel.id)
             val dbChapter = dbChaptersByUrl[chapter.url]
             if (dbChapter == null) {
                 newChapters.add(chapter)
             } else {
+                if (isSync && chapter.version < dbChapter.version) return@forEach
                 val updated = updateChapterBasedOnSyncState(chapter, dbChapter)
                 if (updated.forComparison() != dbChapter.forComparison()) {
                     updatedChapters.add(updated.toUpdate())
@@ -128,14 +139,14 @@ class SourceNovelRestorer(
         if (newChapters.isNotEmpty()) {
             novelChapterRepository.insertAll(newChapters)
         }
-        updatedChapters.forEach { novelChapterRepository.update(it) }
+        updatedChapters.forEach { check(novelChapterRepository.update(it)) }
     }
 
     private fun updateChapterBasedOnSyncState(chapter: NovelChapter, dbChapter: NovelChapter): NovelChapter {
         return if (isSync) {
             chapter.copy(
                 id = dbChapter.id,
-                bookmark = chapter.bookmark || dbChapter.bookmark,
+                bookmark = chapter.bookmark,
                 sourceOrder = max(chapter.sourceOrder, dbChapter.sourceOrder),
                 dateUpload = minNonZero(chapter.dateUpload, dbChapter.dateUpload),
             )

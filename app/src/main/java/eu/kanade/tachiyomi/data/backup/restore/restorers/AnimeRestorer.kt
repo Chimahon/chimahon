@@ -25,6 +25,7 @@ import java.util.Date
 import kotlin.math.max
 
 class AnimeRestorer(
+    private val isSync: Boolean = false,
     private val handler: AnimeDatabaseHandler = Injekt.get(),
     private val getCategories: GetAnimeCategories = Injekt.get(),
     private val getAnimeByUrlAndSourceId: GetAnimeByUrlAndSourceId = Injekt.get(),
@@ -65,11 +66,15 @@ class AnimeRestorer(
             backupSeasons.forEach { backupSeason ->
                 val dbSeason = findExistingAnime(backupSeason)
                 val season = backupSeason.getAnimeImpl().copy(parentId = restoredAnime.id)
-                if (dbSeason == null) {
+                val restoredSeason = if (dbSeason == null) {
                     restoreNewAnime(season)
                 } else {
                     restoreExistingAnime(season, dbSeason)
                 }
+                restoreAnimeDetails(
+                    restoredSeason, backupSeason.episodes, backupSeason.categories, backupCategories,
+                    backupSeason.history, backupSeason.tracking, backupSeason.excludedScanlators,
+                )
             }
 
             restoreAnimeDetails(
@@ -208,7 +213,7 @@ class AnimeRestorer(
         restoreCategories(anime, categories, backupCategories)
         restoreEpisodes(anime, episodes)
         restoreTracking(anime, tracks)
-        restoreHistory(history)
+        restoreHistory(anime.id, history)
         restoreExcludedScanlators(anime, excludedScanlators)
         updateAnimeInteractor.awaitUpdateFetchInterval(anime, now, currentFetchWindow)
         return anime
@@ -254,6 +259,10 @@ class AnimeRestorer(
                     return@mapNotNull null
                 }
 
+                if (isSync) {
+                    if (episode.version < dbEpisode.version) return@mapNotNull null
+                    return@mapNotNull episode.copy(id = dbEpisode.id)
+                }
                 episode.copyFrom(dbEpisode)
                     .copy(
                         id = dbEpisode.id,
@@ -334,15 +343,14 @@ class AnimeRestorer(
         }
     }
 
-    private suspend fun restoreHistory(backupHistory: List<BackupAnimeHistory>) {
+    private suspend fun restoreHistory(animeId: Long, backupHistory: List<BackupAnimeHistory>) {
         val toUpdate = backupHistory.mapNotNull { history ->
-            val dbHistory = handler.awaitOneOrNull { animehistoryQueries.getHistoryByEpisodeUrl(history.url) }
+            val episode = handler.awaitList {
+                episodesQueries.getEpisodeByUrlAndAnimeId(history.url, animeId)
+            }.firstOrNull() ?: return@mapNotNull null
+            val dbHistory = handler.awaitOneOrNull { animehistoryQueries.getHistoryByEpisodeId(episode._id) }
             val item = history.getHistoryImpl()
-
-            if (dbHistory == null) {
-                val episode = handler.awaitList { episodesQueries.getEpisodeByUrl(history.url) }.firstOrNull()
-                return@mapNotNull episode?.let { item.copy(episodeId = it._id) }
-            }
+            if (dbHistory == null) return@mapNotNull item.copy(episodeId = episode._id)
 
             item.copy(
                 id = dbHistory._id,
