@@ -14,6 +14,13 @@ import java.nio.file.Files
 
 class AnkiCardCreatorSentenceAudioTest {
 
+    @Test
+    fun `cloze kana preserves kana within a word and inflected endings`() {
+        assertEquals("たべる", AnkiCardCreator.calculateBodyKana("食べる", "たべる"))
+        assertEquals("たべた", AnkiCardCreator.calculateBodyKana("食べる", "たべる", "食べた"))
+        assertEquals("おちゃ", AnkiCardCreator.calculateBodyKana("お茶", "おちゃ"))
+    }
+
     @AfterEach
     fun tearDown() {
         AnkiCardCreator.resetBridgeFactoryForTests()
@@ -134,11 +141,41 @@ class AnkiCardCreatorSentenceAudioTest {
         assertEquals(1, bridge.updateNoteCalls)
     }
 
+    @Test
+    fun `missing deck aborts preview and overwrite before any collection search`() = runTest {
+        val bridge = FakeBridge(listOf(listOf(44L)), missingDeck = true)
+        AnkiCardCreator.bridgeFactory = { bridge }
+        AnkiCardCreator.fieldMapParser = { mapOf("Front" to "{expression}") }
+
+        val preview = AnkiCardCreator.checkExistingCardIds(TestContext, listOf("word"), "deck", "deck")
+        val result = addCard(dupCheck = true, dupAction = "overwrite", dupScope = "deck")
+
+        assertEquals(emptyMap<String, Long>(), preview)
+        assertEquals(true, result is AnkiResult.Error)
+        assertEquals(0, bridge.lookups)
+        assertEquals(0, bridge.updateNoteCalls)
+        assertEquals(0, bridge.addNoteCalls)
+    }
+
+    @Test
+    fun `a provider that changed no notes cannot report a successful overwrite`() = runTest {
+        val bridge = FakeBridge(listOf(listOf(44L), listOf(44L)), updateSucceeded = false)
+        AnkiCardCreator.bridgeFactory = { bridge }
+        AnkiCardCreator.fieldMapParser = { mapOf("Front" to "{expression}") }
+
+        val result = addCard(dupCheck = true, dupAction = "overwrite")
+
+        assertEquals(true, result is AnkiResult.Error)
+        assertEquals(1, bridge.updateNoteCalls)
+        assertEquals(0, bridge.addNoteCalls)
+    }
+
     private suspend fun addCard(
         screenshotBytes: ByteArray? = null,
         sentenceAudioBytes: ByteArray? = null,
         dupCheck: Boolean = false,
         dupAction: String = "prevent",
+        dupScope: String = "collection",
     ): AnkiResult = AnkiCardCreator.addToAnki(
         context = TestContext,
         result = lookupResult(),
@@ -147,7 +184,7 @@ class AnkiCardCreatorSentenceAudioTest {
         fieldMapJson = """{"Front":"{expression}","Audio":"{sentence-audio}","Image":"{screenshot}"}""",
         tags = "",
         dupCheck = dupCheck,
-        dupScope = "collection",
+        dupScope = dupScope,
         dupAction = dupAction,
         screenshotBytes = screenshotBytes,
         sentenceAudioBytes = sentenceAudioBytes,
@@ -170,8 +207,11 @@ class AnkiCardCreatorSentenceAudioTest {
 
     private class FakeBridge(
         private val noteLookups: List<List<Long>>,
+        private val missingDeck: Boolean = false,
+        private val updateSucceeded: Boolean = true,
     ) : AnkiCardBridge {
-        private var lookupIndex = 0
+        var lookups = 0
+            private set
         val storedSentenceAudio = mutableListOf<AnkiSentenceAudioSource>()
         val storedBytes = mutableListOf<Pair<String, ByteArray>>()
         var addNoteCalls = 0
@@ -180,9 +220,12 @@ class AnkiCardCreatorSentenceAudioTest {
         override fun hasPermission(): Boolean = true
         override suspend fun ensureDefaultDeckName(): String = "deck"
         override suspend fun ensureLapisModelName(): String = "model"
-        override suspend fun getDeckId(deckName: String): Long = 1L
+        override suspend fun getDeckId(deckName: String): Long {
+            check(!missingDeck) { "Missing deck" }
+            return 1L
+        }
         override suspend fun findNotes(expression: String, modelName: String?, deckId: Long?): List<Long> =
-            noteLookups.getOrElse(lookupIndex++) { emptyList() }
+            noteLookups.getOrElse(lookups++) { emptyList() }
         override suspend fun storeMedia(filename: String, data: ByteArray): String {
             storedBytes += filename to data
             return filename
@@ -195,8 +238,9 @@ class AnkiCardCreatorSentenceAudioTest {
             addNoteCalls++
             return 7L
         }
-        override suspend fun updateNoteFields(noteId: Long, fields: Map<String, String>) {
+        override suspend fun updateNoteFields(noteId: Long, fields: Map<String, String>): Boolean {
             updateNoteCalls++
+            return updateSucceeded
         }
         override fun triggerSync() = Unit
     }
