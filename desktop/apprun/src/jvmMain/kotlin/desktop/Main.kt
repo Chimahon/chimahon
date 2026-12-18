@@ -26,6 +26,7 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
@@ -33,6 +34,7 @@ import androidx.navigationevent.compose.rememberNavigationEventDispatcherOwner
 import cafe.adriel.voyager.navigator.Navigator
 import cafe.adriel.voyager.navigator.NavigatorDisposeBehavior
 import chimahon.novel.ui.reader.NovelReaderActivity
+import desktop.player.DesktopPlayerVoyagerScreen
 import desktop.reader.DesktopNovelVoyagerScreen
 import desktop.reader.DesktopReaderVoyagerScreen
 import desktopand.ResourceTable
@@ -70,10 +72,11 @@ fun main(args: Array<String>) {
     val initialReaderRoute = args.firstOrNull()?.removePrefix("reader:")?.split(":")?.mapNotNull { it.toLongOrNull() }
         ?.takeIf { it.size == 2 }?.let { it[0] to it[1] }
     val initialNovelDir = args.firstOrNull()?.takeIf { it.startsWith("noveldir:") }?.removePrefix("noveldir:")
+    val initialVideoUrl = args.firstOrNull()?.takeIf { it.startsWith("video:") }?.removePrefix("video:")
     // First launch on the default route: choose the Chimahon folder here,
     // before anything is created, so internal and normal files are born in
     // it. No migration is ever needed (or performed).
-    if (!startExtensions && startSourceId == null && startMangaId == null && favoriteMangaId == null && initialReaderRoute == null && initialNovelDir == null) {
+    if (!startExtensions && startSourceId == null && startMangaId == null && favoriteMangaId == null && initialReaderRoute == null && initialNovelDir == null && initialVideoUrl == null) {
         chooseChimahonRoot()
     }
     val app = bootDesktop()
@@ -85,10 +88,18 @@ fun main(args: Array<String>) {
         }
     }
     application {
+        val windowState = rememberWindowState(width = 1100.dp, height = 800.dp)
+        val toggleFullscreen = {
+            windowState.placement = if (windowState.placement == WindowPlacement.Fullscreen) {
+                WindowPlacement.Floating
+            } else {
+                WindowPlacement.Fullscreen
+            }
+        }
         Window(
             onCloseRequest = ::exitApplication,
             title = "Chimahon Desktop",
-            state = rememberWindowState(width = 1100.dp, height = 800.dp),
+            state = windowState,
         ) {
             CompositionLocalProvider(
                 LocalContext provides app,
@@ -117,6 +128,12 @@ fun main(args: Array<String>) {
                                     bookDir = initialNovelDir,
                                     onExitAtRoot = { exitApplication() },
                                 )
+                                initialVideoUrl != null -> DesktopPlayerVoyagerScreen(
+                                    standaloneUrl = initialVideoUrl,
+                                    onToggleFullscreen = toggleFullscreen,
+                                    isFullscreenProvider = { windowState.placement == WindowPlacement.Fullscreen },
+                                    onExitAtRoot = { exitApplication() },
+                                )
                                 startExtensions -> ExtensionsScreen()
                                 startMangaId != null -> MangaScreen(startMangaId, true)
                                 favoriteMangaId != null -> MangaScreen(favoriteMangaId, true)
@@ -135,7 +152,48 @@ fun main(args: Array<String>) {
                                     val mangaId = intent.getLongExtra("manga", -1L)
                                     val chapterId = intent.getLongExtra("chapter", -1L)
                                     val bookDir = intent.getStringExtra(NovelReaderActivity.EXTRA_BOOK_DIR)
-                                    if (mangaId >= 0 && chapterId >= 0) {
+                                    val animeId = intent.getLongExtra("animeId", -1L)
+                                    val episodeId = intent.getLongExtra("episodeId", -1L)
+                                    val standaloneUrl = intent.getStringExtra("standaloneVideoUrl")
+                                        ?.takeIf { it.isNotBlank() }
+                                        ?: intent.dataString?.takeIf {
+                                            intent.getBooleanExtra("standaloneVideo", false) ||
+                                                intent.component?.className?.endsWith(".PlayerActivity") == true
+                                        }
+                                    if (animeId >= 0 && episodeId >= 0) {
+                                        val hostIndex = intent.getIntExtra("hostIndex", -1).takeIf { it >= 0 }
+                                        val vidIndex = intent.getIntExtra("vidIndex", -1).takeIf { it >= 0 }
+                                        val hostListJson = intent.getStringExtra("hostList")
+                                        val top = navigator.lastItem
+                                        if (top !is DesktopPlayerVoyagerScreen ||
+                                            top.animeId != animeId || top.episodeId != episodeId
+                                        ) {
+                                            navigator.push(
+                                                DesktopPlayerVoyagerScreen(
+                                                    animeId = animeId,
+                                                    episodeId = episodeId,
+                                                    hostListJson = hostListJson,
+                                                    hostIndex = hostIndex,
+                                                    vidIndex = vidIndex,
+                                                    onToggleFullscreen = toggleFullscreen,
+                                                    isFullscreenProvider = { windowState.placement == WindowPlacement.Fullscreen },
+                                                ),
+                                            )
+                                        }
+                                    } else if (!standaloneUrl.isNullOrBlank()) {
+                                        val title = intent.getStringExtra("standaloneVideoTitle")
+                                        val top = navigator.lastItem
+                                        if (top !is DesktopPlayerVoyagerScreen || top.standaloneUrl != standaloneUrl) {
+                                            navigator.push(
+                                                DesktopPlayerVoyagerScreen(
+                                                    standaloneUrl = standaloneUrl,
+                                                    standaloneTitle = title,
+                                                    onToggleFullscreen = toggleFullscreen,
+                                                    isFullscreenProvider = { windowState.placement == WindowPlacement.Fullscreen },
+                                                ),
+                                            )
+                                        }
+                                    } else if (mangaId >= 0 && chapterId >= 0) {
                                         val top = navigator.lastItem
                                         if (top !is DesktopReaderVoyagerScreen ||
                                             top.mangaId != mangaId || top.chapterId != chapterId
@@ -165,7 +223,7 @@ fun main(args: Array<String>) {
                             // MainActivity.ShowOnboarding() so the storage
                             // folder can be picked before anything else.
                             // Verification routes skip the gate.
-                            if (!startExtensions && startMangaId == null && favoriteMangaId == null && startSourceId == null && initialReaderRoute == null && initialNovelDir == null) {
+                            if (!startExtensions && startMangaId == null && favoriteMangaId == null && startSourceId == null && initialReaderRoute == null && initialNovelDir == null && initialVideoUrl == null) {
                                 ShowDesktopOnboarding(navigator)
                             }
                             Box(modifier = Modifier.fillMaxSize()) {
