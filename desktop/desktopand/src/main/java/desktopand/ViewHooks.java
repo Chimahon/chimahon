@@ -21,6 +21,22 @@ public final class ViewHooks {
         View.setLayoutHook(hook);
     }
 
+    public static void addInvalidateListener(Runnable listener) {
+        View.addInvalidateListener(listener);
+    }
+
+    public static void removeInvalidateListener(Runnable listener) {
+        View.removeInvalidateListener(listener);
+    }
+
+    public static void addLayoutListener(Runnable listener) {
+        View.addLayoutListener(listener);
+    }
+
+    public static void removeLayoutListener(Runnable listener) {
+        View.removeLayoutListener(listener);
+    }
+
     public static void paint(View root, Graphics graphics) {
         root.paint(graphics);
     }

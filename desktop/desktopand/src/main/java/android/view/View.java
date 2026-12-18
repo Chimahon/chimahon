@@ -418,18 +418,52 @@ public class View {
     // actually repaint. Without this, pending scale/anim steps never draw.
     private static volatile Runnable invalidateHook;
     private static volatile Runnable layoutHook;
+    private static final java.util.concurrent.CopyOnWriteArrayList<Runnable> invalidateListeners =
+            new java.util.concurrent.CopyOnWriteArrayList<>();
+    private static final java.util.concurrent.CopyOnWriteArrayList<Runnable> layoutListeners =
+            new java.util.concurrent.CopyOnWriteArrayList<>();
 
     public static void setInvalidateHook(Runnable hook) { invalidateHook = hook; }
     public static void setLayoutHook(Runnable hook) { layoutHook = hook; }
 
-    public void invalidate() {
+    public static void addInvalidateListener(Runnable listener) {
+        if (listener != null) invalidateListeners.addIfAbsent(listener);
+    }
+
+    public static void removeInvalidateListener(Runnable listener) {
+        if (listener != null) invalidateListeners.remove(listener);
+    }
+
+    public static void addLayoutListener(Runnable listener) {
+        if (listener != null) layoutListeners.addIfAbsent(listener);
+    }
+
+    public static void removeLayoutListener(Runnable listener) {
+        if (listener != null) layoutListeners.remove(listener);
+    }
+
+    private static void dispatchInvalidateHooks() {
         Runnable h = invalidateHook;
         if (h != null) h.run();
+        for (Runnable listener : invalidateListeners) {
+            listener.run();
+        }
+    }
+
+    private static void dispatchLayoutHooks() {
+        Runnable h = layoutHook;
+        if (h != null) h.run();
+        for (Runnable listener : layoutListeners) {
+            listener.run();
+        }
+    }
+
+    public void invalidate() {
+        dispatchInvalidateHooks();
     }
 
     public void postInvalidate() {
-        Runnable h = invalidateHook;
-        if (h != null) h.run();
+        dispatchInvalidateHooks();
     }
 
     public boolean post(Runnable action) {
@@ -449,8 +483,7 @@ public class View {
         layoutRequested = true;
         View p = parentGroup;
         if (p != null) p.requestLayout();
-        Runnable h = layoutHook;
-        if (h != null) h.run();
+        dispatchLayoutHooks();
     }
 
     public void setOnLongClickListener(OnLongClickListener listener) {
