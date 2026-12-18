@@ -21,6 +21,7 @@ import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.data.animedownload.model.AnimeDownload
+import eu.kanade.tachiyomi.data.download.publishDownload
 import eu.kanade.tachiyomi.data.torrentServer.service.TorrentServerService
 import eu.kanade.tachiyomi.network.NetworkHelper
 import eu.kanade.tachiyomi.network.ProgressListener
@@ -40,7 +41,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -65,6 +68,7 @@ import uy.kohesive.injekt.api.get
 import java.io.File
 import java.io.RandomAccessFile
 import java.util.Collections
+import java.util.UUID
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -389,6 +393,7 @@ class AnimeDownloader(
         // extensions-lib 17 server for this episode. Kept local (not a field) so parallel
         // downloads each get their own, and stopped in the finally below because the download
         // itself reads from that url.
+        val tracksDir = File(context.cacheDir, "anime_tracks/${UUID.randomUUID()}")
         var httpServer: HttpServer? = null
         // <-- AY
 
@@ -422,7 +427,7 @@ class AnimeDownloader(
             }
             // <-- AY
 
-            val resolvedVideo = resolveExternalTracks(effectiveVideo)
+            val resolvedVideo = resolveExternalTracks(effectiveVideo, tracksDir)
 
             when {
                 resolvedVideo.canUseDirectHttpDownload() -> {
@@ -446,9 +451,7 @@ class AnimeDownloader(
                 throw IllegalStateException("Downloaded video file not found")
             }
 
-            val finalDir = animeDir.findFile(episodeDirName)
-            finalDir?.delete()
-            tmpDir.renameTo(episodeDirName)
+            animeDir.publishDownload(tmpDir, episodeDirName)
 
             download.status = AnimeDownload.State.DOWNLOADED
             download.progress = 100
@@ -462,6 +465,7 @@ class AnimeDownloader(
             notifier.onError(e.message, download.episode.name, download.anime.title, download.anime.id)
         } finally {
             // AY -->
+            tracksDir.deleteRecursively()
             httpServer?.stop()
             httpServer = null
             // <-- AY
@@ -663,9 +667,8 @@ class AnimeDownloader(
                         input.copyTo(output, bufferSize = 256 * 1024)
                     }
                 }
-                tmpDir.findFile("$filename.tmp")?.apply {
-                    renameTo("$filename.mkv")
-                } ?: throw Exception("Downloaded file not found")
+                check(tmpFile.length() > 0 && videoFile.length() == tmpFile.length()) { "Incomplete video copy" }
+                tmpDir.publishDownload(videoFile, "$filename.mkv")
             } finally {
                 tmpFile.delete()
             }
@@ -790,13 +793,15 @@ class AnimeDownloader(
 
                 downloadWithResume(video.videoUrl, headers, tmpFile, progressListener)
 
-                val videoFile = tmpDir.createFile(videoFileName)
+                val videoFile = tmpDir.createFile("$videoFileName.tmp")
                     ?: throw IllegalStateException("Failed to create video file in episode dir")
                 videoFile.openOutputStream().use { output ->
                     tmpFile.inputStream().use { input ->
                         input.copyTo(output, bufferSize = 256 * 1024)
                     }
                 }
+                check(videoFile.length() == tmpFile.length()) { "Incomplete video copy" }
+                tmpDir.publishDownload(videoFile, videoFileName)
             } finally {
                 tmpFile.delete()
             }
@@ -807,11 +812,15 @@ class AnimeDownloader(
         var attempt = 0
         val maxRetries = 3
 
+        var expectedTotal: Long? = null
+        outputFile.outputStream().close()
         while (attempt < maxRetries) {
+            currentCoroutineContext().ensureActive()
             try {
                 val downloadedBytes = outputFile.length()
 
                 val requestHeaders = headers.newBuilder()
+                    .set("Accept-Encoding", "identity")
                     .set("Range", "bytes=$downloadedBytes-")
                     .build()
 
@@ -821,47 +830,46 @@ class AnimeDownloader(
                     .build()
 
                 downloadClient.newCall(request).execute().use { response ->
-                    if (response.isSuccessful || response.code == 206) {
-                        val contentType = response.body.contentType()?.toString().orEmpty()
-                        if (contentType.isHlsContentType()) {
-                            throw HlsStreamRequiresFFmpegException()
-                        }
-                        if (response.code == 200 && downloadedBytes > 0) {
-                            outputFile.delete()
-                        }
-
-                        val body = response.body
-                        val rawContentLength = body.contentLength()
-                        val contentLength = if (rawContentLength >= 0) {
-                            rawContentLength + (if (response.code == 206) downloadedBytes else 0)
-                        } else {
-                            -1L
-                        }
-
-                        RandomAccessFile(outputFile, "rw").use { raf ->
-                            val startPos = if (response.code == 206) downloadedBytes else 0
-                            raf.seek(startPos)
-
-                            val buffer = ByteArray(8192)
-                            var totalRead = startPos
-                            body.byteStream().use { stream ->
-                                var read: Int
-                                while (stream.read(buffer).also { read = it } != -1) {
-                                    raf.write(buffer, 0, read)
-                                    totalRead += read
-                                    progressListener.update(totalRead, contentLength, false)
-                                }
-                            }
-                        }
-
-                        progressListener.update(contentLength, contentLength, true)
-                        return
-                    } else if (response.code == 416) {
-                        outputFile.delete()
-                        attempt++
-                    } else {
-                        attempt++
+                    val body = response.body
+                    if (response.isSuccessful && body.contentType()?.toString().orEmpty().isHlsContentType()) {
+                        throw HlsStreamRequiresFFmpegException()
                     }
+                    if (response.code == 416) {
+                        outputFile.outputStream().close()
+                        expectedTotal = null
+                    }
+                    val range = videoRange(
+                        response.code,
+                        response.header("Content-Range"),
+                        body.contentLength(),
+                        downloadedBytes,
+                        expectedTotal,
+                    )
+                    expectedTotal = range.total.takeIf { it > 0 }
+                    var position = range.start
+                    RandomAccessFile(outputFile, "rw").use { file ->
+                        file.setLength(position)
+                        file.seek(position)
+                        val buffer = ByteArray(64 * 1024)
+                        val stream = body.byteStream()
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val count = stream.read(buffer)
+                            if (count < 0) break
+                            if (range.end >= 0 && count > range.end - position) {
+                                file.setLength(range.start)
+                                throw java.io.IOException("Video response exceeded declared range")
+                            }
+                            file.write(buffer, 0, count)
+                            position += count
+                            progressListener.update(position, range.total, false)
+                        }
+                    }
+                    if (range.isComplete(position)) {
+                        progressListener.update(position, position, true)
+                        return
+                    }
+                    // Servers may cap a single response. Fetch the next range without charging a retry.
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -879,18 +887,17 @@ class AnimeDownloader(
         throw java.io.IOException("Failed to download video after $maxRetries attempts")
     }
 
-    private suspend fun resolveExternalTracks(video: Video): Video {
+    private suspend fun resolveExternalTracks(video: Video, tracksCacheDir: File): Video {
         if (video.subtitleTracks.isEmpty()) return video
 
         val headers = video.headers ?: Headers.Builder().build()
-        val tracksCacheDir = File(context.cacheDir, "anime_tracks").also { it.mkdirs() }
-        tracksCacheDir.listFiles()?.forEach { it.delete() }
+        check(tracksCacheDir.mkdirs()) { "Could not create subtitle directory" }
 
         val resolvedSubtitles = withContext(Dispatchers.IO) {
             supervisorScope {
-                video.subtitleTracks.map { track ->
+                video.subtitleTracks.mapIndexed { index, track ->
                     async {
-                        downloadTrackFile(track, tracksCacheDir, headers)
+                        downloadTrackFile(track, tracksCacheDir, index, headers)
                     }
                 }.awaitAll().filterNotNull()
             }
@@ -899,10 +906,10 @@ class AnimeDownloader(
         return video.copy(subtitleTracks = resolvedSubtitles)
     }
 
-    private suspend fun downloadTrackFile(track: Track, tracksCacheDir: File, headers: Headers): Track? {
+    private suspend fun downloadTrackFile(track: Track, tracksCacheDir: File, index: Int, headers: Headers): Track? {
         return try {
             val ext = subtitleExtensionFromUrl(track.url)
-            val fileName = "${track.lang}.$ext"
+            val fileName = "subtitle-$index.$ext"
             val localFile = File(tracksCacheDir, fileName)
 
             val request = Request.Builder()
@@ -923,6 +930,8 @@ class AnimeDownloader(
                     null
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             logcat(LogPriority.WARN, e) { "Failed to download track: ${track.lang}, skipping" }
             null
@@ -949,7 +958,7 @@ class AnimeDownloader(
                         )
             }
 
-        return downloadedVideos.size == 1
+        return downloadedVideos.singleOrNull()?.let { it.length() > 0 } == true
     }
 
     private fun guessVideoExtension(url: String): String {
