@@ -29,3 +29,6 @@
 [submodule "dictionary-renderer-core/third_party/plutovg"]
 	path = dictionary-renderer-core/third_party/plutovg
 	url = https://github.com/sammycage/plutovg.git
+[submodule "desktop/dex2jvm-src"]
+	path = desktop/dex2jvm-src
+	url = https://github.com/kksimp/dex2jvm.git
