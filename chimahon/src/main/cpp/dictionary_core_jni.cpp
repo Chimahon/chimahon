@@ -223,8 +223,8 @@ extern "C" JNIEXPORT jlong JNICALL Java_chimahon_renderer_DictionaryCore_prepare
             compile_options.dictionary_names_count = dict_name_ptrs.size();
         }
         dc_prepared_document *prepared = nullptr;
-        if (dc_compile_styled_configured(parsed, c.sheets.get(), mapping.data(), mapping.size(), &compile_options, &prepared,
-                                         &error))
+        if (dc_compile_styled_for_widths(parsed, c.sheets.get(), mapping.data(), mapping.size(), &compile_options,
+                                         sizes.data(), &prepared, &error))
             throw std::runtime_error(error.message);
         const auto styled_at = clock();
         result->prepared.reset(prepared);

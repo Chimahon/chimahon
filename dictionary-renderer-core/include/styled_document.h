@@ -87,6 +87,11 @@ DC_API int dc_compile_styled(const dc_document* input, dc_stylesheets* sheets,
                             dc_prepared_document** output, dc_error* error);
 DC_API int dc_compile_styled_configured(const dc_document*, dc_stylesheets*, const uint32_t*, size_t,
                                        const dc_compile_options*, dc_prepared_document**, dc_error*);
+/* Like dc_compile_styled_configured, with one CSS-pixel viewport width per source.
+ * A null array or non-positive width skips width-dependent media queries. */
+DC_API int dc_compile_styled_for_widths(const dc_document*, dc_stylesheets*, const uint32_t*, size_t,
+                                       const dc_compile_options*, const float* widths,
+                                       dc_prepared_document**, dc_error*);
 /* All returned pointers remain valid until the prepared document is destroyed.
  * role: 0=text, 1=ruby base, 2=reading, 3=image placeholder. UINT32_MAX=no owner.
  * This is preparation input, not shaped/final geometry or a paint list. */

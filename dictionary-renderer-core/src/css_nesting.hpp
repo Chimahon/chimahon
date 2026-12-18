@@ -4,6 +4,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 namespace dictionary_core {
 inline lxb_status_t css_append(const lxb_char_t* data,size_t size,void* output) {
@@ -73,21 +74,36 @@ inline std::string nested_selector(const std::string& selector,const std::string
 inline bool has_nested_rules(lxb_css_rule_list_t* list) {
     for(auto* rule=list->first;rule;rule=rule->next)
         if((rule->type==LXB_CSS_RULE_STYLE && lxb_css_rule_style(rule)->child) ||
-            rule->type==LXB_CSS_RULE_BAD_STYLE)return true;
+            rule->type==LXB_CSS_RULE_BAD_STYLE ||
+            (rule->type==LXB_CSS_RULE_AT_RULE && lxb_css_rule_at(rule)->type==LXB_CSS_AT_RULE_MEDIA))return true;
     return false;
 }
-inline void flatten_css(lxb_css_rule_list_t* list,const std::string& parent,std::string& output,unsigned depth=0) {
+inline void flatten_css(lxb_css_rule_list_t* list,const std::string& parent,std::string& output,std::string_view source,unsigned depth=0) {
     if(depth>128)throw std::length_error("CSS nesting limit");
     for(auto* rule=list->first;rule;rule=rule->next) {
         std::string selector;lxb_css_rule_declaration_list_t* declarations=nullptr;lxb_css_rule_list_t* child=nullptr;
         if(rule->type==LXB_CSS_RULE_STYLE) {
             auto* style=lxb_css_rule_style(rule);
-            css_require(lxb_css_selector_serialize_list_chain(style->selector,css_append,&selector));
+            // Serializing :nth-of-type(1) via Lexbor yields invalid "0n1".
+            // Retain the original selector tokens for the second parse.
+            selector.assign(source.substr(style->prelude_begin, style->prelude_end - style->prelude_begin));
             declarations=style->declarations;child=style->child;
         } else if(rule->type==LXB_CSS_RULE_BAD_STYLE) {
             auto* style=lxb_css_rule_bad_style(rule);
             selector.assign(reinterpret_cast<const char*>(style->selectors.data),style->selectors.length);
             declarations=style->declarations;child=style->child;
+        } else if (rule->type == LXB_CSS_RULE_AT_RULE && lxb_css_rule_at(rule)->type == LXB_CSS_AT_RULE_MEDIA) {
+            // Lexbor's media serializer is a stub. Preserve the condition and
+            // the position of the rules in the flattened cascade.
+            const auto* media = lxb_css_rule_at(rule);
+            if (media->u.media->block) {
+                output += "@media ";
+                output += source.substr(media->prelude_begin, media->prelude_end - media->prelude_begin);
+                output += "{";
+                flatten_css(media->u.media->block, parent, output, source, depth+1);
+                output += "}\n";
+            }
+            continue;
         } else {
             css_require(lxb_css_rule_serialize(rule,css_append,&output));output+='\n';continue;
         }
@@ -106,7 +122,7 @@ inline void flatten_css(lxb_css_rule_list_t* list,const std::string& parent,std:
             }
             output+="}\n";
         }
-        if(child)flatten_css(child,resolved,output,depth+1);
+        if(child)flatten_css(child,resolved,output,source,depth+1);
     }
 }
 }

@@ -54,7 +54,7 @@ public:
         return at!=values.end() && at->first==name?at:values.end();
     }
     bool contains(std::string_view name) const { return find(name)!=end(); }
-    void erase(iterator at) { values.erase(at); }
+    iterator erase(iterator at) { return values.erase(at); }
     std::string& operator[](std::string_view name) {
         auto at=std::lower_bound(values.begin(),values.end(),name,[](const auto& p,std::string_view key){return p.first<key;});
         if(at==values.end() || at->first!=name)at=values.emplace(at,std::string(name),std::string{});
@@ -148,7 +148,7 @@ uint32_t positive(const Storage& s, uint32_t object, std::string_view name) {
 std::string inline_css(const Storage& s, uint32_t object) {
     const auto data = s.fields(object)[static_cast<uint8_t>(Field::style)];
     if (data == none || s.tokens[data].kind != Kind::object) return {};
-    constexpr std::string_view supported = "|font-style|font-weight|color|background|background-color|text-decoration-style|text-decoration-color|text-decoration|text-decoration-line|border-color|border-style|border-radius|border-width|clip-path|vertical-align|text-align|text-emphasis|text-shadow|margin|padding|padding-top|padding-left|padding-right|padding-bottom|white-space|word-break|cursor|list-style-type|filter|-webkit-filter|";
+    constexpr std::string_view supported = "|font-size|line-height|letter-spacing|font-family|font-style|font-weight|color|background|background-color|text-decoration-style|text-decoration-color|text-decoration|text-decoration-line|border|border-color|border-style|border-radius|border-width|clip-path|vertical-align|text-align|text-emphasis|text-shadow|margin|padding|padding-top|padding-left|padding-right|padding-bottom|white-space|word-break|cursor|list-style-type|filter|-webkit-filter|";
     std::string result;
     std::string name;
     std::string needle;
@@ -270,12 +270,15 @@ enum DeclFlags : uint8_t {
     kDeclCustom = 1 << 3,
     kDeclImportant = 1 << 4,
     kDeclInherited = 1 << 5,
+    kDeclRadius = 1 << 6,
 };
 inline uint8_t classify_decl_flags(std::string_view name, std::string_view value, bool important = false) {
     uint8_t f = 0;
     if (name == "margin" || name == "padding" ||
         (name.size() > 7 && (name.starts_with("margin-") || name.starts_with("padding-")))) f |= kDeclSpacing;
     if (name == "border" || (name.starts_with("border-") && name.find("radius") == std::string_view::npos)) f |= kDeclBorder;
+    if (name.ends_with("-radius") && (name.starts_with("border-") || name == "-webkit-border-radius"))
+        f |= kDeclRadius;
     if (name.starts_with("--")) f |= kDeclCustom;
     else if (value.find("var(") != std::string_view::npos) f |= kDeclHasVar;
     if (important) f |= kDeclImportant;
@@ -362,13 +365,27 @@ lxb_status_t declaration(lxb_dom_element_t*, const lxb_css_rule_declaration_t* v
         return LXB_STATUS_OK;
     } catch (...) { return LXB_STATUS_ERROR; }
 }
+// Physical sides (top, right, bottom, left) in logical start/end order.
+struct LogicalSides {
+    unsigned block_start, block_end, inline_start, inline_end;
+    explicit LogicalSides(const Properties& style) {
+        const auto mode = property(style, "writing-mode");
+        const bool vertical = mode == "vertical-rl" || mode == "vertical-lr";
+        block_start = vertical ? (mode == "vertical-rl" ? 1 : 3) : 0;
+        block_end = (block_start + 2) % 4;
+        inline_start = vertical ? 0 : 3;
+        inline_end = (inline_start + 2) % 4;
+        if (property(style, "direction") == "rtl") std::swap(inline_start, inline_end);
+    }
+};
+
 void expand_spacing(Properties& computed,const DeclarationCollector& collector) {
     for(std::string_view group:{"margin","padding"}) {
         std::vector<std::pair<std::pair<uint32_t,size_t>,std::string_view>> ordered;
         for(const auto& [name,decl]:collector.declarations)if(name==group || (name.size()>group.size() && name.starts_with(group) && name[group.size()]=='-'))ordered.emplace_back(std::pair{decl.specificity,decl.offset},name);
         std::sort(ordered.begin(),ordered.end());
         std::array<std::string,4> sides{};
-        const bool rtl=property(computed,"direction")=="rtl";
+        const LogicalSides axes(computed);
         for(const auto& [rank,name]:ordered) {
             const auto value=property(computed,name);if(value.empty())continue;
             std::vector<std::string_view> tokens;
@@ -380,14 +397,17 @@ void expand_spacing(Properties& computed,const DeclarationCollector& collector) 
                 if(at>first)tokens.emplace_back(value.substr(first,at-first));
             }
             if(tokens.empty() || tokens.size()>4)continue;
+            if (group == "padding" && std::any_of(tokens.begin(), tokens.end(), [](auto token) {
+                return token.starts_with('-') && CssNumeric(token,16,16,100).evaluate().value_or(0) < 0;
+            })) continue;
             auto assign=[&](unsigned side,unsigned token){sides[side]=tokens[std::min<size_t>(token,tokens.size()-1)];};
             const auto suffix=name.substr(group.size());
             if(suffix.empty()) {assign(0,0);assign(1,tokens.size()>1?1:0);assign(2,tokens.size()>2?2:0);assign(3,tokens.size()>3?3:tokens.size()>1?1:0);}
             else if(suffix=="-top")assign(0,0);else if(suffix=="-right")assign(1,0);else if(suffix=="-bottom")assign(2,0);else if(suffix=="-left")assign(3,0);
-            else if(suffix=="-block"){assign(0,0);assign(2,1);}
-            else if(suffix=="-inline"){assign(rtl?1:3,0);assign(rtl?3:1,1);}
-            else if(suffix=="-block-start")assign(0,0);else if(suffix=="-block-end")assign(2,0);
-            else if(suffix=="-inline-start")assign(rtl?1:3,0);else if(suffix=="-inline-end")assign(rtl?3:1,0);
+            else if(suffix=="-block"){assign(axes.block_start,0);assign(axes.block_end,1);}
+            else if(suffix=="-inline"){assign(axes.inline_start,0);assign(axes.inline_end,1);}
+            else if(suffix=="-block-start")assign(axes.block_start,0);else if(suffix=="-block-end")assign(axes.block_end,0);
+            else if(suffix=="-inline-start")assign(axes.inline_start,0);else if(suffix=="-inline-end")assign(axes.inline_end,0);
         }
         if(ordered.empty())continue;
         for(const auto& [rank,name]:ordered)if(auto found=computed.find(name);found!=computed.end())computed.erase(found);
@@ -410,6 +430,41 @@ std::vector<std::string> css_words(std::string_view value) {
     }
     return words;
 }
+// The drawing plan consumes four clockwise corner radii. Reconcile the
+// physical and logical longhands with the shorthand in cascade order.
+void expand_radii(Properties& computed, const DeclarationCollector& collector) {
+    using Rank = std::pair<uint32_t,size_t>;
+    std::vector<std::pair<Rank,std::string_view>> ordered;
+    for (const auto& [name, decl] : collector.declarations)
+        if (decl.flags & kDeclRadius) ordered.push_back({{decl.specificity,decl.offset},name});
+    if (ordered.size() == 1 && ordered.front().second == "border-radius") return;
+    std::sort(ordered.begin(), ordered.end());
+    const LogicalSides axes(computed);
+    auto corner = [](unsigned a, unsigned b) { return (a + 1) % 4 == b ? b : a; };
+    const std::pair<std::string_view,unsigned> indices[] = {
+        {"border-top-left-radius",0}, {"border-top-right-radius",1},
+        {"border-bottom-right-radius",2}, {"border-bottom-left-radius",3},
+        {"border-start-start-radius",corner(axes.block_start, axes.inline_start)},
+        {"border-start-end-radius",corner(axes.block_start, axes.inline_end)},
+        {"border-end-end-radius",corner(axes.block_end, axes.inline_end)},
+        {"border-end-start-radius",corner(axes.block_end, axes.inline_start)}
+    };
+    std::array<std::string,4> corners{"0","0","0","0"};
+    for (auto [rank, name] : ordered) {
+        const auto words = css_words(property(computed, name));
+        if (words.empty()) continue;
+        if (name == "border-radius" || name == "-webkit-border-radius") {
+            corners[0] = words[0];
+            corners[1] = words.size() > 1 ? words[1] : words[0];
+            corners[2] = words.size() > 2 ? words[2] : words[0];
+            corners[3] = words.size() > 3 ? words[3] : corners[1];
+        } else {
+            for (auto [longhand, i] : indices) if (name == longhand) corners[i] = words[0];
+        }
+    }
+    computed["border-radius"] = corners[0] + " " + corners[1] + " " + corners[2] + " " + corners[3];
+}
+
 void expand_borders(Properties& computed,const DeclarationCollector& collector) {
     std::vector<std::pair<std::pair<uint32_t,size_t>,std::string_view>> ordered;
     for(const auto& [name,decl]:collector.declarations)
@@ -418,13 +473,24 @@ void expand_borders(Properties& computed,const DeclarationCollector& collector) 
     std::sort(ordered.begin(),ordered.end());
     struct Side {std::string width="medium",style="none",color="currentcolor";};
     std::array<Side,4> sides;
+    const LogicalSides axes(computed);
+    const std::pair<std::string_view, unsigned> edges[] = {
+        {"top",0}, {"right",1}, {"bottom",2}, {"left",3},
+        {"block-start",axes.block_start}, {"block-end",axes.block_end},
+        {"inline-start",axes.inline_start}, {"inline-end",axes.inline_end}
+    };
     constexpr std::string_view names[]{"top","right","bottom","left"};
     for(const auto& [rank,name]:ordered) {
         const auto value=property(computed,name);auto tokens=css_words(value);if(tokens.empty())continue;
         std::string_view suffix=name=="border"?std::string_view{}:name.substr(7);
         int side=-1;
-        for(int i=0;i<4;++i)if(suffix==names[i] || suffix.starts_with(std::string(names[i])+"-")) {
-            side=i;suffix=suffix.size()==names[i].size()?std::string_view{}:suffix.substr(names[i].size()+1);break;
+        for (const auto& [edge, index] : edges) {
+            if (!suffix.starts_with(edge)) continue;
+            const auto rest = suffix.substr(edge.size());
+            if (!rest.empty() && rest.front() != '-') continue;
+            side = index;
+            suffix = rest.empty() ? rest : rest.substr(1);
+            break;
         }
         auto assign=[&](Side& target,const std::string& token) {
             if(suffix=="width")target.width=token;
@@ -438,6 +504,8 @@ void expand_borders(Properties& computed,const DeclarationCollector& collector) 
                 for(int i=0;i<4;++i)assign(sides[i],tokens[indices[i]]);
             }
         } else {
+            // CSS-wide keywords cannot be mixed with individual border components.
+            if (tokens.size() > 1 && std::find(tokens.begin(), tokens.end(), "inherit") != tokens.end()) continue;
             Side shorthand;
             for(const auto& token:tokens) {
                 if(token=="none" || token=="hidden" || token=="solid" || token=="dotted" || token=="dashed" || token=="double" ||
@@ -483,17 +551,26 @@ std::string resolve_vars(std::string_view input, const Properties& properties, u
 }
 float font_size(std::string_view value, float parent, float root, uint64_t& unresolved) {
     if (value.empty() || value == "inherit") return parent;
+    // Chromium's absolute-size keywords at the default 16px medium.
+    constexpr std::string_view keywords[]{"xx-small","x-small","small","medium","large","x-large","xx-large","xxx-large"};
+    constexpr float sizes[]{9,10,13,16,18,24,32,48};
+    for (size_t i = 0; i < std::size(keywords); ++i)
+        if (value == keywords[i]) return sizes[i];
     if (value == "smaller") return parent / 1.2f;
     if (value == "larger") return parent * 1.2f;
     if (auto result = CssNumeric(value,parent,root>0?root:16.f,parent).evaluate(false); result && *result >= 0) return *result;
     ++unresolved; return parent;
 }
 std::string default_display(std::string_view tag) {
+    if (tag == "ruby") return "ruby";
+    if (tag == "rt") return "ruby-text";
     if (tag == "table") return "table";
+    if (tag == "tbody") return "table-row-group";
+    if (tag == "thead") return "table-header-group";
+    if (tag == "tfoot") return "table-footer-group";
     if (tag == "tr") return "table-row";
     if (tag == "td" || tag == "th") return "table-cell";
     if (tag == "li") return "list-item";
-    if (tag == "summary") return "list-item";
     if (tag == "div" || tag == "p" || tag == "ul" || tag == "ol" || tag == "details" || tag == "summary" || tag == "section") return "block";
     if (tag == "rp") return "none";
     return "inline";
@@ -569,10 +646,34 @@ std::string transform_text(std::string_view text, std::string_view transform) {
 }
 }
 
+namespace {
+struct WidthQuery {
+    float min = -1, max = -1;
+    bool matches(float width) const {
+        return (min < 0 && max < 0) || (width > 0 && width >= min && (max < 0 || width <= max));
+    }
+    bool intersect(std::string_view query) {
+        query = trim(query);
+        if (!query.starts_with('(') || !query.ends_with(')')) return false;
+        query = query.substr(1, query.size() - 2);
+        const auto colon = query.find(':');
+        if (colon == query.npos) return false;
+        const auto name = trim(query.substr(0, colon));
+        const auto limit = CssNumeric(trim(query.substr(colon + 1)), 16, 16, 0).evaluate(false);
+        if (!limit || *limit < 0 || query.find('%') != query.npos) return false;
+        if (name == "max-width") max = max < 0 ? *limit : std::min(max, *limit);
+        else if (name == "min-width") min = std::max(min, *limit);
+        else return false;
+        return true;
+    }
+};
+}
+
 struct RuleCandidate {
     lxb_css_rule_style_t* rule;
     uint32_t first_decl = 0;
     uint32_t decl_count = 0;
+    WidthQuery width;
 };
 
 /* Fast matcher for the selector subset the dictionary sheets actually use: type, class, id,
@@ -920,9 +1021,11 @@ ParsedSheet* parse_sheet(const dc_css_source& source) {
     if(!sheet) throw std::bad_alloc();
     parsed->sheet=sheet;
     require_status(lxb_css_stylesheet_parse(sheet,parsed->parser,reinterpret_cast<const lxb_char_t*>(source.utf8),source.bytes),"CSS parse failed");
+    std::string_view css(source.utf8, source.bytes);
+    std::string flattened;
     if(dictionary_core::has_nested_rules(lxb_css_rule_list(sheet->root))) {
-        std::string flattened;
-        dictionary_core::flatten_css(lxb_css_rule_list(sheet->root),{},flattened);
+        dictionary_core::flatten_css(lxb_css_rule_list(sheet->root),{},flattened,css);
+        css = flattened;
         lxb_css_stylesheet_destroy(sheet,true);
         parsed->sheet=nullptr;
         auto* normalized=lxb_css_stylesheet_create(nullptr);
@@ -931,9 +1034,28 @@ ParsedSheet* parse_sheet(const dc_css_source& source) {
         require_status(lxb_css_stylesheet_parse(normalized,parsed->parser,bytes(flattened),flattened.size()),"Flattened CSS parse failed");
         sheet=normalized;
     }
-    for (auto* rule = lxb_css_rule_list(sheet->root)->first; rule; rule = rule->next) {
-        if (rule->type != LXB_CSS_RULE_STYLE) { ++parsed->unsupported; continue; }
-        auto* style_rule = lxb_css_rule_style(rule);
+    std::vector<std::pair<lxb_css_rule_style_t*, WidthQuery>> rules;
+    auto collect = [&](auto&& self, lxb_css_rule_list_t* list, WidthQuery width, unsigned depth) -> void {
+        if (depth > 128) throw std::length_error("CSS media nesting limit");
+        for (auto* rule = list->first; rule; rule = rule->next) {
+            if (rule->type == LXB_CSS_RULE_STYLE) {
+                rules.emplace_back(lxb_css_rule_style(rule), width);
+                continue;
+            }
+            if (rule->type == LXB_CSS_RULE_AT_RULE && lxb_css_rule_at(rule)->type == LXB_CSS_AT_RULE_MEDIA) {
+                auto* media = lxb_css_rule_at(rule);
+                auto condition = width;
+                if (media->u.media->block &&
+                    condition.intersect(css.substr(media->prelude_begin, media->prelude_end - media->prelude_begin))) {
+                    self(self, media->u.media->block, condition, depth + 1);
+                    continue;
+                }
+            }
+            ++parsed->unsupported;
+        }
+    };
+    collect(collect, lxb_css_rule_list(sheet->root), {}, 0);
+    for (const auto& [style_rule, condition] : rules) {
         const auto first_decl = static_cast<uint32_t>(parsed->sheet_decls.size());
         if (style_rule->declarations) {
             for (auto* item = style_rule->declarations->first; item; item = item->next) {
@@ -948,7 +1070,7 @@ ParsedSheet* parse_sheet(const dc_css_source& source) {
             }
         }
         const auto decl_count = static_cast<uint32_t>(parsed->sheet_decls.size()) - first_decl;
-        RuleCandidate candidate{style_rule, first_decl, decl_count};
+        RuleCandidate candidate{style_rule, first_decl, decl_count, condition};
         if(candidate.rule->declarations) for(auto* list=candidate.rule->selector;list;list=list->next) {
             const auto* pseudo=list->last;
             if(!pseudo || pseudo->type!=LXB_CSS_SELECTOR_TYPE_ATTRIBUTE)continue;
@@ -1162,12 +1284,14 @@ struct Element {
     float computed_font_size = 16;
     uint32_t before = none, after = none, marker_pseudo = none;
     uint32_t disclosure = none;
+    bool has_summary = false;
 };
 struct SourceCompiler {
     const Storage& input;
     dc_prepared_document& output;
     uint32_t source;
     dc_compile_options options;
+    float viewport_width = 0;
     std::vector<Element> elements;
     DeclarationTexts declaration_cache;
     /* Sheet declarations are appended to a flat per-element list instead of lexbor's per-element
@@ -1694,6 +1818,7 @@ struct SourceCompiler {
                 }
             }
             const auto parent_style = node.parent == none ? none : elements[node.parent].style;
+            const bool primary_summary = node.tag == "summary" && node.disclosure != none;
             bool flex_has_next = false;
             if (node.parent != none) {
                 const auto pdisp = output.info[parent_style].display;
@@ -1711,14 +1836,14 @@ struct SourceCompiler {
                 signature.push_back('\x01');
                 append_pod(sheet_tag);
                 append_pod(parent_style);
-                const uint8_t meta = static_cast<uint8_t>((node.sizing_only ? 1 : 0) | (flex_has_next ? 2 : 0));
+                const uint8_t meta = static_cast<uint8_t>((node.sizing_only ? 1 : 0) | (flex_has_next ? 2 : 0) | (primary_summary ? 4 : 0));
                 signature.push_back(static_cast<char>(meta));
                 const uint16_t tag_len = static_cast<uint16_t>(node.tag.size());
                 append_pod(tag_len);
                 signature.append(node.tag);
                 for (const auto& [name, decl] : all) {
                     append_pod(decls[decl.sheet_decl_idx].text_id);
-                    if (decl.flags & kDeclSpacing) {
+                    if (decl.flags & (kDeclSpacing | kDeclBorder | kDeclRadius)) {
                         append_pod(decl.specificity);
                         append_pod(decl.offset);
                     }
@@ -1729,10 +1854,11 @@ struct SourceCompiler {
                 put(parent_style); signature.push_back(':'); signature.append(node.tag);
                 if (node.sizing_only) signature += ":sizing";
                 if (flex_has_next) signature += ":fn";
+                if (primary_summary) signature += ":summary";
                 signature.push_back(';');
                 for (const auto& [name, decl] : all) {
                     signature.append(decl.text);
-                    if (decl.flags & kDeclSpacing) {
+                    if (decl.flags & (kDeclSpacing | kDeclBorder | kDeclRadius)) {
                         signature.push_back('@'); put(decl.specificity); signature.push_back(':'); put(decl.offset);
                     }
                 }
@@ -1824,7 +1950,7 @@ struct SourceCompiler {
             if(!collector.contains("font-weight") && (node.tag=="b" || node.tag=="strong" || node.tag=="th"))computed["font-weight"]="bold";
             if(!collector.contains("font-style") && (node.tag=="i" || node.tag=="em"))computed["font-style"]="italic";
             if(!collector.contains("text-decoration") && node.tag=="u")computed["text-decoration"]="underline";
-            if(!computed.contains("display"))computed["display"]=default_display(node.tag);
+            if(!computed.contains("display"))computed["display"] = primary_summary ? "list-item" : default_display(node.tag);
             if(auto ls=computed.find("list-style"); ls!=computed.end()) {
                 for(const auto& tok:css_words(ls->second)) {
                     if(tok=="inside" || tok=="outside") {
@@ -1834,24 +1960,78 @@ struct SourceCompiler {
                     }
                 }
             }
-            if(!collector.contains("list-style-type") && !collector.contains("list-style") && (node.tag=="ul" || node.tag=="ol"))computed["list-style-type"]=node.tag=="ol"?"decimal":"disc";
-            if(node.tag=="summary" && !collector.contains("list-style-type") && !collector.contains("list-style"))computed["list-style-type"]="disclosure-closed";
-            if(node.tag=="summary" && !collector.contains("list-style-position"))computed["list-style-position"]="inside";
-            if ((agg_flags & kDeclHasVar) || output.unresolved > 0) {
+            if (node.tag == "th" && !collector.contains("text-align") && !computed.contains("text-align"))
+                computed["text-align"] = "center";
+            if ((node.tag == "ul" || node.tag == "ol") &&
+                !collector.contains("list-style-type") && !collector.contains("list-style")) {
+                unsigned depth = 0;
+                for (auto ancestor = node.parent; ancestor != none && depth < 2; ancestor = elements[ancestor].parent) {
+                    const auto& tag = elements[ancestor].tag;
+                    if (tag == "ul" || tag == "ol") ++depth;
+                }
+                computed["list-style-type"] = node.tag == "ol" ? "decimal" :
+                    depth == 0 ? "disc" : depth == 1 ? "circle" : "square";
+            }
+            if (node.tag == "ruby" || node.tag == "rt" || node.tag == "table") {
+                if (!collector.contains("text-indent")) computed["text-indent"] = "0px";
+                if (node.tag == "rt" && !collector.contains("text-align")) computed["text-align"] = "start";
+            }
+            if (!collector.contains("vertical-align")) {
+                if (node.tag == "tbody" || node.tag == "thead" || node.tag == "tfoot")
+                    computed["vertical-align"] = "middle";
+                else if (node.tag == "tr" && parent_props) {
+                    const auto parent_align = property(*parent_props, "vertical-align");
+                    if (!parent_align.empty()) computed["vertical-align"] = parent_align;
+                    else if (elements[node.parent].tag == "table") computed["vertical-align"] = "middle";
+                }
+            }
+            if(primary_summary && !collector.contains("list-style-type") && !collector.contains("list-style"))computed["list-style-type"]="disclosure-closed";
+            if(primary_summary && !collector.contains("list-style-position"))computed["list-style-position"]="inside";
+            if (agg_flags & kDeclHasVar) {
                 const auto& vars = output.var_sets[vars_id];
-                for (auto& [name,value] : computed) if (value.find("var(") != value.npos)
-                    value = resolve_vars(value, vars, 0, output.unresolved);
+                for (auto it = computed.begin(); it != computed.end();) {
+                    auto& [name, value] = *it;
+                    if (value.find("var(") != value.npos) {
+                        const auto before = output.unresolved;
+                        value = resolve_vars(value, vars, 0, output.unresolved);
+                        if (before != output.unresolved) {
+                            // Invalid at computed-value time behaves as unset. In
+                            // particular, never paint a half-resolved shorthand.
+                            if (inherited(name) && parent_props && parent_props->contains(name))
+                                value = property(*parent_props, name);
+                            else {
+                                it = computed.erase(it);
+                                continue;
+                            }
+                        }
+                    }
+                    ++it;
+                }
+                if (!computed.contains("display")) computed["display"] = primary_summary ? "list-item" : default_display(node.tag);
             }
             if (agg_flags & kDeclSpacing) expand_spacing(computed,collector);
             if (node.parent != none) {
                 const auto& pprops = *parent_props;
                 const auto pdisp = output.info[parent_style].display;
+                const auto position = property(computed, "position");
+                if (pdisp == "flex" || pdisp == "inline-flex" || pdisp == "grid" || pdisp == "inline-grid" ||
+                    position == "absolute" || position == "fixed") {
+                    auto& display = computed["display"];
+                    if (display == "inline" || display == "inline-block") display = "block";
+                    else if (display == "inline-flex") display = "flex";
+                    else if (display == "inline-grid") display = "grid";
+                } else if (computed["display"] == "inline" &&
+                           property(computed, "writing-mode").starts_with("vertical") !=
+                           property(pprops, "writing-mode").starts_with("vertical")) {
+                    computed["display"] = "inline-block";
+                }
                 if (pdisp == "flex" || pdisp == "inline-flex") {
                     const auto pdir = property(pprops, "flex-direction");
                     if (pdir != "column" && pdir != "column-reverse") {
                         auto gap = property(pprops, "column-gap");
+                        std::vector<std::string> g;
                         if (gap.empty()) {
-                            const auto g = css_words(property(pprops, "gap"));
+                            g = css_words(property(pprops, "gap"));
                             if (g.size() >= 2) gap = g[1];
                             else if (g.size() == 1) gap = g[0];
                         }
@@ -1861,6 +2041,7 @@ struct SourceCompiler {
                     }
                 }
             }
+            if (agg_flags & kDeclRadius) expand_radii(computed,collector);
             if (agg_flags & kDeclBorder) expand_borders(computed,collector);
             // Relative font sizes resolve only on the element that specifies them.
             float size = parent_size;
@@ -1874,6 +2055,17 @@ struct SourceCompiler {
             if(node.parent==none)output.base_font_size_px=size;
             const float used_size=size>0 && !node.sizing_only?std::max(size,options.minimum_font_size_px):size;
             if(node.tag=="rt" && !collector.contains("line-height"))computed["line-height"]="normal";
+            // Inherit a computed length, not an em multiplier evaluated again
+            // against each child's font. Only unitless line heights scale.
+            for (std::string_view key : {"line-height", "text-indent", "letter-spacing", "word-spacing"}) {
+                auto value = computed.find(key);
+                if (value == computed.end()) continue;
+                const std::string_view raw = value->second;
+                if (raw.ends_with("px") || raw == "normal" || raw == "0") continue;
+                if (key != "line-height" && raw.find('%') != raw.npos) continue;
+                if (auto px = CssNumeric(raw, size, output.base_font_size_px, size).evaluate(false))
+                    value->second = std::to_string(*px) + "px";
+            }
             computed["font-size"] = std::to_string(size) + "px";
             node.hidden = node.hidden || property(computed,"display") == "none";
             dc_profile::close(computed_span);
@@ -1964,6 +2156,7 @@ struct SourceCompiler {
             attribute(definition_list,"data-count","1");
             auto* definition_item = element(doc, "li");
             attribute(definition_item,"class","definition-item");
+            if (dict_name && *dict_name) attribute(definition_item,"data-dictionary",dict_name);
             auto* definition_content = element(doc, "div");
             attribute(definition_content,"class","definition-item-content");
             auto* gloss_content = element(doc, "div");
@@ -2063,17 +2256,40 @@ struct SourceCompiler {
                 const float aspect=std::max(.01f,(preferred_height>0?preferred_height:natural_height)/
                     std::max(.01f,preferred_width>0?preferred_width:natural_width));
                 const float used_width=preferred_width>0?preferred_width:preferred_height>0?preferred_height/aspect:natural_width;
+                auto* link_dom = elements[link].dom;
+                const auto path = field("path");
+                attribute(link_dom, "data-path", path.empty() ? field("src") : path);
+                if (options.dictionary_names && source < options.dictionary_names_count && options.dictionary_names[source])
+                    attribute(link_dom, "data-dict-name", options.dictionary_names[source]);
+                const auto appearance = field("appearance");
+                attribute(link_dom, "data-appearance", appearance.empty() ? "auto" : appearance);
+                attribute(link_dom, "data-background", field("background") == "false" ? "false" : "true");
+                const auto rendering = field("imageRendering");
+                attribute(link_dom, "data-image-rendering", rendering.empty() ?
+                    (field("pixelated") == "true" ? "pixelated" : "auto") : rendering);
+                attribute(link_dom, "data-image-load-state", "unloaded");
+                const auto align = field("verticalAlign");
+                std::string link_css = "max-width:100%;";
+                if (!align.empty()) {
+                    attribute(link_dom, "data-vertical-align", align);
+                    link_css += "vertical-align:" + align + ";";
+                }
+                attribute(link_dom, "style", link_css + inline_css(input, op.token));
                 const auto units=field("sizeUnits");
                 if(!units.empty())attribute(elements[link].dom,"data-size-units",units);
                 attribute(elements[link].dom,"data-has-aspect-ratio","true");
                 const auto container=synthetic("span","gloss-image-container",link);
                 elements[container].sizing_only=true;
-                attribute(elements[container].dom,"style","width:"+std::to_string(used_width)+"em;max-width:100%");
+                auto container_css = "width:" + std::to_string(used_width) + "em;max-width:100%;";
+                if (const auto border = field("border"); !border.empty()) container_css += "border:" + border + ";";
+                if (const auto radius = field("borderRadius"); !radius.empty()) container_css += "border-radius:" + radius + ";";
+                attribute(elements[container].dom, "style", container_css);
                 const auto sizer=synthetic("span","gloss-image-sizer",container);
                 elements[sizer].sizing_only=true;
                 attribute(elements[sizer].dom,"style","padding-top:"+std::to_string(aspect*100)+"%");
                 synthetic("span","gloss-image-background",container);
                 const auto image=synthetic("img","gloss-image gloss-sc-img",container);
+                attribute(elements[image].dom, "style", "max-width:100%");
                 elements[image].image_container=container;
                 stack.push_back(image);operation_elements.push_back(image);continue;
             }
@@ -2091,7 +2307,7 @@ struct SourceCompiler {
             auto* node = element(doc, link?"span":tag);
             if (!range.card) attribute(node, "class", link?"gloss-link gloss-sc-a":"gloss-sc-" + tag);
             copy_attributes(input,op.token,node);
-            const auto& parent = elements[stack.back()];
+            auto& parent = elements[stack.back()];
             uint32_t disclosure = none;
             if (tag == "details") {
                 disclosure = next_disclosure++;
@@ -2105,14 +2321,15 @@ struct SourceCompiler {
                     if (open) attribute(node, "open", "");
                     else lxb_dom_element_remove_attribute(node, bytes("open"), 4);
                 }
-            } else if (tag == "summary" && parent.tag == "details") {
+            } else if (tag == "summary" && parent.tag == "details" && !parent.has_summary) {
+                parent.has_summary = true;
                 disclosure = parent.disclosure;
             }
             append(lxb_dom_interface_node(elements[stack.back()].dom),lxb_dom_interface_node(node));
             const auto id = checked_index(elements.size());
             size_t attribute_length = 0;
             const bool closed = parent.tag == "details" && !lxb_dom_element_get_attribute(parent.dom,bytes("open"),4,&attribute_length);
-            const bool disclosure_hidden = parent.disclosure_hidden || (closed && tag != "summary");
+            const bool disclosure_hidden = parent.disclosure_hidden || (closed && !(tag == "summary" && disclosure != none));
             elements.push_back({node,stack.back(),op.token,0,tag,false,disclosure_hidden});
             elements.back().disclosure = disclosure;
             stack.push_back(id); operation_elements.push_back(id);
@@ -2146,6 +2363,7 @@ struct SourceCompiler {
         };
         for(size_t candidate_at=0;candidate_at<candidates.size();++candidate_at) {
             const auto& candidate=candidates[candidate_at];
+            if (!candidate.width.matches(viewport_width)) continue;
             // If build_index() overflowed (>64 classes), index.resolved is incomplete;
             // keep all rules eligible so they fall through to full Lexbor matching.
             bool possible=index.overflow;
@@ -2256,6 +2474,7 @@ struct SourceCompiler {
             }
             if(!possible) continue;
             const auto& candidate=candidates[entry.candidate];
+            if (!candidate.width.matches(viewport_width)) continue;
             auto* list=entry.list;
             gen_matched.clear();
             if (!verify_candidates && entry.owner_program.supported && !index.overflow) {
@@ -2320,8 +2539,9 @@ struct SourceCompiler {
                 auto id = slot;
                 if(id==none) {
                     id=checked_index(elements.size());
-                    elements.push_back({element(doc,"span"),owner,none,0,"span"});
+                    // push_back can invalidate the reference into the owner.
                     slot=id;
+                    elements.push_back({element(doc,"span"),owner,none,0,"span"});
                 }
                 auto specificity=list->specificity;
                 lxb_css_selector_sp_set_b(specificity,lxb_css_selector_sp_b(specificity)-1);
@@ -2603,7 +2823,9 @@ struct SourceCompiler {
                 svg_skip_depth = 1;
                 continue;
             }
-            const auto display = output.info[node.style].display;
+            // The synthetic absolute img paints inside the inline link. Its
+            // blockified display must not split the paragraph around the link.
+            const auto display = node.image_container != none ? std::string_view("inline") : output.info[node.style].display;
             const bool parent_row_flex = node.parent != none &&
                 (output.info[elements[node.parent].style].display == "flex" ||
                  output.info[elements[node.parent].style].display == "inline-flex") &&
@@ -2676,7 +2898,7 @@ struct SourceCompiler {
                 if(display=="list-item") {
                     const auto type=output.info[node.style].list_style_type;
                     if(type!="none") {
-                        if(node.tag=="summary") {
+                        if(node.tag=="summary" && node.disclosure != none) {
                             size_t open_size=0;
                             const bool open=node.parent!=none && lxb_dom_element_get_attribute(elements[node.parent].dom,bytes("open"),4,&open_size);
                             node.marker=open?"\xe2\x96\xbe ":"\xe2\x96\xb8 ";
@@ -2732,11 +2954,15 @@ struct SourceCompiler {
                             at=input.tokens[at].end;
                         }
                     };
-                    const auto data=find(input,op.token,"data");if(data!=none)copy(data);copy(op.token);
-                    if(node.image_container!=none) {
-                        const std::string name="container-style",value=std::to_string(elements[node.image_container].style);
-                        output.properties.push_back({output.save(name),checked_index(name.size()),output.save(value),checked_index(value.size())});
+                    if (node.image_container != none) {
+                        auto save_style = [&](std::string_view name, uint32_t id) {
+                            const auto value = std::to_string(elements[id].style);
+                            output.properties.push_back({output.save(name), checked_index(name.size()), output.save(value), checked_index(value.size())});
+                        };
+                        save_style("container-style", node.image_container);
+                        save_style("link-style", elements[node.image_container].parent);
                     }
+                    const auto data=find(input,op.token,"data");if(data!=none)copy(data);copy(op.token);
                     // The WebView paints monochrome images with `currentColor`; native needs the
                     // image's inherited colour because it has no CSS cascade at draw time.
                     uint32_t current = dictionary_core::css_color(property(output.computed[node.style], "color"), none);
@@ -2872,6 +3098,11 @@ int dc_compile_styled(const dc_document* input,dc_stylesheets* sheets,const uint
     return dc_compile_styled_configured(input,sheets,indices,count,&options,output,error);
 }
 int dc_compile_styled_configured(const dc_document* input,dc_stylesheets* sheets,const uint32_t* indices,size_t count,const dc_compile_options* options,dc_prepared_document** output,dc_error* error) {
+    return dc_compile_styled_for_widths(input, sheets, indices, count, options, nullptr, output, error);
+}
+int dc_compile_styled_for_widths(const dc_document* input, dc_stylesheets* sheets, const uint32_t* indices, size_t count,
+                                 const dc_compile_options* options, const float* widths,
+                                 dc_prepared_document** output, dc_error* error) {
     if(output) *output=nullptr;
     if(error) *error={};
     try {
@@ -2886,7 +3117,7 @@ int dc_compile_styled_configured(const dc_document* input,dc_stylesheets* sheets
             if(indices[i]>=sheets->sheets.size()) throw std::out_of_range("Invalid stylesheet index");
             const auto* sheet=sheets->sheets[indices[i]];
             result->unsupported += sheet->unsupported;
-            SourceCompiler compiler{input->storage,*result,static_cast<uint32_t>(i),*options};
+            SourceCompiler compiler{input->storage,*result,static_cast<uint32_t>(i),*options,widths ? widths[i] : 0};
             compiler.compile(input->storage.sources[i],sheet->candidates,sheet->programs,sheet->matcher,sheet->alternative_slots,
         sheet->generated,sheet->sheet_decls,sheet->decl_ptr_index,sheets->verify_candidates);
         }
@@ -3023,6 +3254,7 @@ int dc_resolve_chrome_styles(dc_stylesheets* sheets, const dc_compile_options* o
             return LXB_STATUS_OK;
         };
         for (const auto& candidate : sheet->candidates) {
+            if (!candidate.width.matches(0)) continue;
             ProbeCtx ctx{&flats, css_doc, candidate.rule, &idx_map};
             require_status(lxb_selectors_find(css_doc->css->selectors, lxb_dom_interface_node(doc.value),
                 candidate.rule->selector, cb, &ctx), "Chrome CSS match failed");
