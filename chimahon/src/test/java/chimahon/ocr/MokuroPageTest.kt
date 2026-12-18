@@ -24,6 +24,7 @@ class MokuroPageTest {
 
         assertSame(second, resolve("A/1.jpg"))
         assertSame(third, resolve("B/1.jpg"))
+        assertSame(third, resolve("volume/B/1.jpg"))
         assertSame(second, resolve("other/1.jpg"))
     }
 
