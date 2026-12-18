@@ -30,6 +30,8 @@ object OcrTextOverlayPainter {
         canvas.rotate(rotation, rect.centerX(), rect.centerY())
         canvas.drawRect(rect, backgroundPaint)
         borderPaint?.let { canvas.drawRect(rect, it) }
+        // Clip in the rotated line's coordinate system, after drawing its outline.
+        canvas.clipRect(rect)
 
         if (vertical) {
             drawVertical(canvas, text, rect, density, scaleCompensation, minimumTextSize, textPaint, highlightPaint, highlightRange, charSpans, drawVerticalCharacter, verticalCenter)
