@@ -13,7 +13,7 @@ plugins {
     kotlin("multiplatform")
     id("org.jetbrains.kotlin.plugin.compose")
     id("org.jetbrains.kotlin.plugin.serialization")
-    id("org.jetbrains.compose") version "1.12.2"
+    alias(desktopLibs.plugins.composeDesktop)
 }
 
 // Compiles the real app sources from appdesktop plus the desktop host
@@ -97,7 +97,7 @@ kotlin {
                 implementation(compose.materialIconsExtended)
                 implementation(compose.foundation)
                 implementation(compose.animation)
-                implementation("org.jetbrains.compose.runtime:runtime:1.12.2")
+                implementation(desktopLibs.composeRuntimeDesktop)
 
                 // Voyager (desktop variants resolved via the version catalog)
                 implementation(libs.voyager.navigator)
@@ -147,9 +147,9 @@ kotlin {
                 implementation(desktopLibs.injektApi)
                 implementation(desktopLibs.injektCore)
                 implementation(desktopLibs.okhttpJvm)
-                // dex2jvm (vendored in dex2jvm-libs/, 392 KB, Apache-2.0) for APK-only
-                // extension repos; see desktop/extension/ApkConverter.kt.
-                implementation(fileTree(mapOf("dir" to rootProject.file("dex2jvm-libs"), "include" to listOf("*.jar"))))
+                // dex2jvm built from pinned source (:dex2jvm subproject, Apache-2.0)
+                // for APK-only extension repos; see desktop/extension/ApkConverter.kt.
+                implementation(project(":dex2jvm"))
                 // Keiyoushi extension sources reference okhttp3.zstd.Zstd directly.
                 implementation(libs.okhttp.zstd)
                 implementation(desktopLibs.kxml2)
@@ -255,7 +255,9 @@ kotlin {
                 desktopJarImpl(desktopLibs.comGoogleAndroidGmsPlayServicesTasks, "aar")
                 desktopJarImpl(desktopLibs.androidxProfileinstallerProfileinstaller, "aar")
                 desktopJarImpl(desktopLibs.devRikkaShizukuProvider, "aar")
-                desktopJarImpl(desktopLibs.ioGithubDokar3QuickjsKtAndroid, "aar")
+                // Novel LNReader plugins run on QuickJS (upstream NovelPluginRuntime);
+                // KMP root resolves the JVM variant with desktop natives.
+                implementation(libs.quickjs.kt)
                 desktopJarImpl(desktopLibs.androidxRecyclerviewRecyclerview, "aar")
                 desktopJarImpl(desktopLibs.shCalvinReorderableReorderableAndroid, "aar")
                 desktopJarImpl(desktopLibs.comGithubRequerySqliteAndroid, "aar")

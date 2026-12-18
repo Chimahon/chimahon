@@ -51,7 +51,9 @@ kotlin {
                 implementation(libs.okhttp.dnsoverhttps)
                 desktopJarImpl(desktopLibs.androidxPreferencePreference, "aar")
                 desktopJarImpl(desktopLibs.androidxPreferencePreferenceKtx, "aar")
-                desktopJarImpl(desktopLibs.ioGithubDokar3QuickjsKtAndroid, "aar")
+                // KMP root resolves the JVM variant (quickjs-kt-jvm, desktop natives)
+                // for the desktop target; the Android AAR's .so engine cannot load here.
+                implementation(libs.quickjs.kt)
                 implementation(libs.rxjava)
                 desktopJarImpl(desktopLibs.comGithubDiegopyl1209TorrentserverAniyomi, "aar")
                 desktopJarImpl(desktopLibs.comGithubKomikkuAppUniFile, "aar")
