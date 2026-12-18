@@ -17,8 +17,8 @@ import java.util.zip.ZipOutputStream
  * Some extension repos publish JVM jars next to their APKs (Keiyoushi manga
  * flow used since §44: try the `.jar` URL first). APK-only repos (e.g.
  * Yuzono anime, 720 APKs / 0 JARs) are converted in-process:
- * `classes*.dex` -> JVM bytecode via dex2jvm (vendored under
- * `dex2jvm-libs/`, 392 KB, Apache-2.0; built to pass HotSpot's strict
+ * `classes*.dex` -> JVM bytecode via dex2jvm (built from the pinned
+ * `:dex2jvm` source subproject, Apache-2.0; built to pass HotSpot's strict
  * verifier incl. R8-minified code — dex2jar's output frequently fails it,
  * see docs/test-results.md §§52-55), the APK's binary manifest is
  * parsed ([BinaryManifestParser]) and re-emitted as text XML (what the
@@ -42,7 +42,7 @@ object ApkConverter {
         if (downloadTo(client, jarUrl, jarFile)) return jarFile
         val apkFile = File(downloadDir, "$basePkgName.apk")
         if (!downloadTo(client, url, apkFile)) return null
-        logcat(LogPriority.INFO) { "No JVM jar at $jarUrl; converting APK ${apkFile.name} via dex2jar" }
+        logcat(LogPriority.INFO) { "No JVM jar at $jarUrl; converting APK ${apkFile.name} via dex2jvm" }
         return if (convertApkToJar(apkFile, jarFile)) jarFile else null
     }
 
