@@ -90,6 +90,14 @@ v75 = "0.7.3"
 v76 = "2.3.1"
 v77 = "3.1.0"
 v81 = "2.10.2"
+vokhttpJvm = "5.4.0"
+vsqliteJdbc = "3.51.0.0"
+vkxml2 = "2.3.0"
+vmp3spi = "1.9.5.4"
+vvorbisspi = "1.0.3.3"
+vconcentus = "1.0.2"
+vasm = "9.8"
+vcomposeDesktop = "1.12.2"
 
 [libraries]
 androidxActivityActivity = { module = "androidx.activity:activity", version.ref = "v0" }
@@ -233,11 +241,11 @@ shCalvinReorderableReorderableAndroid = { module = "sh.calvin.reorderable:reorde
 # Desktop-only additions (formerly desktop gradle/libs.versions.toml fork)
 injektApi = { module = "uy.kohesive.injekt:injekt-api", version.ref = "vinjekt" }
 injektCore = { module = "uy.kohesive.injekt:injekt-core", version.ref = "vinjekt" }
-okhttpJvm = { module = "com.squareup.okhttp3:okhttp", version = "5.4.0" }
-sqldelightJdbcDriver = { module = "app.cash.sqldelight:jdbc-driver", version = "2.2.1" }
-sqldelightSqliteDriver = { module = "app.cash.sqldelight:sqlite-driver", version = "2.2.1" }
+okhttpJvm = { module = "com.squareup.okhttp3:okhttp", version.ref = "vokhttpJvm" }
+sqldelightJdbcDriver = { module = "app.cash.sqldelight:jdbc-driver", version.ref = "v9" }
+sqldelightSqliteDriver = { module = "app.cash.sqldelight:sqlite-driver", version.ref = "v9" }
 jspecify = { module = "org.jspecify:jspecify", version.ref = "vjspecify" }
-sqliteJdbc = { module = "org.xerial:sqlite-jdbc", version = "3.51.0.0" }
+sqliteJdbc = { module = "org.xerial:sqlite-jdbc", version.ref = "vsqliteJdbc" }
 coroutinesSwing = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-swing", version.ref = "vcoroutines" }
 coilJvm = { module = "io.coil-kt.coil3:coil-jvm", version.ref = "vcoil" }
 coilCoreJvm = { module = "io.coil-kt.coil3:coil-core-jvm", version.ref = "vcoil" }
@@ -250,8 +258,13 @@ lifecycleViewmodelSavedstate = { module = "androidx.lifecycle:lifecycle-viewmode
 lifecycleRuntimeCompose = { module = "androidx.lifecycle:lifecycle-runtime-compose", version.ref = "vlifecycle" }
 savedstate = { module = "androidx.savedstate:savedstate", version.ref = "vsavedstate" }
 skikoAwt = { module = "org.jetbrains.skiko:skiko-awt", version.ref = "vskiko" }
-kxml2 = { module = "net.sf.kxml:kxml2", version = "2.3.0" }
-pagingCommon = { module = "androidx.paging:paging-common", version = "3.4.1" }
-mp3spi = { module = "com.googlecode.soundlibs:mp3spi", version = "1.9.5.4" }
-vorbisspi = { module = "com.googlecode.soundlibs:vorbisspi", version = "1.0.3.3" }
-concentus = { module = "io.github.jaredmdobson:concentus", version = "1.0.2" }
+kxml2 = { module = "net.sf.kxml:kxml2", version.ref = "vkxml2" }
+pagingCommon = { module = "androidx.paging:paging-common", version.ref = "v19" }
+mp3spi = { module = "com.googlecode.soundlibs:mp3spi", version.ref = "vmp3spi" }
+vorbisspi = { module = "com.googlecode.soundlibs:vorbisspi", version.ref = "vvorbisspi" }
+concentus = { module = "io.github.jaredmdobson:concentus", version.ref = "vconcentus" }
+asm = { module = "org.ow2.asm:asm", version.ref = "vasm" }
+composeRuntimeDesktop = { module = "org.jetbrains.compose.runtime:runtime", version.ref = "vcomposeDesktop" }
+
+[plugins]
+composeDesktop = { id = "org.jetbrains.compose", version.ref = "vcomposeDesktop" }

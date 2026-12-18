@@ -75,5 +75,6 @@ include(":source-local")
 // (not an independent Gradle module).
 include(":apprun")
 include(":desktopand")
+include(":dex2jvm")
 
 

@@ -8,7 +8,7 @@ dependencies {
     // for DesktopDeps helpers, and the Gradle API itself. The upstream
     // mihon.* convention plugins (and their AGP/Spotless dependencies) were
     // deleted during cleanup — desktop modules apply plain Kotlin plugins.
-    implementation("org.ow2.asm:asm:9.8")
+    implementation(desktopLibs.asm)
     implementation(kotlinx.gradle)
     // Provides the org.jetbrains.kotlin.plugin.compose plugin id that
     // :apprun applies without a version (via the buildSrc classpath).

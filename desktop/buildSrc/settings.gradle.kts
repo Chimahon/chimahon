@@ -12,6 +12,9 @@ dependencyResolutionManagement {
         create("kotlinx") {
             from(files("../../gradle/kotlinx.versions.toml"))
         }
+        create("desktopLibs") {
+            from(files("../gradle/desktop.versions.toml"))
+        }
     }
 }
 
