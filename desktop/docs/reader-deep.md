@@ -1,8 +1,8 @@
 # Reader deep audit — Chimahon manga + novel readers (least-work desktop port)
 
-> **Status note (2026-12-16):** pre-implementation analysis. Manga now runs via the real `PagerViewer`/`WebtoonViewer`/SSIV hierarchy drawn into Skia (`architecture.md` & `test-results.md` §36–§39); Novels compile cleanly into `app/` pending desktop `dictionary_core` native build + `NovelReaderActivity` window route (`handoff.md` Plan 4).
+> **Handoff notice (2026-12-18):** historical pre-implementation analysis. Manga now runs via the real `PagerViewer`/`WebtoonViewer`/SSIV hierarchy drawn into Skia with full reader OCR wired (`architecture.md` & `test-results.md` §§36–39, 57), and Novels run via compiled `dictionary_core` (`native_epub`) + `DesktopNovelReaderScreen` (`test-results.md` §§56–57); see [handoff.md](handoff.md).
 
-Scope audited (read-only, 2026-12-13): `F:\sohil\github\mihon`
+Scope audited (historical baseline): `<repo-root>/`
 
 - Manga: `app/src/main/java/eu/kanade/tachiyomi/ui/reader/` + `app/src/main/java/eu/kanade/presentation/reader/`
 - Novel: `app/src/main/java/chimahon/novel/ui/reader/` (+ settings at `chimahon/novel/data/NovelReaderSettings.kt`, JNI surface at `chimahon/nativeepub/NativeEpub.kt`, engine at `chimahon/src/main/cpp/native_epub/`)

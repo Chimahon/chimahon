@@ -1,8 +1,8 @@
 # Reader port methods — least-work, zero-touch analysis
 
-> **Status note (2026-12-16):** pre-implementation method study. The shipped manga reader compiles upstream viewer/VM code untouched from `mihon/` and runs the real `PagerViewer`/`WebtoonViewer`/SSIV tree on Skia (`architecture.md`); Novels/Anime/OCR/Dictionary status sits in [handoff.md](handoff.md).
+> **Handoff notice (2026-12-18):** historical pre-implementation method study. Both manga and novel readers now compile upstream Chimahon logic/viewers untouched from `<repo-root>/` via `mihonDir()`: manga runs real `PagerViewer`/`WebtoonViewer`/SSIV + OCR on Skia, and novels run `native_epub` inside `dictionary_core` (`architecture.md`, [handoff.md](handoff.md), `test-results.md` §§56–57).
 
-Scope: manga reader + novel reader in Chimahon (`F:\sohil\github\mihon`, read-only).
+Scope audited: `<repo-root>/` (read-only upstream Chimahon).
 Question: how to port the readers to desktop **without touching Chimahon files**,
 following [constraints.md](constraints.md) doctrine (verbatim reuse > leaf swaps >
 shell-only rewrite). This doc extends [strategy.md](strategy.md) §"Reader" and

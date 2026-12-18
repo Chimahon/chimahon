@@ -1,6 +1,8 @@
-# Extension transpilation — gap audit of the TeaVM spike
+# Extension transpilation — gap audit of the TeaVM spike (HISTORICAL / SUPERSEDED)
 
-- **Audited tree (read-only):** `F:\sohil\github\pc-port\work\spike-teavm`
+> **Handoff notice (2026-12-18):** **SUPERSEDED.** Desktop extensions no longer use TeaVM, Rhino, or `source-api-patched.jar`. Released `.jar` extensions load directly via `URLClassLoader`, and `.apk` extensions convert in-process via vendored `dex2jvm`. See [strategy.md](strategy.md), [architecture.md](architecture.md), and [test-results.md](test-results.md) §§44, 52, 55.
+
+- **Audited spike tree (archived/deleted):** `work/spike-teavm`
 - **Date of evidence:** 2026-12-13 (file/log timestamps in the spike)
 - **Guiding principle for the desktop port:** *least work* — reuse Chimahon
   code as-is (recompiled verbatim where needed), and add a bytecode patch or a

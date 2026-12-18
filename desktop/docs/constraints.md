@@ -1,69 +1,30 @@
 # Constraints and doctrine
 
-## Hard constraints (user decisions)
+## Active project constraints
 
-1. **No JRE/JDK in the shipped product.** No bundled Java runtime, no
-   `jpackage` JVM app. (Dev machine may use Java; user PCs must not need it.)
-   *2026-12-16 note:* Compose Desktop runs on JVM 17, so requiring user-installed
-   Java pushes bundling/size questions: a trimmed Zulu 17 `jlink` runtime measures
-   `43.78 MB` raw / `29.87 MB` zip ([test-results.md](test-results.md) §41), and
-   running on JVM enables dropping the `32.46 MB` TeaVM+Rhino transpiler layer in
-   favor of direct `URLClassLoader` extension loading ([strategy.md](strategy.md)).
-2. **No external server/process.** No Suwayomi-Server sidecar, no emulator,
-   no WSA. Everything on-device in our own product.
-3. **Chimahon is the only app-code base.** Reuse/recompile Chimahon's code
-   (`F:\sohil\github\mihon`). Other projects (Zoukan, Alvif, Suwayomi,
-   NanoYomi, Kagami, …) are **reference only** — never used as base, never
-   copy their app code.
-4. **Extensions are black boxes.** Take published Keiyoushi JARs as-is;
-   never recompile from Keiyoushi source. Transpile on-device at
-   install/use time.
-5. **Storage is scarce.** Avoid multi-GB downloads/installs on the dev
-   machine (VS BuildTools ~several GB was rejected). Prefer what's already
-   installed (WSL Ubuntu+gcc, GitHub Actions runners, cached Maven jars).
-   Delete duplicate tool copies; keep at most one archive per tool.
-6. **Small product footprint.** Native transpiler 34.8 MB raw / 13.9 MB
-   gzipped; extension modules ~365–434 KB gzipped at ADVANCED. Embedded
-   JS host is Rhino 1.9.3 (single 1.7 MB jar, no native runtime); GraalJS
-   (~62 MB) and Wasmtime (15–30 MB) are rejected for size.
+1. **No user-installed Java prerequisite:** End-user machines must not require a system Java install. `:apprun:generateJlinkRuntime` bundles a trimmed `47.71 MB` `jlink` runtime (`jre/`) in every release (`183.96 MB` total unpacked); `chimahon.bat` / `chimahon.sh` prefer `jre/` first and fall back to `JAVA_HOME`/`PATH`. Developer machines need JDK 17+ (`jlink`) to build.
+2. **Self-contained local app (no external server/emulator):** No Suwayomi-Server sidecar, no Android emulator, no WSA. Database, extensions, reader rendering, EPUB layout, dictionary lookup, word audio, and OCR run in-process inside the app.
+3. **Upstream Chimahon is read-only:** Never edit upstream Chimahon files (`app/`, `chimahon/`, `domain/`, `data/`, etc.) for desktop workups. Every desktop build file, leaf (`:desktopand`), host shell (`:apprun`), native CMake file (`desktop/native-build/`), and doc stays strictly under `desktop/`.
+4. **Extensions run as published artifacts:** Never recompile Keiyoushi/Yuzono extensions from source. `DesktopExtensionInstaller` / `DesktopAnimeExtensionInstaller` download release `.jar` bundles directly or convert `.apk` releases in-process via `dex2jvm` (`392 KB` vendored jar) and load them via `URLClassLoader` on JVM (TeaVM/Rhino transpilation was retired in §44).
+5. **Reproducible toolchain & submodules:** C/C++ dependencies for `dictionary_core` live as git submodules in `.gitmodules` (`dictionary-renderer-core/third_party/*` + `hoshidicts`), compiled cleanly via `desktop/native-build/CMakeLists.txt` (`:apprun:buildNativeLibs`). No checked-in local jar folders, machine paths, or multi-GB IDE installs are required.
+6. **Separate large OCR weights & binaries:** Prebuilt OCR native binaries (`chromescreenai.{dll,so}`, `libpaddle_ocr.{dll,so}`) and model packs (`gocr/gocr_models/` multiscript + Paddle models) live in `Chimahon/chimahon-local-models` (`v2.9` GitHub Releases) and download on demand at runtime instead of inflating the base app archive.
 
-## Least-work doctrine (applies to every task)
+---
 
-> **The more things rewritten (especially by AI), the worse it gets.**
-> Behaviour drift compounds. Every rewrite is a liability; every verbatim
-> reuse is an asset.
+## Least-work doctrine (applies to every change)
 
-Ordered preference for any piece of functionality:
+> **The more upstream code rewritten, the more behaviour drifts.**
+> Upstream bugs/features propagate cleanly when Chimahon files stay unmodified and platform boundaries sit behind thin leaves.
 
-1. **Reuse Chimahon code unedited** — recompile it as-is (proven:
-   `chimahon-cf` module = Chimahon CF interceptor trio, hash-verified
-   byte-identical, compiled against real OkHttp). If it compiles with only
-   build-file changes, stop there.
-2. **Reuse Chimahon code with platform-leaf swaps only** — replace Android
-   platform surface (Context, WebView, SQLite driver, file access) behind
-   the same APIs; logic files untouched. Shim techniques that avoid editing
-   call sites (e.g. desktop `LocalContext`, `android.webkit` stubs) are
-   preferred over editing the callers.
-3. **Reuse Chimahon's native C++ as-is** — compile for desktop via its
-   existing portable CMake (`DC_PORTABLE_RENDERER`); only platform glue
-   (e.g. `android/log.h` → stdio shim) may be added.
-4. **Salvage logic, rewrite only the shell** — when a UI/interaction layer
-   cannot compile (Android `View`/`ViewPager2`/`RecyclerView`, `Activity`),
-   keep every logic/state class verbatim inside the new shell; port tests
-   first; spec behaviour from settings/tests before writing shell code.
-5. **Rewrite last, smallest surface possible** — only what cannot be reused
-   or salvaged (app entry shell, viewer input/rendering mechanics). Name
-   the exact files and why nothing above applied.
+Ordered preference for any feature or fix:
+
+1. **Reuse Chimahon Kotlin unedited** — compile upstream files directly via `mihonDir()`. If catalog wiring alone suffices, stop there.
+2. **Reuse Chimahon code behind `:desktopand` / platform leaves** — implement missing `android.*` / `org.json.*` / file / SQLite (`AndroidSqliteDriver`) / audio (`MediaPlayer`) leaves cleanly in `:desktopand` or `apprun/src/jvmMain`, gated by `:apprun:checkAndroidLinkage`.
+3. **Reuse Chimahon native C++ via `desktop/native-build/`** — compile portable upstream targets (`dictionary-renderer-core` with `DC_PORTABLE_RENDERER`, `native_epub`, `hoshidicts`, `sqlite3.c` amalgamation) with only desktop JNI/log adapters (`word_audio_desktop.cpp`, `screenai_jni.cpp` path lookup).
+4. **Replace only true Android activity/entry boundaries** — swap UI entrypoints (`Main.kt`, `DesktopReaderScreen`, `DesktopHostReaderActivity`, `DesktopModelDownloader`) only where Android Activity/ABI assumptions cannot live on JVM, while delegating to the real upstream ViewModels and presentation composables.
 
 Corollary rules:
 
-- **Hash-verify "verbatim" claims** (compare against `mihon/` originals).
-- **One-line porting adaptations must be documented** in code (e.g. the
-  `toHttpUrl` import note) — never silently edit copied Chimahon files;
-  prefer making the environment satisfy the original code (real deps,
-  stub leaves) over editing it.
-- **Measure before deciding** (file/import counts, log evidence, live runs).
-  Subagent audits write findings to `docs/` so they are never re-derived.
-- **Extensions:** add stub/patcher support only when a real extension needs
-  it (evidence from run logs), smallest addition first.
-- **Downloads:** justify every download by size; default to cache/CI/WSL.
+- **No silent edits outside `desktop/`:** always verify `git status` keeps shared Chimahon folders clean.
+- **Measure & gate:** use `:apprun:checkAndroidLinkage` for `android.*` symbol safety (`0` gaps required) and verify features in real booted runs; record outcomes in [test-results.md](test-results.md).
+- **Add leaves from real evidence:** prefer full catalog dependencies via `desktop.versions.toml` (`desktopLibs`) over hand-writing stubs for existing Maven artifacts.

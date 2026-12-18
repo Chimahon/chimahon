@@ -1,6 +1,6 @@
 # Current architecture (as built)
 
-This page records the design **as it stands now (2026-12-16)**, replacing earlier
+This page records the design **as it stands now (2026-12-18)**, replacing earlier
 planning/audit guesses where they conflict. Historical analysis stays in
 [module-audit.md](module-audit.md), [reader-deep.md](reader-deep.md),
 [reader-port-methods.md](reader-port-methods.md), and
@@ -10,14 +10,12 @@ first for the least-work doctrine.
 
 ## Product shape
 
-- **Runtime:** JVM / Compose Desktop (`2026-12-16`). The runnable module is
-  `:apprun` (`F:\sohil\github\pc-port\desktop\apprun`), which compiles the
-  **real** Chimahon app and shared modules directly from `mihonDir()`
-  (`F:\sohil\github\mihon` by default, or `-PmihonDir` / `CHIMAHON_MIHON_DIR` —
-  no copies, `mihon/` never edited) at JVM target 17, plus desktop leaves under
-  `apprun/src/jvmMain`, `apprun/src/stubs`, `apprun/src/shims`, module
-  `overlay/` / `desktopMain/` overrides, and the `:desktopand` Java
-  runtime-leaf module (`293` files, `474` compiled classes).
+- **Runtime:** JVM 17 / Compose Multiplatform Desktop (`2026-12-18`). The runnable module is
+  `:apprun` (`desktop/apprun/`), which compiles the **real** Chimahon app and shared modules
+  directly from `mihonDir()` (`<repo-root>/` by default, or `-PmihonDir` / `CHIMAHON_MIHON_DIR` —
+  no copies, upstream code never edited) at JVM target 17, plus desktop leaves under
+  `apprun/src/jvmMain`, `GenDesktopStubsTask` (`build/generated/desktop-stubs`), module
+  `desktopMain/` overrides, and the `:desktopand` Java runtime-leaf module (`479` compiled classes).
 - **Boot & DI (verbatim `AppModule` / `SourceManager`):**
   `desktop/DesktopBoot.kt` imports upstream `PreferenceModule`,
   `AppModule(application)`, `DomainModule`, `AnimeDomainModule`,
@@ -28,8 +26,8 @@ first for the least-work doctrine.
   `app.cash.sqldelight.driver.android.AndroidSqliteDriver` over `JdbcSqliteDriver`.
 - **Fast startup (`1546ms` cold `VerifySuite`):** `ResourceTable` defers
   drawable ID reflection scans until first use (`ensureDrawableIds()`),
-  `ExtensionLoader` + `JsSource` cache `cachedSources` metadata in `meta.json`
-  for lazy Rhino `ExtensionBridge` initialization, and `DesktopBoot` checks
+  `ExtensionLoader` caches `cachedSources` metadata in `meta.json`
+  for lazy extension initialization, and `DesktopBoot` checks
   `ExtensionStoreRepository` asynchronously (`Dispatchers.IO`).
 
 ## Images / Coil (covers)
@@ -87,12 +85,11 @@ first for the least-work doctrine.
   `ChapterListDialog`, and page actions render VM state above the Skia surface;
   pointer/wheel events translate into `MotionEvent` through `dispatchTouchEvent`.
 
-## Dependency resolution, background jobs, & bundle audit (2026-12-16)
+## Dependency resolution, background jobs, & bundle audit
 
-- **Catalog-resolved dependencies:** all machine-local jar directories,
-  `local.properties`, `hot-run.cmd`, `runtime-test/`, `appdesktop/`,
-  `work/test-gradle-domain/`, and `work/test-ssiv/` have been deleted.
-  Dependencies resolve through `desktop/gradle/*.versions.toml` with `buildSrc`
+- **Catalog-resolved dependencies:** all machine-local jar directories and
+  pre-migration dev scratch builds have been deleted.
+  Dependencies resolve through `<repo-root>/gradle/*.versions.toml` plus `desktop/gradle/desktop.versions.toml` (`desktopLibs`) with `buildSrc`
   `AarToJar` and KMP JVM variant matching.
 - **Background jobs (`DesktopWorkManager` + `PatchWorkJvm`):**
   `PatchWorkJvm` rewrites `androidx.work.WorkManager$Companion` to delegate to
@@ -104,15 +101,15 @@ first for the least-work doctrine.
   `Icon`, `Shader`/`BitmapShader`, and `PorterDuff` leaves.
 - **Direct `:desktopand` compilation & ASM linkage gate (zero Robolectric):**
   `org.robolectric:android-all` (`desktopLibs.androidFrameworkStubs`) has been
-  removed from all 7 desktop modules and `desktop.versions.toml`. All desktop
+  removed from all desktop modules and `desktop.versions.toml`. All desktop
   modules compile directly against `:desktopand`'s `bridgeApiElements`
   (`apiJar`, exposing `android/**`, `dalvik/**`, `javax/microedition/**`,
   `org/json/**`, and `desktopand/**` while keeping runtime-only `androidx/**`
   and `tachiyomi/**` overrides off compile classpaths so full AndroidX/decoder
   AAR signatures are not shadowed). `CheckAndroidLinkageTask` (`buildSrc`,
   registered as `:apprun:checkAndroidLinkage` and wired into `check`,
-  `prepareRelease`, `desktopRun`, and `desktopShow`) scans all `18,093` compiled
-  app + project module classes via ASM 9.8 against `:desktopand` (`474` classes)
+  `prepareRelease`, `desktopRun`, and `desktopShow`) scans all `18,141` compiled
+  app + project module classes via ASM 9.8 against `:desktopand` (`479` classes)
   and fails the build on any missing `android.*`/`dalvik.*`/`javax.microedition.*`
   class, method, or field (`0` gaps).
 - **Standalone build & measured bundle size (`183.96 MB` unpacked incl. bundled JRE + natives, §§47–57):**
@@ -190,12 +187,12 @@ first for the least-work doctrine.
 - **Novels (`237` files in `mihon/`):** `dictionary_core` includes `native_epub` + `native_epub_jni.cpp` (`android/log.h` shim); `androidx.datastore:datastore-android:1.3.0` supplies `DataStoreFile` for `NovelReaderSettings`; `DesktopNovelReaderScreen` + `DesktopNovelVoyagerScreen` host upstream `ReaderScreen` and `OcrLookupPopup`, routed from `Main.kt` (`ActivityStarter` + `noveldir:`) through `ScrollView` / `HorizontalScrollView` / `AndroidView` / `ViewHooks`.
 - **Dictionary & Word Audio (`290` files in `mihon/`):** `dictionary_core` compiles `hoshidicts` + `dictionary-renderer-core` portable renderer + host font enumeration; `word_audio_jni` compiles `word_audio_desktop.cpp` against `desktop_sqlite_amalgamation` (`chimahon/src/main/cpp/sqlite/sqlite3.c`), paired with desktop `ParcelFileDescriptor` and in-process `android.media.MediaPlayer` (`javax.sound.sampled` + `mp3spi` + `vorbisspi` + `concentus`).
 - **OCR (`75` files in `mihon/`):** `GenDesktopStubsTask` sets `HAS_LOCAL_OCR = true`; `DesktopModelDownloader` downloads/imports `v2.9` platform zips (`screenai-<platform>.zip` with Chromium `gocr/gocr_models/` multiscript assets, `paddle-ocr-<platform>.zip`) with floating `ToastHooks` / `DesktopToastOverlay` notifications; `DesktopReaderScreen` wires full reader OCR controls (`ReaderAppBars` OCR button/source menu, `OcrProgressHud`, `OcrRegionSelector`, `OcrSelectionPanel`, `OcrSearchDialog`, `OcrLookupPopup`); `PaddleOcrEngine` and `LensEngine` + `desktop.ocr.ScreenAiNative` (`chromescreenai.{dll,so}`) are both live-verified (§57).
-- **Anime (`573` files in `mihon/`):** UI, library, episode lists, and downloads run on JVM (`DesktopAnimeExtensionLoader` + `dex2jvm`), whereas `aniyomi-mpv-lib` / `Chimahon-ffmpeg` AARs ship Android `.so` ABIs only; desktop playback remains future work (external `mpv`/IPC launcher or `libmpv` `mpv_render_context`).
+- **Anime (`573` files in `mihon/`):** UI, library, episode lists, and downloads run on JVM (`DesktopAnimeExtensionLoader` + `dex2jvm`); playback is still unimplemented. WIP (paused, `test-results.md` §59): fork `Chimahon/aniyomi-mpv-lib` CI publishes desktop patched libmpv + libplayer zips on the `8.1.2.mpv4` release (Linux asset verified; Windows asset currently invalid from a false-green run), consumed at build time via an Ivy release repo in `desktop/settings.gradle.kts` + `extractMpvDesktop` (uncommitted). Remaining: verify Windows CI, native window `wid` embedding host, `PlayerActivity` desktop route.
 
 ## Deprecated / superseded (do not follow)
 
-- **Node + `bridge.js` + curl extension host** — deleted. Do not recreate.
-- **`DesktopAppModule.kt`, `DesktopSourceManager.kt`, `transpiler-home.zip`, `work/test-gradle-domain/`** — deleted; upstream `AppModule.kt` / `AndroidSourceManager.kt` and unpacked `transpiler/` run instead.
+- **Node + `bridge.js` + curl extension host, GraalJS, TeaVM/Rhino `transpiler/`, dex2jar** — deleted/retired. Direct JVM `URLClassLoader` + in-process `dex2jvm` runs extensions directly.
+- **`DesktopAppModule.kt`, `DesktopSourceManager.kt`, `transpiler-home.zip`, `work/test-gradle-domain/`, standalone `pc-port` worktree** — deleted; upstream `AppModule.kt` / `AndroidSourceManager.kt` compile directly inside `<repo-root>/desktop/`.
 - **Dev `ReaderShellContent` / hardcoded `ReadingMode.WEBTOON` shell / Compose SwingPanel host** — superseded by `DesktopReaderScreen` driving the real VM + Skia hierarchy rendering.
 - **GraalJS, Rhino `host-modes`/Node fallback cache, `:uidemo` demo modules** — history only.
 - **Module-audit / reader-deep / reader-port-methods predictions** — where they conflict with `test-results.md` or this page, this page and `test-results.md` win.
