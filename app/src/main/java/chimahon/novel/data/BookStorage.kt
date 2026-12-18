@@ -45,13 +45,13 @@ object BookStorage {
         return localBooksRoot?.let { File(it, bookId) } ?: priv
     }
 
-    /**
-     * `<Title>` dir for an import (manga local mirror: the folder is the
-     * identity). An existing folder is always reused, whatever metadata
-     * drifted — matching is by novel name alone.
-     */
+    /** Legacy migration must never merge into another book’s folder. */
     fun uniqueTitleDir(root: File, title: String): File {
-        return File(root, sanitizeFileName(title.ifBlank { "Unknown" }))
+        val base = sanitizeFileName(title)
+        var candidate = File(root, base)
+        var suffix = 0
+        while (candidate.exists()) candidate = File(root, "$base (${++suffix})")
+        return candidate
     }
 
     fun sanitizeFileName(name: String): String {

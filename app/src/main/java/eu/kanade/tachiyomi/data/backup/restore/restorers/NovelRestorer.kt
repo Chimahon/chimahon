@@ -57,7 +57,7 @@ class NovelRestorer(
         val readableDir = chimahon.novel.source.LocalNovelFiles.ensureReadableDir(context, folder)
         if (readableDir != null) {
             runCatching {
-                RegisterLocalNovelHome().register(folder)
+                RegisterLocalNovelHome().register(folder, addToLibrary = false)
             }.onFailure {
                 logcat(LogPriority.WARN, it) { "Novel restore home registration failed for $folder" }
             }
