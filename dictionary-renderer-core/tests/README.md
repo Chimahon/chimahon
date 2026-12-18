@@ -3,7 +3,7 @@
 Run from the repository root. The tests use small synthetic definitions. The corpus replay uses local Yomitan ZIPs and a local font. Keep generated samples and logs outside the repository as they can contain dictionary text.
 
 ```sh
-bash scripts/fetch-native-dictionary-deps.sh
+git submodule update --init --recursive
 cmake -S dictionary-renderer-core -B /tmp/dc-build -DCMAKE_BUILD_TYPE=Release \
     -DDC_BUILD_TESTS=ON -DDC_PORTABLE_RENDERER=ON
 cmake --build /tmp/dc-build --parallel 2

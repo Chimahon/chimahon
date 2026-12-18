@@ -109,6 +109,12 @@ The SHA-256 digest printed by `apksigner` must match the fingerprint above (igno
 - **Discord**: Join our community for help and discussion: [Join Discord](https://discord.gg/Ak2sW9Nvr9)
 - **Contributing**: Pull requests are welcome! See [CONTRIBUTING.md](./CONTRIBUTING.md) for details.
 
+After cloning, pull the submodules recursively before building:
+
+```bash
+git submodule update --init --recursive
+```
+
 ### See also
 
 - [Mangatan](https://github.com/1Selxo/Mangatan) by selxo: Alternative for other platforms with the ability to sync with Chimahon.
