@@ -6,6 +6,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -22,9 +23,8 @@ import desktop.view.desktopTouchInput
 
 /**
  * Desktop AndroidView host: creates the Android view, lays it out through the
- * shared DesktopViewHost (same Skia-backed path as reader viewers), and
- * dispatches pointer events. Unsupported platforms fail soft to an empty box
- * instead of aborting composition.
+ * shared DesktopViewHost (same Skia-backed path as reader viewers), repaints on
+ * view invalidate/layout hooks, and dispatches pointer + wheel events.
  */
 @Composable
 fun <T : View> AndroidView(
@@ -47,6 +47,20 @@ fun <T : View> AndroidView(
     val host = remember(view) { DesktopViewHost(view) }
     var tick by remember { mutableIntStateOf(0) }
 
+    DisposableEffect(host) {
+        val onInvalidate = Runnable { tick++ }
+        val onLayout = Runnable {
+            host.markLayout()
+            tick++
+        }
+        desktopand.ViewHooks.addInvalidateListener(onInvalidate)
+        desktopand.ViewHooks.addLayoutListener(onLayout)
+        onDispose {
+            desktopand.ViewHooks.removeInvalidateListener(onInvalidate)
+            desktopand.ViewHooks.removeLayoutListener(onLayout)
+        }
+    }
+
     SideEffect {
         runCatching { currentUpdate(view) }
     }
@@ -57,15 +71,25 @@ fun <T : View> AndroidView(
                 host.layout(size.width, size.height)
                 tick++
             }
-            .desktopTouchInput(host, onEvent = { tick++ }),
+            .desktopTouchInput(
+                host = host,
+                onEvent = { tick++ },
+                onScroll = { deltaY ->
+                    if (host.scrollWheel(deltaY)) {
+                        tick++
+                    }
+                },
+            ),
     ) {
         Canvas(Modifier.fillMaxSize()) {
-            tick // redraw on layout/input
-            val image = host.render(size.width.toInt(), size.height.toInt())
-            drawIntoCanvas { canvas ->
-                canvas.nativeCanvas.drawImage(image, 0f, 0f, null)
+            tick // redraw on layout/input/invalidate
+            val w = size.width.toInt()
+            val h = size.height.toInt()
+            if (w > 0 && h > 0) {
+                drawIntoCanvas { canvas ->
+                    host.render(canvas.nativeCanvas, w, h)
+                }
             }
-            image.close()
         }
     }
 }

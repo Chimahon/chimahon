@@ -8,6 +8,11 @@ import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.RandomAccessFile;
+import java.util.Collections;
+import java.util.Map;
+import java.util.WeakHashMap;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** Desktop Android runtime leaf: file-backed ParcelFileDescriptor. */
 public class ParcelFileDescriptor implements Closeable {
@@ -20,9 +25,14 @@ public class ParcelFileDescriptor implements Closeable {
     public static final int MODE_TRUNCATE = 0x04000000;
     public static final int MODE_APPEND = 0x02000000;
 
+    private static final AtomicInteger NEXT_DESKTOP_FD = new AtomicInteger(10000);
+    private static final ConcurrentHashMap<Integer, String> DETACHED_PATHS = new ConcurrentHashMap<>();
+    private static final Map<FileDescriptor, File> DESCRIPTOR_FILES =
+            Collections.synchronizedMap(new WeakHashMap<>());
+
     private final File file;
     private final RandomAccessFile raf;
-    private final int fd;
+    private int fd;
 
     private ParcelFileDescriptor(File file, RandomAccessFile raf, int fd) {
         this.file = file;
@@ -43,7 +53,13 @@ public class ParcelFileDescriptor implements Closeable {
 
     public FileDescriptor getFileDescriptor() {
         if (raf != null) {
-            try { return raf.getFD(); } catch (IOException ignored) { }
+            try {
+                FileDescriptor descriptor = raf.getFD();
+                if (descriptor != null && file != null) {
+                    DESCRIPTOR_FILES.put(descriptor, file);
+                }
+                return descriptor;
+            } catch (IOException ignored) { }
         }
         return new FileDescriptor();
     }
@@ -52,7 +68,29 @@ public class ParcelFileDescriptor implements Closeable {
 
     public int getFd() { return fd; }
 
-    public int detachFd() { return fd; }
+    /** Detach desktop ownership, close any open RAF handle, and record path for JNI consumers. */
+    public int detachFd() {
+        if (fd < 0) {
+            fd = NEXT_DESKTOP_FD.getAndIncrement();
+        }
+        if (file != null) {
+            DETACHED_PATHS.put(fd, file.getAbsolutePath());
+        }
+        if (raf != null) {
+            try { raf.close(); } catch (IOException ignored) { }
+        }
+        return fd;
+    }
+
+    /** Retrieve and remove the file path associated with a detached desktop pseudo-fd. */
+    public static String takeDesktopPath(int fd) {
+        return DETACHED_PATHS.remove(fd);
+    }
+
+    /** Resolve the underlying File recorded when getFileDescriptor() was called. */
+    public static File fileForDescriptor(FileDescriptor fd) {
+        return fd != null ? DESCRIPTOR_FILES.get(fd) : null;
+    }
 
     public long getStatSize() {
         if (file != null && file.exists()) return file.length();

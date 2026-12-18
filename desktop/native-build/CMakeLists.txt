@@ -1,6 +1,6 @@
 # Desktop (Windows/Linux) build of Chimahon's native runtime libraries:
 #   dictionary_core.dll/.so       — dictionary renderer + hoshidicts lookup + native EPUB
-#   word_audio_jni.dll/.so        — stub (until SQLite audio support is added on desktop)
+#   word_audio_jni.dll/.so        — SQLite-backed word audio lookup
 #   chimahon_screenai_jni.dll/.so — tiny JNI bridge loading downloaded chromescreenai.{dll,so}
 #
 # PaddleOCR and ScreenAI engines themselves are built once and published in
@@ -67,8 +67,29 @@ if(TARGET zlibstatic)
     target_link_libraries(dictionary_core PRIVATE zlibstatic)
 endif()
 
-add_library(word_audio_jni SHARED "${CMAKE_CURRENT_SOURCE_DIR}/word_audio_stub.cpp")
+add_library(desktop_sqlite_amalgamation STATIC "${CHIMAHON_CPP}/sqlite/sqlite3.c")
+target_include_directories(desktop_sqlite_amalgamation PUBLIC "${CHIMAHON_CPP}/sqlite")
+target_compile_definitions(desktop_sqlite_amalgamation PUBLIC
+    SQLITE_THREADSAFE=1
+    SQLITE_ENABLE_DESERIALIZE=1
+    SQLITE_OMIT_LOAD_EXTENSION=1
+    SQLITE_OMIT_AUTHORIZATION=1
+    SQLITE_OMIT_EXPLAIN=1
+    SQLITE_OMIT_DEPRECATED=1
+    SQLITE_OMIT_FOREIGN_KEY=1
+    SQLITE_OMIT_BUILTIN_TEST=1
+    SQLITE_OMIT_INCRBLOB=1
+    SQLITE_OMIT_UPSERT=1
+    SQLITE_OMIT_JSON=1
+    SQLITE_OMIT_DATETIME_FUNCS=1
+    SQLITE_OMIT_PROGRESS_CALLBACK=1
+    SQLITE_TEMP_STORE=2
+    SQLITE_DEFAULT_MEMSTATUS=0
+)
+
+add_library(word_audio_jni SHARED "${CMAKE_CURRENT_SOURCE_DIR}/word_audio_desktop.cpp")
 target_include_directories(word_audio_jni PRIVATE ${JNI_INCLUDE_DIRS})
+target_link_libraries(word_audio_jni PRIVATE desktop_sqlite_amalgamation)
 
 add_library(chimahon_screenai_jni SHARED "${CMAKE_CURRENT_SOURCE_DIR}/screenai_jni.cpp")
 target_include_directories(chimahon_screenai_jni PRIVATE ${JNI_INCLUDE_DIRS})

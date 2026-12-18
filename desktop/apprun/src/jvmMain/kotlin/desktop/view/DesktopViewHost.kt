@@ -27,6 +27,7 @@ class DesktopViewHost(val root: View) {
         if (width <= 0 || height <= 0) return
         lastWidth = width
         lastHeight = height
+        syncDisplayMetrics(width, height)
         root.measure(
             View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY),
@@ -34,8 +35,55 @@ class DesktopViewHost(val root: View) {
         root.layout(0, 0, width, height)
     }
 
+    private fun syncDisplayMetrics(w: Int, h: Int) {
+        val syncResources: (android.content.res.Resources) -> Unit = { resources ->
+            val metrics = resources.displayMetrics
+            metrics.widthPixels = w
+            metrics.heightPixels = h
+            resources.configuration.apply {
+                orientation = if (w > h) {
+                    android.content.res.Configuration.ORIENTATION_LANDSCAPE
+                } else {
+                    android.content.res.Configuration.ORIENTATION_PORTRAIT
+                }
+                screenWidthDp = (w / metrics.density).toInt()
+                screenHeightDp = (h / metrics.density).toInt()
+                smallestScreenWidthDp = minOf(screenWidthDp, screenHeightDp)
+            }
+        }
+        root.context?.resources?.let(syncResources)
+        syncResources(android.content.res.Resources.getSystem())
+    }
+
     fun relayout() {
         if (lastWidth > 0 && lastHeight > 0) layout(lastWidth, lastHeight)
+    }
+
+    /** Routes desktop scroll wheel deltas to the deepest visible ScrollView or HorizontalScrollView. */
+    fun scrollWheel(deltaY: Float): Boolean {
+        val step = (deltaY * 120f).toInt().let {
+            if (it == 0 && deltaY != 0f) (if (deltaY > 0f) 120 else -120) else it
+        }
+        if (step == 0) return false
+        return dispatchWheelRecursive(root, step)
+    }
+
+    private fun dispatchWheelRecursive(view: View, step: Int): Boolean {
+        if (view.visibility != View.VISIBLE) return false
+        if (view is android.widget.ScrollView && view.canScrollVertically(0)) {
+            view.scrollBy(0, step)
+            return true
+        }
+        if (view is android.widget.HorizontalScrollView && view.canScrollHorizontally(0)) {
+            view.scrollBy(-step, 0)
+            return true
+        }
+        if (view is android.view.ViewGroup) {
+            for (i in view.childCount - 1 downTo 0) {
+                if (dispatchWheelRecursive(view.getChildAt(i), step)) return true
+            }
+        }
+        return false
     }
 
     fun render(width: Int, height: Int): Image {

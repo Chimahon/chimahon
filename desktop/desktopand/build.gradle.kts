@@ -9,6 +9,13 @@ dependencies {
     implementation(desktopLibs.skikoAwt)
     implementation("org.jetbrains.kotlin:kotlin-stdlib:2.4.21")
     api(desktopLibs.kxml2)
+    implementation(desktopLibs.mp3spi) {
+        exclude(group = "junit", module = "junit")
+    }
+    implementation(desktopLibs.vorbisspi) {
+        exclude(group = "junit", module = "junit")
+    }
+    implementation(desktopLibs.concentus)
 }
 
 java {
