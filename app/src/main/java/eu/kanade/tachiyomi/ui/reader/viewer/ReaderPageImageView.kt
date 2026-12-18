@@ -48,6 +48,7 @@ import com.github.chrisbanes.photoview.PhotoView
 import eu.kanade.domain.base.BasePreferences
 import eu.kanade.tachiyomi.data.coil.cropBorders
 import eu.kanade.tachiyomi.data.coil.customDecoder
+import eu.kanade.tachiyomi.ui.dictionary.DEFAULT_ACTIVE_OCR_BG_OPACITY
 import eu.kanade.tachiyomi.ui.dictionary.getDictionaryPaths
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences.LandscapeZoomScaleType
 import eu.kanade.tachiyomi.util.system.animatorDurationScale
@@ -135,7 +136,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
             (pageView as? SubsamplingScaleImageView)?.invalidate()
         }
 
-    var activeOcrBgOpacity: Float = 0.7f
+    var activeOcrBgOpacity: Float = DEFAULT_ACTIVE_OCR_BG_OPACITY
         set(value) {
             field = value.coerceIn(0.0f, 1.0f)
             (pageView as? SubsamplingScaleImageView)?.invalidate()

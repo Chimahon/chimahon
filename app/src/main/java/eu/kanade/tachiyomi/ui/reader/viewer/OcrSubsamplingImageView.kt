@@ -87,7 +87,7 @@ class OcrSubsamplingImageView(
     private val backgroundPaint = Paint().apply {
         isAntiAlias = true
         style = Paint.Style.FILL
-        color = Color.argb(180, 255, 255, 255)
+        color = Color.WHITE
     }
 
     private val highlightPaint = Paint().apply {
@@ -132,8 +132,7 @@ class OcrSubsamplingImageView(
     }
 
     /**
-     * Draw a single OCR block. Inactive blocks use the configured opacity; the active
-     * block is rendered at full opacity with match highlighting.
+     * Draw a single OCR block using the configured active or inactive opacity.
      */
     private fun drawOcrBlock(canvas: Canvas, block: OcrTextBlock, host: ReaderPageImageView) {
         // Calculate center and size, then apply scale around center
@@ -243,8 +242,8 @@ class OcrSubsamplingImageView(
                     currentOffset += text.length
                 }
             } else {
-                // Fallback: block-level rendering
-                // Draw semi-transparent background for the entire block only if no geometries
+                // Keep minimum-size glyphs inside the area covered by this block.
+                canvas.clipRect(tlScreen.x, tlScreen.y, brScreen.x, brScreen.y)
                 canvas.drawRect(
                     tlScreen.x,
                     tlScreen.y,

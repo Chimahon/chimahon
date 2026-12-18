@@ -10,6 +10,9 @@ import tachiyomi.core.common.preference.Preference
 import tachiyomi.core.common.preference.PreferenceStore
 import tachiyomi.core.common.preference.getEnum
 
+// Cover the original glyphs before drawing the selected OCR text.
+internal const val DEFAULT_ACTIVE_OCR_BG_OPACITY = 1f
+
 class DictionaryPreferences(
     private val preferenceStore: PreferenceStore,
 ) : WordAudioPreferences {
@@ -38,7 +41,7 @@ class DictionaryPreferences(
     fun activeOcrTextOpacity() = preferenceStore.getFloat("pref_active_ocr_text_opacity", 1.0f)
 
     /** Opacity of background fill box in the currently active/tapped OCR block (0..1). */
-    fun activeOcrBgOpacity() = preferenceStore.getFloat("pref_active_ocr_bg_opacity", 0.7f)
+    fun activeOcrBgOpacity() = preferenceStore.getFloat("pref_active_ocr_bg_opacity", DEFAULT_ACTIVE_OCR_BG_OPACITY)
 
     /** Floating screen-lookup OCR capture button size in dp. */
     fun ocrButtonSize() = preferenceStore.getInt("pref_ocr_button_size", 56)
