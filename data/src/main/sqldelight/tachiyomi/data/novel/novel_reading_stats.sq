@@ -23,8 +23,16 @@ ON CONFLICT(novel_id, date_key)
 DO UPDATE SET
     characters_read = characters_read + :charactersRead,
     reading_time = reading_time + :readingTime,
-    min_reading_speed = min_reading_speed,
-    alt_min_reading_speed = alt_min_reading_speed,
+    min_reading_speed = CASE
+        WHEN min_reading_speed <= 0 THEN :minReadingSpeed
+        WHEN :minReadingSpeed <= 0 THEN min_reading_speed
+        ELSE min(min_reading_speed, :minReadingSpeed)
+    END,
+    alt_min_reading_speed = CASE
+        WHEN alt_min_reading_speed <= 0 THEN :altMinReadingSpeed
+        WHEN :altMinReadingSpeed <= 0 THEN alt_min_reading_speed
+        ELSE min(alt_min_reading_speed, :altMinReadingSpeed)
+    END,
     last_reading_speed = :lastReadingSpeed,
     max_reading_speed = max(max_reading_speed, :maxReadingSpeed),
     completed_book = coalesce(:completedBook, completed_book)
