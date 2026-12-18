@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import eu.kanade.tachiyomi.data.backup.BackupDecoder
 import eu.kanade.tachiyomi.data.backup.BackupNotifier
+import eu.kanade.tachiyomi.data.backup.models.Backup
 import eu.kanade.tachiyomi.data.backup.models.BackupAnime
 import eu.kanade.tachiyomi.data.backup.models.BackupCategory
 import eu.kanade.tachiyomi.data.backup.models.BackupExtensionRepos
@@ -14,11 +15,11 @@ import eu.kanade.tachiyomi.data.backup.models.BackupPreference
 import eu.kanade.tachiyomi.data.backup.models.BackupSavedSearch
 import eu.kanade.tachiyomi.data.backup.models.BackupSourceNovel
 import eu.kanade.tachiyomi.data.backup.models.BackupSourcePreferences
-import eu.kanade.tachiyomi.data.backup.restore.restorers.CategoriesRestorer
-import eu.kanade.tachiyomi.data.backup.restore.restorers.ExtensionStoreRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.AnimeCategoriesRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.AnimeExtensionRepoRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.AnimeRestorer
+import eu.kanade.tachiyomi.data.backup.restore.restorers.CategoriesRestorer
+import eu.kanade.tachiyomi.data.backup.restore.restorers.ExtensionStoreRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.FeedRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.MangaRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.NovelExtensionRepoRestorer
@@ -31,16 +32,20 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import tachiyomi.core.common.i18n.stringResource
+import tachiyomi.domain.history.interactor.UpsertSearchHistory
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.kmk.KMR
-import tachiyomi.domain.history.interactor.UpsertSearchHistory
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+// Sync and manual restore both write to the library. Keep their transactions serialized.
+internal val restoreMutex = Mutex()
 
 class BackupRestorer(
     private val context: Context,
@@ -54,7 +59,7 @@ class BackupRestorer(
     private val animeExtensionRepoRestorer: AnimeExtensionRepoRestorer = AnimeExtensionRepoRestorer(),
     private val novelExtensionRepoRestorer: NovelExtensionRepoRestorer = NovelExtensionRepoRestorer(),
     private val mangaRestorer: MangaRestorer = MangaRestorer(isSync),
-    private val animeRestorer: AnimeRestorer = AnimeRestorer(),
+    private val animeRestorer: AnimeRestorer = AnimeRestorer(isSync = isSync),
     // SY -->
     private val savedSearchRestorer: SavedSearchRestorer = SavedSearchRestorer(),
     // SY <--
@@ -70,7 +75,7 @@ class BackupRestorer(
 
     private var restoreAmount = 0
     private var restoreProgress = 0
-    private val errors = mutableListOf<Pair<Date, String>>()
+    private val errors = java.util.Collections.synchronizedList(mutableListOf<Pair<Date, String>>())
 
     /**
      * Mapping of source ID to source name from backup data
@@ -81,7 +86,7 @@ class BackupRestorer(
     suspend fun restore(uri: Uri, options: RestoreOptions) {
         val startTime = System.currentTimeMillis()
 
-        restoreFromFile(uri, options)
+        restoreSnapshot(BackupDecoder(context).decode(uri), options)
 
         val time = System.currentTimeMillis() - startTime
 
@@ -96,8 +101,7 @@ class BackupRestorer(
         )
     }
 
-    private suspend fun restoreFromFile(uri: Uri, options: RestoreOptions) {
-        val backup = BackupDecoder(context).decode(uri)
+    internal suspend fun restoreSnapshot(backup: Backup, options: RestoreOptions) {
 
         // Store source mapping for error messages
         val backupMaps = backup.backupSources
@@ -190,18 +194,27 @@ class BackupRestorer(
             }
             // Chimahon -->
             if (options.novels) {
-                restoreNovels(backup.backupNovels, backup.backupNovelCategories)
+                // Legacy snapshots sometimes included an online novel twice.
+                val online = backup.backupSourceNovels.filter { it.source != tachiyomi.domain.novel.model.Novel.LOCAL_SOURCE_ID }
+                val local = backup.backupNovels.filterNot { book ->
+                    book.localFolder == null && book.chapters.isNotEmpty() &&
+                        book.chapters.none { it.url.startsWith("local://") } &&
+                        online.any { it.title == book.title && it.author == book.author }
+                }
+                restoreNovels(local, backup.backupNovelCategories).join()
             }
             if (options.sourceNovelLibrary) {
-                restoreSourceNovels(backup.backupSourceNovels)
+                restoreSourceNovels(backup.backupSourceNovels.filterNot {
+                    it.source == tachiyomi.domain.novel.model.Novel.LOCAL_SOURCE_ID && options.novels
+                })
             }
             if (options.history && backup.backupSearchHistory.isNotEmpty()) {
                 restoreSearchHistory(backup.backupSearchHistory)
             }
             // Chimahon <--
 
-            // TODO: optionally trigger online library + tracker update
         }
+        if (isSync) check(errors.isEmpty()) { "Sync restore failed for ${errors.size} entries" }
     }
 
     context(scope: CoroutineScope)

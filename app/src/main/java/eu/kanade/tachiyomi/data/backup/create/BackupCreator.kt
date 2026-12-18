@@ -221,7 +221,11 @@ class BackupCreator(
         val seenAnime = if (options.readEntries) animeRepository.getSeenAnimeNotInLibrary() else emptyList()
         val seasons = favoriteAnime
             .flatMap { getAnimeSeasonsByParentId.await(it.id).map { season -> season.anime } }
-        return animeBackupCreator((favoriteAnime + seenAnime + seasons).distinctBy { it.id }, options)
+        val entries = (favoriteAnime + seenAnime + seasons).associateBy { it.id }
+        // A watched season can be in history even if its parent is not a favorite.
+        val parents = entries.values.mapNotNull { it.parentId }.distinct()
+            .filterNot { it in entries }.map { animeRepository.getAnimeById(it) }
+        return animeBackupCreator(entries.values + parents, options)
     }
 
     fun backupAnimeSources(animes: List<BackupAnime>): List<BackupAnimeSource> {
