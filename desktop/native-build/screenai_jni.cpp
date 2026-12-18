@@ -136,22 +136,30 @@ extern "C" JNIEXPORT jboolean JNICALL Java_desktop_ocr_ScreenAiNative_nativeInit
     std::lock_guard<std::mutex> lock(g_mutex);
     if (g_initialized) return JNI_TRUE;
     g_resourcesDir = toUtf8(env, resourcesDir);
-    // Accept Google's original DLL or AuroraWright's clean-room build
-    // (same C API): try each candidate name in the resources directory.
+    // Accept lib/<platform>/ from chimahon-local-models releases as well as direct root DLLs/SOs.
     std::filesystem::path dllPath;
+    std::error_code ec;
 #ifdef _WIN32
-    for (const char *name : {"chromescreenai.dll", "chrome_screen_ai.dll", "libchromescreenai.dll"}) {
+    for (const char *name : {
+             "lib/windows-x64/chromescreenai.dll",
+             "chromescreenai.dll",
+             "chrome_screen_ai.dll",
+             "libchromescreenai.dll",
+         }) {
         const auto candidate = g_resourcesDir / name;
-        if (std::filesystem::exists(candidate)) { dllPath = candidate; break; }
+        if (std::filesystem::exists(candidate, ec)) { dllPath = candidate; break; }
     }
 #else
-    for (const char *name : {"libchromescreenai.so", "chromescreenai.so"}) {
+    for (const char *name : {
+             "lib/linux-x64/libchromescreenai.so",
+             "libchromescreenai.so",
+             "chromescreenai.so",
+         }) {
         const auto candidate = g_resourcesDir / name;
-        if (std::filesystem::exists(candidate)) { dllPath = candidate; break; }
+        if (std::filesystem::exists(candidate, ec)) { dllPath = candidate; break; }
     }
 #endif
     if (dllPath.empty()) return JNI_FALSE;
-    std::error_code ec;
     if (!std::filesystem::exists(dllPath, ec)) return JNI_FALSE;
     if (!loadLibrary(dllPath)) return JNI_FALSE;
     g_setFileContentFunctions(&fileContentSize, &fileContent);

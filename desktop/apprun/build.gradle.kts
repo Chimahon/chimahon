@@ -45,6 +45,9 @@ kotlin {
                 val appExcludes = arrayOf(
                     "eu/kanade/tachiyomi/extension/util/ExtensionLoader.kt",
                     "eu/kanade/tachiyomi/extension/util/ExtensionInstaller.kt",
+                    // Desktop-specific model URLs, platform binaries, and native
+                    // ScreenAI/Paddle loaders replace the Android ABI implementations.
+                    "eu/kanade/tachiyomi/data/ocr/ModelDownloader.kt",
                     // Android activity shell replaced by the desktop host leaf
                     // in src/jvmMain (same FQCN; viewers/VM unchanged).
                     "eu/kanade/tachiyomi/ui/reader/ReaderActivity.kt",

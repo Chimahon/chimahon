@@ -337,21 +337,21 @@ public class ViewGroup extends View implements ViewParent {
         if (action == MotionEvent.ACTION_DOWN) {
             touchTarget = null;
             if (onInterceptTouchEvent(ev)) {
-                return onTouchEvent(ev);
+                return super.dispatchTouchEvent(ev);
             }
             View hit = hitChild(ev.getX(), ev.getY());
             if (hit != null && hit.dispatchTouchEvent(translateForChild(ev, hit))) {
                 touchTarget = hit;
                 return true;
             }
-            return onTouchEvent(ev);
+            return super.dispatchTouchEvent(ev);
         }
         if (touchTarget != null) {
             if (action == MotionEvent.ACTION_MOVE && onInterceptTouchEvent(ev)) {
                 View target = touchTarget;
                 touchTarget = null;
                 target.dispatchTouchEvent(translateForChild(ev, target, MotionEvent.ACTION_CANCEL));
-                return onTouchEvent(ev);
+                return super.dispatchTouchEvent(ev);
             }
             boolean handled = touchTarget.dispatchTouchEvent(translateForChild(ev, touchTarget));
             if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
@@ -360,8 +360,8 @@ public class ViewGroup extends View implements ViewParent {
             return handled;
         }
         if (action == MotionEvent.ACTION_MOVE && onInterceptTouchEvent(ev)) {
-            return onTouchEvent(ev);
+            return super.dispatchTouchEvent(ev);
         }
-        return onTouchEvent(ev);
+        return super.dispatchTouchEvent(ev);
     }
 }

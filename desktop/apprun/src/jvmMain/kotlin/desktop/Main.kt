@@ -1,13 +1,25 @@
 package desktop
 
 import android.view.View
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
@@ -20,8 +32,11 @@ import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
 import androidx.navigationevent.compose.rememberNavigationEventDispatcherOwner
 import cafe.adriel.voyager.navigator.Navigator
 import cafe.adriel.voyager.navigator.NavigatorDisposeBehavior
+import chimahon.novel.ui.reader.NovelReaderActivity
+import desktop.reader.DesktopNovelVoyagerScreen
 import desktop.reader.DesktopReaderVoyagerScreen
 import desktopand.ResourceTable
+import desktopand.ToastHooks
 import eu.kanade.presentation.theme.TachiyomiTheme
 import eu.kanade.presentation.util.DefaultNavigatorScreenTransition
 import eu.kanade.domain.base.BasePreferences
@@ -30,6 +45,7 @@ import eu.kanade.tachiyomi.ui.browse.source.browse.BrowseSourceScreen
 import eu.kanade.tachiyomi.ui.home.HomeScreen
 import eu.kanade.tachiyomi.ui.manga.MangaScreen
 import eu.kanade.tachiyomi.ui.more.OnboardingScreen
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import tachiyomi.domain.source.interactor.GetRemoteManga
 import tachiyomi.presentation.core.util.collectAsState
@@ -53,10 +69,11 @@ fun main(args: Array<String>) {
     val favoriteMangaId = args.firstOrNull()?.removePrefix("favorite:")?.toLongOrNull()
     val initialReaderRoute = args.firstOrNull()?.removePrefix("reader:")?.split(":")?.mapNotNull { it.toLongOrNull() }
         ?.takeIf { it.size == 2 }?.let { it[0] to it[1] }
+    val initialNovelDir = args.firstOrNull()?.takeIf { it.startsWith("noveldir:") }?.removePrefix("noveldir:")
     // First launch on the default route: choose the Chimahon folder here,
     // before anything is created, so internal and normal files are born in
     // it. No migration is ever needed (or performed).
-    if (!startExtensions && startSourceId == null && startMangaId == null && favoriteMangaId == null && initialReaderRoute == null) {
+    if (!startExtensions && startSourceId == null && startMangaId == null && favoriteMangaId == null && initialReaderRoute == null && initialNovelDir == null) {
         chooseChimahonRoot()
     }
     val app = bootDesktop()
@@ -96,6 +113,10 @@ fun main(args: Array<String>) {
                                     initialReaderRoute.second,
                                     onExitAtRoot = { exitApplication() },
                                 )
+                                initialNovelDir != null -> DesktopNovelVoyagerScreen(
+                                    bookDir = initialNovelDir,
+                                    onExitAtRoot = { exitApplication() },
+                                )
                                 startExtensions -> ExtensionsScreen()
                                 startMangaId != null -> MangaScreen(startMangaId, true)
                                 favoriteMangaId != null -> MangaScreen(favoriteMangaId, true)
@@ -107,20 +128,32 @@ fun main(args: Array<String>) {
                                 disposeSteps = true,
                             ),
                         ) { navigator ->
-                            // Upstream code opens the reader via
-                            // ReaderActivity.newIntent + startActivity; push it
-                            // as a screen so exit pops back to the screen that
-                            // opened it instead of resetting to Home.
+                            // Upstream code opens readers via ReaderActivity/NovelReaderActivity
+                            // + startActivity; push a Voyager screen so exit pops back cleanly.
                             DisposableEffect(navigator) {
                                 desktopand.ActivityStarter.setHandler { intent ->
                                     val mangaId = intent.getLongExtra("manga", -1L)
                                     val chapterId = intent.getLongExtra("chapter", -1L)
+                                    val bookDir = intent.getStringExtra(NovelReaderActivity.EXTRA_BOOK_DIR)
                                     if (mangaId >= 0 && chapterId >= 0) {
                                         val top = navigator.lastItem
                                         if (top !is DesktopReaderVoyagerScreen ||
                                             top.mangaId != mangaId || top.chapterId != chapterId
                                         ) {
                                             navigator.push(DesktopReaderVoyagerScreen(mangaId, chapterId))
+                                        }
+                                    } else if (!bookDir.isNullOrBlank()) {
+                                        val novelId = intent.getLongExtra(NovelReaderActivity.EXTRA_NOVEL_ID, -1L)
+                                            .takeIf { it >= 0L }
+                                        val chapterIndex = intent.getIntExtra(NovelReaderActivity.EXTRA_CHAPTER_INDEX, -1)
+                                            .takeIf { it >= 0 }
+                                        val top = navigator.lastItem
+                                        if (top !is DesktopNovelVoyagerScreen ||
+                                            top.bookDir != bookDir ||
+                                            top.novelId != novelId ||
+                                            top.chapterIndex != chapterIndex
+                                        ) {
+                                            navigator.push(DesktopNovelVoyagerScreen(bookDir, novelId, chapterIndex))
                                         }
                                     }
                                 }
@@ -132,10 +165,13 @@ fun main(args: Array<String>) {
                             // MainActivity.ShowOnboarding() so the storage
                             // folder can be picked before anything else.
                             // Verification routes skip the gate.
-                            if (!startExtensions && startMangaId == null && favoriteMangaId == null && startSourceId == null && initialReaderRoute == null) {
+                            if (!startExtensions && startMangaId == null && favoriteMangaId == null && startSourceId == null && initialReaderRoute == null && initialNovelDir == null) {
                                 ShowDesktopOnboarding(navigator)
                             }
-                            DefaultNavigatorScreenTransition(navigator, Modifier.fillMaxSize())
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                DefaultNavigatorScreenTransition(navigator, Modifier.fillMaxSize())
+                                DesktopToastOverlay(modifier = Modifier.align(Alignment.BottomCenter))
+                            }
                         }
                     }
                 }
@@ -213,6 +249,48 @@ private fun ShowDesktopOnboarding(navigator: Navigator) {
     LaunchedEffect(shown) {
         if (!shown && navigator.lastItem !is OnboardingScreen) {
             navigator.push(OnboardingScreen())
+        }
+    }
+}
+
+@Composable
+private fun DesktopToastOverlay(modifier: Modifier = Modifier) {
+    var toastState by remember { mutableStateOf<Pair<Long, String>?>(null) }
+    DisposableEffect(Unit) {
+        var seq = 0L
+        ToastHooks.setListener { msg ->
+            seq += 1L
+            toastState = seq to msg
+        }
+        onDispose {
+            ToastHooks.setListener(null)
+        }
+    }
+    LaunchedEffect(toastState?.first) {
+        val current = toastState ?: return@LaunchedEffect
+        delay(2_600)
+        if (toastState?.first == current.first) {
+            toastState = null
+        }
+    }
+    AnimatedVisibility(
+        visible = toastState != null,
+        enter = fadeIn(),
+        exit = fadeOut(),
+        modifier = modifier.padding(bottom = 28.dp, start = 24.dp, end = 24.dp),
+    ) {
+        val message = toastState?.second.orEmpty()
+        Surface(
+            color = MaterialTheme.colorScheme.inverseSurface,
+            contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+            shape = RoundedCornerShape(24.dp),
+            shadowElevation = 6.dp,
+        ) {
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+            )
         }
     }
 }
