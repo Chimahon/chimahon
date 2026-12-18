@@ -64,6 +64,10 @@ kotlin {
                     // Android PackageManager-based scanning replaced by the
                     // desktop bundle loader leaf (same FQCN object).
                     "eu/kanade/tachiyomi/animeextension/util/AnimeExtensionLoader.kt",
+                    // Desktop leaf resolves host font paths (Skia FontMgr) before
+                    // the JNI openDocument call; upstream /system/fonts paths do
+                    // not exist on desktop (same FQCN in src/jvmMain).
+                    "chimahon/nativeepub/NativeEpub.kt",
                     "mihon/app/shizuku/ShellInterface.kt",
                 )
                 srcDir(mihon.resolve("app/src/main/java")).exclude(*appExcludes)
