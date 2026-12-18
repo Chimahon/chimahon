@@ -20,6 +20,7 @@ data class BackupNovel(
     @ProtoNumber(11) val lang: String? = null,
     @ProtoNumber(12) val chapters: List<BackupChapter> = emptyList(),
     @ProtoNumber(13) val history: List<BackupNovelHistory> = emptyList(),
+    @ProtoNumber(14) val localFolder: String? = null,
 )
 
 @Serializable
@@ -75,6 +76,9 @@ data class BackupSourceNovel(
     @ProtoNumber(108) var version: Long = 0,
     @ProtoNumber(109) var notes: String = "",
     @ProtoNumber(110) var initialized: Boolean = false,
+    @ProtoNumber(111) val history: List<BackupNovelHistory> = emptyList(),
+    @ProtoNumber(112) val stats: List<BackupStatEntry> = emptyList(),
+    @ProtoNumber(113) val categoryNames: List<String> = emptyList(),
 ) {
     fun getNovelImpl(): Novel {
         return Novel.create().copy(
