@@ -1,36 +1,33 @@
 package eu.kanade.tachiyomi.data.sync
 
 import android.content.Context
-import android.net.Uri
 import eu.kanade.domain.sync.SyncPreferences
+import eu.kanade.tachiyomi.data.backup.BackupNotifier
 import eu.kanade.tachiyomi.data.backup.create.BackupCreator
 import eu.kanade.tachiyomi.data.backup.create.BackupOptions
 import eu.kanade.tachiyomi.data.backup.models.Backup
-import eu.kanade.tachiyomi.data.backup.models.BackupChapter
 import eu.kanade.tachiyomi.data.backup.models.BackupManga
-import eu.kanade.tachiyomi.data.backup.restore.BackupRestoreJob
+import eu.kanade.tachiyomi.data.backup.restore.BackupRestorer
 import eu.kanade.tachiyomi.data.backup.restore.RestoreOptions
+import eu.kanade.tachiyomi.data.backup.restore.restoreMutex
 import eu.kanade.tachiyomi.data.backup.restore.restorers.MangaRestorer
+import eu.kanade.tachiyomi.data.notification.Notifications
 import eu.kanade.tachiyomi.data.sync.service.GoogleDriveSyncService
 import eu.kanade.tachiyomi.data.sync.service.SyncData
 import eu.kanade.tachiyomi.data.sync.service.SyncYomiSyncService
 import eu.kanade.tachiyomi.data.sync.service.WebDavSyncService
+import eu.kanade.tachiyomi.util.system.cancelNotification
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.protobuf.ProtoBuf
 import logcat.LogPriority
 import logcat.logcat
 import tachiyomi.core.common.util.system.logcat
-import tachiyomi.data.Chapters
 import tachiyomi.data.DatabaseHandler
 import tachiyomi.data.manga.MangaMapper.mapManga
-import tachiyomi.domain.category.interactor.GetCategories
 import tachiyomi.domain.manga.model.Manga
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
-import java.io.File
-import java.io.IOException
 import java.util.Date
-import kotlin.system.measureTimeMillis
 
 /**
  * A manager to handle synchronization tasks in the app, such as updating
@@ -46,7 +43,6 @@ class SyncManager(
         encodeDefaults = true
         ignoreUnknownKeys = true
     },
-    private val getCategories: GetCategories = Injekt.get(),
 ) {
     private val backupCreator: BackupCreator = BackupCreator(context, false)
     private val notifier: SyncNotifier = SyncNotifier(context)
@@ -72,7 +68,11 @@ class SyncManager(
      * This function retrieves local data (favorites, manga, extensions, and categories)
      * from the database using the BackupManager, then synchronizes the data with a sync service.
      */
-    suspend fun syncData() {
+    suspend fun syncData() = restoreMutex.withLock {
+        syncLocked()
+    }
+
+    private suspend fun syncLocked() {
         // Reset isSyncing in case it was left over or failed syncing during restore.
         handler.await(inTransaction = true) {
             mangasQueries.resetIsSyncing()
@@ -140,9 +140,11 @@ class SyncManager(
         logcat(LogPriority.DEBUG) { "End create backup" }
 
         // Create the SyncData object
+        val outgoing = backup.forSync(syncOptions)
         val syncData = SyncData(
             deviceId = syncPreferences.uniqueDeviceID(),
-            backup = backup,
+            backup = outgoing,
+            scope = syncOptions,
         )
 
         // Handle sync based on the selected service
@@ -172,113 +174,39 @@ class SyncManager(
             }
         }
 
-        val remoteBackup = syncService?.doSync(syncData)
-
-        if (remoteBackup == null) {
-            logcat(LogPriority.DEBUG) { "Skip restore due to network issues" }
-            // should we call showSyncError?
-            return
-        }
-
-        if (remoteBackup == syncData.backup) {
-            // nothing changed
-            logcat(LogPriority.DEBUG) { "Skip restore due to remote was overwrite from local" }
-            syncPreferences.lastSyncTimestamp().set(Date().time)
-            notifier.showSyncSuccess("Sync completed successfully")
-            return
-        }
-
-        val remoteLocalNovels = remoteBackup.backupNovels.takeIf { backupOptions.novels }.orEmpty()
-        val remoteSourceNovels = remoteBackup.backupSourceNovels.takeIf { backupOptions.sourceNovelLibrary }.orEmpty()
-
-        // Stop the sync early if the remote backup is null or empty
-        if (remoteBackup.backupManga.isEmpty() &&
-            remoteBackup.backupAnime.isEmpty() &&
-            remoteLocalNovels.isEmpty() &&
-            remoteSourceNovels.isEmpty()
-        ) {
-            notifier.showSyncError("No data found on remote server.")
-            return
-        }
-
-        val (filteredFavorites, nonFavorites) = filterFavoritesAndNonFavorites(remoteBackup)
-        updateNonFavorites(nonFavorites)
-
-        val newSyncData = backup.copy(
-            backupManga = filteredFavorites,
-            backupCategories = remoteBackup.backupCategories,
-            backupSources = remoteBackup.backupSources,
-            backupPreferences = remoteBackup.backupPreferences,
-            backupSourcePreferences = remoteBackup.backupSourcePreferences,
-            backupExtensionStores = remoteBackup.backupExtensionStores,
-            backupAnime = remoteBackup.backupAnime,
-            backupAnimeCategories = remoteBackup.backupAnimeCategories,
-            backupAnimeSources = remoteBackup.backupAnimeSources,
-            backupAnimeExtensionRepo = remoteBackup.backupAnimeExtensionRepo,
-
-            // SY -->
-            backupSavedSearches = remoteBackup.backupSavedSearches,
-            // SY <--
-
-            // KMK -->
-            backupFeeds = remoteBackup.backupFeeds,
-            // KMK <--
-            // Chimahon -->
-            backupNovels = remoteLocalNovels,
-            backupNovelCategories = remoteBackup.backupNovelCategories,
-            backupSourceNovels = remoteSourceNovels,
-            // Chimahon <--
-        )
-
-        // It's local sync no need to restore data. (just update remote data)
-        if (filteredFavorites.isEmpty() &&
-            remoteBackup.backupAnime.isEmpty() &&
-            remoteLocalNovels.isEmpty() &&
-            remoteSourceNovels.isEmpty()
-        ) {
-            // update the sync timestamp
-            syncPreferences.lastSyncTimestamp().set(Date().time)
-            notifier.showSyncSuccess("Sync completed successfully")
-            return
-        }
-
-        val backupUri = writeSyncDataToCache(context, newSyncData)
-        logcat(LogPriority.DEBUG) { "Got Backup Uri: $backupUri" }
-        if (backupUri != null) {
-            BackupRestoreJob.start(
-                context,
-                backupUri,
-                sync = true,
-                options = RestoreOptions(
-                    appSettings = true,
-                    sourceSettings = true,
-                    libraryEntries = true,
-                    extensionStores = true,
-                    novels = true,
-                    sourceNovelLibrary = true,
-                    // Chimahon <--
-                    animeEntries = true,
-                ),
+        val remote = checkNotNull(syncService?.doSync(syncData)) { "Sync failed before restore" }
+        val incoming = remote.forSync(syncOptions)
+        if (incoming != outgoing) {
+            // The outgoing snapshot is immutable during the merge. Comparing complete rows
+            // also catches changes to history, tracking or chapter state at equal versions.
+            val local = outgoing.backupManga.associateBy { it.source to it.url }
+            val (favorites, nonFavorites) = incoming.backupManga
+                .filter { it != local[it.source to it.url] }
+                .partition { it.favorite }
+            if (nonFavorites.isNotEmpty()) updateNonFavorites(nonFavorites)
+            val scope = RestoreOptions(
+                libraryEntries = syncOptions.libraryEntries,
+                categories = syncOptions.categories,
+                appSettings = syncOptions.appSettings,
+                sourceSettings = syncOptions.sourceSettings,
+                extensionStores = syncOptions.extensionStores,
+                savedSearchesFeeds = syncOptions.savedSearchesFeeds,
+                novels = syncOptions.novels,
+                sourceNovelLibrary = syncOptions.sourceNovelLibrary,
+                history = syncOptions.history,
+                animeEntries = syncOptions.animeEntries,
             )
-
-            // update the sync timestamp
-            syncPreferences.lastSyncTimestamp().set(Date().time)
-        } else {
-            logcat(LogPriority.ERROR) { "Failed to write sync data to file" }
-        }
-    }
-
-    private fun writeSyncDataToCache(context: Context, backup: Backup): Uri? {
-        val cacheFile = File(context.cacheDir, "tachiyomi_sync_data.proto.gz")
-        return try {
-            cacheFile.outputStream().use { output ->
-                output.write(ProtoBuf.encodeToByteArray(Backup.serializer(), backup))
-                Uri.fromFile(cacheFile)
+            // Keep this exact snapshot in the current worker. A second run must
+            // wait for the restore before it can read the local database.
+            try {
+                BackupRestorer(context, BackupNotifier(context), isSync = true)
+                    .restoreSnapshot(incoming.copy(backupManga = favorites), scope)
+            } finally {
+                context.cancelNotification(Notifications.ID_RESTORE_PROGRESS)
             }
-        } catch (e: IOException) {
-            logcat(LogPriority.ERROR, throwable = e) { "Failed to write sync data to cache" }
-            null
         }
+        syncPreferences.lastSyncTimestamp().set(Date().time)
+        notifier.showSyncSuccess("Sync completed successfully")
     }
 
     /**
@@ -294,106 +222,6 @@ class SyncManager(
         return handler.awaitList { mangasQueries.getMangasWithFavoriteTimestamp(::mapManga) }
     }
 
-    private suspend fun isMangaDifferent(localManga: Manga, remoteManga: BackupManga): Boolean {
-        val localChapters = handler.await {
-            chaptersQueries.getChaptersByMangaId(
-                localManga.id,
-                0,
-                // KMK -->
-                Manga.CHAPTER_SHOW_NOT_BOOKMARKED,
-                Manga.CHAPTER_SHOW_BOOKMARKED,
-                // KMK <--
-            ).executeAsList()
-        }
-        val localCategories = getCategories.await(localManga.id).map { it.order }
-
-        if (areChaptersDifferent(localChapters, remoteManga.chapters)) {
-            return true
-        }
-
-        if (localManga.version != remoteManga.version) {
-            return true
-        }
-
-        if (localCategories.toSet() != remoteManga.categories.toSet()) {
-            return true
-        }
-
-        return false
-    }
-
-    private fun areChaptersDifferent(localChapters: List<Chapters>, remoteChapters: List<BackupChapter>): Boolean {
-        val localChapterMap = localChapters.associateBy { it.url }
-        val remoteChapterMap = remoteChapters.associateBy { it.url }
-
-        if (localChapterMap.size != remoteChapterMap.size) {
-            return true
-        }
-
-        for ((url, localChapter) in localChapterMap) {
-            val remoteChapter = remoteChapterMap[url]
-
-            // If a matching remote chapter doesn't exist, or the version numbers are different, consider them different
-            if (remoteChapter == null || localChapter.version != remoteChapter.version) {
-                return true
-            }
-        }
-
-        return false
-    }
-
-    /**
-     * Filters the favorite and non-favorite manga from the backup and checks
-     * if the favorite manga is different from the local database.
-     * @param backup the Backup object containing the backup data.
-     * @return a Pair of lists, where the first list contains different favorite manga
-     * and the second list contains non-favorite manga.
-     */
-    private suspend fun filterFavoritesAndNonFavorites(backup: Backup): Pair<List<BackupManga>, List<BackupManga>> {
-        val favorites = mutableListOf<BackupManga>()
-        val nonFavorites = mutableListOf<BackupManga>()
-        val logTag = "filterFavoritesAndNonFavorites"
-
-        val elapsedTimeMillis = measureTimeMillis {
-            val databaseManga = getAllMangaFromDB()
-            val localMangaMap = databaseManga.associateBy {
-                Triple(it.source, it.url, it.title)
-            }
-
-            logcat(LogPriority.DEBUG, logTag) { "Starting to filter favorites and non-favorites from backup data." }
-
-            backup.backupManga.forEach { remoteManga ->
-                val compositeKey = Triple(remoteManga.source, remoteManga.url, remoteManga.title)
-                val localManga = localMangaMap[compositeKey]
-                when {
-                    // Checks if the manga is in favorites and needs updating or adding
-                    remoteManga.favorite -> {
-                        if (localManga == null || isMangaDifferent(localManga, remoteManga)) {
-                            logcat(LogPriority.DEBUG, logTag) { "Adding to favorites: ${remoteManga.title}" }
-                            favorites.add(remoteManga)
-                        } else {
-                            logcat(LogPriority.DEBUG, logTag) { "Already up-to-date favorite: ${remoteManga.title}" }
-                        }
-                    }
-                    // Handle non-favorites
-                    !remoteManga.favorite -> {
-                        logcat(LogPriority.DEBUG, logTag) { "Adding to non-favorites: ${remoteManga.title}" }
-                        nonFavorites.add(remoteManga)
-                    }
-                }
-            }
-        }
-
-        val minutes = elapsedTimeMillis / 60000
-        val seconds = (elapsedTimeMillis % 60000) / 1000
-        logcat(LogPriority.DEBUG, logTag) {
-            "Filtering completed in ${minutes}m ${seconds}s. Favorites found: ${favorites.size}, " +
-                "Non-favorites found: ${nonFavorites.size}"
-        }
-
-        return Pair(favorites, nonFavorites)
-    }
-
     /**
      * Updates the non-favorite manga in the local database with their favorite status from the backup.
      * @param nonFavorites the list of non-favorite BackupManga objects from the backup.
@@ -401,10 +229,10 @@ class SyncManager(
     private suspend fun updateNonFavorites(nonFavorites: List<BackupManga>) {
         val localMangaList = getAllMangaFromDB()
 
-        val localMangaMap = localMangaList.associateBy { Triple(it.source, it.url, it.title) }
+        val localMangaMap = localMangaList.associateBy { it.source to it.url }
 
         nonFavorites.forEach { nonFavorite ->
-            val key = Triple(nonFavorite.source, nonFavorite.url, nonFavorite.title)
+            val key = nonFavorite.source to nonFavorite.url
             localMangaMap[key]?.let { localManga ->
                 if (localManga.favorite != nonFavorite.favorite) {
                     val updatedManga = localManga.copy(favorite = nonFavorite.favorite)
