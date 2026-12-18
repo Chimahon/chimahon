@@ -60,8 +60,8 @@ private fun checkSingleDictionary(dictDir: File): DictionaryUpdateInfo {
 
     return try {
         val remote = fetchRemoteIndex(index.indexUrl)
-        val latestRev = remote?.revision
-        val latestDl = remote?.downloadUrl ?: index.downloadUrl
+        val latestRev = remote.revision
+        val latestDl = remote.downloadUrl ?: index.downloadUrl
         val hasNewerRev = hasNewerRevision(info.currentRevision, latestRev)
         val hasNewerUrl = latestDl != null && latestDl != index.downloadUrl
         info.copy(
@@ -70,14 +70,15 @@ private fun checkSingleDictionary(dictDir: File): DictionaryUpdateInfo {
             hasUpdate = hasNewerRev || hasNewerUrl,
         )
     } catch (e: Exception) {
-        info.copy(error = e.message)
+        info.copy(error = e.message ?: "Dictionary check failed")
     }
 }
 
-private fun fetchRemoteIndex(indexUrl: String): RemoteIndex? {
+private fun fetchRemoteIndex(indexUrl: String): RemoteIndex {
     val request = Request.Builder().url(indexUrl).build()
-    val response = checkerClient.newCall(request).execute()
-    if (!response.isSuccessful) return null
-    val body = response.body?.string() ?: return null
-    return remoteJsonParser.decodeFromString<RemoteIndex>(body)
+    return checkerClient.newCall(request).execute().use { response ->
+        check(response.isSuccessful) { "Dictionary index HTTP ${response.code}" }
+        val body = checkNotNull(response.body).string()
+        remoteJsonParser.decodeFromString<RemoteIndex>(body)
+    }
 }
