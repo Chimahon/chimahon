@@ -356,15 +356,8 @@ object AnkiCardCreator {
             val lockKey = "${dupScope.lowercase()}|${if (dupScope == "deck") effectiveDeck else ""}|${result.term.expression}"
             suspend fun duplicateDecision(): AnkiDuplicateDecision {
                 if (!dupCheck && !forceOpen) return AnkiDuplicateDecision.Insert
-                val targetDeckId = if (dupScope == "deck" && effectiveDeck.isNotBlank()) {
-                    try {
-                        bridge.getDeckId(effectiveDeck)
-                    } catch (_: Exception) {
-                        null
-                    }
-                } else {
-                    null
-                }
+                // Missing decks must abort before a collection-wide overwrite.
+                val targetDeckId = if (dupScope == "deck") bridge.getDeckId(effectiveDeck) else null
                 val existing = bridge.findNotes(result.term.expression, null, targetDeckId)
                 if (existing.isEmpty()) return AnkiDuplicateDecision.Insert
                 val noteId = existing.first()
@@ -472,7 +465,9 @@ object AnkiCardCreator {
 
                 val noteId = when (finalDecision) {
                     is AnkiDuplicateDecision.Overwrite -> {
-                        bridge.updateNoteFields(finalDecision.noteId, fields)
+                        check(bridge.updateNoteFields(finalDecision.noteId, fields)) {
+                            "AnkiDroid could not update the selected note"
+                        }
                         finalDecision.noteId
                     }
                     AnkiDuplicateDecision.Insert -> bridge.addNote(
@@ -524,11 +519,13 @@ object AnkiCardCreator {
         val bridge = bridgeFactory(context)
         if (!bridge.hasPermission()) return existing
 
-        val targetDeckId = if (dupScope == "deck" && deckName.isNotBlank()) {
+        val targetDeckId = if (dupScope == "deck") {
             try {
-                bridge.getDeckId(deckName)
+                bridge.getDeckId(deckName.ifBlank { bridge.ensureDefaultDeckName() })
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
-                null
+                return existing
             }
         } else {
             null
@@ -561,11 +558,13 @@ object AnkiCardCreator {
         val bridge = bridgeFactory(context)
         if (!bridge.hasPermission()) return emptyList()
 
-        val targetDeckId = if (dupScope == "deck" && deckName.isNotBlank()) {
+        val targetDeckId = if (dupScope == "deck") {
             try {
-                bridge.getDeckId(deckName)
+                bridge.getDeckId(deckName.ifBlank { bridge.ensureDefaultDeckName() })
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
-                null
+                return emptyList()
             }
         } else {
             null
@@ -1023,7 +1022,7 @@ object AnkiCardCreator {
 
         val suffix = sentence.substring(bodyEnd)
 
-        val bodyKana = calculateBodyKana(expression, reading)
+        val bodyKana = calculateBodyKana(expression, reading, body)
 
         return Cloze(
             sentence = sentence,
@@ -1034,14 +1033,16 @@ object AnkiCardCreator {
         )
     }
 
-    private fun calculateBodyKana(expression: String, reading: String): String {
-        if (reading.isEmpty()) return expression
-        if (expression == reading) return expression
-
-        val segments = distributeFurigana(expression, reading)
-        return segments.joinToString("") { (_, furigana) ->
-            if (furigana.isNotEmpty()) furigana else ""
+    internal fun calculateBodyKana(expression: String, reading: String, surface: String = expression): String {
+        if (reading.isEmpty() || expression == reading) return surface
+        val stem = expression.commonPrefixWith(surface)
+        val suffix = expression.removePrefix(stem)
+        // Keep the dictionary reading of the stem, then append the actual
+        // kana ending from the sentence (食べる → 食べた → たべた).
+        if (stem.isNotEmpty() && suffix.none(::isKanji) && reading.endsWith(suffix)) {
+            return reading.removeSuffix(suffix) + surface.removePrefix(stem)
         }
+        return distributeFurigana(expression, reading).joinToString("") { (text, ruby) -> ruby.ifEmpty { text } }
     }
 
     // =============================================================================

@@ -26,7 +26,7 @@ interface AnkiCardBridge {
     suspend fun getDeckId(deckName: String): Long
     suspend fun findNotes(expression: String, modelName: String? = null, deckId: Long? = null): List<Long>
     suspend fun addNote(deckName: String, modelName: String, fields: Map<String, String>, tags: List<String>): Long
-    suspend fun updateNoteFields(noteId: Long, fields: Map<String, String>): Any?
+    suspend fun updateNoteFields(noteId: Long, fields: Map<String, String>): Boolean
     suspend fun storeMedia(filename: String, data: ByteArray): String
     suspend fun storeDeduplicatedMedia(filename: String, data: ByteArray): String = storeMedia(filename, data)
     suspend fun storeMedia(source: AnkiSentenceAudioSource): String
@@ -269,7 +269,7 @@ class AnkiDroidBridge(
         newNoteId
     }
 
-    override suspend fun updateNoteFields(noteId: Long, fields: Map<String, String>) =
+    override suspend fun updateNoteFields(noteId: Long, fields: Map<String, String>): Boolean =
         withContext(Dispatchers.IO) {
             val uri = Uri.withAppendedPath(notesUri, noteId.toString())
             context.contentResolver.query(
@@ -279,11 +279,12 @@ class AnkiDroidBridge(
                 null,
                 null,
             )?.use { c ->
-                if (!c.moveToFirst()) return@withContext
+                if (!c.moveToFirst()) return@withContext false
 
                 val modelId = c.getLong(0)
                 val oldFields = splitFields(c.getString(1))
                 val fieldNames = getModelFields(modelId)
+                if (fieldNames.none { it in fields }) return@withContext false
                 val newFields = Array(fieldNames.size) { i ->
                     when {
                         fields.containsKey(fieldNames[i]) -> fields[fieldNames[i]]!!
@@ -295,8 +296,8 @@ class AnkiDroidBridge(
                 val cv = ContentValues().apply {
                     put(NOTE_FLDS, newFields.joinToString(FIELD_SEPARATOR))
                 }
-                context.contentResolver.update(uri, cv, null, null)
-            }
+                context.contentResolver.update(uri, cv, null, null) == 1
+            } ?: false
         }
 
     fun guiBrowse(query: String) {
