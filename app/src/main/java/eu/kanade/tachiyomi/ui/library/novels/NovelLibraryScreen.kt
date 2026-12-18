@@ -328,10 +328,10 @@ fun Screen.NovelLibraryScreen(
             NovelLibraryBottomActionMenu(
                 visible = state.selectionMode,
                 onEditClicked = screenModel::showEditDialog,
-                canEdit = state.selection.size == 1,
+                canEdit = singleBook != null,
                 onChangeCategoryClicked = screenModel::showChangeCategoryDialog,
                 onDeleteClicked = screenModel::showDeleteConfirmDialog,
-                onResetClicked = screenModel::resetStatsForSelected,
+                onMarkUnreadClicked = screenModel::markSelectedUnread,
                 isManualSync = isManualSync,
                 onSyncAuto = if (ttuAvailable && singleBook != null && singleBook.title != null) {
                     {
@@ -1235,7 +1235,7 @@ fun NovelLibraryBottomActionMenu(
     canEdit: Boolean,
     onChangeCategoryClicked: () -> Unit,
     onDeleteClicked: () -> Unit,
-    onResetClicked: () -> Unit,
+    onMarkUnreadClicked: () -> Unit,
     isManualSync: Boolean = false,
     onSyncAuto: (() -> Unit)? = null,
     onSyncImport: (() -> Unit)? = null,
@@ -1287,7 +1287,7 @@ fun NovelLibraryBottomActionMenu(
                     icon = Icons.Outlined.RestartAlt,
                     toConfirm = confirm[1],
                     onLongClick = { onLongClickItem(1) },
-                    onClick = onResetClicked,
+                    onClick = onMarkUnreadClicked,
                 )
                 if (canEdit) {
                     BottomMenuButton(

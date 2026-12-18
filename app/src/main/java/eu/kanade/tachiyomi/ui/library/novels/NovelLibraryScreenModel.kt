@@ -19,7 +19,7 @@ import tachiyomi.domain.novel.model.NovelUpdate
 import tachiyomi.domain.novel.repository.NovelChapterRepository
 import tachiyomi.domain.novel.repository.NovelCategoryRepository
 import tachiyomi.domain.novel.repository.NovelHistoryRepository
-import tachiyomi.domain.novel.repository.NovelReadingStatsRepository
+import chimahon.novel.interactor.SetNovelReadStatus
 import tachiyomi.domain.novel.repository.NovelRepository
 import chimahon.novel.interactor.MigrateNovelJsonData
 import chimahon.novel.interactor.RegisterLocalNovelHome
@@ -417,16 +417,18 @@ class NovelLibraryScreenModel(
         }
     }
 
-    fun resetStatsForSelected() {
+    fun markSelectedUnread() {
+        val state = mutableState.value
         screenModelScope.launch {
-            val state = mutableState.value
-            state.selection.forEach { bookId ->
-                runCatching {
-                    val novelId = novelRepository.getNovelByLocalFolder(bookId)?.id ?: return@forEach
-                    // Stats + history go; chapter read marks stay (manga keeps
-                    // library state on stats reset too).
-                    Injekt.get<NovelReadingStatsRepository>().deleteByNovelId(novelId)
-                    novelHistoryRepository.deleteHistoryByNovelIds(listOf(novelId))
+            val setRead = Injekt.get<SetNovelReadStatus>()
+            for (id in state.selection) {
+                val novelId = state.linkedSourceNovelIds[id]
+                    ?: state.sourceNovels.firstOrNull { sourceNovelLibraryItemId(it.id) == id }?.id
+                    ?: state.localNovelIds[id]
+                    ?: novelRepository.getNovelByLocalFolder(id)?.id
+                if (novelId == null || setRead.await(novelId, read = false) is SetNovelReadStatus.Result.InternalError) {
+                    app.toast(MR.strings.internal_error)
+                    return@launch
                 }
             }
             clearSelection()
