@@ -11,25 +11,26 @@ fun resolveMokuroPage(
     chapterImageFiles: List<ImageFileInfo>,
     pageIndex: Int,
 ): MokuroPage? {
-    if (pageIndex !in chapterImageFiles.indices) return null
-    val imageFile = chapterImageFiles[pageIndex]
+    val indexed = mokuro.pages.getOrNull(pageIndex)
+    val image = chapterImageFiles.getOrNull(pageIndex) ?: return indexed
+    val relativePath = image.relativePath.replace('\\', '/')
 
-    mokuro.pages.forEach { mokuroPage ->
-        val mokuroPath = mokuroPage.imgPath
-        val mokuroBasename = mokuroPath.substringAfterLast('/').substringBeforeLast('.')
-
-        if (mokuroPath.endsWith(imageFile.name, ignoreCase = true)) {
-            return mokuroPage
+    // Prefer the complete path when several folders contain the same page name.
+    var byName: MokuroPage? = null
+    var byBasename: MokuroPage? = null
+    for (page in mokuro.pages) {
+        val path = page.imgPath.replace('\\', '/')
+        if (path.equals(relativePath, ignoreCase = true)) return page
+        val name = path.substringAfterLast('/')
+        if (name.equals(image.name, ignoreCase = true) && (byName == null || page === indexed)) {
+            byName = page
         }
-
-        if (mokuroBasename.equals(imageFile.basename, ignoreCase = true)) {
-            return mokuroPage
+        if (name.substringBeforeLast('.').equals(image.basename, ignoreCase = true) &&
+            (byBasename == null || page === indexed)
+        ) {
+            byBasename = page
         }
     }
 
-    if (pageIndex < mokuro.pages.size) {
-        return mokuro.pages[pageIndex]
-    }
-
-    return null
+    return byName ?: byBasename ?: indexed
 }
