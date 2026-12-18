@@ -21,7 +21,13 @@ import org.junit.jupiter.api.Test
 class TachiyomiSyBackupTest {
     @Test
     fun restoresMergedSourcesWithSeparateSettings() {
-        val bytes = ProtoBuf.encodeToByteArray(SyManga.serializer(), SyManga())
+        val source = SyManga(
+            source = MERGED_SOURCE_ID,
+            url = "/merged",
+            entries = listOf(SyEntry("/child", 3), SyEntry("/child")),
+            settings = SySettings(2, "/child", 3),
+        )
+        val bytes = ProtoBuf.encodeToByteArray(SyManga.serializer(), source)
         val manga = ProtoBuf.decodeFromByteArray(BackupManga.serializer(), bytes)
         val references = manga.referencesForRestore()
 
@@ -59,6 +65,21 @@ class TachiyomiSyBackupTest {
     }
 
     @Test
+    fun reexportKeepsFieldsRequiredByOlderChimahonVersions() {
+        val tag = ProtoBuf.decodeFromByteArray(BackupSearchTag.serializer(), byteArrayOf(18, 1, 97))
+        val bytes = ProtoBuf.encodeToByteArray(BackupSearchTag.serializer(), tag)
+        val legacy = ProtoBuf.decodeFromByteArray(LegacyTag.serializer(), bytes)
+        assertEquals("a", legacy.name)
+        assertEquals(0, legacy.type)
+    }
+
+    @Serializable
+    private class LegacyTag(
+        @ProtoNumber(2) val name: String,
+        @ProtoNumber(3) val type: Int,
+    )
+
+    @Test
     fun stillRejectsMangaMissingItsUrl() {
         assertThrows(SerializationException::class.java) {
             ProtoBuf.decodeFromByteArray(BackupManga.serializer(), byteArrayOf(8, 1))
@@ -72,9 +93,7 @@ class TachiyomiSyBackupTest {
         @ProtoNumber(2) val url: String,
         @ProtoNumber(600) val entries: List<SyEntry>,
         @ProtoNumber(604) val settings: SySettings,
-    ) {
-        constructor() : this(MERGED_SOURCE_ID, "/merged", listOf(SyEntry("/child", 3), SyEntry("/child")), SySettings(2, "/child", 3))
-    }
+    )
 
     @Serializable
     private class SyEntry(
