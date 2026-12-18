@@ -95,16 +95,15 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filterNotNull
@@ -227,8 +226,7 @@ class ReaderViewModel @JvmOverloads constructor(
     val webtoonOcrUpdates = mutableWebtoonOcrUpdates.asSharedFlow()
     private val ocrDispatcher = Dispatchers.IO.limitedParallelism(2)
     private var ocrScanJob: Job? = null
-    private var ocrScanChapterId: Long? = null
-    private val ocrScannedChapterIds = mutableSetOf<Long>()
+    private var ocrScanChapter: ReaderChapter? = null
     private val maxOcrCacheEntries = 120
 
     private val mokuroChapterCache = mutableMapOf<Long, MokuroChapterData>()
@@ -1381,7 +1379,6 @@ class ReaderViewModel @JvmOverloads constructor(
 
         readerPreferences.ocrSource(manga.id).set(source)
         cancelOcrScan()
-        ocrScannedChapterIds.clear()
         mutableState.update { it.copy(ocrSource = source) }
         // Re-run OCR with the newly selected source right away instead of waiting for the
         // next page change to restart the chapter scan.
@@ -2099,57 +2096,49 @@ class ReaderViewModel @JvmOverloads constructor(
         if (!isOcrEnabled() || isRegionOnlyOcr()) return
         val chapter = currentPage.chapter
         val chapterId = chapter.chapter.id ?: return
-        if (ocrScanChapterId == chapterId) {
-            if (ocrScanJob?.isActive == true || chapterId in ocrScannedChapterIds) {
-                return
-            }
-        }
+        if (ocrScanChapter === chapter && ocrScanJob?.isActive == true) return
 
-        ocrScanJob?.cancel()
-        ocrScanChapterId = chapterId
-        ocrScannedChapterIds.remove(chapterId)
+        cancelOcrScan()
+        ocrScanChapter = chapter
         ocrScanJob = viewModelScope.launch {
-            val pages = chapter.pages ?: return@launch
-            val scanPages = buildOcrScanPages(pages, currentPage.index)
-            if (scanPages.isEmpty()) return@launch
-
-            var completed = 0
-            mutableState.update {
-                it.copy(
-                    ocrScanProgress = OcrScanProgress(
-                        completedPages = completed,
-                        totalPages = scanPages.size,
-                        activeWorkers = 0,
-                    ),
-                )
-            }
-
-            supervisorScope {
-                scanPages.chunked(OCR_SCAN_WORKERS).forEach { batch ->
+            val pages = buildOcrScanPages(chapter.pages ?: return@launch, currentPage.index)
+            if (pages.isEmpty()) return@launch
+            val completed = mutableSetOf<Int>()
+            val source = state.value.ocrSource
+            // HTTP pages outside the preload window may remain queued indefinitely.
+            // Observe readiness without downloading them or occupying an OCR worker.
+            combine(pages.map { page ->
+                page.statusFlow.map { it == Page.State.Ready }.distinctUntilChanged()
+            }) { ready ->
+                pages.filterIndexed { index, _ -> ready[index] }
+            }.collect { ready ->
+                val pending = ready.filterNot { it.index in completed }
+                if (pending.isEmpty()) return@collect
+                for (batch in pending.chunked(OCR_SCAN_WORKERS)) {
                     mutableState.update {
-                        it.copy(
-                            ocrScanProgress = it.ocrScanProgress?.copy(activeWorkers = batch.size),
-                        )
+                        it.copy(ocrScanProgress = OcrScanProgress(completed.size, pages.size, batch.size))
                     }
-
-                    batch.map { page ->
-                        async { getOcrBlocks(page) }
+                    val results = batch.map { page ->
+                        async {
+                            if (page.status != Page.State.Ready) return@async null
+                            try {
+                                getOcrBlocks(page)
+                                // The cache records successful blank pages too. A failed
+                                // request or a timeout must not mark this page complete.
+                                val key = OcrCacheKey(chapterId, page.index, source)
+                                ocrCacheMutex.withLock { page.index.takeIf { key in ocrCache } }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                logcat(LogPriority.WARN, e) { "Background OCR failed on page ${page.index}" }
+                                null
+                            }
+                        }
                     }.awaitAll()
-
-                    completed += batch.size
-                    mutableState.update {
-                        it.copy(
-                            ocrScanProgress = it.ocrScanProgress?.copy(
-                                completedPages = completed.coerceAtMost(scanPages.size),
-                                activeWorkers = 0,
-                            ),
-                        )
-                    }
+                    completed.addAll(results.filterNotNull())
                 }
+                mutableState.update { it.copy(ocrScanProgress = null) }
             }
-            ocrScannedChapterIds.add(chapterId)
-            delay(800)
-            mutableState.update { it.copy(ocrScanProgress = null) }
         }
     }
 
@@ -2165,7 +2154,7 @@ class ReaderViewModel @JvmOverloads constructor(
     private fun cancelOcrScan() {
         ocrScanJob?.cancel()
         ocrScanJob = null
-        ocrScanChapterId = null
+        ocrScanChapter = null
         mutableState.update { it.copy(ocrScanProgress = null) }
     }
 
