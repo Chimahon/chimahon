@@ -111,6 +111,7 @@ androidxConstraintlayoutConstraintlayoutComposeAndroid = { module = "androidx.co
 androidxCoreCore = { module = "androidx.core:core", version.ref = "v11" }
 androidxCoreCoreKtx = { module = "androidx.core:core-ktx", version.ref = "v11" }
 androidxCoreCoreSplashscreen = { module = "androidx.core:core-splashscreen", version.ref = "v12" }
+androidxDatastoreDatastoreAndroid = { module = "androidx.datastore:datastore-android", version.ref = "v13" }
 androidxDatastoreDatastoreCoreAndroid = { module = "androidx.datastore:datastore-core-android", version.ref = "v13" }
 androidxDatastoreDatastorePreferencesAndroid = { module = "androidx.datastore:datastore-preferences-android", version.ref = "v13" }
 androidxDatastoreDatastorePreferencesCoreAndroid = { module = "androidx.datastore:datastore-preferences-core-android", version.ref = "v13" }

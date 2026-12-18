@@ -81,7 +81,8 @@ Chimahon code; the fork's `:app-desktop` owns them as platform implementation.
 - `android.media.MediaPlayer` + `android.os.ParcelFileDescriptor` desktop audio/fd helpers (`mp3spi`/`vorbisspi`/`concentus` over `javax.sound.sampled` for WAV/MP3/Ogg Vorbis/Ogg Opus, local files and `http(s)://` streams) backing real SQLite `word_audio_jni`.
 - `android.widget.Toast` + `desktopand.ToastHooks` driving `DesktopToastOverlay` in `Main.kt`, giving visual bottom-center toast feedback across OCR downloads/imports and app actions.
 - `android.widget.ScrollView`, `android.widget.HorizontalScrollView`, `android.view.View`, `android.view.ViewGroup`, `desktopand.ViewHooks` multi-listener invalidation/layout hooks, and `DesktopViewHost` / `AndroidView` scroll wheel + direct canvas repainting for native EPUB (`DesktopNovelReaderScreen`).
-- `GenDesktopStubsTask` emits `BuildConfig.HAS_LOCAL_OCR = true` feeding `DesktopModelDownloader` (`v2.8` desktop zip URLs), `desktop.ocr.ScreenAiNative`, `chimahon.local.ocr.LensEngine`, and `chimahon.local.ocr.PaddleOcrEngine`.
+- `GenDesktopStubsTask` emits `BuildConfig.HAS_LOCAL_OCR = true` feeding `DesktopModelDownloader` (`v2.9` desktop zip URLs with Chromium `gocr/gocr_models/` multiscript ScreenAI assets), `desktop.ocr.ScreenAiNative`, `chimahon.local.ocr.LensEngine`, and `chimahon.local.ocr.PaddleOcrEngine`.
+- `androidx.datastore:datastore-android:1.3.0` (`desktop.versions.toml` -> `:apprun`) supplies `androidx.datastore.DataStoreFile` needed by `NovelReaderSettings.preferencesDataStore`.
 
 - `android.app.ActivityManager` + `MemoryInfo` (host memory); `Context.getSystemService(ACTIVITY_SERVICE/class)`.
 - `android.provider.Settings.Global.getFloat/getInt/getString` (fallback defaults).
@@ -89,7 +90,7 @@ Chimahon code; the fork's `:app-desktop` owns them as platform implementation.
 - `android.os.AsyncTask` (fixed worker pool `THREAD_POOL_EXECUTOR` + `SERIAL_EXECUTOR` with Swing EDT `onPostExecute`/`onProgressUpdate` dispatch), `android.util.SparseBooleanArray`.
 - `android.graphics.Bitmap` and `Canvas` are **Skia-backed** (`org.jetbrains.skia`) with zero-copy `Bitmap.fromSkiaBitmapOwned`, immutable `Skia` bitmaps (`setImmutable()`) for zero-copy `retainedSkiaImage()`, and `ViewHooks.render(View, org.jetbrains.skia.Canvas, w, h)` drawing directly onto Compose's live Skia canvas without per-frame raster `Surface` copies. Added `Rect`, `RectF`, `Color`, `Matrix` (`setPolyToPoly` AWT order fixed), `TextPaint`, `Layout`/`StaticLayout`, `DisplayMetrics`, `Display`, `AppCompatTextView`, and `org.json` leaves.
 - `android.content.res.Resources` & `desktopand.ResourceTable`: resolve dynamic `R.string`, `R.drawable`/`R.mipmap` rasters, and registered extension icons (`getDrawable`, `getDrawableForDensity`) across dynamically discovered `mihon/*/src/main/res` roots (or `chimahon.resDir`), plus `AndroidDrawables.kt` supporting `<animated-vector>` `<aapt:attr>` inline vectors, recursive nested `<group>` elements, `<adaptive-icon>`, and density-prioritized raster lookup.
-- `tachiyomi.decoder.{ImageDecoder,Format,ImageType}` desktop ImageIO shims (replaces Android native image-decoder at runtime).
+- `tachiyomi.decoder.{ImageDecoder,Format,ImageType}` desktop ImageIO shims (replaces Android native image-decoder at runtime, incl. `ImageDecoder$Companion.newInstance$default` used by `OcrBitmapDecoder`).
 - `android.view.KeyEvent`, `MotionEvent`, `Handler`/`View.getHandler` and touch dispatch for real viewer input.
 - Desktop `mihon.core.archive.CbzCrypto` (Java AES/CBC key file, no AndroidKeyStore).
 - Embedded Rhino 1.9.3 (version-catalog `libs.rhino`, no checked-in jar) for the in-process JS extension host; no Node/curl.

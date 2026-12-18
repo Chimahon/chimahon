@@ -4,12 +4,19 @@ import android.content.Context
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -29,11 +36,14 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import chimahon.ocr.CropPresets
 import desktop.input.DesktopReaderInput
 import desktop.view.DesktopViewHost
 import desktop.view.desktopTouchInput
 import androidx.compose.ui.unit.dp
 import eu.kanade.presentation.reader.ChapterListDialog
+import eu.kanade.presentation.reader.OcrRegionSelector
+import eu.kanade.presentation.reader.OcrSearchDialog
 import eu.kanade.presentation.reader.OrientationSelectDialog
 import eu.kanade.presentation.reader.ReaderPageActionsDialog
 import eu.kanade.presentation.reader.ReaderPageIndicator
@@ -42,10 +52,18 @@ import eu.kanade.presentation.reader.appbars.NavBarType
 import eu.kanade.presentation.reader.appbars.ReaderAppBars
 import eu.kanade.presentation.reader.settings.ReaderSettingsDialog
 import eu.kanade.presentation.reader.stats.MangaStatsSheet
+import eu.kanade.tachiyomi.data.cache.CoverCache
 import eu.kanade.tachiyomi.databinding.ReaderActivityBinding
+import eu.kanade.tachiyomi.ui.dictionary.DictionaryNativeWarmup
+import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
+import eu.kanade.tachiyomi.ui.dictionary.OcrSelectionPanel
+import eu.kanade.tachiyomi.ui.dictionary.OcrSelectionPanelState
+import eu.kanade.tachiyomi.ui.dictionary.cropAroundAnchor
 import eu.kanade.tachiyomi.ui.reader.ReaderActivity
 import eu.kanade.tachiyomi.ui.reader.ReaderViewModel
 import eu.kanade.tachiyomi.ui.reader.ReaderNavigationOverlayView
+import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
+import eu.kanade.tachiyomi.ui.reader.setting.ReaderOcrSource
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderOrientation
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderSettingsScreenModel
 import eu.kanade.tachiyomi.ui.reader.setting.ReadingMode
@@ -54,14 +72,27 @@ import cafe.adriel.voyager.navigator.currentOrThrow
 import eu.kanade.presentation.util.Screen
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.ui.reader.loader.HttpPageLoader
+import eu.kanade.tachiyomi.ui.reader.viewer.OcrLookupPopup
 import eu.kanade.tachiyomi.ui.reader.viewer.Viewer
+import eu.kanade.tachiyomi.ui.reader.viewer.pager.PagerPageHolder
+import eu.kanade.tachiyomi.ui.reader.viewer.pager.PagerViewer
+import eu.kanade.tachiyomi.ui.reader.viewer.webtoon.WebtoonPageHolder
 import eu.kanade.tachiyomi.ui.reader.viewer.webtoon.WebtoonViewer
+import eu.kanade.tachiyomi.util.system.toast
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableSet
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import tachiyomi.domain.source.service.SourceManager
+import tachiyomi.i18n.MR
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.get
+import java.io.File
 
 /**
  * Desktop reader host: the real [ReaderViewModel] drives all reading logic
@@ -79,11 +110,24 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
     val scope = rememberCoroutineScope()
     val prefs = vm.readerPreferences
     val context = LocalContext.current
+    val dictionaryRepository = remember { Injekt.get<chimahon.DictionaryRepository>() }
+    val sourceManager = remember { Injekt.get<SourceManager>() }
 
     var currentViewer by remember { mutableStateOf<Viewer?>(null) }
     var initError by remember { mutableStateOf<String?>(null) }
     var assistUrl by remember { mutableStateOf<String?>(null) }
     var frameTick by remember { mutableIntStateOf(0) }
+
+    var ocrPopupState by remember { mutableStateOf<DesktopOcrPopupState?>(null) }
+    var ocrPopupVisible by remember { mutableStateOf(false) }
+    var ocrSelectionPanelState by remember { mutableStateOf<OcrSelectionPanelState?>(null) }
+    var ocrRegionSelecting by remember { mutableStateOf(false) }
+    var ocrRegionScanning by remember { mutableStateOf(false) }
+    var ocrRegionJob by remember { mutableStateOf<Job?>(null) }
+    var ocrNativeNavigate by remember { mutableStateOf<((Int) -> Unit)?>(null) }
+    var cachedActiveProfile by remember { mutableStateOf<chimahon.anki.AnkiProfile?>(null) }
+    var cachedTermPaths by remember { mutableStateOf<chimahon.DictionaryPaths?>(null) }
+    var cachedTermPathsRevision by remember { mutableStateOf(0L) }
 
     val viewerContainer = remember { FrameLayout(context) }
     val navigationOverlay = remember {
@@ -129,8 +173,262 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
         )
     }
 
+    fun getOrRefreshLookupPaths(): Pair<chimahon.anki.AnkiProfile, chimahon.DictionaryPaths> {
+        val dictPrefs = Injekt.get<DictionaryPreferences>()
+        val profile = cachedActiveProfile ?: run {
+            val manga = vm.manga
+            val sourceId = manga?.source ?: 0L
+            val sourceLang = if (sourceId != 0L) sourceManager.getOrStub(sourceId).lang else ""
+            dictPrefs.profileResolver.resolve(
+                mangaId = manga?.id ?: 0L,
+                sourceId = sourceId,
+                sourceLang = sourceLang,
+            ).also { cachedActiveProfile = it }
+        }
+        val dirRevision = File(context.getExternalFilesDir(null), "dictionaries").lastModified()
+        val paths = cachedTermPaths?.takeIf { cachedTermPathsRevision == dirRevision }
+            ?: eu.kanade.tachiyomi.ui.dictionary.getDictionaryPaths(context, profile)
+                .also {
+                    cachedTermPaths = it
+                    cachedTermPathsRevision = dirRevision
+                }
+        return profile to paths
+    }
+
+    fun warmOcrResourcesAsync() {
+        DictionaryNativeWarmup.warm(context)
+        scope.launch(Dispatchers.IO) {
+            val (profile, dictPaths) = getOrRefreshLookupPaths()
+            dictionaryRepository.warmUp(dictPaths, profile.id)
+        }
+    }
+
+    fun clearActiveOcrBlock() {
+        when (val viewer = vm.state.value.viewer) {
+            is PagerViewer -> {
+                for (i in 0 until viewer.pager.childCount) {
+                    val holder = viewer.pager.getChildAt(i) as? PagerPageHolder
+                    if (holder?.hasActiveOcrBlock == true) {
+                        holder.dismissActiveOcrBlock()
+                        break
+                    }
+                }
+            }
+            is WebtoonViewer -> {
+                for (i in 0 until viewer.recycler.childCount) {
+                    val holder = viewer.recycler.getChildViewHolder(
+                        viewer.recycler.getChildAt(i),
+                    ) as? WebtoonPageHolder
+                    if (holder?.hasActiveOcrBlock == true) {
+                        holder.dismissActiveOcrBlock()
+                        break
+                    }
+                }
+            }
+        }
+    }
+
+    fun dismissOcrSelectionPanel() {
+        ocrSelectionPanelState = null
+        clearActiveOcrBlock()
+    }
+
+    fun cancelOcrRegion() {
+        ocrRegionJob?.cancel()
+        ocrRegionJob = null
+        ocrRegionSelecting = false
+        ocrRegionScanning = false
+    }
+
+    fun startOcrRegionSelection() {
+        if (!vm.isOcrAllowedForCurrentManga()) return
+        ocrPopupVisible = false
+        dismissOcrSelectionPanel()
+        vm.showMenus(false)
+        ocrRegionSelecting = true
+    }
+
+    fun rescanOcrRegion(selection: android.graphics.RectF) {
+        if (ocrRegionScanning) return
+        val viewer = vm.state.value.viewer
+        val regions = when (viewer) {
+            is PagerViewer -> viewer.ocrRegions(selection)
+            is WebtoonViewer -> viewer.ocrRegions(selection)
+            else -> emptyList()
+        }
+        if (regions.isEmpty()) {
+            context.toast(MR.strings.ocr_region_unavailable)
+            return
+        }
+        ocrRegionScanning = true
+        ocrRegionJob = scope.launch {
+            try {
+                vm.rescanOcrRegions(regions)
+                if (vm.state.value.viewer === viewer) {
+                    when (viewer) {
+                        is PagerViewer -> viewer.refreshOcr()
+                        is WebtoonViewer -> viewer.refreshOcr()
+                    }
+                }
+                ocrRegionSelecting = false
+                frameTick++
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                context.toast(MR.strings.ocr_region_failed)
+            } finally {
+                ocrRegionScanning = false
+            }
+        }
+    }
+
+    fun toggleOcrFromReader() {
+        val enabled = vm.toggleOcrEnabled()
+        if (enabled) warmOcrResourcesAsync()
+        when (val viewer = vm.state.value.viewer) {
+            is PagerViewer -> viewer.setOcrEnabled(enabled)
+            is WebtoonViewer -> viewer.setOcrEnabled(enabled)
+        }
+        frameTick++
+        context.toast(if (enabled) MR.strings.action_enable_ocr else MR.strings.action_disable_ocr)
+    }
+
+    fun selectOcrSourceFromReader(source: ReaderOcrSource) {
+        if (!vm.setOcrSource(source) || !vm.isOcrEnabled()) return
+        when (val viewer = vm.state.value.viewer) {
+            is PagerViewer -> {
+                viewer.setOcrEnabled(false)
+                viewer.setOcrEnabled(true)
+            }
+            is WebtoonViewer -> {
+                viewer.setOcrEnabled(false)
+                viewer.setOcrEnabled(true)
+            }
+        }
+        frameTick++
+    }
+
+    fun bindViewerOcrCallbacks(viewer: Viewer) {
+        val showPopup: (
+            String, String, Int, Float, Float, Float, Float, Boolean, chimahon.MediaInfo?, ReaderPage?,
+        ) -> Unit = { lookupString, fullText, charOffset, anchorX, anchorY, anchorWidth, anchorHeight, isVertical, mediaHint, sourcePage ->
+            eu.kanade.tachiyomi.ui.dictionary.LookupProfilingAndroid.install(context)
+            val profilingId = chimahon.diagnostics.LookupProfiler.start(lookupString)
+            val (profile, termPaths) = getOrRefreshLookupPaths()
+            val deferred = scope.async(Dispatchers.Default) {
+                dictionaryRepository.lookupWithSearchResolution(
+                    lookupString,
+                    termPaths,
+                    profile,
+                    profilingId = profilingId,
+                )
+            }
+            val curState = vm.state.value
+            val mediaInfo = mediaHint ?: if (curState.manga != null && curState.currentChapter != null) {
+                chimahon.MediaInfo(
+                    mangaTitle = curState.manga!!.title,
+                    chapterName = curState.currentChapter!!.chapter.name,
+                )
+            } else {
+                null
+            }
+            scope.launch(Dispatchers.Main) {
+                ocrPopupState = DesktopOcrPopupState(
+                    lookupString, fullText, charOffset, dictionaryRepository,
+                    anchorX, anchorY, anchorWidth, anchorHeight,
+                    isVertical, profile, mediaInfo, sourcePage, deferred,
+                )
+                ocrSelectionPanelState = null
+                ocrPopupVisible = true
+            }
+            scope.launch(Dispatchers.Default) {
+                val result = try { deferred.await() } catch (_: Exception) { null }
+                val firstMatched = result?.results?.firstOrNull()?.matched
+                val charCount = firstMatched?.codePointCount(0, firstMatched.length) ?: return@launch
+                val rect = withContext(Dispatchers.Main) {
+                    when (viewer) {
+                        is PagerViewer -> {
+                            var matchedRect: android.graphics.RectF? = null
+                            for (i in 0 until viewer.pager.childCount) {
+                                val h = viewer.pager.getChildAt(i) as? PagerPageHolder
+                                if (h?.hasActiveOcrBlock == true) {
+                                    matchedRect = h.refineActiveOcrBlock(charCount)
+                                    break
+                                }
+                            }
+                            matchedRect
+                        }
+                        is WebtoonViewer -> viewer.refineActiveOcrBlock(charCount)
+                        else -> null
+                    }
+                }
+                if (rect != null) {
+                    withContext(Dispatchers.Main) {
+                        ocrPopupState = ocrPopupState?.copy(
+                            anchorX = rect.left,
+                            anchorY = rect.top,
+                            anchorWidth = rect.width(),
+                            anchorHeight = rect.height(),
+                        )
+                    }
+                }
+            }
+        }
+        val showSelection: (String, Float, Float, Float, Float) -> Unit = { text, ax, ay, aw, ah ->
+            scope.launch(Dispatchers.Main) {
+                ocrPopupVisible = false
+                ocrSelectionPanelState = OcrSelectionPanelState(
+                    text = text,
+                    anchorX = ax,
+                    anchorY = ay,
+                    anchorWidth = aw,
+                    anchorHeight = ah,
+                )
+            }
+        }
+        val dismissPopupCb: () -> Unit = {
+            scope.launch(Dispatchers.Main) { ocrPopupVisible = false }
+        }
+        when (viewer) {
+            is PagerViewer -> {
+                viewer.onShowOcrPopup = showPopup
+                viewer.onShowOcrSelectionPanel = showSelection
+                viewer.onDismissOcrPopup = dismissPopupCb
+            }
+            is WebtoonViewer -> {
+                viewer.onShowOcrPopup = showPopup
+                viewer.onShowOcrSelectionPanel = showSelection
+                viewer.onDismissOcrPopup = dismissPopupCb
+            }
+        }
+    }
+
     DisposableEffect(host) {
-        DesktopReaderInput.keyHandler = { host.key(it) }
+        DesktopReaderInput.keyHandler = { key ->
+            when {
+                ocrRegionSelecting && key == Key.Escape -> {
+                    cancelOcrRegion()
+                    true
+                }
+                ocrSelectionPanelState != null && key == Key.Escape -> {
+                    dismissOcrSelectionPanel()
+                    true
+                }
+                ocrPopupVisible && key == Key.Escape -> {
+                    ocrPopupVisible = false
+                    true
+                }
+                ocrPopupVisible && (key == Key.DirectionUp || key == Key.PageUp) -> {
+                    ocrNativeNavigate?.invoke(-1)
+                    true
+                }
+                ocrPopupVisible && (key == Key.DirectionDown || key == Key.PageDown) -> {
+                    ocrNativeNavigate?.invoke(1)
+                    true
+                }
+                else -> host.key(key)
+            }
+        }
         desktopand.ViewHooks.setInvalidateHook { frameTick++ }
         desktopand.ViewHooks.setLayoutHook {
             host.markLayout()
@@ -158,10 +456,18 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
         if (state.manga != null && resolvedMode >= 0) {
             activeMode = resolvedMode
             val newViewer = ReadingMode.toViewer(resolvedMode, activity, null)
+            bindViewerOcrCallbacks(newViewer)
             currentViewer?.destroy()
             viewerContainer.removeAllViews()
             currentViewer = newViewer
             vm.onViewerLoaded(newViewer)
+            if (vm.isOcrEnabled()) {
+                warmOcrResourcesAsync()
+                when (newViewer) {
+                    is PagerViewer -> newViewer.setOcrEnabled(true)
+                    is WebtoonViewer -> newViewer.setOcrEnabled(true)
+                }
+            }
             viewerContainer.addView(newViewer.getView())
             host.relayout()
             frameTick++
@@ -238,6 +544,9 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
         .collectAsState(initial = prefs.cropBordersContinuousVertical().get())
     val dualPageSplit by prefs.dualPageSplitPaged().changes()
         .collectAsState(initial = prefs.dualPageSplitPaged().get())
+    val ocrOverlayEnabled by prefs.ocrOverlayEnabled().changes()
+        .collectAsState(initial = prefs.ocrOverlayEnabled().get())
+    val ocrEnabled = (ocrOverlayEnabled || state.regionOcrEnabled) && vm.isOcrAllowedForCurrentManga()
 
     val isPager = readingMode.type is ReadingMode.ViewerType.Pager
     val cropEnabled = when {
@@ -362,7 +671,61 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
                 onClickChapterList = vm::openChapterListDialog,
                 onClickPageLayout = { vm.setDoublePages(!state.doublePages) },
                 onClickShiftPage = activity::shiftDoublePages,
-                onCropReOcr = null,
+                onCropReOcr = { startOcrRegionSelection() }.takeIf { vm.isOcrAllowedForCurrentManga() },
+                ocrEnabled = ocrEnabled,
+                ocrLoading = state.ocrScanProgress != null,
+                ocrSource = state.ocrSource,
+                mokuroAvailable = vm.isMokuroAvailable(),
+                onToggleOcr = { toggleOcrFromReader() },
+                onSelectOcrSource = { selectOcrSourceFromReader(it) },
+                onSearchOcr = vm::openOcrSearchDialog,
+            )
+        }
+
+        AnimatedVisibility(
+            visible = state.menuVisible && state.ocrScanProgress != null,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 96.dp, end = 12.dp),
+        ) {
+            val safeProgress = state.ocrScanProgress
+            if (safeProgress != null) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            text = "OCR ${safeProgress.completedPages}/${safeProgress.totalPages}",
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
+                }
+            }
+        }
+
+        ocrSelectionPanelState?.let { selectionState ->
+            OcrSelectionPanel(
+                state = selectionState,
+                onDismiss = { dismissOcrSelectionPanel() },
+                isScreenCoordinates = true,
+            )
+        }
+        if (ocrRegionSelecting) {
+            OcrRegionSelector(
+                scanning = ocrRegionScanning,
+                onCancel = { cancelOcrRegion() },
+                onSelected = { rescanOcrRegion(it) },
             )
         }
 
@@ -421,7 +784,19 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
                     onShareCombined = vm::shareImages,
                     onSaveCombined = { vm.saveImages() },
                     hasExtraPage = dialog.extraPage != null,
-                    onCropReOcr = null,
+                    onCropReOcr = { startOcrRegionSelection() }.takeIf { vm.isOcrAllowedForCurrentManga() },
+                )
+            }
+            is ReaderViewModel.Dialog.OcrSearch -> {
+                OcrSearchDialog(
+                    onDismissRequest = vm::closeDialog,
+                    totalPages = pages.size,
+                    loadPages = vm::loadCurrentChapterOcrSearchPages,
+                    onSelectPage = { pageIndex ->
+                        vm.closeDialog()
+                        vm.showMenus(false)
+                        activity.moveToPageIndex(pageIndex)
+                    },
                 )
             }
             is ReaderViewModel.Dialog.ChapterList -> {
@@ -465,8 +840,114 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
                 onDismiss = vm::closeMangaStatsSheet,
             )
         }
+
+        BackHandler(enabled = ocrRegionSelecting) { cancelOcrRegion() }
+        BackHandler(enabled = ocrSelectionPanelState != null) { dismissOcrSelectionPanel() }
+        BackHandler(enabled = ocrPopupVisible) { ocrPopupVisible = false }
+
+        val popupState = ocrPopupState
+        if (popupState != null || ocrPopupVisible) {
+            val defaultProfile = chimahon.anki.AnkiProfile.EMPTY
+            OcrLookupPopup(
+                visible = ocrPopupVisible,
+                lookupString = if (ocrPopupVisible && popupState != null) popupState.lookupString else "",
+                fullText = popupState?.fullText ?: "",
+                charOffset = popupState?.charOffset ?: 0,
+                onDismiss = { ocrPopupVisible = false },
+                repository = popupState?.repository ?: dictionaryRepository,
+                anchorX = popupState?.anchorX ?: 0f,
+                anchorY = popupState?.anchorY ?: 0f,
+                anchorWidth = popupState?.anchorWidth ?: 0f,
+                anchorHeight = popupState?.anchorHeight ?: 0f,
+                isVertical = popupState?.isVertical ?: false,
+                mediaInfo = popupState?.mediaInfo,
+                onRequestScreenshot = {
+                    val bitmap = vm.getCurrentPageBitmap(ocrPopupState?.sourcePage)
+                    val profile = popupState?.activeProfile ?: defaultProfile
+                    if (bitmap != null && profile.ankiCropMode == "full") {
+                        val preset = CropPresets.aspectByKey(profile.ankiCropPreset)
+                        if (preset != null) {
+                            cropAroundAnchor(
+                                bitmap = bitmap,
+                                anchorX = popupState?.anchorX ?: 0f,
+                                anchorY = popupState?.anchorY ?: 0f,
+                                anchorWidth = popupState?.anchorWidth ?: 0f,
+                                anchorHeight = popupState?.anchorHeight ?: 0f,
+                                aspectX = preset.x,
+                                aspectY = preset.y,
+                            )
+                        } else {
+                            bitmap
+                        }
+                    } else {
+                        bitmap
+                    }
+                },
+                onRequestCover = {
+                    withContext(Dispatchers.IO) {
+                        val m = vm.state.value.manga ?: return@withContext null
+                        val coverCache = Injekt.get<CoverCache>()
+                        val customFile = coverCache.getCustomCoverFile(m.id).takeIf { it.isFile }
+                        val cacheFile = customFile
+                            ?: coverCache.getCoverFile(m.thumbnailUrl)?.takeIf { it.isFile }
+                        cacheFile?.let { runCatching { it.readBytes() }.getOrNull() }
+                            ?: m.thumbnailUrl?.removePrefix("file://")?.let { path ->
+                                File(path).takeIf { it.isFile }?.let { f -> runCatching { f.readBytes() }.getOrNull() }
+                            }
+                    }
+                },
+                onCropTriggered = null,
+                initialLookupDeferred = if (ocrPopupVisible) popupState?.deferredLookup else null,
+                usePopup = false,
+                onNativeNavigateReady = { ocrNativeNavigate = it },
+                activeProfile = popupState?.activeProfile ?: defaultProfile,
+                onTermMatched = { charCount, _ ->
+                    val viewer = vm.state.value.viewer
+                    val anchorRect: android.graphics.RectF? = when (viewer) {
+                        is WebtoonViewer -> viewer.refineActiveOcrBlock(charCount)
+                        is PagerViewer -> {
+                            var rect: android.graphics.RectF? = null
+                            for (i in 0 until viewer.pager.childCount) {
+                                val h = viewer.pager.getChildAt(i) as? PagerPageHolder
+                                if (h?.hasActiveOcrBlock == true) {
+                                    rect = h.refineActiveOcrBlock(charCount)
+                                    break
+                                }
+                            }
+                            rect
+                        }
+                        else -> null
+                    }
+                    if (anchorRect != null) {
+                        ocrPopupState = ocrPopupState?.copy(
+                            anchorX = anchorRect.left,
+                            anchorY = anchorRect.top,
+                            anchorWidth = anchorRect.width(),
+                            anchorHeight = anchorRect.height(),
+                        )
+                    }
+                },
+                titleId = vm.state.value.manga?.id?.toString(),
+            )
+        }
     }
 }
+
+private data class DesktopOcrPopupState(
+    val lookupString: String,
+    val fullText: String,
+    val charOffset: Int,
+    val repository: chimahon.DictionaryRepository,
+    val anchorX: Float,
+    val anchorY: Float,
+    val anchorWidth: Float = 0f,
+    val anchorHeight: Float = 0f,
+    val isVertical: Boolean,
+    val activeProfile: chimahon.anki.AnkiProfile,
+    val mediaInfo: chimahon.MediaInfo? = null,
+    val sourcePage: ReaderPage? = null,
+    val deferredLookup: kotlinx.coroutines.Deferred<chimahon.DictionaryRepository.LookupResult2>? = null,
+)
 
 /**
  * Voyager wrapper so the reader lives on the app's navigation stack like the

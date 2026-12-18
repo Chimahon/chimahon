@@ -189,6 +189,7 @@ kotlin {
                 desktopJarImpl(desktopLibs.androidxCoreCore, "aar")
                 desktopJarImpl(desktopLibs.androidxCoreCoreKtx, "aar")
                 desktopJarImpl(desktopLibs.androidxCoreCoreSplashscreen, "aar")
+                desktopJarImpl(desktopLibs.androidxDatastoreDatastoreAndroid, "aar")
                 desktopJarImpl(desktopLibs.androidxDatastoreDatastoreCoreAndroid, "aar")
                 desktopJarImpl(desktopLibs.androidxDatastoreDatastorePreferencesAndroid, "aar")
                 desktopJarImpl(desktopLibs.androidxDatastoreDatastorePreferencesCoreAndroid, "aar")

@@ -115,12 +115,12 @@ first for the least-work doctrine.
   app + project module classes via ASM 9.8 against `:desktopand` (`474` classes)
   and fails the build on any missing `android.*`/`dalvik.*`/`javax.microedition.*`
   class, method, or field (`0` gaps).
-- **Standalone build & measured bundle size (`183.87 MB` unpacked incl. bundled JRE + natives, §§47–56):**
+- **Standalone build & measured bundle size (`183.96 MB` unpacked incl. bundled JRE + natives, §§47–57):**
   - `:apprun:prepareRelease` writes [chimahon-desktop](file:///F:/sohil/github/mihon-desktop/desktop/apprun/build/release/chimahon-desktop), and `:apprun:installDesktop` syncs [desktop/build/install/chimahon-desktop](file:///F:/sohil/github/mihon-desktop/desktop/build/install/chimahon-desktop)
     (`chimahon.bat` / `chimahon.sh` prefer the bundled trimmed `jre/` (47.71 MB, JDK `jlink`), else `JAVA_HOME`/PATH;
-    `app/` is a single compressed `app.jar` (`37.95 MB`, was 90.28 MB loose), `lib-first/` `1.71 MB`,
-    `lib/` `83.34 MB` (sqlite-jdbc stripped to Windows/Linux x64/aarch64 natives;
-    includes vendored dex2jvm, 392 KB, for APK-only extension repos — §55, plus `mp3spi`/`vorbisspi`/`concentus` for word audio);
+    `app/` is a single compressed `app.jar` (`38.01 MB`, was 90.28 MB loose), `lib-first/` `1.71 MB`,
+    `lib/` `83.36 MB` (sqlite-jdbc stripped to Windows/Linux x64/aarch64 natives;
+    includes vendored dex2jvm, 392 KB, for APK-only extension repos — §55, `mp3spi`/`vorbisspi`/`concentus` for word audio, plus `datastore-android` for `NovelReaderSettings`),
     allowlisted jars closure-trimmed by `:apprun:trimLibJars`), `native/` `10.97 MB`
     (`dictionary_core.dll` `8,774.0 KB` — renderer + hoshi lookup + EPUB engine; `word_audio_jni.dll` `1,342.2 KB` — SQLite amalgamation lookup; `chimahon_screenai_jni.dll` `1,058.6 KB` — ScreenAI JNI loader; `libwinpthread-1.dll` `55.0 KB`),
     `res/` `2.20 MB`. No `transpiler/` and no Rhino jar ship anymore (direct JVM extensions, §44).
@@ -187,9 +187,9 @@ first for the least-work doctrine.
 
 ## Non-manga subsystems status (2026-12-18)
 
-- **Novels (`237` files in `mihon/`):** `dictionary_core` includes `native_epub` + `native_epub_jni.cpp` (`android/log.h` shim); `DesktopNovelReaderScreen` + `DesktopNovelVoyagerScreen` host upstream `ReaderScreen` and `OcrLookupPopup`, routed from `Main.kt` (`ActivityStarter` + `noveldir:`) through `ScrollView` / `HorizontalScrollView` / `AndroidView` / `ViewHooks`.
+- **Novels (`237` files in `mihon/`):** `dictionary_core` includes `native_epub` + `native_epub_jni.cpp` (`android/log.h` shim); `androidx.datastore:datastore-android:1.3.0` supplies `DataStoreFile` for `NovelReaderSettings`; `DesktopNovelReaderScreen` + `DesktopNovelVoyagerScreen` host upstream `ReaderScreen` and `OcrLookupPopup`, routed from `Main.kt` (`ActivityStarter` + `noveldir:`) through `ScrollView` / `HorizontalScrollView` / `AndroidView` / `ViewHooks`.
 - **Dictionary & Word Audio (`290` files in `mihon/`):** `dictionary_core` compiles `hoshidicts` + `dictionary-renderer-core` portable renderer + host font enumeration; `word_audio_jni` compiles `word_audio_desktop.cpp` against `desktop_sqlite_amalgamation` (`chimahon/src/main/cpp/sqlite/sqlite3.c`), paired with desktop `ParcelFileDescriptor` and in-process `android.media.MediaPlayer` (`javax.sound.sampled` + `mp3spi` + `vorbisspi` + `concentus`).
-- **OCR (`75` files in `mihon/`):** `GenDesktopStubsTask` sets `HAS_LOCAL_OCR = true`; `DesktopModelDownloader` downloads/imports `v2.8` platform zips (`screenai-<platform>.zip`, `paddle-ocr-<platform>.zip`) with floating `ToastHooks` / `DesktopToastOverlay` notifications; `PaddleOcrEngine` loads `libpaddle_ocr.{dll,so}`, while `LensEngine` + `desktop.ocr.ScreenAiNative` (`screenai_jni.cpp`) target `chromescreenai.{dll,so}` (`VisualAnnotation` protobuf, expecting Chrome `gocr/gocr_models/` layout rather than Android's `third_party/lens/` pack in `screenai_models/`). `CLOUD` drag-region selection (`onCropReOcr`) remains pending.
+- **OCR (`75` files in `mihon/`):** `GenDesktopStubsTask` sets `HAS_LOCAL_OCR = true`; `DesktopModelDownloader` downloads/imports `v2.9` platform zips (`screenai-<platform>.zip` with Chromium `gocr/gocr_models/` multiscript assets, `paddle-ocr-<platform>.zip`) with floating `ToastHooks` / `DesktopToastOverlay` notifications; `DesktopReaderScreen` wires full reader OCR controls (`ReaderAppBars` OCR button/source menu, `OcrProgressHud`, `OcrRegionSelector`, `OcrSelectionPanel`, `OcrSearchDialog`, `OcrLookupPopup`); `PaddleOcrEngine` and `LensEngine` + `desktop.ocr.ScreenAiNative` (`chromescreenai.{dll,so}`) are both live-verified (§57).
 - **Anime (`573` files in `mihon/`):** UI, library, episode lists, and downloads run on JVM (`DesktopAnimeExtensionLoader` + `dex2jvm`), whereas `aniyomi-mpv-lib` / `Chimahon-ffmpeg` AARs ship Android `.so` ABIs only; desktop playback remains future work (external `mpv`/IPC launcher or `libmpv` `mpv_render_context`).
 
 ## Deprecated / superseded (do not follow)

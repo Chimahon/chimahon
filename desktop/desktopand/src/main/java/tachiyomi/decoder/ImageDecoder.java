@@ -214,6 +214,18 @@ public final class ImageDecoder {
             }
         }
 
+        public static ImageDecoder newInstance$default(
+                Companion self,
+                InputStream inputStream,
+                boolean cropBorders,
+                byte[] displayProfile,
+                int mask,
+                Object marker) {
+            if ((mask & 2) != 0) cropBorders = false;
+            if ((mask & 4) != 0) displayProfile = null;
+            return self.newInstance(inputStream, cropBorders, displayProfile);
+        }
+
         public ImageType findType(byte[] bytes) {
             return sniff(bytes);
         }
