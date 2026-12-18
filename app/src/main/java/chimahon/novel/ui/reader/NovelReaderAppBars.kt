@@ -39,7 +39,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import eu.kanade.presentation.components.AppBar
@@ -82,8 +81,8 @@ fun NovelReaderAppBars(
 ) {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val backgroundColor = MaterialTheme.colorScheme
-        .surfaceContainerHigh
-        .copy(alpha = if (isDark) 0.92f else 0.96f)
+        .surfaceColorAtElevation(3.dp)
+        .copy(alpha = if (isDark) 0.9f else 0.95f)
     val iconColor = MaterialTheme.colorScheme.primary
     val safeTotalPages = pageCount.coerceAtLeast(1)
     val safeCurrentPage = (pageIndex + 1).coerceIn(1, safeTotalPages)
@@ -154,7 +153,10 @@ fun NovelReaderAppBars(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(backgroundColor)
-                        .pointerInput(Unit) {}
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) { onToggleHud() }
                         .padding(horizontal = MaterialTheme.padding.small)
                         .windowInsetsPadding(WindowInsets.navigationBars),
                     horizontalArrangement = Arrangement.SpaceEvenly,

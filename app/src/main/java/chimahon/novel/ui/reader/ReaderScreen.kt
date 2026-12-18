@@ -438,6 +438,7 @@ fun ReaderScreen(
                             onSelectionRectsReceived = onSelectionRectsReceived,
                             onPageTurned = {
                                 selectionAction = null
+                                if (showHudNow) onShowHudChanged(false)
                                 viewModel.onPageTurned()
                                 if (viewModel.einkRefreshOnPageTurn) einkRefreshHost.trigger()
                             },
