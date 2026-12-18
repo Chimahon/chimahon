@@ -27,6 +27,14 @@ internal fun captureUri(context: Context, file: File): Uri {
     return FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
 }
 
+internal fun copyImageToCaptureFile(context: Context, sourceUri: Uri, destFile: File): Boolean {
+    return runCatching {
+        context.contentResolver.openInputStream(sourceUri)?.use { input ->
+            destFile.outputStream().use { output -> input.copyTo(output) }
+        } != null && destFile.length() > 0L
+    }.getOrDefault(false)
+}
+
 /**
  * Power-of-two subsample factor that brings [srcWidth] x [srcHeight] down towards
  * [maxDimension] on its longest edge. A final exact scale pass finishes the job,
