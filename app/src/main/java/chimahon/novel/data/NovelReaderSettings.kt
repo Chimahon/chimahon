@@ -36,6 +36,17 @@ enum class StatisticsAutostartMode {
     PAGETURN,
 }
 
+enum class NovelTapHudZone {
+    EDGES,
+    CENTER,
+    BOTH,
+}
+
+enum class NovelProgressFormat {
+    PAGES,
+    CHARACTERS,
+}
+
 class NovelReaderSettings(private val context: Context, private val namespace: String? = null) {
 
     companion object {
@@ -170,6 +181,36 @@ class NovelReaderSettings(private val context: Context, private val namespace: S
 
     val chapterTapZones: Flow<Int> = dataStore.data.map { prefs ->
         prefs.getSafeInt(keys.CHAPTER_TAP_ZONES, 20)
+    }
+
+    val tapHudZone: Flow<NovelTapHudZone> = dataStore.data.map { prefs ->
+        runCatching { NovelTapHudZone.valueOf(prefs[keys.TAP_HUD_ZONE] ?: NovelTapHudZone.EDGES.name) }
+            .getOrDefault(NovelTapHudZone.EDGES)
+    }
+
+    val invertTapZones: Flow<Boolean> = dataStore.data.map { prefs ->
+        prefs[keys.INVERT_TAP_ZONES] ?: false
+    }
+
+    val showPageNumber: Flow<Boolean> = dataStore.data.map { prefs ->
+        prefs[keys.SHOW_PAGE_NUMBER] ?: true
+    }
+
+    val progressFormat: Flow<NovelProgressFormat> = dataStore.data.map { prefs ->
+        runCatching { NovelProgressFormat.valueOf(prefs[keys.PROGRESS_FORMAT] ?: NovelProgressFormat.PAGES.name) }
+            .getOrDefault(NovelProgressFormat.PAGES)
+    }
+
+    val showProgressPercentage: Flow<Boolean> = dataStore.data.map { prefs ->
+        prefs[keys.SHOW_PROGRESS_PERCENTAGE] ?: false
+    }
+
+    val showProgressSpeed: Flow<Boolean> = dataStore.data.map { prefs ->
+        prefs[keys.SHOW_PROGRESS_SPEED] ?: false
+    }
+
+    val showProgressTimeLeft: Flow<Boolean> = dataStore.data.map { prefs ->
+        prefs[keys.SHOW_PROGRESS_TIME_LEFT] ?: false
     }
 
     val chapterCacheSizeMb: Flow<Int> = dataStore.data.map { prefs ->
@@ -375,6 +416,48 @@ class NovelReaderSettings(private val context: Context, private val namespace: S
         }
     }
 
+    suspend fun setTapHudZone(value: NovelTapHudZone) {
+        dataStore.edit { prefs ->
+            prefs[keys.TAP_HUD_ZONE] = value.name
+        }
+    }
+
+    suspend fun setInvertTapZones(value: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[keys.INVERT_TAP_ZONES] = value
+        }
+    }
+
+    suspend fun setShowPageNumber(value: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[keys.SHOW_PAGE_NUMBER] = value
+        }
+    }
+
+    suspend fun setProgressFormat(value: NovelProgressFormat) {
+        dataStore.edit { prefs ->
+            prefs[keys.PROGRESS_FORMAT] = value.name
+        }
+    }
+
+    suspend fun setShowProgressPercentage(value: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[keys.SHOW_PROGRESS_PERCENTAGE] = value
+        }
+    }
+
+    suspend fun setShowProgressSpeed(value: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[keys.SHOW_PROGRESS_SPEED] = value
+        }
+    }
+
+    suspend fun setShowProgressTimeLeft(value: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[keys.SHOW_PROGRESS_TIME_LEFT] = value
+        }
+    }
+
     suspend fun setChapterCacheSizeMb(value: Int) {
         dataStore.edit { prefs ->
             prefs[keys.CHAPTER_CACHE_SIZE_MB] = value.coerceIn(10, 1000)
@@ -530,6 +613,13 @@ class NovelReaderSettings(private val context: Context, private val namespace: S
         val CONTINUOUS_MODE = booleanKey("continuous_mode")
         val CHAPTER_SWIPE_DISTANCE = intKey("chapter_swipe_distance")
         val CHAPTER_TAP_ZONES = intKey("chapter_tap_zones")
+        val TAP_HUD_ZONE = stringKey("tap_hud_zone")
+        val INVERT_TAP_ZONES = booleanKey("invert_tap_zones")
+        val SHOW_PAGE_NUMBER = booleanKey("show_page_number")
+        val PROGRESS_FORMAT = stringKey("progress_format")
+        val SHOW_PROGRESS_PERCENTAGE = booleanKey("show_progress_percentage")
+        val SHOW_PROGRESS_SPEED = booleanKey("show_progress_speed")
+        val SHOW_PROGRESS_TIME_LEFT = booleanKey("show_progress_time_left")
         val HORIZONTAL_PADDING = doubleKey("horizontal_padding")
         val VERTICAL_PADDING = doubleKey("vertical_padding")
         val AVOID_PAGE_BREAK = booleanKey("avoid_page_break")
