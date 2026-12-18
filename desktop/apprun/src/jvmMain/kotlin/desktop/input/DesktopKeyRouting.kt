@@ -62,6 +62,9 @@ object DesktopKeyRouting {
         AwtKeyEvent.VK_HOME -> Key.MoveHome
         AwtKeyEvent.VK_END -> Key.MoveEnd
         AwtKeyEvent.VK_ESCAPE -> Key.Escape
+        AwtKeyEvent.VK_M -> Key.M
+        AwtKeyEvent.VK_F -> Key.F
+        AwtKeyEvent.VK_F11 -> Key.F11
         else -> null
     }
 }

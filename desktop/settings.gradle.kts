@@ -54,6 +54,17 @@ dependencyResolutionManagement {
         mavenCentral()
         google()
         maven(url = "https://www.jitpack.io")
+        // Desktop MPV natives: release assets next to the Android AAR on the
+        // same fork tag (mpv-desktop-<classifier>.zip, built by the fork's CI
+        // from its own buildscripts with patched mpv + trimmed ffmpeg).
+        ivy(url = "https://github.com/Chimahon/aniyomi-mpv-lib/releases/download") {
+            name = "mpvDesktopReleases"
+            patternLayout {
+                artifact("[revision]/mpv-desktop-[classifier].[ext]")
+            }
+            metadataSources { artifact() }
+            content { includeModule("io.github.chimahon", "mpv-desktop") }
+        }
     }
 }
 

@@ -439,11 +439,86 @@ val coilOtherFiles = coilOtherRuntime.elements.map { elems ->
     }
 }
 
+// Patched libmpv + libplayer for this desktop OS, resolved at build time from
+// the aniyomi-mpv-lib fork's release (same tag as the Android AAR; built by the
+// fork's CI from its own buildscripts). Bundled into native/ by prepareRelease.
+val desktopOsName = System.getProperty("os.name").lowercase()
+val mpvDesktopClassifier = when {
+    desktopOsName.contains("win") -> "windows-x86_64"
+    desktopOsName.contains("mac") -> null
+    else -> "linux-x86_64"
+}
+val mpvDesktopNative by configurations.creating {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+    isTransitive = false
+    description = "Desktop MPV natives (libmpv + libplayer) from the fork release."
+}
+if (mpvDesktopClassifier != null) {
+    dependencies.add(
+        mpvDesktopNative.name,
+        "io.github.chimahon:mpv-desktop:${desktopLibs.versions.vmpvDesktop.get()}:$mpvDesktopClassifier@zip",
+    )
+}
+val mpvDesktopDir = layout.buildDirectory.dir("mpv-desktop")
+val hasMpvDesktop = mpvDesktopClassifier != null
+val extractMpvDesktop = tasks.register<Sync>("extractMpvDesktop") {
+    group = "build setup"
+    description = "Unpacks the resolved mpv-desktop release asset into build/mpv-desktop."
+    enabled = hasMpvDesktop
+    if (hasMpvDesktop) {
+        from(mpvDesktopNative.files.map { zipTree(it) })
+    }
+    into(mpvDesktopDir)
+}
+val mpvAssetsAar by configurations.creating {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+    isTransitive = false
+    description = "aniyomi-mpv-lib AAR for extracting cacert.pem and subfont.ttf."
+}
+dependencies.add(
+    mpvAssetsAar.name,
+    desktopLibs.comGithubSohilsayedAniyomiMpvLib.get().let { "${it.group}:${it.name}:${it.version}@aar" },
+)
+val mpvAssetsDir = layout.buildDirectory.dir("mpv-assets")
+val extractMpvAssets = tasks.register<Sync>("extractMpvAssets") {
+    group = "build setup"
+    description = "Extracts cacert.pem and subfont.ttf from aniyomi-mpv-lib AAR."
+    val aarFile = mpvAssetsAar.files.single()
+    from(zipTree(aarFile)) {
+        include("assets/cacert.pem", "assets/subfont.ttf")
+        eachFile { path = name }
+        includeEmptyDirs = false
+    }
+    into(mpvAssetsDir)
+}
+val awtOpensArgs: List<String> = when {
+    desktopOsName.contains("win") -> listOf(
+        "--add-opens", "java.desktop/sun.awt=ALL-UNNAMED",
+        "--add-opens", "java.desktop/sun.awt.windows=ALL-UNNAMED",
+    )
+    desktopOsName.contains("mac") -> listOf(
+        "--add-opens", "java.desktop/sun.awt=ALL-UNNAMED",
+    )
+    else -> listOf(
+        "--add-opens", "java.desktop/sun.awt=ALL-UNNAMED",
+        "--add-opens", "java.desktop/sun.awt.X11=ALL-UNNAMED",
+    )
+}
+fun desktopNativePath(): String = listOf(nativeBuildOutDir.get().asFile, mpvDesktopDir.get().asFile)
+    .joinToString(File.pathSeparator) { it.absolutePath }
+
 tasks.register<JavaExec>("desktopRun") {
     group = "application"
     mainClass.set("desktop.MainKt")
-    dependsOn("buildNativeLibs", patchCoilCore, patchCoilJvm, patchMokoJvm, patchWorkJvm, checkAndroidLinkage)
-    systemProperty("java.library.path", nativeBuildOutDir.get().asFile.absolutePath)
+    dependsOn("buildNativeLibs", "extractMpvDesktop", "extractMpvAssets", patchCoilCore, patchCoilJvm, patchMokoJvm, patchWorkJvm, checkAndroidLinkage)
+    systemProperty("java.library.path", desktopNativePath())
+    systemProperty("chimahon.mpvAssetsDir", mpvAssetsDir.get().asFile.absolutePath)
+    jvmArgs(awtOpensArgs)
+    if (desktopOsName.contains("win")) {
+        environment("PATH", "${desktopNativePath()}${File.pathSeparator}${System.getenv("PATH") ?: ""}")
+    }
     val main = kotlin.targets.getByName("jvm").compilations.getByName("main")
     classpath = files(
         main.output.allOutputs,
@@ -482,8 +557,13 @@ tasks.register<JavaExec>("desktopHot") {
 tasks.register<JavaExec>("desktopShow") {
     group = "application"
     mainClass.set("desktop.MainKt")
-    dependsOn("buildNativeLibs", patchCoilCore, patchCoilJvm, patchMokoJvm, patchWorkJvm, checkAndroidLinkage)
-    systemProperty("java.library.path", nativeBuildOutDir.get().asFile.absolutePath)
+    dependsOn("buildNativeLibs", "extractMpvDesktop", "extractMpvAssets", patchCoilCore, patchCoilJvm, patchMokoJvm, patchWorkJvm, checkAndroidLinkage)
+    systemProperty("java.library.path", desktopNativePath())
+    systemProperty("chimahon.mpvAssetsDir", mpvAssetsDir.get().asFile.absolutePath)
+    jvmArgs(awtOpensArgs)
+    if (desktopOsName.contains("win")) {
+        environment("PATH", "${desktopNativePath()}${File.pathSeparator}${System.getenv("PATH") ?: ""}")
+    }
     val main = kotlin.targets.getByName("jvm").compilations.getByName("main")
     classpath = files(
         main.output.allOutputs,
@@ -802,7 +882,7 @@ tasks.register<Delete>("cleanRelease") {
 tasks.register<Copy>("prepareRelease") {
     group = "application"
     description = "Assembles the chimahon-desktop release directory (app, lib, launch scripts)."
-    dependsOn("cleanRelease", "generateJlinkRuntime", jarApp, stripSqliteJdbc, trimLibJars, buildNativeLibs, patchCoilCore, patchCoilJvm, patchMokoJvm, patchWorkJvm, ":desktopand:compileJava", "compileKotlinJvm", checkAndroidLinkage)
+    dependsOn("cleanRelease", "generateJlinkRuntime", jarApp, stripSqliteJdbc, trimLibJars, buildNativeLibs, "extractMpvDesktop", "extractMpvAssets", patchCoilCore, patchCoilJvm, patchMokoJvm, patchWorkJvm, ":desktopand:compileJava", "compileKotlinJvm", checkAndroidLinkage)
     val main = kotlin.targets.getByName("jvm").compilations.getByName("main")
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
     into(releaseDir)
@@ -838,6 +918,13 @@ tasks.register<Copy>("prepareRelease") {
         into("native")
         include("*.dll", "*.so", "*.dylib")
     }
+    from(mpvDesktopDir) {
+        into("native")
+        include("*.dll", "*.so", "*.so.*", "*.dylib")
+    }
+    from(mpvAssetsDir) {
+        into("res/mpv")
+    }
     val mihonRoot = mihonDir()
     val resDirs = mihonRoot.walkTopDown()
         .maxDepth(4)
@@ -862,8 +949,9 @@ tasks.register<Copy>("prepareRelease") {
             @echo off
             setlocal
             set "DIR=%~dp0"
+            set "PATH=%DIR%native;%PATH%"
             if exist "%DIR%jre\bin\java.exe" (set "JAVA=%DIR%jre\bin\java.exe") else if defined JAVA_HOME (set "JAVA=%JAVA_HOME%\bin\java.exe") else (set "JAVA=java")
-            "%JAVA%" -Xmx2g -Dchimahon.resDir="%DIR%res" -Djava.library.path="%DIR%native" -cp "%DIR%app\app.jar;%DIR%lib-first\*;%DIR%lib\*" desktop.MainKt %*
+            "%JAVA%" -Xmx2g --add-opens java.desktop/sun.awt=ALL-UNNAMED --add-opens java.desktop/sun.awt.windows=ALL-UNNAMED -Dchimahon.resDir="%DIR%res" -Djava.library.path="%DIR%native" -cp "%DIR%app\app.jar;%DIR%lib-first\*;%DIR%lib\*" desktop.MainKt %*
             """.trimIndent() + "\n"
         )
         File(dir, "chimahon.sh").writeText(
@@ -871,7 +959,7 @@ tasks.register<Copy>("prepareRelease") {
                 "#!/bin/sh",
                 "DIR=\"\$(cd \"\$(dirname \"\$0\")\" && pwd)\"",
                 "if [ -x \"\$DIR/jre/bin/java\" ]; then JAVA=\"\$DIR/jre/bin/java\"; elif [ -n \"\$JAVA_HOME\" ]; then JAVA=\"\$JAVA_HOME/bin/java\"; else JAVA=\"java\"; fi",
-                "exec \"\$JAVA\" -Xmx2g -Dchimahon.resDir=\"\$DIR/res\" -Djava.library.path=\"\$DIR/native\" -cp \"\$DIR/app/app.jar:\$DIR/lib-first/*:\$DIR/lib/*\" desktop.MainKt \"\$@\"",
+                "exec \"\$JAVA\" -Xmx2g --add-opens java.desktop/sun.awt=ALL-UNNAMED --add-opens java.desktop/sun.awt.X11=ALL-UNNAMED -Dchimahon.resDir=\"\$DIR/res\" -Djava.library.path=\"\$DIR/native\" -cp \"\$DIR/app/app.jar:\$DIR/lib-first/*:\$DIR/lib/*\" desktop.MainKt \"\$@\"",
                 "",
             ).joinToString("\n")
         )
