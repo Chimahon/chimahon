@@ -41,7 +41,11 @@ class DictionaryBackupManagerTest {
     private fun dictFolder(dir: File, type: String, name: String, revision: String?) {
         val real = File(dir, "$type/$name")
         real.mkdirs()
-        revision?.let { File(real, "index.json").writeText("""{"title":"$name","revision":"$it"}""") }
+        revision?.let {
+            File(real, "index.json").writeText(
+                """{"title":"$name","revision":"$it","counts":{"terms":{"total":1}}}""",
+            )
+        }
         File(real, "hash.table").writeText("blob-content")
     }
 

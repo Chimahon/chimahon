@@ -2,3 +2,30 @@
 	path = chimahon/src/main/cpp/hoshidicts
 	url = https://github.com/Chimahon/hoshidicts
 	branch = main
+[submodule "dictionary-renderer-core/third_party/rapidjson"]
+	path = dictionary-renderer-core/third_party/rapidjson
+	url = https://github.com/Tencent/rapidjson.git
+[submodule "dictionary-renderer-core/third_party/lexbor"]
+	path = dictionary-renderer-core/third_party/lexbor
+	url = https://github.com/lexbor/lexbor.git
+[submodule "dictionary-renderer-core/third_party/harfbuzz"]
+	path = dictionary-renderer-core/third_party/harfbuzz
+	url = https://github.com/harfbuzz/harfbuzz.git
+[submodule "dictionary-renderer-core/third_party/freetype"]
+	path = dictionary-renderer-core/third_party/freetype
+	url = https://github.com/freetype/freetype.git
+[submodule "dictionary-renderer-core/third_party/zlib"]
+	path = dictionary-renderer-core/third_party/zlib
+	url = https://github.com/madler/zlib.git
+[submodule "dictionary-renderer-core/third_party/libpng"]
+	path = dictionary-renderer-core/third_party/libpng
+	url = https://github.com/pnggroup/libpng.git
+[submodule "dictionary-renderer-core/third_party/sheenbidi"]
+	path = dictionary-renderer-core/third_party/sheenbidi
+	url = https://github.com/Tehreer/SheenBidi.git
+[submodule "dictionary-renderer-core/third_party/libunibreak"]
+	path = dictionary-renderer-core/third_party/libunibreak
+	url = https://github.com/adah1972/libunibreak.git
+[submodule "dictionary-renderer-core/third_party/plutovg"]
+	path = dictionary-renderer-core/third_party/plutovg
+	url = https://github.com/sammycage/plutovg.git

@@ -1,4 +1,4 @@
-set(DC_DEPENDENCIES "${CMAKE_CURRENT_SOURCE_DIR}/../tools/native-dictionary/.deps" CACHE PATH "Native renderer dependency sources")
+set(DC_DEPENDENCIES "${CMAKE_CURRENT_SOURCE_DIR}/third_party" CACHE PATH "Native renderer dependency sources")
 set(BUILD_SHARED_LIBS OFF)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(SKIP_INSTALL_ALL ON)
