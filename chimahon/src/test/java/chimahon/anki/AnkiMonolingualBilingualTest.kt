@@ -270,7 +270,7 @@ class AnkiMonolingualBilingualTest {
             lastFields = fields
             return 1L
         }
-        override suspend fun updateNoteFields(noteId: Long, fields: Map<String, String>) = Unit
+        override suspend fun updateNoteFields(noteId: Long, fields: Map<String, String>) = true
         override fun triggerSync() = Unit
     }
 }
