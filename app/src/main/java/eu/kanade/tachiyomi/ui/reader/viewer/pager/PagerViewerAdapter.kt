@@ -202,6 +202,8 @@ class PagerViewerAdapter(
             return
         }
 
+        // Splitting completes asynchronously. The adapter may have already changed.
+        if (currentIndex < 0 || !viewer.config.dualPageSplit) return
         val placeAtIndex = when (viewer) {
             is L2RPagerViewer,
             is VerticalPagerViewer,
@@ -215,7 +217,7 @@ class PagerViewerAdapter(
         }
 
         // Same here it will enter a endless cycle of insert pages
-        if (joinedItems[placeAtIndex].first is InsertPage) {
+        if (joinedItems.getOrNull(placeAtIndex)?.first is InsertPage) {
             return
         }
 
@@ -274,7 +276,7 @@ class PagerViewerAdapter(
             val subJoinedItems = mutableListOf<Pair<ReaderItem, ReaderItem?>>()
 
             // Step 2: run through each set of pages
-            pagedItems.forEach { items ->
+            pagedItems.forEachIndexed { groupIndex, items ->
                 items.forEach { it?.shiftedPage = false }
 
                 // Step 3: If pages have been shifted,
@@ -333,7 +335,7 @@ class PagerViewerAdapter(
                     subJoinedItems.addAll(items.chunked(2).map { Pair(it.first()!!, it.getOrNull(1)) })
                 }
 
-                otherItems.getOrNull(pagedItems.indexOf(items))?.let {
+                otherItems.getOrNull(groupIndex)?.let {
                     subJoinedItems.add(Pair(it, null))
                 }
             }
