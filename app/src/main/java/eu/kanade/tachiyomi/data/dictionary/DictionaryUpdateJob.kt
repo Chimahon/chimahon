@@ -1,6 +1,5 @@
 package eu.kanade.tachiyomi.data.dictionary
 
-import android.app.Service
 import android.content.Context
 import android.os.Build
 import android.util.Log
@@ -53,15 +52,13 @@ class DictionaryUpdateJob(context: Context, workerParams: WorkerParameters) :
         notifier.showChecking()
 
         return try {
-            val updates = withContext(Dispatchers.IO) {
-                checkDictionaryUpdates(dictionariesDir)
-                    .filter {
-                        it.hasUpdate &&
-                            (!it.downloadUrl.isNullOrBlank() || !it.latestDownloadUrl.isNullOrBlank())
-                    }
+            val checks = withContext(Dispatchers.IO) { checkDictionaryUpdates(dictionariesDir) }
+            val failures = checks.count { it.error != null }
+            val updates = checks.filter {
+                it.hasUpdate && (!it.downloadUrl.isNullOrBlank() || !it.latestDownloadUrl.isNullOrBlank())
             }
-
-            prefs.lastDictUpdateCheck().set(System.currentTimeMillis())
+            if (failures == 0) prefs.lastDictUpdateCheck().set(System.currentTimeMillis())
+            if (updates.isEmpty()) check(failures == 0) { "Failed to check $failures dictionaries" }
 
             if (updates.isEmpty()) {
                 Log.d(TAG, "No dictionary updates found")
@@ -83,6 +80,7 @@ class DictionaryUpdateJob(context: Context, workerParams: WorkerParameters) :
                     }
                 }
 
+                check(failures == 0 && successCount == updates.size) { "Some dictionaries could not be checked or updated" }
                 notifier.showComplete(successCount)
                 Result.success()
             }
