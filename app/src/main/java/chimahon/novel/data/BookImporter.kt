@@ -8,6 +8,9 @@ import android.util.Log
 import chimahon.novel.data.epub.EpubParser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import com.hippo.unifile.UniFile
 import java.io.File
 import java.util.zip.ZipFile
 
@@ -18,6 +21,7 @@ data class ImportResult(
 
 object BookImporter {
 
+    private val publishMutex = Mutex()
     private const val TAG = "BookImporter"
     private const val MAX_DIM = 2048
     private const val MAX_PIXELS = 4_000_000L
@@ -38,7 +42,7 @@ object BookImporter {
         try {
             Log.d(TAG, "Starting import from URI: $uri")
 
-            tempFile = File(context.cacheDir, "import_${System.currentTimeMillis()}.epub")
+            tempFile = File.createTempFile("import_", ".epub", context.cacheDir)
             context.contentResolver.openInputStream(uri)?.use { input ->
                 tempFile!!.outputStream().use { output -> input.copyTo(output) }
             } ?: return@withContext ImportResult(error = "Could not read file")
@@ -59,7 +63,7 @@ object BookImporter {
 
             // Extraction happens in cache first; the target is picked below
             // (UniFile-first, File fallback).
-            tempExtractDir = File(context.cacheDir, "temp_extract_${System.currentTimeMillis()}").canonicalFile
+            tempExtractDir = File(context.cacheDir, "temp_extract_${java.util.UUID.randomUUID()}").canonicalFile
             tempExtractDir!!.mkdirs()
 
             extractZip(tempFile!!, tempExtractDir!!)
@@ -77,137 +81,67 @@ object BookImporter {
             // imported markup stays untouched.
             normaliseTree(workDir)
 
-            if (stableFolderId != null) {
-                require(stableFolderId.matches(Regex("opds_[0-9a-f]{32}"))) { "Invalid book folder identity" }
-                return@withContext importStableBook(
-                    context, stableFolderId, workFile, workDir, title, author,
-                    extractedBook.language, categoryIds.orEmpty(), targetRoot, targetRootUni,
-                )
-            }
-
-            // UniFile-first: one copy path for file and tree schemes alike.
-            // Public holds ONLY the .epub (extraction always lives in the
-            // private cache); cover stays null here and resolves from the
-            // EPUB at read time.
-            if (targetRootUni != null) {
-                val uniDir = chimahon.novel.source.LocalNovelFiles.uniqueTitleDirUni(
-                    targetRootUni, title,
-                ) ?: return@withContext ImportResult(error = "Could not create book folder")
-                // Reimports replace files (DB carries resume/history/stats).
-                runCatching { uniDir.listFiles() }.getOrNull()
-                    ?.forEach { runCatching { it.delete() } }
-                val epubName = "${uniDir.name ?: title}.epub"
-                val epubOk = runCatching {
-                    val epubOut = uniDir.createFile(epubName)
-                        ?: error("createFile returned null")
-                    workFile.inputStream().use { input ->
-                        epubOut.openOutputStream()?.use { output -> input.copyTo(output) }
-                            ?: error("openOutputStream returned null")
-                    }
-                    uniDir.findFile(epubName) != null
-                }.getOrDefault(false)
-                workFile.delete()
-                workDir.deleteRecursively()
-                tempFile = null
-                tempExtractDir = null
-                // Never report success on an empty dir — that phantom is
-                // exactly the "nothing happened" confusion.
-                if (!epubOk) {
-                    runCatching { uniDir.delete() }
-                    return@withContext ImportResult(error = "Could not write EPUB file")
+            publishMutex.withLock {
+                if (stableFolderId != null) {
+                    require(stableFolderId.matches(Regex("opds_[0-9a-f]{32}"))) { "Invalid book folder identity" }
                 }
-                val dirName = uniDir.name ?: title
-                return@withContext ImportResult(
-                    metadata = BookMetadata(
-                        id = dirName,
-                        title = title,
-                        author = author,
-                        cover = null,
-                        folder = dirName,
-                        lastAccess = System.currentTimeMillis(),
-                        dateAdded = System.currentTimeMillis(),
-                        hash = dirName,
-                        lang = extractedBook.language,
-                        categoryIds = categoryIds.orEmpty(),
-                    ),
+                val root = targetRoot ?: BookStorage.getBooksDirectory(context)
+                if (targetRootUni == null) check(root.isDirectory || root.mkdirs())
+                val base = BookStorage.sanitizeFileName(title)
+                var id = stableFolderId ?: base
+                // A sanitized title is not proof of identity. Reuse an identical
+                // book, but preserve distinct editions and unknown files.
+                if (stableFolderId == null) {
+                    var suffix = 0
+                    while (true) {
+                        val dir = if (targetRootUni != null) {
+                            targetRootUni.findFile(id)
+                        } else {
+                            File(root, id).takeIf { it.exists() }?.let { UniFile.fromFile(it) }
+                        } ?: break
+                        val files = dir.listFiles()
+                        if (dir.isDirectory && files?.isEmpty() == true) break
+                        val previous = files?.singleOrNull { it.name?.endsWith(".epub", true) == true }
+                        if (previous != null && matchesEpub(workFile, previous)) {
+                            return@withLock ImportResult(metadata = BookMetadata(
+                                id = id, title = title, author = author, folder = id,
+                                hash = id, lang = extractedBook.language, categoryIds = categoryIds.orEmpty(),
+                            ))
+                        }
+                        id = "$base (${++suffix})"
+                    }
+                }
+                importStableBook(
+                    context, id, workFile, workDir, title, author,
+                    extractedBook.language, categoryIds.orEmpty(), root, targetRootUni,
                 )
             }
-
-            // File fallback: explicit root wins, else the private dir.
-            // Books live in title folders (manga local mirror): the folder is
-            // the identity.
-            val booksDir = BookStorage.getBooksDirectory(context).apply { mkdirs() }
-            Log.d(TAG, "Books directory: ${booksDir.absolutePath}")
-            val root = targetRoot?.takeIf { it.isDirectory || it.mkdirs() } ?: booksDir
-            val bookDir = BookStorage.uniqueTitleDir(root, title)
-
-            Log.d(TAG, "Import folder: ${bookDir.absolutePath} ($title | $author)")
-
-            // Reimports replace files; resume/history/stats live in the DB,
-            // never in sidecars — nothing to preserve here.
-            if (bookDir.exists()) {
-                bookDir.deleteRecursively()
-            }
-            // renameTo fails silently (returns false) across filesystems —
-            // fall back to copy, and never report success on an empty dir.
-            val moved = workDir.renameTo(bookDir) || runCatching {
-                workDir.copyRecursively(bookDir, overwrite = true)
-                workDir.deleteRecursively()
-                true
-            }.getOrDefault(false)
-            if (!moved || !BookStorage.hasImportedBookContent(bookDir)) {
-                runCatching { bookDir.deleteRecursively() }
-                return@withContext ImportResult(error = "Could not write book files")
-            }
-
-            // Keep the original EPUB next to the extraction, named after the novel.
-            runCatching {
-                workFile.copyTo(File(bookDir, "${bookDir.name}.epub"), overwrite = true)
-            }
-
-            workFile.delete()
-            // workDir moved above; null the vars so `finally` skips them.
-            tempFile = null
-            tempExtractDir = null
-
-            Log.d(TAG, "Extracted to: ${bookDir.absolutePath}")
-            val extractedFiles = bookDir.walkTopDown().take(20).map { it.relativeTo(bookDir).path }.toList()
-            Log.d(TAG, "Extracted files (first 20): $extractedFiles")
-
-            Log.d(TAG, "Finalized to: ${bookDir.absolutePath}")
-
-            val coverAbsPath = extractedBook.coverPath?.let { File(bookDir, it).absolutePath }
-
-            Log.d(TAG, "Parsed EPUB: title=$title, contentDir=${extractedBook.contentDirectory}, chapters=${extractedBook.spine.items.size}")
-
-            // Transient descriptor for the caller (registration builds the DB
-            // row; nothing is written to disk as JSON anymore).
-            val metadata = BookMetadata(
-                id = bookDir.name,
-                title = title,
-                author = author,
-                cover = coverAbsPath,
-                folder = bookDir.name,
-                lastAccess = System.currentTimeMillis(),
-                dateAdded = System.currentTimeMillis(),
-                hash = bookDir.name,
-                lang = extractedBook.language,
-                categoryIds = categoryIds.orEmpty(),
-            )
-
-            return@withContext ImportResult(metadata = metadata)
         } catch (e: Exception) {
             Log.e(TAG, "Import failed", e)
             return@withContext ImportResult(error = "Import failed: ${e.message}")
         } finally {
-            // Success paths consume their temps (rename/delete + nulled vars);
-            // whatever remains is failed-import debris in cache — drop it.
+            // Publication uses separate staging files, even on success.
             tempFile?.takeIf { it.exists() }?.delete()
             tempExtractDir?.takeIf { it.exists() }?.deleteRecursively()
         }
     }
 
-    /** OPDS-only replacement: validate and stage first; never delete the previous book on failure. */
+    internal fun matchesEpub(epub: File, copy: UniFile): Boolean {
+        if (epub.length() <= 0 || copy.length() != epub.length()) return false
+        fun digest(stream: java.io.InputStream): ByteArray = stream.use {
+            val hash = java.security.MessageDigest.getInstance("SHA-256")
+            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+            while (true) {
+                val read = it.read(buffer)
+                if (read < 0) break
+                hash.update(buffer, 0, read)
+            }
+            hash.digest()
+        }
+        return digest(epub.inputStream()).contentEquals(digest(copy.openInputStream()))
+    }
+
+    /** Keep the previous book recoverable until the staged copy is complete. */
     private fun importStableBook(
         context: Context,
         id: String,
@@ -234,18 +168,25 @@ object BookImporter {
                     staged.openOutputStream()?.use { output -> input.copyTo(output) }
                         ?: error("Could not write EPUB")
                 }
-                check(staged.length() == epub.length()) { "Incomplete EPUB copy" }
+                check(matchesEpub(epub, staged)) { "Incomplete EPUB copy" }
                 if (previous != null) {
                     check(previous.renameTo("$transaction.backup")) { "Could not preserve previous EPUB" }
                     backedUp = true
                 }
                 check(staged.renameTo(name)) { "Could not finish EPUB import" }
+                check(matchesEpub(epub, checkNotNull(directory.findFile(name)))) { "Incomplete published EPUB" }
                 committed = true
-                if (backedUp) previous?.delete()
+                if (backedUp) directory.findFile("$transaction.backup")?.delete()
                 // Source timestamps can have low resolution; force a fresh extraction after replacement.
                 File(chimahon.novel.source.LocalNovelFiles.extractedCacheDir(context, id), ".staged").delete()
             } catch (error: Throwable) {
-                if (!committed && backedUp) previous?.renameTo(name)
+                if (!committed && backedUp) {
+                    val old = directory.findFile("$transaction.backup")
+                    if (old != null) {
+                        directory.findFile(name)?.delete()
+                        check(old.renameTo(name)) { "Previous EPUB retained as $transaction.backup" }
+                    }
+                }
                 throw error
             } finally {
                 // After rename, the UniFile points to the final EPUB; delete only a remaining staging file.
@@ -259,8 +200,8 @@ object BookImporter {
             var backedUp = false
             var committed = false
             try {
-                extracted.copyRecursively(staged, overwrite = false)
-                epub.copyTo(File(staged, "$id.epub"))
+                check(extracted.copyRecursively(staged, overwrite = false))
+                check(epub.copyTo(File(staged, "$id.epub")).length() == epub.length())
                 check(BookStorage.hasImportedBookContent(staged)) { "Incomplete extracted EPUB" }
                 if (destination.exists()) {
                     check(destination.renameTo(backup)) { "Could not preserve previous book" }

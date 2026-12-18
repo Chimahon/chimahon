@@ -272,7 +272,7 @@ class NovelLibraryScreenModel(
                 val registrar = Injekt.get<RegisterLocalNovelHome>()
                 val epubFolders = chimahon.novel.source.LocalNovelFiles.foldersWithEpub(app)
                 val coverless = snapshot.localRows
-                    .filter { it.thumbnailUrl.isNullOrBlank() }
+                    .filter { it.favorite && it.thumbnailUrl.isNullOrBlank() }
                     .mapNotNull { it.localFolder?.takeIf { f -> f.isNotBlank() } }
                     .toSet()
                 snapshot.books.filter {
@@ -281,7 +281,7 @@ class NovelLibraryScreenModel(
                     // extracts on demand). Empty dirs stay out.
                     (it.id !in snapshot.localNovelIds || it.id in coverless) &&
                         (it.id !in snapshot.booksWithoutContent || it.id in epubFolders)
-                }.forEach { runCatching { registrar.register(it.id) } }
+                }.forEach { runCatching { registrar.register(it.id, addToLibrary = false) } }
             }
         }
     }

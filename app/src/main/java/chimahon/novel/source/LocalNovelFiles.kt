@@ -163,13 +163,6 @@ object LocalNovelFiles {
         resolver.openInputStream(file.uri)?.use { it.bufferedReader().readText() }
     }.getOrNull()
 
-    /** `<Title>` dir inside a document-tree root (folder is the identity). */
-    suspend fun uniqueTitleDirUni(rootUni: UniFile, title: String): UniFile? = runCatching {
-        val base = BookStorage.sanitizeFileName(title.ifBlank { "Unknown" })
-        rootUni.findFile(base)?.takeIf { it.isDirectory }
-            ?: rootUni.createDirectory(base)
-    }.getOrNull()
-
     // Marker filename keeps its legacy value so existing caches stay valid.
     private const val EXTRACT_MARKER = ".staged"
 }

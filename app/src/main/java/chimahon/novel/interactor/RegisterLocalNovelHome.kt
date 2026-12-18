@@ -21,7 +21,7 @@ class RegisterLocalNovelHome(
     private val app: Application = Injekt.get(),
 ) {
 
-    suspend fun register(stableId: String): Long? = runCatching {
+    suspend fun register(stableId: String, addToLibrary: Boolean = true): Long? = runCatching {
         if (stableId.isBlank()) return@runCatching null
         val source = NovelLocalSource(app.applicationContext)
         val snNovel = source.getNovelDetails(SNNovel(url = NovelLocalSource.novelUrl(stableId)))
@@ -53,11 +53,9 @@ class RegisterLocalNovelHome(
                     initialized = true,
                     isLocal = true,
                     localFolder = stableId,
-                    // Re-registering (e.g. re-download after a library
-                    // delete, which keeps the row unfavorited) must put the
-                    // book back in the library, mirroring manga re-add.
-                    favorite = true,
-                    dateAdded = now,
+                    // Refreshing metadata must not undo a concurrent library removal.
+                    favorite = true.takeIf { addToLibrary && !existing.favorite },
+                    dateAdded = now.takeIf { addToLibrary && !existing.favorite },
                     coverLastModified = now,
                     // Seed once: never overwrites an EPUB/import lang.
                     lang = snNovel.lang?.takeIf { it.isNotBlank() && existing.lang.isNullOrBlank() },
