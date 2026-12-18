@@ -32,7 +32,7 @@ class ModelDownloader(
     preferenceStore: PreferenceStore,
 ) {
     companion object {
-        private const val MODELS_VERSION = "2.8"
+        private const val MODELS_VERSION = "2.9"
         private const val RELEASE_URL =
             "https://github.com/Chimahon/chimahon-local-models/releases/download/v"
         private const val PADDLE_DIR = "paddle_ocr"
@@ -135,11 +135,9 @@ class ModelDownloader(
         val root = File(context.filesDir, LENS_DIR)
         return listOf(
             File(root, screenAiLibRelPath(platform)),
-            File(root, "lots_multiscript_v8_runner.binarypb"),
-            File(root, "lots_multiscript_v8_engine_patched.binarypb"),
-            File(root, "third_party/lens/line_detector/v688492737/gocr_group_rpn_text_detection_config_2024_q4.binarypb"),
-            File(root, "third_party/lens/line_recognition/v678672708/recognizer_jpan.tflite"),
-            File(root, "third_party/lens/line_recognition/v678672708/recognizer_jpan_lm.compact_fst.gz"),
+            File(root, "gocr/gocr_models/detection/gocr_group_rpn_text_detection_model_2024_q4.tflite"),
+            File(root, "gocr/gocr_models/detection/gocr_group_rpn_text_detection_config_2024_q4_chrome.binarypb"),
+            File(root, "gocr/gocr_models/gocr_line_recognition_omni_mobile_chrome_multiscript_2024_q4.binarypb"),
         )
     }
 
