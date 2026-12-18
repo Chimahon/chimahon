@@ -365,11 +365,12 @@ class MigrateNovelJsonData(
     private suspend fun sweepLegacyPackageFiles(): Boolean {
         var failed = false
         try {
-            val roots = listOfNotNull(
-                BookStorage.getBooksDirectory(app).takeIf { it.isDirectory },
-                BookStorage.localBooksRoot?.takeIf { it.isDirectory },
-            ).distinct()
-            roots.flatMap { it.listFiles()?.toList().orEmpty() }.forEach { entry ->
+            // The public localnovel tree belongs to the user, including loose
+            // EPUBs and directories whose names happen to end in .tmp or .bak.
+            val root = BookStorage.getBooksDirectory(app)
+            if (!root.exists()) return true
+            val entries = root.listFiles() ?: return false
+            entries.forEach { entry ->
                 runCatching {
                     when {
                         entry.isDirectory && entry.name.endsWith(".tmp") -> entry.deleteRecursively()
@@ -396,16 +397,12 @@ class MigrateNovelJsonData(
      * Dirs with rows stay as empty entries the user can refill (no ghost flags).
      */
     private suspend fun sweepOrphanDir(dir: File) {
-        if (BookStorage.hasImportedBookContent(dir)) return
-        val row = runCatching {
-            novelRepository.getNovelByUrlAndSourceId(
-                NovelLocalSource.novelUrl(dir.name),
-                Novel.LOCAL_SOURCE_ID,
-            )
-        }.getOrNull()
-        if (row == null) {
-            dir.deleteRecursively()
-        }
+        if (dir.listFiles()?.isEmpty() != true) return
+        val row = novelRepository.getNovelByUrlAndSourceId(
+            NovelLocalSource.novelUrl(dir.name),
+            Novel.LOCAL_SOURCE_ID,
+        )
+        if (row == null) dir.delete() // Never recursively remove newly arrived files.
     }
 
     private suspend fun sweepBookDir(dir: File) {
@@ -513,7 +510,7 @@ class MigrateNovelJsonData(
         val newUrl = NovelLocalSource.novelUrl(newFolder)
         val novel = novelRepository.getNovelByUrlAndSourceId(oldUrl, Novel.LOCAL_SOURCE_ID)
         if (novel == null) {
-            registerLocalHome.register(newFolder)
+            checkNotNull(registerLocalHome.register(newFolder))
             dir.deleteRecursively()
             return
         }

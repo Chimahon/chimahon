@@ -2,6 +2,7 @@ package chimahon.novel.interactor
 
 import android.app.Application
 import android.content.Context
+import chimahon.novel.data.BookImporter
 import chimahon.novel.data.BookStorage
 import chimahon.novel.source.LocalNovelFiles
 import chimahon.novel.source.NovelLocalSource
@@ -18,17 +19,7 @@ import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.File
 
-/**
- * One-shot consolidation (v6): every local novel owns one user-visible
- * folder, `<public>/localnovel/<Title>/`, holding its `.epub`. Matching is
- * by novel name alone; backup/sync wire keys are untouched.
- *
- * Public tree + bundled epub -> pruned to epub-only. Private dir + bundled
- * epub -> moved to the public slot, row re-pointed, source deleted after
- * verification. Extracted tree without epub -> left in place, logged.
- * Row without files -> empty public slot for manual top-up. Chapters are
- * only URL re-prefixed on rename. Marker lands on a fully clean pass.
- */
+/** Promote a verified EPUB without pruning user files or losing the private original. */
 class ConsolidateNovelHomes(
     private val novelRepository: NovelRepository = Injekt.get(),
     private val novelChapterRepository: NovelChapterRepository = Injekt.get(),
@@ -49,16 +40,13 @@ class ConsolidateNovelHomes(
 
     private suspend fun consolidate(): Boolean {
         val publicUni = LocalNovelFiles.publicRootUni(app) ?: return false
-        val publicFileRoot = LocalNovelFiles.publicRoot(app)
         var failed = false
         // Slots claimed this run: two rows sharing a sanitized title must
         // not overwrite each other's epub; the loser takes a suffix.
         val claimedSlots = mutableSetOf<String>()
-        val locals = runCatching {
-            novelRepository.getNovelsBySourceId(Novel.LOCAL_SOURCE_ID)
-        }.getOrNull().orEmpty()
+        val locals = novelRepository.getNovelsBySourceId(Novel.LOCAL_SOURCE_ID)
         for (novel in locals) {
-            runCatching { consolidateNovel(novel, publicUni, publicFileRoot, claimedSlots) }
+            runCatching { consolidateNovel(novel, publicUni, claimedSlots) }
                 .onFailure {
                     failed = true
                     logcat(LogPriority.WARN, it) { "Novel consolidation failed for novel ${novel.id}" }
@@ -77,104 +65,61 @@ class ConsolidateNovelHomes(
     private suspend fun consolidateNovel(
         novel: Novel,
         publicUni: UniFile,
-        publicFileRoot: File?,
         claimedSlots: MutableSet<String>,
     ) {
-        val title = novel.title.takeIf { it.isNotBlank() } ?: return
-        val slot = claimSlot(BookStorage.sanitizeFileName(title), claimedSlots)
-        if (slot.startsWith("src_")) return
         val folder = novel.localFolder?.takeIf { it.isNotBlank() }
-
-        val publicDir = publicUni.findFile(slot)?.takeIf { it.isDirectory }
-        val publicHasEpub = publicDir != null && uniDirHasEpub(publicDir)
-
-        if (publicHasEpub) {
-            // Home, possibly untidy: prune an extracted tree down to the epub.
-            pruneToEpubOnly(publicDir!!, publicFileRoot, slot)
-            repointRow(novel, folder, slot)
-            refreshCover(novel, slot)
-            deletePrivateTree(folder, slot)
-            return
+        val title = novel.title.takeIf { it.isNotBlank() } ?: folder ?: return
+        val privateDir = folder?.let { File(BookStorage.getBooksDirectory(app), it) }?.takeIf { it.isDirectory }
+        val bundled = privateDir?.let { dir ->
+            checkNotNull(dir.listFiles()).singleOrNull { it.isFile && it.extension.equals("epub", true) }
         }
+        if (bundled == null && privateDir != null && BookStorage.hasImportedBookContent(privateDir)) return
 
-        // No usable public home yet: look for a bundled epub in the private dir.
-        val privateDir = folder?.let { File(BookStorage.getBooksDirectory(app), it) }
-            ?.takeIf { it.isDirectory }
-        val bundledEpub = privateDir?.let { findBundledEpub(it) }
-
-        if (bundledEpub != null) {
-            val targetUni = publicDir
-                ?: publicUni.createDirectory(slot)
-                ?: return logSkip(slot, "cannot create public slot")
-            if (!copyEpubToUni(bundledEpub, targetUni)) {
-                return logSkip(slot, "epub copy failed, source kept")
-            }
-            repointRow(novel, folder, slot)
-            refreshCover(novel, slot)
-            deletePrivateTree(folder, slot)
-            return
-        }
-
-        if (privateDir != null && BookStorage.hasImportedBookContent(privateDir)) {
-            // Extracted tree, no epub to promote: leave working as-is.
-            logcat(LogPriority.INFO) { "Novel consolidation keeps private tree without epub: $slot" }
-            return
-        }
-
-        // Nothing anywhere: ensure the top-up slot so the user (or the
-        // MISSING card's picker) can drop the file in.
-        val slotUni = publicDir
-            ?: publicUni.createDirectory(slot)
-            ?: return logSkip(slot, "cannot create top-up slot")
-        if (!slotUni.isDirectory) return logSkip(slot, "slot is not a directory")
-        repointRow(novel, folder, slot)
-        if (folder != null && folder != slot) deletePrivateTree(folder, slot)
-    }
-
-    private fun uniDirHasEpub(dir: UniFile): Boolean =
-        runCatching { dir.listFiles() }.getOrNull()
-            ?.any { it.isFile && it.name?.endsWith(".epub", ignoreCase = true) == true } == true
-
-    private fun pruneToEpubOnly(publicDir: UniFile, publicFileRoot: File?, slot: String) {
-        // File scheme: plain deletes, keep top-level epubs.
-        if (publicFileRoot != null) {
-            val fileDir = File(publicFileRoot, slot)
-            if (fileDir.isDirectory) {
-                fileDir.listFiles()
-                    ?.filterNot { it.isFile && it.extension.equals("epub", ignoreCase = true) }
-                    ?.forEach { runCatching { if (it.isDirectory) it.deleteRecursively() else it.delete() } }
+        // Keep existing folder identities when possible, including suffixes assigned on a prior run.
+        val base = folder?.takeIf { it == BookStorage.sanitizeFileName(it) } ?: BookStorage.sanitizeFileName(title)
+        if (base.startsWith("src_")) return
+        var slot = claimSlot(base, claimedSlots)
+        while (true) {
+            val dir = publicUni.findFile(slot)
+            if (dir == null) break
+            val entries = checkNotNull(dir.listFiles())
+            val epub = entries.singleOrNull { it.isFile && it.name?.endsWith(".epub", true) == true }
+            if (epub != null && (bundled?.let { BookImporter.matchesEpub(it, epub) } ?: (slot == folder))) {
+                check(epub.length() > 0)
+                checkNotNull(LocalNovelFiles.ensureExtracted(app, slot))
+                repointRow(novel, folder, slot)
+                check(registerLocalHome.register(slot, addToLibrary = false) == novel.id)
                 return
             }
+            if (entries.isEmpty() || (slot == folder && entries.none { it.name?.endsWith(".epub", true) == true })) break
+            slot = claimSlot(base, claimedSlots)
         }
-        runCatching { publicDir.listFiles() }.getOrNull()
-            ?.filterNot { it.isFile && it.name?.endsWith(".epub", ignoreCase = true) == true }
-            ?.forEach { runCatching { it.delete() } }
+        val dir = checkNotNull(publicUni.findFile(slot) ?: publicUni.createDirectory(slot))
+        check(dir.isDirectory)
+        if (bundled != null) {
+            val name = "$slot.epub"
+            val temp = ".${java.util.UUID.randomUUID()}.part"
+            val staged = checkNotNull(dir.createFile(temp))
+            try {
+                bundled.inputStream().use { input ->
+                    checkNotNull(staged.openOutputStream()).use { input.copyTo(it) }
+                }
+                check(BookImporter.matchesEpub(bundled, staged))
+                check(dir.findFile(name) == null && staged.renameTo(name))
+                check(BookImporter.matchesEpub(bundled, checkNotNull(dir.findFile(name))))
+                checkNotNull(LocalNovelFiles.ensureExtracted(app, slot))
+            } finally {
+                dir.findFile(temp)?.delete()
+            }
+        }
+        repointRow(novel, folder, slot)
+        if (bundled != null) check(registerLocalHome.register(slot, addToLibrary = false) == novel.id)
+        // Retain legacy originals. A previous version could leave unrelated files
+        // or annotations here, and a provider can lose access after this pass.
     }
-
-    private fun findBundledEpub(privateDir: File): File? =
-        privateDir.listFiles()
-            ?.firstOrNull { it.isFile && it.extension.equals("epub", ignoreCase = true) }
-
-    private fun copyEpubToUni(src: File, uniDir: UniFile): Boolean = runCatching {
-        val name = "${uniDir.name ?: src.nameWithoutExtension}.epub"
-        uniDir.findFile(name)?.delete()
-        val dest = uniDir.createFile(name) ?: return false
-        val out = dest.openOutputStream() ?: return false
-        src.inputStream().use { input -> out.use { output -> input.copyTo(output) } }
-        dest.length() == src.length() && dest.length() > 0
-    }.getOrDefault(false)
 
     private suspend fun repointRow(novel: Novel, folder: String?, slot: String) {
         val newUrl = NovelLocalSource.novelUrl(slot)
-        if (folder != slot || novel.url != newUrl) {
-            novelRepository.update(
-                NovelUpdate(
-                    id = novel.id,
-                    url = newUrl.takeIf { it != novel.url },
-                    localFolder = slot.takeIf { it != folder },
-                ),
-            )
-        }
         // Chapters may carry any historical prefix (row url or an older
         // folder); normalize every non-conforming one, skip conforming.
         val newPrefix = "$newUrl/"
@@ -182,58 +127,30 @@ class ConsolidateNovelHomes(
             "${novel.url}/".takeIf { it != newPrefix },
             folder?.let { "${NovelLocalSource.novelUrl(it)}/" }?.takeIf { it != newPrefix },
         )
-        if (legacyPrefixes.isEmpty()) return
         novelChapterRepository.getChaptersByNovelId(novel.id)
             .forEach { chapter ->
                 if (chapter.url.startsWith(newPrefix)) return@forEach
                 val legacy = legacyPrefixes.firstOrNull { chapter.url.startsWith(it) } ?: return@forEach
-                runCatching {
+                check(
                     novelChapterRepository.update(
-                        NovelChapterUpdate(
-                            id = chapter.id,
-                            url = newPrefix + chapter.url.removePrefix(legacy),
-                        ),
-                    )
-                }
+                        NovelChapterUpdate(id = chapter.id, url = newPrefix + chapter.url.removePrefix(legacy)),
+                    ),
+                )
             }
-    }
-
-    /**
-     * Re-derives the cover from the public epub (moved/pruned trees leave
-     * dead file:// thumbnails behind, and null means "keep" in updates so it
-     * cannot be cleared). Favorite state is preserved.
-     */
-    private suspend fun refreshCover(novel: Novel, slot: String) {
-        val wasFavorite = novel.favorite
-        val id = runCatching { registerLocalHome.register(slot) }.getOrNull()
-        if (id == null) {
-            logcat(LogPriority.WARN) { "Novel consolidation cover refresh failed for novel ${novel.id}" }
-            return
+        // Keep the old parent prefix available if a child update needs to be retried.
+        if (folder != slot || novel.url != newUrl) {
+            check(novelRepository.update(
+                NovelUpdate(
+                    id = novel.id,
+                    url = newUrl.takeIf { it != novel.url },
+                    localFolder = slot.takeIf { it != folder },
+                ),
+            ))
         }
-        if (!wasFavorite) {
-            runCatching { UpdateNovel(novelRepository).awaitUpdateFavorite(novel.id, false) }
-        }
-    }
-
-    private fun deletePrivateTree(folder: String?, slot: String) {
-        // Only delete a dir this row demonstrably owned (its recorded
-        // folder). Same-name leftovers without linkage are left alone.
-        if (folder == null) return
-        if (folder == slot) {
-            val priv = File(BookStorage.getBooksDirectory(app), slot)
-            if (priv.isDirectory) runCatching { priv.deleteRecursively() }
-            return
-        }
-        val priv = File(BookStorage.getBooksDirectory(app), folder)
-        if (priv.isDirectory) runCatching { priv.deleteRecursively() }
-    }
-
-    private fun logSkip(slot: String, reason: String) {
-        logcat(LogPriority.WARN) { "Novel consolidation skipped $slot: $reason" }
     }
 
     companion object {
         private const val MIGRATION_PREFS = "novel_sync_migration"
-        private const val MARKER_DONE = "novel_migration_v6_public_consolidation_done"
+        private const val MARKER_DONE = "novel_migration_v7_verified_public_consolidation_done"
     }
 }
