@@ -211,7 +211,7 @@ struct dc_drawing_plan {
                        : align == "justify"                   ? 128
                                                               : 0) |
                       ((white == "pre" || white == "pre-wrap" || white == "break-spaces") ? 256 : 0) |
-                      ((prop("display") == "inline" || prop("display") == "inline-block" || prop("display")=="inline-flex" || prop("display")=="flex") ? 512 : 0);
+                      ((prop("display") == "inline" || prop("display") == "ruby" || prop("display") == "ruby-text" || prop("display") == "inline-block" || prop("display")=="inline-flex" || prop("display")=="flex") ? 512 : 0);
             /* CSS text-decoration-color defaults to currentColor. The color may also arrive in the
                text-decoration shorthand; only that one token is used, since the native line is solid. */
             auto decoration_color = prop("text-decoration-color");
@@ -652,8 +652,15 @@ struct dc_drawing_plan {
                                                      : fonts[run.style].size / std::max(.01f, v.base_font_size_px);
                 const auto container=prop("container-style");
                 const auto sizing_style=container.empty()?run.style:static_cast<uint32_t>(number(container));
-                const float image_width = std::min(widths[paragraph.source], length(property(v, sizing_style, "width"), sizing_style,
-                                                                    widths[paragraph.source], natural_w * em));
+                const auto link = prop("link-style");
+                const auto link_style = link.empty() ? run.style : static_cast<uint32_t>(number(link));
+                const float available = widths[paragraph.source];
+                const float limit = std::clamp(length(property(v, link_style, "max-width"), link_style, available, available),
+                                               0.f, available);
+                const float max_width = std::clamp(length(property(v, sizing_style, "max-width"), sizing_style, limit, limit),
+                                                   0.f, limit);
+                const float image_width = std::clamp(length(property(v, sizing_style, "width"), sizing_style, limit,
+                                                           natural_w * em), 0.f, max_width);
                 // An inline image can sit inside a padded span (dictionary icons). Include that
                 // box spacing in the atom advance; otherwise the following text starts under the
                 // padding and its first glyph is clipped.
@@ -663,6 +670,10 @@ struct dc_drawing_plan {
                 a.above = container.empty()?length(property(v, run.style, "height"), run.style, 0,
                                  image_width * natural_h / std::max(.01f, natural_w)):
                     image_width * natural_h / std::max(.01f,natural_w);
+                if (!link.empty() && link_style < fonts.size()) {
+                    a.below = -fonts[link_style].baseline_shift;
+                    a.above -= a.below;
+                }
                 a.legal = true;
                 p.atoms.push_back(a);
                 ++r;
