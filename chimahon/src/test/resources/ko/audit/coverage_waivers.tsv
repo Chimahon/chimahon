@@ -1,13 +1,10 @@
 # Dictionary endings and particles the grammar deliberately does not produce (CoverageAuditTest).
 # term <TAB> kind (ending / particle) <TAB> reason
-ㄴ고	ending	archaic or literary
 ㄴ댄다	ending	spoken contraction of -ㄴ다고 한다; the quotative rule makes the standard 간단다
 ㄴ뎁쇼	ending	dated deferential speech (-ㅂ쇼 / -ㅂ네)
 ㄴ지고	ending	archaic or literary
 ㄹ가	ending	dialect or nonstandard spelling
 ㄹ깝쇼	ending	dated deferential speech (-ㅂ쇼 / -ㅂ네)
-ㄹ꺼나	ending	dialect or nonstandard spelling
-ㄹ꼬	ending	archaic or literary
 ㄹ꾸	ending	dialect or nonstandard spelling
 ㄹ데라니	ending	archaic or literary
 ㄹ랴고	ending	dialect or nonstandard spelling
@@ -33,13 +30,8 @@
 ㄹ지라	ending	archaic or literary
 ㄹ지로다	ending	archaic or literary
 ㄹ지며	ending	archaic or literary
-ㄹ지어다	ending	archaic or literary
-ㄹ진대	ending	archaic or literary
-ㄹ진대는	ending	archaic or literary
-ㄹ진댄	ending	archaic or literary
 ㄹ진저	ending	archaic or literary
 ㅁ마	ending	dialect or nonstandard spelling
-ㅁ에랴	ending	archaic or literary
 ㅂ네	ending	dated deferential speech (-ㅂ쇼 / -ㅂ네)
 ㅂ늰다	ending	dialect or nonstandard spelling
 ㅂ딘다	ending	dialect or nonstandard spelling
@@ -61,7 +53,6 @@
 느뇨	ending	archaic or literary
 느라니	ending	dialect or nonstandard spelling
 느라면	ending	dialect or nonstandard spelling
-는고	ending	archaic or literary
 는궈니	ending	dialect or nonstandard spelling
 는뎁쇼	ending	dated deferential speech (-ㅂ쇼 / -ㅂ네)
 는지고	ending	archaic or literary
@@ -72,7 +63,6 @@
 더라손	ending	archaic or literary
 더이까	ending	archaic or literary
 더이다	ending	archaic or literary
-던고	ending	archaic or literary
 드구나	ending	nonstandard spelling of -더- / -던- (드, 든); not generated, to keep -든(지) unambiguous
 드구료	ending	nonstandard spelling of -더- / -던- (드, 든); not generated, to keep -든(지) unambiguous
 드구면	ending	nonstandard spelling of -더- / -던- (드, 든); not generated, to keep -든(지) unambiguous
@@ -87,10 +77,7 @@
 든걸	ending	nonstandard spelling of -더- / -던- (드, 든); not generated, to keep -든(지) unambiguous
 든고	ending	nonstandard spelling of -더- / -던- (드, 든); not generated, to keep -든(지) unambiguous
 든데	ending	nonstandard spelling of -더- / -던- (드, 든); not generated, to keep -든(지) unambiguous
-디	ending	dialect or nonstandard spelling
 라손	ending	archaic or literary
-랴	ending	archaic or literary
-랴마는	ending	archaic or literary
 러니	ending	archaic or literary
 러니라	ending	archaic or literary
 러니이까	ending	archaic or literary
@@ -98,7 +85,6 @@
 러라	ending	archaic or literary
 러이까	ending	archaic or literary
 런가	ending	archaic or literary
-렷다	ending	archaic or literary
 리까	ending	archaic or literary
 리로다	ending	archaic or literary
 사	ending	archaic or literary
@@ -151,9 +137,6 @@
 으니까느루	ending	dialect or nonstandard spelling
 으니라고	ending	archaic or literary
 으라손	ending	archaic or literary
-으랴	ending	archaic or literary
-으랴마는	ending	archaic or literary
-으렷다	ending	archaic or literary
 으리까	ending	archaic or literary
 으리로다	ending	archaic or literary
 으사	ending	archaic or literary
@@ -178,11 +161,9 @@
 으외다	ending	archaic or literary
 으우	ending	colloquial variant of -(으)오; generating it adds noise (배우 → 배다)
 으이	ending	archaic or literary
-은고	ending	archaic or literary
 은뎁쇼	ending	dated deferential speech (-ㅂ쇼 / -ㅂ네)
 은지고	ending	archaic or literary
 을깝쇼	ending	dated deferential speech (-ㅂ쇼 / -ㅂ네)
-을꼬	ending	archaic or literary
 을데라니	ending	archaic or literary
 을락	ending	only inside -(으)ㄹ락 말락 하다, which the grammar has
 을러니	ending	archaic or literary
@@ -208,17 +189,12 @@
 을지라	ending	archaic or literary
 을지로다	ending	archaic or literary
 을지며	ending	archaic or literary
-을지어다	ending	archaic or literary
-을진대	ending	archaic or literary
-을진대는	ending	archaic or literary
-을진댄	ending	archaic or literary
 을진저	ending	archaic or literary
-음에랴	ending	archaic or literary
 읍늰다	ending	pre-1988 spelling of -습- (now -습니다)
 읍딘다	ending	pre-1988 spelling of -습- (now -습니다)
-읍쇼	ending	pre-1988 spelling of -습- (now -습니다)
-읍시사	ending	pre-1988 spelling of -습- (now -습니다)
-읍시오	ending	pre-1988 spelling of -습- (now -습니다)
+읍쇼	ending	dated deferential speech (-ㅂ쇼 / -ㅂ네)
+읍시사	ending	archaic or literary
+읍시오	ending	generated after -(으)시- (앉으십시오); without it archaic
 읍죠	ending	pre-1988 spelling of -습- (now -습니다)
 읍지요	ending	pre-1988 spelling of -습- (now -습니다)
 자손	ending	archaic or literary
@@ -239,7 +215,6 @@
 설라믄	particle	dialect or nonstandard spelling
 안테로	particle	dialect or nonstandard spelling
 이나따나	particle	dialect or nonstandard spelling
-이랴	particle	archaic or literary
 카냥	particle	dialect or nonstandard spelling
 헌테	particle	dialect or nonstandard spelling
 옵소서	ending	archaic humble style (-사오- / -(으)옵- family)

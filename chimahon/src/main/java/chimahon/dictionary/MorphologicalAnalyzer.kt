@@ -20,7 +20,4 @@ interface MorphologicalAnalyzer {
 
     /** The entries for the start of [query], best first, at most [maxResults]. */
     fun lookup(session: Long, query: String, maxResults: Int, profilingId: Long = 0): List<LookupResult>
-
-    /** The span [lookup] would match at the start of [query], in code points, at most [scanLength]. */
-    fun matchLength(session: Long, query: String, scanLength: Int): Int
 }

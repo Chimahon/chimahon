@@ -1,57 +1,84 @@
 # The few lexical facts no sound rule predicts and no dictionary field marks. Every list is closed;
 # each entry has a test. Most irregular-class membership is not here: every class a stem's shape
-# allows is tried (StemClasses), the usual one first. Only the classes below are listed.
+# allows is tried, the usual one first. Words in a list are separated by spaces.
 
+[honorific 시]
 # Stems whose final 시 behaves like the honorific -(으)시-: 시 + 어요 may become 세요 (계세요,
 # 주무세요), so 마시다 gives only 마셔요. These are historical honorific verbs; no dictionary marks
 # them. Audit: every 시다 verb glossed as the 높임말 of another word is here or excluded below.
 #   excluded: 모시다 (모세요 is wrong), 자시다 (an older 높임말 that conjugates regularly)
-hon-si     계시다 주무시다 잡수시다 곕시다 드시다 편찮으시다 돌아가시다
+계시다 주무시다 잡수시다 곕시다 드시다 편찮으시다 돌아가시다
 
-# Existential predicates: they take the verb forms of -는, -(는)군, -(으)ㄴ/는데 (있는, 없는데)
-# though dictionaries often class them as adjectives. Compounds inherit it (재미있다, 맛없다).
-exist      있다 없다
+[existential]
+# They take the verb forms of -는, -(는)군, -(으)ㄴ/는데 (있는, 없는데) though dictionaries often
+# class them as adjectives. Compounds inherit it (재미있다, 맛없다).
+있다 없다
 
+[copula]
 # The copula and its negation take the copula endings (copula.kg).
-copula     이다 아니다
+이다 아니다
 
-# Stems that take only consonant endings: no 갖어, 머물어, 서둘어 (these are short forms of
-# 가지다, 머무르다, 서두르다, 서투르다).
-defective  갖다 머물다 서둘다 서툴다
+[consonant endings only]
+# No 갖어, 머물어, 서둘어: these are short forms of 가지다, 머무르다, 서두르다, 서투르다.
+갖다 머물다 서둘다 서툴다
 
-# Classes no shape predicts. `class <class> <lemmas…>`; `*X` is X and every word that ends in it.
+# Conjugation classes no shape predicts, each named by an example. `*X` is X and every word that
+# ends in it. A listed word conjugates only in its class (도와, never 돕아; 그러면, never 그렇으면).
+
+[conjugates like 돕다]
 # ㅂ becomes 오 before 아 only in 돕다 and 곱다 (도와, 고와, 곱디고와); every other ㅂ stem takes 우.
-class ㅂ오  *돕다 *곱다
-# 놓다: 놓아 / 놔, 놓았다 / 놨다 (내놔, 털어놨다). Its forms with a stem 노- (논다, 노라, 노니) are
-# colloquial; no other ㅎ stem in ㅗ changes (좋아, not 좌).
-class 놓    *놓다
-# ㅎ + 어 → ㅐ in the 이렇다 group (이래, 어때), where other ㅎ stems in ㅓ take ㅔ (누레). Whole
-# words only: 둥그렇다 ends in 그렇다 but takes 둥그레.
-class ㅎ애  이렇다 그렇다 저렇다 요렇다 고렇다 조렇다 어떻다 아무렇다
+*돕다 *곱다
 
-# Whole forms that no rule produces. `form <surface> = <lemma> <morphemes…>`; morphemes are
-# written as in the other files.
-form 마     = 말다 -아/어/여
-form 마라   = 말다 -아/어/여라
-form 마요   = 말다 -아/어/여요
-form 내가   = 나 이/가
-form 네가   = 너 이/가
-form 제가   = 저 이/가
-form 누가   = 누구 이/가
-form 내게   = 나 에게
-form 네게   = 너 에게
-form 제게   = 저 에게
-form 내     = 나 의
-form 네     = 너 의
-form 제     = 저 의
+[also regular]
+# Listed words with a regular homonym: 곱다 "numb" (곱아). Whole words only: 곱디곱다 is 곱디고와.
+곱다
 
-# Spelling contractions across a morpheme boundary: `contract <full> → <short>`.
-contract 지요 → 죠
-contract 것이 → 게
-contract 것은 → 건
-contract 것을 → 걸
-contract 것입니다 → 겁니다
-contract 야하겠 → 야겠
-contract 시오 → 쇼
-contract 터이 → 테
-contract 터인 → 텐
+[conjugates like 놓다]
+# 놓아 / 놔, 놓았다 / 놨다 (내놔, 털어놨다). Its stem 노- before ㄴ and (으) endings (논다, 노는,
+# 노니, 노라) is colloquial; never 노고, 노자. No other ㅎ stem in ㅗ changes (좋아, not 좌).
+*놓다
+
+[conjugates like 이러다]
+# 이러 + 어 → 이래 (이래서, 그랬다, 어째서). Other stems in ㅓ keep it: 건너다 → 건너 (never 건내).
+*이러다 *그러다 *저러다 *어쩌다
+
+[conjugates like 이렇다]
+# ㅎ + 어 → ㅐ (이래, 어때), where other ㅎ stems in ㅓ take ㅔ (누레). Whole words only:
+# 둥그렇다 ends in 그렇다 but takes 둥그레.
+이렇다 그렇다 저렇다 요렇다 고렇다 조렇다 어떻다 아무렇다
+
+[forms]
+# Whole forms that no rule produces: `<form> = <lemma> <morphemes…>`, the morphemes written as in
+# the other files.
+마     = 말다 -아/어/여
+마라   = 말다 -아/어/여라
+마요   = 말다 -아/어/여요
+내가   = 나 이/가
+네가   = 너 이/가
+제가   = 저 이/가
+누가   = 누구 이/가
+내게   = 나 에게
+네게   = 너 에게
+제게   = 저 에게
+내     = 나 의
+네     = 너 의
+제     = 저 의
+
+[contractions]
+# Spellings that contract across a morpheme boundary: `<full> → <short>`. The breakdown shows the
+# full form with a note.
+지요 → 죠
+것이 → 게
+것은 → 건
+것을 → 걸
+것입니다 → 겁니다
+야하겠 → 야겠
+시오 → 쇼
+터이 → 테
+터인 → 텐
+
+[colloquial spellings]
+# How an ending may be written in speech-like text: `<standard> → <written>`. Only inside an ending
+# or particle, and only when no standard reading reaches as far (가구 stays the noun). The
+# breakdown shows the standard spelling with a note ("구 for 고").
+고 → 구

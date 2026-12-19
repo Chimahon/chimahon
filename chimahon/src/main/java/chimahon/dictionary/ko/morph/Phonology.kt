@@ -8,45 +8,22 @@ import chimahon.dictionary.ko.morph.Hangul.NONE
  * Irregular families are rules here; which lemma belongs to which family is data
  * ([StemClasses]). [PLAIN] is any ending or pre-final (they always take 어), [COPULA] is the
  * copula 이 after a noun, and [FUSED_HA] is a quotative whose 하 has fused into it (간다 + 해도 → 간대도).
+ * [NO] is 놓다's colloquial stem 노- (논다, 노니).
  */
-internal enum class StemClass(val code: String) {
-    REGULAR("regular"),
-    D("ㄷ"),
-    S("ㅅ"),
-    B_WU("ㅂ"),
-    B_O("ㅂ오"),
-    REU("르"),
-    REO("러"),
-    H("ㅎ"),
-    H_AE("ㅎ애"),
-    IREO("이러"),
-    PU("우"),
-    NOH("놓"),
-    HA("하"),
-    DEFECTIVE("defective"),
-    COPULA("copula"),
-    PLAIN("plain"),
-    NOUN("noun"),
-    FUSED_HA("fused-하"),
-    ;
-
-    companion object {
-        private val byCode = entries.associateBy { it.code }
-        fun fromCode(code: String): StemClass? = byCode[code]
-    }
+internal enum class StemClass {
+    REGULAR, D, S, B_WU, B_O, REU, REO, H, H_AE, IREO, PU, NOH, NO, HA, DEFECTIVE, COPULA, PLAIN, NOUN, FUSED_HA,
 }
 
-/** Spelling registers; each costs a ranking penalty and is labelled in the breakdown. */
-internal enum class Register(val code: String, val penalty: Int, val label: String) {
-    COLLOQUIAL("colloq", 2, "colloquial"),
-    NORTH("north", 2, "North Korean / colloquial"),
+/** Spelling registers; each costs a ranking penalty and is labelled in the breakdown. [tag] is how the grammar files write it. */
+internal enum class Register(val tag: String, val penalty: Int, val label: String) {
+    COLLOQUIAL("colloquial", 2, "colloquial"),
+    NORTH("North Korean", 2, "North Korean / colloquial"),
     ARCHAIC("archaic", 3, "archaic"),
-    NONSTANDARD("nonstd", 4, "nonstandard spelling"),
+    NONSTANDARD("nonstandard", 4, "nonstandard spelling"),
     ;
 
     companion object {
-        private val byCode = entries.associateBy { it.code }
-        fun fromCode(code: String): Register? = byCode[code]
+        fun fromTag(tag: String): Register? = entries.firstOrNull { it.tag.equals(tag, ignoreCase = true) }
     }
 }
 
@@ -226,12 +203,28 @@ internal object Phonology {
                 else -> emptyList()
             }
         }
+        if (host.cls == StemClass.NO) return no(host, piece)
         return when (piece.lead) {
             Lead.PLAIN -> plain(host, piece.body)
             Lead.EPEN -> epenthetic(host, piece.body)
             Lead.SEU -> seu(host, piece.body)
             Lead.CODA -> coda(host, piece.body)
             Lead.VOWEL -> vowel(host, piece)
+        }
+    }
+
+    /**
+     * 놓다's colloquial stem 노-, where 놓 lost its ㅎ (놓는다 → 논다): only before ㄴ (논다, 노는,
+     * 노네) and before a (으) ending written as a syllable (노니, 노라). Never 노고, 노자 or 놀.
+     */
+    private fun no(host: Host, piece: Piece): List<Joined> {
+        val first = piece.body.firstOrNull() ?: return emptyList()
+        val regular = host.copy(cls = StemClass.REGULAR)
+        return when (piece.lead) {
+            Lead.PLAIN -> if (Hangul.isSyllable(first) && Hangul.initial(first) == 'ㄴ') plain(regular, piece.body) else emptyList()
+            Lead.EPEN -> if (Hangul.isSyllable(first)) epenthetic(regular, piece.body) else emptyList()
+            Lead.CODA -> if (first == 'ㄴ') epenthetic(regular, piece.body) else emptyList()
+            else -> emptyList()
         }
     }
 
@@ -316,7 +309,8 @@ internal object Phonology {
                 Base(head + Hangul.withFinal(last, kept) + "우", consonantFinal = false)
             }
             StemClass.H, StemClass.H_AE -> Base(head + Hangul.withoutFinal(last), consonantFinal = false)
-            StemClass.DEFECTIVE -> if (fin == NONE || fin == 'ㄹ') Base(t, false, dropsL = fin == 'ㄹ') else null
+            // 머물면, 서둘면: an ㄹ stem keeps its consonant endings; 갖으면 is no word.
+            StemClass.DEFECTIVE -> if (fin == 'ㄹ') Base(t, false, dropsL = true) else null
             else -> when (fin) {
                 NONE -> Base(t, consonantFinal = false)
                 'ㄹ' -> Base(t, consonantFinal = false, dropsL = true)
@@ -367,7 +361,6 @@ internal object Phonology {
         val fin = Hangul.final(last)
         val rest = body.drop(1)
         return when {
-            host.cls == StemClass.DEFECTIVE && fin == NONE -> emptyList()
             // An open syllable takes ㅂ as its final, and so does an ㄹ stem, dropping its ㄹ (압니다).
             fin == NONE || fin == 'ㄹ' -> listOf(Joined(t.dropLast(1) + Hangul.withFinal(last, 'ㅂ') + rest))
             else -> listOf(Joined(t + "습" + rest))
@@ -521,6 +514,12 @@ internal object Phonology {
             'ㅣ' -> {
                 unfused('ㅓ')
                 fused('ㅕ')
+                unfused('ㅕ', Register.NORTH)
+            }
+            'ㅞ' -> {
+                // 꿰어 / 꿰 (꿰서), like 메어 / 메.
+                unfused('ㅓ')
+                fused('ㅞ')
                 unfused('ㅕ', Register.NORTH)
             }
             'ㅟ' -> {

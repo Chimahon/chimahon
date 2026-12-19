@@ -55,6 +55,17 @@ internal class NativeCardPiece(val nodes: List<StructuredNode>, val css: ParsedC
     val left: Int = 0, val before: Int = 0, val after: Int = 0, val action: String? = null,
     val definitionIndex: Int = 0)
 
+/**
+ * Whether the piece shows with the dictionary groups in [open] expanded and the details (process or
+ * breakdown rows) [details] shown. Plan preparation compiles what this shows at first.
+ */
+internal fun NativeCardPiece.visible(open: Set<Int>, details: Boolean): Boolean = when {
+    action == "process-details" || action == "breakdown-details" -> details
+    action == "process" -> expanded == details
+    group < 0 || expanded == null -> true
+    else -> (group in open) == expanded
+}
+
 internal class NativeTermCard(val card: TermCard, val pieces: List<NativeCardPiece>,
     val presentation: TermCardPresentation, val layout: NativeGlossaryLayoutContext,
     val documents: Map<List<StructuredNode>, NativeGlossaryDocument>, val profilingId: Long,
@@ -67,13 +78,6 @@ internal class NativeTermCard(val card: TermCard, val pieces: List<NativeCardPie
     /* Only the visible card is ever shown, so flattening every card's pieces during plan assembly
        is wasted work; build it on first use instead. */
     val initial: NativeGlossaryDocument by lazy { assemble(documents, initiallyOpen, initialDetails) }
-
-    fun visible(piece: NativeCardPiece, open: Set<Int>, details: Boolean): Boolean = when {
-        piece.action == "process-details" || piece.action == "breakdown-details" -> details
-        piece.action == "process" -> piece.expanded == details
-        piece.group < 0 || piece.expanded == null -> true
-        else -> (piece.group in open) == piece.expanded
-    }
 
     fun assemble(ready: Map<List<StructuredNode>, NativeGlossaryDocument>, open: Set<Int>, details: Boolean,
         selected: String? = null,
@@ -88,7 +92,7 @@ internal class NativeTermCard(val card: TermCard, val pieces: List<NativeCardPie
         val padRight = ((chromeStyle.entriesPadRightDp ?: 12f) * density).roundToInt().coerceAtLeast(0)
         val contentWidth = (layout.viewportWidth - padLeft - padRight).coerceAtLeast(1)
         val visiblePieces = pieces.mapIndexedNotNull { pieceIndex, piece ->
-            if (!visible(piece, open, details)) return@mapIndexedNotNull null
+            if (!piece.visible(open, details)) return@mapIndexedNotNull null
             val document = detailsDocuments[pieceIndex] ?: checkNotNull(ready[piece.nodes])
             Triple(pieceIndex, piece, document)
         }
@@ -587,7 +591,7 @@ internal fun NativeTermCardContent(model: NativeTermCard, profile: AnkiProfile,
         val result = withContext(glossaryPreparationDispatcher) {
             val caller = currentCoroutineContext()
             val preparedDocuments = IdentityHashMap<List<StructuredNode>, NativeGlossaryDocument>().apply { putAll(snapshot) }
-            val missing = model.pieces.filter { model.visible(it, wantedOpen, wantedDetails) && !preparedDocuments.containsKey(it.nodes) }
+            val missing = model.pieces.filter { it.visible(wantedOpen, wantedDetails) && !preparedDocuments.containsKey(it.nodes) }
             if (missing.isNotEmpty()) NativeCoreCompiler(model.layout.density, model.layout.direction, model.layout.resolver,
                 model.layout.secondary, model.layout.border, fontFiles = model.layout.fontFiles,
                 language = model.layout.language, compactGlossary = model.layout.compactGlossary,

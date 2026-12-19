@@ -39,19 +39,25 @@ class StemClassTest {
 
     @Test
     fun `classes no shape predicts come from lexicon kg`() {
-        // ㅂ → 오 only in 돕다, 곱다 and the words that end in them.
-        assertEquals(listOf(StemClass.B_O, StemClass.REGULAR), classesOf("돕다"))
-        assertEquals(listOf(StemClass.B_O, StemClass.REGULAR), classesOf("곱디곱다"))
-        // 놓다 and its compounds: 놔, and colloquial forms of a stem 노- before consonant endings.
+        // ㅂ → 오 only in 돕다, 곱다 and the words that end in them; a listed word takes its class
+        // alone (돕아 is no word), unless it has a regular homonym (곱다 "numb": 곱아).
+        assertEquals(listOf(StemClass.B_O), classesOf("돕다"))
+        assertEquals(listOf(StemClass.B_O), classesOf("곱디곱다"))
+        assertEquals(listOf(StemClass.B_O, StemClass.REGULAR), classesOf("곱다"))
+        // 놓다 and its compounds: 놔, and colloquial forms of a stem 노- (논다, 노니).
         for (lemma in listOf("놓다", "내려놓다")) {
             val readings = classes.readings(lemma, bare)
-            assertEquals(listOf(StemClass.NOH, StemClass.DEFECTIVE), readings.map { it.cls })
+            assertEquals(listOf(StemClass.NOH, StemClass.NO), readings.map { it.cls })
             assertEquals(Register.COLLOQUIAL, readings[1].register)
             assertEquals(lemma.dropLast(2) + "노", readings[1].host(lemma.dropLast(1)).text)
         }
-        // The 이렇다 group, whole words only: 둥그렇다 takes 둥그레.
-        assertEquals(listOf(StemClass.H_AE, StemClass.REGULAR), classesOf("그렇다"))
+        // The 이렇다 group, whole words only: 둥그렇다 takes 둥그레, and 그렇으면 is no word.
+        assertEquals(listOf(StemClass.H_AE), classesOf("그렇다"))
         assertEquals(listOf(StemClass.H, StemClass.REGULAR), classesOf("둥그렇다"))
+        // ㅓ → ㅐ (이래, 어째) only in the 이러다 group and its compounds: 건너다 is regular (건너, never 건내).
+        assertEquals(listOf(StemClass.IREO), classesOf("그러다"))
+        assertEquals(listOf(StemClass.IREO), classesOf("어쩌다"))
+        assertEquals(listOf(StemClass.REGULAR), classesOf("건너다"))
     }
 
     @Test
@@ -66,6 +72,10 @@ class StemClassTest {
     fun `놓다 conjugated like 노다 is colloquial, 놔 is not`() {
         val lexicon = FixtureLexicon.of("놓다")
         assertEquals(setOf(Flag.COLLOQUIAL), Fixtures.analyzer.analyze("논다", lexicon).first { it.lemma == "놓다" }.flags)
+        // The stem 노- only before ㄴ and a (으) ending written as a syllable: never 노고, 노자, 놀.
+        for (text in listOf("노고", "노자", "놀")) {
+            assertTrue(Fixtures.analyzer.analyze(text, lexicon).none { it.lemma == "놓다" && it.end == text.length }, text)
+        }
         assertTrue(Fixtures.analyzer.analyze("놔서", lexicon).first().flags.isEmpty())
         assertTrue(Fixtures.analyzer.analyze("놓는다", lexicon).first().flags.isEmpty())
     }

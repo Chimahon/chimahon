@@ -74,9 +74,10 @@ internal object Hangul {
     fun allSyllables(text: String): Boolean = text.isNotEmpty() && text.all(::isSyllable)
 
     /**
-     * Composes conjoining jamo (U+1100 block) and stray compatibility jamo after a syllable into
-     * precomposed syllables. Returns the composed text and, for every output char, the index of
-     * the input char it started at, so matches can be mapped back.
+     * Composes conjoining jamo (U+1100 block) into precomposed syllables. Compatibility jamo stay
+     * as they are: after a syllable they are laughter or the like (좋아ㅋㅋ), not its final.
+     * Returns the composed text and, for every output char, the index of the input char it started
+     * at, so matches can be mapped back.
      */
     fun compose(text: String): Pair<String, IntArray> {
         val out = StringBuilder()
@@ -97,18 +98,6 @@ internal object Hangul {
                 map.add(i)
                 i += consumed
                 continue
-            }
-            // A compatibility final written after an open syllable (가ㄴ → 간): only when it cannot
-            // start a new syllable, i.e. it is not followed by a vowel jamo.
-            if (isJamo(c) && !isVowelJamo(c) && out.isNotEmpty() && isSyllable(out.last()) &&
-                (i + 1 >= text.length || !isVowelJamo(text[i + 1]))
-            ) {
-                val joined = addFinal(out.last(), c)
-                if (joined != null) {
-                    out.setCharAt(out.length - 1, joined)
-                    i++
-                    continue
-                }
             }
             out.append(c)
             map.add(i)

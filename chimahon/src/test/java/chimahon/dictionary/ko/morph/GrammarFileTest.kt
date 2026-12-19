@@ -10,7 +10,8 @@ import org.junit.jupiter.api.Test
 /** The `.kg` notation: every bundled line parses, and each notation unit compiles as documented. */
 class GrammarFileTest {
 
-    private fun line(text: String): GrammarLine = GrammarFile.parseLine("test.kg", 1, text)
+    /** One entry under a section header. */
+    private fun line(section: String, entry: String): GrammarLine = GrammarFile.parse("test.kg", "$section\n$entry").single()
 
     @Test
     fun `every bundled grammar file parses`() {
@@ -25,31 +26,34 @@ class GrammarFileTest {
 
     @Test
     fun `identical groups agree`() {
-        val labels = GrammarFile.expand("-(으)ㄹ{락|랑} 말{락|랑} 하다").map { it.first }
+        val labels = GrammarFile.expand("-(으)ㄹ{락|랑} 말{락|랑} 하다").map { it.text }
         assertEquals(listOf("-(으)ㄹ락 말락 하다", "-(으)ㄹ랑 말랑 하다"), labels)
     }
 
     @Test
     fun `different groups multiply`() {
-        val labels = GrammarFile.expand("-{a|b} {c|d}").map { it.first }
+        val labels = GrammarFile.expand("-{a|b} {c|d}").map { it.text }
         assertEquals(listOf("-a c", "-a d", "-b c", "-b d"), labels)
     }
 
     @Test
     fun `an alternative carries its register`() {
-        val variants = GrammarFile.expand("-(으)ㄹ{게|께:nonstd}")
-        assertEquals(listOf("-(으)ㄹ게" to null, "-(으)ㄹ께" to Register.NONSTANDARD), variants)
+        val variants = GrammarFile.expand("-(으)ㄹ{게|께:nonstandard}")
+        assertEquals(listOf("-(으)ㄹ게" to null, "-(으)ㄹ께" to Register.NONSTANDARD), variants.map { it.text to it.register })
+        // A tagged option is a spelling of the first: it shows the first, with a note.
+        assertEquals(listOf("-(으)ㄹ게", "-(으)ㄹ게"), variants.map { it.label })
+        assertEquals("께 for 게", variants[1].note)
     }
 
     @Test
     fun `an empty alternative is allowed`() {
-        val labels = GrammarFile.expand("-다{가|}").map { it.first }
+        val labels = GrammarFile.expand("-다{가|}").map { it.text }
         assertEquals(listOf("-다가", "-다"), labels)
     }
 
     @Test
     fun `락 말락 하다 compiles to two variants with two open junctions each`() {
-        val l = line("-(으)ㄹ{락|랑} 말{락|랑} 하다  cons  \"almost\"")
+        val l = line("[construction]", "-(으)ㄹ{락|랑} 말{락|랑} 하다  almost")
         assertEquals(2, l.variants.size)
         for (v in l.variants) {
             val junctions = v.rest.filterIsInstance<Segment.Junction>()
@@ -61,95 +65,144 @@ class GrammarFileTest {
 
     @Test
     fun `a tilde is a junction shown without a space`() {
-        val v = line("-아/어/여~빠지다  cons  \"utterly\"").variants.single()
+        val v = line("[construction]", "-아/어/여~빠지다  utterly").variants.single()
         assertEquals(listOf(Segment.Junction, Segment.Pred("빠지다")), v.rest)
         assertEquals("-아/어/여빠지다", v.display)
     }
 
     @Test
     fun `a construction may end in the copula`() {
-        val v = line("-고 난리(이)다  cons  \"fuss\"").variants.single()
+        val v = line("[construction]", "-고 난리(이)다  fuss").variants.single()
         assertTrue(v.rest.any { it is Segment.Literal && it.text == "난리" }, v.rest.toString())
     }
 
     @Test
     fun `heads compile to their leads`() {
-        fun piece(pattern: String) = line("$pattern  final 해 decl  \"x\"").variants.single().head.piece
+        fun piece(pattern: String) = line("[final] [해체]", "$pattern  x").variants.single().head.piece
         assertEquals(Piece(Lead.VOWEL, "서"), piece("-아/어/여서"))
         assertEquals(Lead.EPEN, piece("-(으)면").lead)
         assertEquals(Lead.SEU, piece("-(스)ㅂ니다").lead)
         assertEquals(Lead.PLAIN, piece("-고").lead)
-        val past = line("-았/었/였-  prefinal order:2  \"past\"").variants.single().head.piece
+        val past = line("[pre-final]", "-았/었/였-  past  [order 2]").variants.single().head.piece
         assertEquals(Piece(Lead.VOWEL, "", 'ㅆ'), past)
     }
 
     @Test
     fun `는 markers set the head marker`() {
-        assertEquals(Marker.EU_N_NEUN, line("-(으)ㄴ/는데  conn 는+:었,겠  \"but\"").variants.single().head.marker)
-        assertEquals(Marker.NEUN, line("-(는)군  final 해 excl  \"I see\"").variants.single().head.marker)
-        assertEquals(Marker.NEUN_N, line("-(ㄴ/는)다  final 해라 decl  \"plain\"").variants.single().head.marker)
+        assertEquals(Marker.EU_N_NEUN, line("[connective]", "-(으)ㄴ/는데  but  [는 form after -었- -겠-]").variants.single().head.marker)
+        assertEquals(Marker.NEUN, line("[final] [해체]", "-(는)군  I see").variants.single().head.marker)
+        assertEquals(Marker.NEUN_N, line("[final] [해라체]", "-(ㄴ/는)다  plain").variants.single().head.marker)
     }
 
     @Test
-    fun `attributes parse`() {
-        val l = line("-(으)오  final 하오 decl|q|imp after:었,겠 reg:archaic  \"하오체\"")
-        assertEquals(Level.fromCode("하오"), l.level)
-        assertEquals(setOf("decl", "q", "imp"), l.moods)
+    fun `tags parse`() {
+        val l = line("[final] [하오체]", "-(으)오  하오 style, (formal)  [after -었- -겠-]  [archaic]")
+        assertEquals(Level.HAO, l.level)
         assertEquals(Register.ARCHAIC, l.register)
-        assertTrue(l.after!!.containsAll(listOf("었", "겠")))
-        assertEquals("하오체", l.gloss)
+        assertEquals(setOf("었", "겠"), l.after)
+        assertEquals("하오 style, (formal)", l.gloss)
 
-        val q = line("-(ㄴ/는)다고 하다  cons contract:고하  \"says\"")
+        val q = line("[construction]", "-(ㄴ/는)다고 하다  says  [quotative]")
         assertTrue(q.contract)
         assertFalse(q.showContracted)
-        assertTrue(line("-(ㄴ/는)다고 하다  cons contract:고하 show:contracted  \"says\"").showContracted)
+        assertTrue(line("[construction]", "-(ㄴ/는)다고 하다  says  [quotative]  [show contracted]").showContracted)
+
+        val p = line("[particle] [conjunctive]", "와/과  and  [vowel form first]")
+        assertEquals(ParticleCat.CONJ, p.particleCat)
+        assertTrue(p.vowelFirst)
+        assertEquals(2, line("[particle] [vocative]", "아/야  calling  [nouns of 2+ syllables]").minHostSyllables)
+
+        val d = line("[suffix]", "-시키다  make do  [makes verbs]  [expects X하다]")
+        assertEquals(setOf(Cat.VERB), d.derivTo)
+        assertEquals("하다", d.prefer)
+    }
+
+    @Test
+    fun `a suffix conjugates as its shape usually does`() {
+        fun cls(suffix: String) = line("[suffix]", "$suffix  x  [makes adjectives]").derivClass
+        assertEquals(StemClass.HA, cls("-하다"))
+        assertEquals(StemClass.HA, cls("-당하다"))
+        assertEquals(StemClass.REGULAR, cls("-되다"))
+        assertEquals(StemClass.B_WU, cls("-답다"))
+        assertEquals(StemClass.B_WU, cls("-스럽다"))
+        assertNull(cls("-껏"))
+    }
+
+    @Test
+    fun `a section sets the defaults and an entry overrides them`() {
+        val lines = GrammarFile.parse(
+            "test.kg",
+            """
+            [final] [해체] [verbs]
+            -지  right?
+            -(으)ㄴ/는걸  you know  [adjectives]  [있다/없다]  [takes 요]
+            [connective]
+            -고  and
+            """.trimIndent(),
+        )
+        assertEquals(setOf(Cat.VERB), lines[0].hostCats)
+        assertEquals(setOf(Cat.ADJ, Cat.EXIST), lines[1].hostCats)
+        assertEquals(Level.HAE, lines[1].level)
+        // A new header replaces the whole previous one.
+        assertEquals(Kind.CONN, lines[2].kind)
+        assertEquals(emptySet<Cat>(), lines[2].hostCats)
+        assertNull(lines[2].level)
     }
 
     @Test
     fun `요 follows the level`() {
-        assertTrue(line("-아/어/여  final 해 decl  \"casual\"").takesYo)
-        assertFalse(line("-(ㄴ/는)다  final 해라 decl  \"plain\"").takesYo)
-        assertTrue(line("-고  conn  \"and\"").takesYo)
-        assertFalse(line("-야  final 해 decl cop -요  \"casual\"").takesYo)
-        assertTrue(line("-는가  final 하게 q +요  \"question\"").takesYo)
+        assertTrue(line("[final] [해체]", "-아/어/여  casual").takesYo)
+        assertFalse(line("[final] [해라체]", "-(ㄴ/는)다  plain").takesYo)
+        assertTrue(line("[connective]", "-고  and").takesYo)
+        assertFalse(line("[final] [해체] [copula only]", "-야  casual  [no 요]").takesYo)
+        assertTrue(line("[final] [하게체]", "-는가  question  [takes 요]").takesYo)
     }
 
     @Test
     fun `bad lines are rejected with their place`() {
-        val unknown = assertThrows(GrammarParseException::class.java) { GrammarFile.parse("x.kg", "-고  conn bogus:1  \"and\"") }
-        assertTrue(unknown.message!!.contains("x.kg"), unknown.message)
-        assertThrows(GrammarParseException::class.java) { line("-고  conn  no closing quote") }
+        val unknown = assertThrows(GrammarParseException::class.java) { GrammarFile.parse("x.kg", "[connective]\n-고  and  [bogus]") }
+        assertTrue(unknown.message!!.contains("x.kg:2"), unknown.message)
+        assertThrows(GrammarParseException::class.java) { GrammarFile.parse("x.kg", "-고  and") } // no section
+        assertThrows(GrammarParseException::class.java) { line("[connective]", "-고 and") } // one space
+        assertThrows(GrammarParseException::class.java) { line("[connective]", "-고") } // no gloss
+        assertThrows(GrammarParseException::class.java) { line("[connective]", "-고  and [verbs") }
         assertThrows(GrammarParseException::class.java) { GrammarFile.expand("-(으)ㄹ{게|께:bogus}") }
     }
 
     @Test
-    fun `attributes are checked against the kind and given once`() {
+    fun `tags are checked against the kind and given once`() {
         val bad = listOf(
-            "-고  conn decl  \"and\"", // a mood on a connective
-            "-지  final 해 decl|maybe  \"right?\"", // an unknown mood
-            "-고  conn 해  \"and\"", // a level on a connective
-            "-지  final 해 ender  \"right?\"", // a particle attribute
-            "-고  conn order:2  \"and\"", // a pre-final attribute
-            "-고  conn reg:archaic reg:colloq  \"and\"", // twice
-            "-고  conn after:  \"and\"", // an empty value
-            "-게  final 해 noun→verb  \"do\"", // a derivation attribute
+            "[connective] [해체]" to "-고  and", // a level on a connective
+            "[final] [해체]" to "-지  right?  [after sentence enders]", // a particle tag
+            "[connective]" to "-고  and  [order 2]", // a pre-final tag
+            "[connective]" to "-고  and  [archaic]  [colloquial]", // twice
+            "[connective]" to "-고  and  [after]", // no value
+            "[connective]" to "-고  and  [after -엇-x]", // not a pre-final form
+            "[final] [해체]" to "-게  do  [makes verbs]", // a derivation tag
+            "[particle]" to "도  also", // no category
+            "[pre-final]" to "-겠-  will", // no order
+            "[suffix]" to "-답다  like", // no [makes …]
+            "[suffix]" to "-ㅂ다  like  [makes verbs]", // not syllables
+            "[final]" to "-지  right?  [verbs]  [verbs]", // twice
         )
-        for (text in bad) assertThrows(GrammarParseException::class.java, { line(text) }, text)
+        for ((section, entry) in bad) {
+            assertThrows(GrammarParseException::class.java, { line(section, entry) }, "$section / $entry")
+        }
     }
 
     @Test
     fun `a shape alone keeps a construction's default host`() {
-        assertEquals(setOf(GrammarFile.STEM, "시"), line("-고 싶다  cons after:C  \"want\"").after)
-        assertEquals('C', line("-고 싶다  cons after:C  \"want\"").shape)
-        assertNull(line("-고 싶다  cons after:any  \"want\"").after)
+        assertEquals(setOf(GrammarFile.STEM, "시"), line("[construction]", "-고 싶다  want  [after a consonant]").after)
+        assertEquals('C', line("[construction]", "-고 싶다  want  [after a consonant]").shape)
+        assertNull(line("[construction]", "-고 싶다  want  [after anything]").after)
     }
 
     @Test
     fun `after and not name a stem, a pre-final or a predicate`() {
         val base = Grammar.fromResources()
-        val typo = GrammarFile.parse("x.kg", "-고  conn not:엇  \"and\"")
+        val typo = GrammarFile.parse("x.kg", "[connective]\n-고  and  [not after -엇-]")
         assertThrows(GrammarParseException::class.java) { Grammar(base.lines + typo, base.facts) }
-        val form = LexiconFile.parse("form 마 = 말다 -아/어/여요요")
+        val form = LexiconFile.parse("[forms]\n마 = 말다 -아/어/여요요")
         assertThrows(GrammarParseException::class.java) { Grammar(base.lines, form) }
     }
 
@@ -157,33 +210,41 @@ class GrammarFileTest {
     fun `lexicon facts parse`() {
         val facts = LexiconFile.parse(
             """
-            hon-si   계시다
-            class ㅂ오  *돕다 *곱다
-            class ㅎ애  그렇다
-            contract 지요 → 죠
-            form 마 = 말다 -아/어/여
+            [honorific 시]
+            계시다
+            [conjugates like 돕다]
+            *돕다
+            *곱다
+            [conjugates like 이렇다]
+            그렇다
+            [contractions]
+            지요 → 죠
+            [forms]
+            마 = 말다 -아/어/여
             """.trimIndent(),
         )
         assertEquals(setOf("계시다"), facts.honSi)
         assertEquals(listOf("*돕다", "*곱다"), facts.classes[StemClass.B_O])
+        assertEquals(listOf("그렇다"), facts.classes[StemClass.H_AE])
         assertEquals(listOf(Contraction("지요", "죠")), facts.contractions)
         assertEquals(FormFact("마", "말다", listOf("-아/어/여")), facts.forms.single())
         val bad = listOf(
-            "class ㄷ 듣다", // a class the shape already offers
-            "class ㅂ오", // no lemmas
-            "class ㅂ오 돕기", // not a predicate
-            "class ㅂ오 돕다\nclass 놓 돕다", // two classes
-            "exist 있", // not a predicate
-            "contract 지요 죠", // no arrow
-            "bogus 있다",
+            "[conjugates like 듣다]\n듣다", // a class the shape already offers
+            "[conjugates like 돕다]\n돕기", // not a predicate
+            "[conjugates like 돕다]\n돕다\n[conjugates like 놓다]\n돕다", // two classes
+            "[existential]\n있", // not a predicate
+            "[contractions]\n지요 죠", // no arrow
+            "[bogus]\n있다",
+            "있다", // no section
         )
         for (text in bad) assertThrows(GrammarParseException::class.java, { LexiconFile.parse(text) }, text)
     }
 
     @Test
     fun `comments and blank lines are skipped`() {
-        val lines = GrammarFile.parse("x.kg", "# heading\n\n-고  conn  \"and\"  # trailing\n")
+        val lines = GrammarFile.parse("x.kg", "# heading\n\n[connective]  # the section\n-고  and  # trailing\n")
         assertEquals(1, lines.size)
+        assertEquals("and", lines.single().gloss)
         assertNull(lines.single().register)
     }
 }

@@ -6,8 +6,9 @@ import chimahon.dictionary.ko.morph.Hangul.NONE
  * Proposes the stems a surface word may start with. It is built by running [Phonology.join]
  * forward over every stem-final syllable shape, class and kind of ending, and recording what the
  * stem's last syllable became: 나 (나아, ㅅ) → 낫, 누 (누워, ㅂ) → 눕, 라 (몰라, 르) → 르 with ㄹ
- * taken back from the syllable before, 세 (계세요, honorific 시) → 시. Nothing here is written by
- * hand, so a new sound rule in [Phonology] is found automatically.
+ * taken back from the syllable before, 세 (계세요, honorific 시) → 시. Only the probe stems and
+ * endings are listed here, so a new sound rule in [Phonology] is found automatically; a new class
+ * that only lexicon.kg assigns needs a probe stem.
  *
  * Proposals over-generate; the analyzer keeps a stem only if the dictionary has its lemma and a
  * full forward realization reproduces the input.
@@ -22,6 +23,7 @@ internal object InverseIndex {
         val penultGained: Char = NONE,
     )
 
+    /** One ending of each shape: its lead and its first consonant (ㄹ drops before ㄴ, ㅂ, ㅅ, 오). */
     private val probePieces = listOf(
         Piece(Lead.VOWEL, ""),
         Piece(Lead.VOWEL, "", 'ㅆ'),
@@ -38,8 +40,6 @@ internal object InverseIndex {
         Piece(Lead.CODA, "ㄴ"),
         Piece(Lead.PLAIN, "고"),
         Piece(Lead.PLAIN, "는"),
-        Piece(Lead.PLAIN, "네"),
-        Piece(Lead.PLAIN, "니"),
         Piece(Lead.PLAIN, "세"),
         Piece(Lead.PLAIN, "에요"),
         Piece(Lead.PLAIN, "야"),

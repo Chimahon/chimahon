@@ -8,7 +8,7 @@ import chimahon.MorphemeTag
 import chimahon.TermResult
 import chimahon.diagnostics.LookupProfiler
 import chimahon.dictionary.MorphologicalAnalyzer
-import chimahon.dictionary.morph.HoshiLexicon
+import chimahon.dictionary.morph.SessionLexicon
 import chimahon.dictionary.morph.Lexicon
 import chimahon.dictionary.morph.Pos
 import chimahon.dictionary.morph.RulePos
@@ -29,15 +29,15 @@ internal object KoreanMorphologyLookup : MorphologicalAnalyzer {
     /** The `rules` names Korean dictionaries mark parts of speech with. */
     val rulePos = RulePos(mapOf("v" to Pos.VERB, "adj" to Pos.ADJ, "n" to Pos.NOUN))
 
-    private val analyzer by lazy { KoreanAnalyzer() }
-    private val warm = AtomicBoolean(false)
+    private val lexicons = SessionLexicon(rulePos)
 
-    @Volatile
-    private var cached: Pair<Long, HoshiLexicon>? = null
+    /** Loaded once: a grammar that fails to load is reported by [warmUp], and lookups then fall back. */
+    private val loaded: Result<KoreanAnalyzer> by lazy { runCatching { KoreanAnalyzer() } }
+    private val warm = AtomicBoolean(false)
 
     /** Loads the grammar and builds the stem index, so the first lookup does not wait for them. */
     override fun warmUp() {
-        if (warm.compareAndSet(false, true)) analyzer.analyze("가요", NoWords)
+        if (warm.compareAndSet(false, true)) loaded.getOrThrow().analyze("가요", NoWords)
     }
 
     private object NoWords : Lexicon {
@@ -45,40 +45,18 @@ internal object KoreanMorphologyLookup : MorphologicalAnalyzer {
         override fun pos(term: String) = emptySet<Pos>()
     }
 
-    override fun invalidate() {
-        cached = null
-    }
-
-    private fun lexicon(session: Long): HoshiLexicon {
-        cached?.let { (s, lexicon) -> if (s == session) return lexicon }
-        return HoshiLexicon(session, rulePos).also { cached = session to it }
-    }
-
-    private fun analyze(lexicon: Lexicon, text: String): List<LemmaGroup> = KoreanAnalyzer.group(analyzer.analyze(text, lexicon))
+    override fun invalidate() = lexicons.invalidate()
 
     override fun lookup(session: Long, query: String, maxResults: Int, profilingId: Long): List<LookupResult> {
         val input = Normalized.of(query, MAX_CHARS)
         if (input.text.isEmpty()) return emptyList()
-        val lexicon = lexicon(session)
-        val groups = LookupProfiler.section(profilingId, "analyzer.parse") { analyze(lexicon, input.text) }
+        val analyzer = loaded.getOrNull() ?: return emptyList()
+        val lexicon = lexicons.of(session)
+        val groups = LookupProfiler.section(profilingId, "analyzer.parse") { KoreanAnalyzer.group(analyzer.analyze(input.text, lexicon)) }
         return LookupProfiler.section(profilingId, "analyzer.entries") {
             results(groups, input, query, lexicon, maxResults, lexicon::query)
         }
     }
-
-    /** The span of the longest card [lookup] gives for [query], in code points, at most [scanLength]. */
-    override fun matchLength(session: Long, query: String, scanLength: Int): Int {
-        val input = Normalized.of(query, MAX_CHARS)
-        if (input.text.isEmpty()) return 0
-        val lexicon = lexicon(session)
-        val end = matchEnd(analyze(lexicon, input.text), lexicon) ?: return 0
-        val matched = query.substring(0, input.originalEnd(end))
-        return minOf(scanLength, matched.codePointCount(0, matched.length))
-    }
-
-    /** Where the longest group that makes a card ends, in the analyzed text. */
-    internal fun matchEnd(groups: List<LemmaGroup>, lexicon: Lexicon): Int? =
-        groups.filter { term(it, lexicon)?.let(lexicon::has) == true }.maxOfOrNull { it.best.end }
 
     /** The headword a group's card shows: its lemma, or the ending a text starts with. */
     private fun term(group: LemmaGroup, lexicon: Lexicon): String? {

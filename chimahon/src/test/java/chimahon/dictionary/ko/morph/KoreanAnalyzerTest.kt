@@ -1,6 +1,5 @@
 package chimahon.dictionary.ko.morph
 
-import chimahon.TermResult
 import chimahon.dictionary.morph.Lexicon
 import chimahon.dictionary.morph.Pos
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -56,6 +55,41 @@ class KoreanAnalyzerTest {
             val bad = parses.filter { it.lemma == lemma && it.end == query.length && (!standardOnly || it.flags.isEmpty()) }
             assertTrue(bad.isEmpty(), "for $query $lemma must not be read\n${Fixtures.dump(bad)}")
         }
+    }
+
+    @Test
+    fun `an ending of two kinds keeps both readings, the more common first`() {
+        // -게: the connective "so that" before the 하게체 command; -자: "let's" and "as soon as".
+        for ((query, first) in listOf("먹게" to Kind.CONN, "가자" to Kind.FINAL)) {
+            val kinds = analyze(query).filter { it.end == query.length && it.parts.size == 1 }.map { it.parts.single().kind }
+            assertEquals(first, kinds.first(), query)
+            assertEquals(setOf(Kind.CONN, Kind.FINAL), kinds.toSet(), query)
+        }
+    }
+
+    @Test
+    fun `a contracted particle never stands for an ending spelled the same`() {
+        assertTrue(analyze("가면").none { it.parts.any { p -> p.line?.shortFor != null } }, Fixtures.dump(analyze("가면")))
+        // It stays where nothing else reads the word: 먹곤 is 먹고 + ㄴ.
+        assertTrue(analyze("먹곤").any { it.end == 2 && it.parts.last().line?.shortFor != null })
+    }
+
+    @Test
+    fun `laughter after a word is not read into its last syllable`() {
+        // ㅋ after 좋아 stays a letter of its own; 좋앜 is 좋아 with an expressive ㅋ.
+        assertEquals("좋다 + -아/어/여", analyze("좋아ㅋㅋ").first().summary)
+        assertEquals(2, analyze("좋아ㅋㅋ").first().end)
+        assertEquals("좋다 + -아/어/여", analyze("좋앜ㅋㅋ").first().summary)
+    }
+
+    @Test
+    fun `a respelling is noted and shows the standard spelling`() {
+        val part = analyze("할꺼야").first().parts.first()
+        assertEquals("-(으)ㄹ 거(이)다", part.label)
+        assertTrue(part.note?.contains("꺼 for 거") == true, part.note)
+        val gu = analyze("가려구").first().parts.single()
+        assertEquals("-(으)려고", gu.label)
+        assertTrue(gu.note?.contains("구 for 고") == true, gu.note)
     }
 
     @Test
@@ -133,21 +167,6 @@ class KoreanAnalyzerTest {
         assertEquals(listOf("지요 → 죠", null), p.parts.map { it.note })
         assertEquals(2, p.end)
         assertEquals(2, p.parts.last().end)
-    }
-
-    @Test
-    fun `the match length is the span of the longest card`() {
-        val lexicon = Fixtures.lexiconA
-        val dictionary = { term: String ->
-            if (lexicon.has(term)) arrayOf(TermResult(term, term, "", emptyArray(), emptyArray(), emptyArray())) else emptyArray()
-        }
-        for (query in listOf("먹어버렸습니다 그리고", "친군데", "었습니다", "학교에서도 갔다", "간대도", "잊어만 가다")) {
-            val input = Normalized.of(query, KoreanMorphologyLookup.MAX_CHARS)
-            val groups = KoreanAnalyzer.group(analyze(query))
-            val cards = KoreanMorphologyLookup.results(groups, input, query, lexicon, 20, dictionary)
-            val end = KoreanMorphologyLookup.matchEnd(groups, lexicon)
-            assertEquals(cards.maxOfOrNull { it.matched.length } ?: 0, end?.let(input::originalEnd) ?: 0, query)
-        }
     }
 
     @Test

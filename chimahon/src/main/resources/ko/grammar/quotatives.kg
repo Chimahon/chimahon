@@ -1,19 +1,21 @@
-# Indirect quotation. Each is a full construction ending in 하다, marked contract:고하:
-# 고 may drop (간다 하지), and 하 may then fuse into the syllable before it (간다고 해도 → 간대도,
-# 간다고 한다 → 간단다, 가려고 한다 → 가련다). The breakdown always shows the full construction and
-# records the fusion; show:contracted shows a contracted form as one part instead.
+# Indirect quotation. Each is a full construction ending in 하다, tagged [quotative]: 고 may drop
+# (간다 하지), and 하 may then fuse into the syllable before it (간다고 해도 → 간대도,
+# 간다고 한다 → 간단다, 가려고 한다 → 가련다). The breakdown always shows the full construction;
+# [show contracted] shows a contracted form as one part instead.
 
--(ㄴ/는)다고 하다        cons contract:고하 after:any not:이다,아니다,더,리   "says that …"
--라고 하다              cons contract:고하 after:이다,아니다,리               "says that (it is) …"
--더라고 하다            cons contract:고하 after:stem,시,었,겠                "says (they saw) that …"
--(느/으)냐고 하다        cons contract:고하 after:any 는+:었,겠              "asks whether …"
--냐고 하다              cons contract:고하 after:any                       "asks whether …"
--(으)라고 하다           cons contract:고하 after:stem,시 not:이다,아니다      "tells (someone) to …"
--자고 하다              cons contract:고하 after:stem verb                 "suggests …ing"
--(으)마고 하다           cons contract:고하 after:stem verb                 "promises to …"
--(으){려|ㄹ려:colloq|ㄹ라:colloq}고 하다  cons contract:고하 after:stem,시 verb  "intends to; is about to"
+[construction]
+-(ㄴ/는)다고 하다             says that …  [after anything]  [not after 이다 아니다 -더- -리-]  [quotative]
+-라고 하다                    says that (it is) …  [after 이다 아니다 -리-]  [quotative]
+-더라고 하다                  says (they saw) that …  [after stem -시- -었- -겠-]  [quotative]
+-(느/으)냐고 하다             asks whether …  [after anything]  [는 form after -었- -겠-]  [quotative]
+-냐고 하다                    asks whether …  [after anything]  [quotative]
+-(으)라고 하다                tells (someone) to …  [after stem -시-]  [not after 이다 아니다]  [quotative]
+-자고 하다                    suggests …ing  [verbs]  [after stem]  [quotative]
+-(으)마고 하다                promises to …  [verbs]  [after stem]  [quotative]
+-(으){려|ㄹ려:colloquial|ㄹ라:colloquial}고 하다  intends to; is about to  [verbs]  [after stem -시-]  [quotative]
 
 # Direct-quote markers: after a whole quoted sentence.
-(이)라고               quote                                              "(quoting) …, says / said"
-하고                  quote                                              "(quoting, with a sound or the exact words)"
-(이)라며               quote                                              "saying, “…”"
+[quote marker]
+(이)라고                      (quoting) …, says / said
+하고                          (quoting, with a sound or the exact words)
+(이)라며                      saying, “…”

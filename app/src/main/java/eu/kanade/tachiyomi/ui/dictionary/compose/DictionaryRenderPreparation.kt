@@ -263,13 +263,11 @@ internal class DictionaryPlanBuilder(
                     presentation.add(built.shown)
                     cardPieces.add(built.pieces)
                     val items = ArrayList<GlossaryLayoutWork>()
-                    // Compile what the card shows first: the summary row, or the rows when they start open.
+                    // Compile what the card shows first; the rest compiles when it is opened.
                     val details = cardOptions.breakdownExpanded && card.breakdown != null
+                    val open = built.groups.indices.filterTo(HashSet()) { built.groups[it].initiallyExpanded }
                     for (piece in built.pieces) {
-                        if (piece.action == "process-details") continue
-                        if (piece.action == "breakdown-details" && !details) continue
-                        if (piece.action == "process" && piece.expanded != details) continue
-                        if (piece.group >= 0 && piece.expanded != null && piece.expanded != built.groups[piece.group].initiallyExpanded) continue
+                        if (!piece.visible(open, details)) continue
                         if (seen.put(piece.nodes, true) != null) continue
                         items.add(GlossaryLayoutWork(piece.nodes, piece.dictionary, nativeCoreSourceSize(piece.nodes),
                             piece.css, piece.width, glossCount++, piece.definitionIndex))

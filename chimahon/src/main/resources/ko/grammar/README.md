@@ -11,11 +11,11 @@ add readings for words it produces.
 
 ## Adding an ending
 
-1. Add one line to the right file.
+1. Add one entry to the right file, under the section it belongs to.
 2. Add a row to `chimahon/src/test/resources/ko/cases.tsv` with a word that uses it and the
    expected breakdown.
 3. Run `./gradlew :chimahon:testDebugUnitTest --tests "chimahon.dictionary.ko.*"`.
-   `GrammarFileTest` checks the line parses; `RoundTripTest` runs it on every stem class.
+   `GrammarFileTest` checks the entry parses; `RoundTripTest` runs it on every stem class.
 
 ## Files
 
@@ -32,27 +32,38 @@ add readings for words it produces.
 | `derivation.kg` | productive derivational suffixes |
 | `lexicon.kg` | the few lexical facts no rule predicts |
 
-## Line format
+## File format
 
 ```
-<pattern>   <kind> [attributes…]   "gloss"
+[final] [해체]                         ← a section: the tags every entry below it has
+-(으)ㄹ까          shall (I/we) …?; I wonder
+-(으)ㄹ래          want to …; will you …?  [verbs]
+-(으)ㄹ{게|께:nonstandard}  I'll … (for you)  [verbs]
+  ↑ pattern         ↑ gloss                 ↑ the entry's own tags
 ```
 
-`#` starts a comment. Columns need not line up.
+- A line made only of `[tags]` starts a section. Its tags apply to every entry until the next
+  section, which replaces them all.
+- An entry is the pattern, at least two spaces (or a tab), the gloss, and then any tags of its own
+  in `[brackets]`. An entry's tag replaces a section tag of the same sort: `[no 요]` replaces
+  `[takes 요]`, and `[adjectives]` replaces `[verbs]`.
+- `#` starts a comment. Columns need not line up.
 
 ### Kinds
 
-| Kind | Meaning |
+Every section names one kind.
+
+| Tag | Meaning |
 |---|---|
-| `prefinal` | pre-final ending, written `-X-` |
-| `final` | sentence-final ending |
-| `conn` | connective ending |
-| `adn` | adnominal ending (ends the word) |
-| `nom` | nominalizer (the word continues as a noun) |
-| `particle` | particle; needs a category |
-| `quote` | direct-quote marker, after a whole sentence |
-| `cons` | construction ending in a predicate or `(이)다` |
-| `deriv` | derivational suffix |
+| `[pre-final]` | pre-final ending, written `-X-`; needs `[order N]` |
+| `[final]` | sentence-final ending |
+| `[connective]` | connective ending |
+| `[adnominal]` | adnominal ending (ends the word) |
+| `[nominalizer]` | nominalizer (the word continues as a noun) |
+| `[particle]` | particle; needs a category |
+| `[quote marker]` | direct-quote marker, after a whole sentence |
+| `[construction]` | construction ending in a predicate or `(이)다` |
+| `[suffix]` | derivational suffix; needs `[makes …]` |
 
 ### Pattern marks
 
@@ -70,10 +81,10 @@ add readings for words it produces.
 | `(이)` | 이 after a consonant only | `(이)나` |
 | `X/Y` (particles) | X after a consonant, Y after a vowel | `이/가`, `와/과 … vc` |
 | `{a\|b}` | alternatives; groups with the same options agree | `-(으)ㄹ{락\|랑} 말{락\|랑} 하다` |
-| `{a\|b:tag}` | an alternative with a register | `-(으)ㄹ{게\|께:nonstd}` |
+| `{a\|b:tag}` | an alternative with a register; the breakdown shows the first option and notes the other ("께 for 게") | `-(으)ㄹ{게\|께:nonstandard}` |
 | `{a\|}` | optional text | `-(으)ㄴ 후{에\|}` |
 | space | junction: the space may be dropped, and particles may stand in it | `-(으)ㄹ 수 {있다\|없다}` |
-| `~` | a junction the standard spelling writes together: shown without a space, still accepts one and particles | `-(으)ㄹ 만~하다` |
+| `~` | a junction the standard spelling writes together: shown without a space, still accepts one (and particles, unless it follows the ending directly) | `-아/어/여~지다`, `-(으)ㄹ 만~하다` |
 | last word `…다` | the construction inflects like that predicate | `-고 싶다` |
 | last word `X(이)다` | the construction ends in the copula | `-고 난리(이)다` |
 
@@ -91,57 +102,89 @@ particles in it. Which particles depends on what is to the left:
 - after an adnominal (`-(으)ㄴ`, `-(으)ㄹ`): none.
 
 Nothing lists the combinations. Write `~` instead of a space where the standard spelling joins the
-words (`-는 척~하다`): the breakdown shows 척하다, and 척 하다 and 척을 하다 are still recognized.
+words (`-는 척~하다`): the breakdown shows 척하다, and 척 하다 and 척을 하다 are still recognized. A `~`
+right after the ending (`-아/어/여~지다`, `-아/어/여~하다`) takes a space (예뻐 지다) but no particle.
 
-### Attributes
+A connective tagged `[ends in a noun]` (`-(으)ㄹ 때`, `-(으)ㄴ 후{에|}`) may also go on as that
+noun: with particles (갈 때도), with the copula (갈 때다, 갈때임), spaced or not (먹은후에).
 
-| Attribute | Meaning |
+### Tags
+
+| Tag | Meaning |
 |---|---|
-| `해라` `해` `해요` `하게` `하오` `하십시오` | speech level |
-| `decl` `q` `imp` `prop` `excl` `promise` `warn` | moods, joined with `\|` |
-| `verb` `adj` `exist` | soft host condition: another category is allowed but flagged "cross-category" and ranked lower |
-| `cop` | only directly after 이다 / 아니다 |
-| `after:a,b` | only directly after these: pre-final keys (`시` `었` `었었` `겠` `리` `더`), `stem`, a lemma (`있다`, `이다` for the copula), `C` / `V` (host ends in a consonant / vowel), or `any`. Constructions default to `after:stem,시` |
-| `not:a,b` | never directly after these |
-| `는+:a,b` | use the 는 / 느 form after these pre-finals too (`먹었는데`) |
-| `reg:colloq` `reg:north` `reg:archaic` `reg:nonstd` | register: accepted, labelled, ranked lower (see below) |
-| `+요` / `-요` | allow / forbid 요 after it (default: 해-level finals and connectives take 요) |
-| `contract:고하` | quotative: 고 may drop and 하 may fuse (간다고 해도 → 간대도) |
-| `show:contracted` | show the contracted form as one part instead of the full construction |
-| `ender` | particle: may also follow a sentence ender other than a 해 / 해요 form (했다만, 합니다만) |
-| `order:N` | pre-final order |
-| `case` `gen` `adv` `conj` `aux` `yo` `voc` | particle category |
-| `vc` | particle pair written vowel form first |
-| `min:N` | the host noun needs at least N syllables |
-| `noun→verb\|adj\|adv`, `class=…`, `prefer:…` | derivation: result, conjugation class, a form that should also exist |
+| `[해라체]` `[해체]` `[해요체]` `[하게체]` `[하오체]` `[하십시오체]` | speech level (finals) |
+| `[verbs]` `[adjectives]` `[있다/없다]` | soft host condition, combinable: another category is allowed but flagged "cross-category" and ranked lower |
+| `[copula only]` | only directly after 이다 / 아니다 |
+| `[after …]` | only directly after these, separated by spaces: `stem`, a pre-final in its short form (`-시-` `-었-` `-었었-` `-겠-` `-리-` `-더-` …) or a predicate (`있다`, `이다` for the copula). Constructions default to `[after stem -시-]` |
+| `[after anything]` | lifts that default |
+| `[after a consonant]` / `[after a vowel]` | the host must end in a consonant / a vowel |
+| `[not after …]` | never directly after these |
+| `[는 form after …]` | use the 는 / 느 form after these pre-finals too (`먹었는데`) |
+| `[colloquial]` `[North Korean]` `[archaic]` `[nonstandard]` | register: accepted, labelled, ranked lower (see below) |
+| `[takes 요]` / `[no 요]` | allow / forbid 요 after it (default: 해체 finals and connectives take 요) |
+| `[quotative]` | construction: 고 may drop and 하 may fuse (간다고 해도 → 간대도) |
+| `[하 may contract]` | after a 하다 word, 하 may contract before it: 생각지 않다, 흔치 않다, 간편케 (only these endings, so 정치 stays a noun) |
+| `[ends in a noun]` | connective: its last word is a noun the word may go on as (see Junctions) |
+| `[show contracted]` | construction: show the contracted form as one part instead of the full construction |
+| `[order N]` | pre-final order |
+| `[case]` `[possessive]` `[adverbial]` `[conjunctive]` `[보조사]` `[요]` `[vocative]` | particle category |
+| `[after sentence enders]` | particle: may also follow a sentence ender other than a 해 / 해요 form (했다만, 합니다만) |
+| `[vowel form first]` | particle pair written vowel form first (와/과) |
+| `[nouns of N+ syllables]` | particle: the host noun needs at least N syllables |
+| `[short for 은/는]` | particle: a contracted form of these (ㄴ, ㄹ); it also counts as them inside constructions (먹질 않다) |
+| `[makes verbs]` `[makes adjectives]` `[makes verbs or adjectives]` `[makes adverbs]` `[makes nouns]` | suffix: what the derived word is |
+| `[expects X하다]` | suffix: flag the derived word when the base lacks this form (X시키다 with no X하다) |
+
+A derived predicate conjugates as its suffix's shape usually does: -답다 and -스럽다 like ㅂ stems
+(공주다워요), -하다 like 하다.
 
 ## Registers
 
 A register says a form is outside today's standard. `archaic` is for obsolete forms and spellings:
 -읍니다, -옵-, and -(으)리-, whose tag also keeps -리- from beating a modern reading before a vowel
-ending (먹으려야). Written and literary forms that are still in use carry no tag: -노라, -노니,
--(느/으)니라, -(으)소서, (이)여, -거늘. `colloq` is for spoken spellings (-다구, ㄹ려고), `north`
-for the North Korean standard (되여), and `nonstd` for common misspellings (되요, 할께).
+ending (먹으려야). Written, literary and formal forms that are still in use carry no tag: -노라,
+-노니, -(느/으)니라, -(으)소서, (이)여, -거늘, -으되, -(으)ㄹ진대, -(으)ㄹ지어다, -로구나.
+`colloquial` is for spoken spellings (ㄹ려고, 서는 → 선), `North Korean` for the North Korean
+standard (되여), and `nonstandard` for common misspellings (되요, 할께, 할꺼야). Inside `{a|b}` a
+register follows the option: `{게|께:nonstandard}`.
+
+Two spoken respellings apply to every ending and particle, so no line lists them: a final ㅇ, ㅋ or
+ㅎ added to the last syllable (했습니당, 좋앜ㅋㅋ, 가랗ㅎㅎ), and the `[colloquial spellings]` of
+`lexicon.kg` (고 → 구: 가려구, 먹구 싶어). Both are flagged colloquial and are a last resort: a
+reading with one is kept only when it reaches further than every reading without (강 stays the
+noun, and so does 가구).
 
 ## Particle stacking
 
-At most three particles stack. `gen` (의), `yo` and `voc` end the word. A case or conjunctive
-particle may start a stack or follow `adv` / `aux`; `adv` may follow `adv` or `aux` (에서처럼,
-에게로); `aux` may follow anything but `gen` (에서도, 만으로는). After a vowel 는 and 를 may
-contract to ㄴ and ㄹ (에겐, 뭘), flagged colloquial.
+At most three particles stack. A possessive (의), 요 and a vocative end the word. A case or
+conjunctive particle may start a stack or follow an adverbial or a 보조사; an adverbial may follow
+an adverbial or a 보조사 (에서처럼, 에게로); a 보조사 may follow anything but case or the possessive
+(에서도, 만으로는; never 책을도); the possessive may follow an adverbial, a 보조사 or a conjunctive
+particle (에서의, 너와의). After a vowel 는 and 를 may contract to ㄴ and ㄹ (에겐, 뭘, 먹곤, 먹질),
+flagged colloquial; after an ending, never where another ending is spelled the same (가면 is
+-(으)면, not -(으)며 + 는).
 
 ## lexicon.kg
 
-```
-hon-si    <lemmas>              stems whose final 시 is honorific (계세요)
-exist     <lemmas>              existential predicates
-copula    <lemmas>              이다, 아니다
-defective <lemmas>              consonant endings only
-class <class> <lemmas…>         a class no shape predicts: ㅂ오 (도와), 놓 (놔), ㅎ애 (이래);
-                                *X is X and every word that ends in it (*곱다: 곱디곱다)
-form <surface> = <lemma> <patterns…>    whole forms no rule makes (마 = 말다 -아/어/여)
-contract <full> → <short>       spelling contractions across morphemes (지요 → 죠)
-```
+Sections of words separated by spaces, or of one fact per line. A listed word conjugates only in
+its listed class (도와, never 돕아; 그러면, never 그렇으면):
+
+| Section | Contents |
+|---|---|
+| `[honorific 시]` | stems whose final 시 is honorific (계세요) |
+| `[existential]` | existential predicates (있는, 없는데) |
+| `[copula]` | 이다, 아니다 |
+| `[consonant endings only]` | defective stems (갖다: no 갖어) |
+| `[conjugates like 돕다]` | ㅂ becomes 오 (도와) |
+| `[also regular]` | listed words that also have a regular homonym (곱다 "numb": 곱아) |
+| `[conjugates like 놓다]` | 놓아 / 놔; colloquially a stem 노- before ㄴ and (으) endings (논다, 노니) |
+| `[conjugates like 이렇다]` | ㅎ + 어 becomes ㅐ (이래) |
+| `[conjugates like 이러다]` | ㅓ + 어 becomes ㅐ (이래, 어째); other stems in ㅓ keep it (건너) |
+| `[forms]` | `<form> = <lemma> <patterns…>`: whole forms no rule makes (마 = 말다 -아/어/여) |
+| `[contractions]` | `<full> → <short>`: spelling contractions across morphemes (지요 → 죠) |
+| `[colloquial spellings]` | `<standard> → <written>`: how an ending may be written in speech-like text (고 → 구; see Registers) |
+
+In the `[conjugates like …]` lists, `*X` is X and every word that ends in it (`*곱다`: 곱디곱다).
 
 ## Ranking
 
@@ -150,14 +193,15 @@ headword; fewest penalties (cross-category 1; vocative 1; colloquial / North Kor
 derivation whose preferred form is missing 2; archaic 3; nonstandard 4); fewer morphemes, so a
 compound comes before its parts (높아지다 before 높다 + -아/어/여지다); confirmed part of speech;
 more of the lemma written, then less of the stem rewritten by its own sound change (들다 before 듣다
-in 들어); the stem shape's usual class before a rarer one; a predicate before a noun with an
-unwritten copula; then the lemma, so the order never depends on the search.
+in 들어); the stem shape's usual class before a rarer one; fewer 하게체 and 하오체 endings (먹게 is
+the connective first); a predicate before a noun with an unwritten copula; then the lemma, the
+breakdown and the kinds of its parts, so the order never depends on the search.
 
 The installed dictionaries are asked only whether a word exists and, through the standard Yomitan
 `rules` field (`v`, `adj`, `n`), what part of speech it is. Nothing else in them is read, so every
-conjugation class a stem's shape allows is tried: 물어 is both 물다 and 묻다. The `class` facts in
-`lexicon.kg` are the exception: a listed word takes its listed class and the regular one, never the
-others its shape allows (돕다 is 도와, never 도워).
+conjugation class a stem's shape allows is tried: 물어 is both 물다 and 묻다. The `[conjugates like …]`
+lists in `lexicon.kg` are the exception: a listed word takes only its listed class (돕다 is 도와,
+never 돕아 or 도워), plus the regular one where `[also regular]` says so.
 
 ## Opt-in tests
 

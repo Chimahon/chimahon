@@ -44,7 +44,13 @@ class RoundTripTest {
                         val surface = joined.text
                         checked++
                         val parses = analyzer.analyze(surface, lexicon)
-                        val found = parses.any { it.lemma == lemma && it.end == surface.length && it.labels == listOf(variant.display) }
+                        // Two lines that realize the same form are one reading (크냐: -(느/으)냐 and -냐).
+                        val form = Phonology.allomorph(host, variant.head.piece)
+                        val found = parses.any { p ->
+                            val part = p.parts.singleOrNull()
+                            p.lemma == lemma && p.end == surface.length && part != null &&
+                                (part.label == variant.display || (part.kind == line.kind && part.form?.trim('-') == form))
+                        }
                         if (!found) failures += "$surface ← $lemma + ${variant.display}: ${parses.take(3).map { it.summary }}"
                     }
                 }

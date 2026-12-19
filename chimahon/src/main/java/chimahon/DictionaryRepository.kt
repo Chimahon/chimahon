@@ -290,14 +290,6 @@ class DictionaryRepository(
         return readLocked {
             val activeSession = session ?: return@readLocked 0
             val effectiveLang = languageCode.lowercase()
-            analyzerFor(effectiveLang)?.let { analyzer ->
-                try {
-                    val length = analyzer.matchLength(activeSession, query, scanLength)
-                    if (length > 0) return@readLocked length
-                } catch (e: Exception) {
-                    Log.e("DictionaryRepo", "$effectiveLang analyzer failed", e)
-                }
-            }
             val genericDeinflector = if (effectiveLang == "ja") null else chimahon.dictionary.DeinflectorRegistry.get(effectiveLang)
             if (effectiveLang == "ja" || genericDeinflector == null) {
                 HoshiDicts.matchLength(activeSession, query, scanLength)

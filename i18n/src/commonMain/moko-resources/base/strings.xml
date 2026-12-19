@@ -414,10 +414,10 @@
     <string name="pref_dict_popup_avoid_covering">Avoid covering selected text</string>
     <string name="pref_dict_popup_avoid_covering_summary">Shrink popup size when needed so it stays clear of the tapped word</string>
     <string name="pref_dict_popup_gap">Popup offset from text</string>
-    <string name="pref_dict_korean_parser">Korean parser</string>
-    <string name="pref_dict_korean_parser_summary">Choose the parser used for Korean dictionary lookups</string>
-    <string name="pref_dict_korean_parser_legacy">Legacy parser</string>
-    <string name="pref_dict_korean_parser_analyzer">Morpheme analyzer</string>
+    <string name="pref_dict_parser">%1$s parser</string>
+    <string name="pref_dict_parser_summary">Choose the parser used for %1$s dictionary lookups</string>
+    <string name="pref_dict_parser_legacy">Legacy parser</string>
+    <string name="pref_dict_parser_analyzer">Morpheme analyzer</string>
     <string name="pref_dict_morpheme_breakdown_expanded">Expand morpheme breakdown</string>
     <string name="pref_dict_morpheme_breakdown_expanded_summary">Show every morpheme of an analyzed word instead of the one-line summary</string>
     <string name="dict_morpheme_alternative">or</string>

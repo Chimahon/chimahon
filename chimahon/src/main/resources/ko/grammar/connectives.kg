@@ -1,123 +1,137 @@
 # Connective endings (연결 어미). Every connective may take 요 and the 보조사 (먹어서도, 먹고만).
-# Multi-word connectives are written with spaces; a space is a junction (README.md).
+# A multi-word connective is written with spaces; each space may also be left out (README.md).
+# [ends in a noun]: its shortest spelling ends in a noun that particles and the copula may follow
+# like any noun (갈 때도, 갈 때야, 갈 때다, 먹은 후에도).
 
--고                conn                               "and; and then"
--고서              conn                               "and then; after"
--아/어/여서          conn                               "so; and then"
--아/어/여도          conn                               "even if; even though"
--아/어/여야          conn                               "only if; must … for"
--아/어/여다{가|}      conn                               "(do) and then (take it somewhere)"
--았/었/였자          conn                               "even if (it's no use)"
--(으)면            conn                               "if; when"
--(으)면서           conn                               "while; although"
--(으)며            conn                               "and; while (written)"
--(으)니{까|깐:colloq} conn not:더                        "because; when (I found)"
--(으)니            conn not:더                        "because; when (written)"
--(으)나            conn                               "but (written)"
--(으)러            conn verb                          "in order to (go / come)"
--(으){려|ㄹ려:colloq|ㄹ라:colloq}고  conn verb          "in order to; intending to"
--(으)려면           conn verb                          "if you intend to"
--(으)려다{가|}       conn verb                          "was about to …, but"
--(으)ㄴ/는데        conn 는+:었,겠                       "but; and (background); …, though"
--(으)ㄴ/는지        conn 는+:었,겠                       "whether; (I don't know) if"
--(으)ㄹ지           conn                               "whether (will)"
--(으)ㄹ수록         conn                               "the more …"
--(으)ㄹ망정         conn                               "even if; rather than"
--(으)ㄹ지라도        conn                               "even if"
--(으)ㄹ뿐더러        conn                               "not only … but also"
--(으)ㄴ들           conn                               "even if; however much"
--지{만|마는}        conn                               "but"
--거나              conn                               "or"
--든{지|가|}         conn                               "whether … or; either"
--{거든|거들랑:colloq|걸랑:colloq} conn                               "if (then); (final) …, you see"
--더라도            conn                               "even if"
--더라면            conn after:었,었었                    "if (only) … had (counterfactual)"
--더니              conn not:었,더                     "(I saw that) … and then; …, so (now)"
--았/었/였더니        conn after:stem,시                  "when I …, (I found that)"
--다가              conn                               "while doing, then"
--도록              conn                               "so that; until"
--게                conn                               "so that; -ly"
--느라{고|}          conn verb                          "because (busy) doing"
--자마자            conn verb                          "as soon as"
--자                conn verb -요                       "as soon as; when"
--고자              conn verb                          "in order to (formal)"
--기에              conn                               "since; as (written)"
--되                conn                               "but; however (formal)"
--으되              conn after:었,겠,있다,없다 reg:archaic  "but; however (archaic)"
--건대              conn                               "as I …; (생각건대) I think"
--다시피            conn                               "as (you know)"
--듯{이|}           conn                               "as if; like"
--(ㄴ/는)다{고|구:colloq} conn not:이다,아니다,더,리       "saying that …; because (they say)"
--라{고|구:colloq}     conn after:이다,아니다,리               "saying that (it is) …; (after -리-) that … will"
--더라고            conn after:stem,시,었,겠               "(I saw) that …, you know"
--(느/으)냐고        conn 는+:었,겠                       "asking whether …"
--냐고              conn                               "asking whether …"
--(으)라{고|구:colloq} conn after:stem,시 not:이다,아니다       "telling (someone) to …"
--자{고|구:colloq}     conn verb                          "suggesting …"
+[connective]
+-고                           and; and then
+-고서                         and then; after
+-아/어/여서                   so; and then
+-아/어/여도                   even if; even though
+-아/어/여야                   only if; must … for
+-아/어/여다{가|}              (do) and then (take it somewhere)
+-았/었/였자                   even if (it's no use)
+-(으)면                       if; when
+-(으)면서                     while; although
+-(으)며                       and; while (written)
+-(으)니{까|깐:colloquial}     because; when (I found)  [not after -더-]
+-(으)니                       because; when (written)  [not after -더-]
+-(으)나                       but (written)
+-(으)러                       in order to (go / come)  [verbs]
+-(으){려|ㄹ려:colloquial|ㄹ라:colloquial}고  in order to; intending to  [verbs]
+-(으)려면                     if you intend to  [verbs]
+-(으)려다{가|}                was about to …, but  [verbs]
+-(으)ㄴ/는데                  but; and (background); …, though  [는 form after -었- -겠-]
+-(으)ㄴ/는지                  whether; (I don't know) if  [는 form after -었- -겠-]
+-(으)ㄹ지                     whether (will)
+-(으)ㄹ수록                   the more …
+-(으)ㄹ망정                   even if; rather than
+-(으)ㄹ지라도                 even if
+-(으)ㄹ뿐더러                 not only … but also
+-(으)ㄴ들                     even if; however much
+-지{만|마는}                  but
+-거나                         or
+-든{지|가|}                   whether … or; either
+-{거든|거들랑:colloquial|걸랑:colloquial}  if (then); (final) …, you see
+-더라도                       even if
+-더라면                       if (only) … had (counterfactual)  [after -었- -었었-]
+-더니                         (I saw that) … and then; …, so (now)  [not after -었- -더-]
+-았/었/였더니                 when I …, (I found that)  [after stem -시-]
+-다가                         while doing, then
+-도록                         so that; until  [하 may contract]
+-게                           so that; -ly  [하 may contract]
+-느라{고|}                    because (busy) doing  [verbs]
+-자마자                       as soon as  [verbs]  [after stem -시-]
+-자                           as soon as; when  [verbs]  [no 요]  [after stem -시-]
+-고자                         in order to (formal)  [verbs]
+-기에                         since; as (written)
+-되                           but; however (formal)
+-으되                         but; however (formal)  [after -었- -겠- 있다 없다]
+-건대                         as I …; (생각건대) I think  [하 may contract]
+-다시피                       as (you know)
+-듯{이|}                      as if; like
+-(ㄴ/는)다고                  saying that …; because (they say)  [not after 이다 아니다 -더- -리-]
+-라고                         saying that (it is) …; (after -리-) that … will  [after 이다 아니다 -리-]
+-더라고                       (I saw) that …, you know  [after stem -시- -었- -겠-]
+-(느/으)냐고                  asking whether …  [는 form after -었- -겠-]
+-냐고                         asking whether …
+-(으)라고                     telling (someone) to …  [after stem -시-]  [not after 이다 아니다]
+-자고                         suggesting …  [verbs]
 
 # Multi-word connectives
--기 {때문에|땜에:colloq}  conn                          "because"
--기 전{에|}         conn                               "before"
--기 위{해|해서|하여}   conn verb                          "in order to"
--(으)ㄴ 후{에|}      conn                               "after"
--(으)ㄴ 다음{에|}    conn                               "after"
--(으)ㄴ 뒤{에|}      conn                               "after"
--(으)ㄴ 채{로|}      conn verb                          "with (something) still …ed"
--(으)ㄴ 덕분에       conn                               "thanks to"
--는 동안{에|}       conn verb exist                    "while; during"
--는 바람에          conn verb exist                    "because (unexpectedly)"
--는 김에            conn verb                          "while (I'm) at it"
--는 대로            conn verb exist                    "as soon as; as"
--(으)ㄴ 대로        conn                               "as; the way (it was)"
--는 대신{에|}       conn verb exist                    "instead of"
--는 중에            conn verb                          "in the middle of"
--는 탓에            conn verb exist                    "because of (blame)"
--(으)ㄴ 탓에        conn                               "because of (blame)"
--(으)ㄴ 반면{에|}    conn                               "whereas"
--는 반면{에|}       conn verb exist                    "whereas"
--(으)ㄹ 때          conn                               "when"
--(으)ㄹ 겸          conn verb                          "also to; while (doing)"
--(으)ㄹ 정도로       conn                               "to the extent that"
--(으)ㄹ 뿐만 아니라   conn                               "not only … but also"
--(으)ㄹ까 봐{서|}    conn                               "for fear that; in case"
--는 듯{이|}         conn verb exist                    "as if"
--(으)ㄴ 듯{이|}      conn                               "as if"
--(으)ㄹ 듯{이|}      conn                               "as if (will)"
--아/어/여 {가지고|갖고}  conn                           "(do) and then; because"
+-기 {때문에|땜에:colloquial}  because
+-기 전{에|}                   before  [ends in a noun]
+-기 위{해|해서|하여}          in order to  [verbs]
+-기로서니                     even if; granted that …
+-(으)ㄴ 후{에|}               after  [ends in a noun]
+-(으)ㄴ 다음{에|}             after  [ends in a noun]
+-(으)ㄴ 뒤{에|}               after  [ends in a noun]
+-(으)ㄴ 채{로|}               with (something) still …ed  [verbs]  [ends in a noun]
+-(으)ㄴ 덕분에                thanks to
+-는 동안{에|}                 while; during  [verbs]  [있다/없다]  [ends in a noun]
+-는 바람에                    because (unexpectedly)  [verbs]  [있다/없다]
+-는 김에                      while (I'm) at it  [verbs]
+-(으)ㄴ 김에                  now that (I've) …, (I might as well)  [verbs]
+-는 대로                      as soon as; as  [verbs]  [있다/없다]
+-(으)ㄴ 대로                  as; the way (it was)
+-(으)ㄹ 대로                  as … as can be (지칠 대로 지치다)
+-는 대신{에|}                 instead of  [verbs]  [있다/없다]  [ends in a noun]
+-(으)ㄴ 대신{에|}             instead of (having …ed); in return for  [ends in a noun]
+-는 중에                      in the middle of  [verbs]
+-는 탓에                      because of (blame)  [verbs]  [있다/없다]
+-(으)ㄴ 탓에                  because of (blame)
+-는 통에                      because of (the commotion of)  [verbs]  [있다/없다]
+-(으)ㄴ 나머지                as a result of (too much) …
+-는 한                        as long as  [verbs]  [있다/없다]
+-는 이상                      since; now that  [verbs]  [있다/없다]
+-(으)ㄴ 이상                  since; now that (it has …ed)
+-(으)ㄴ 반면{에|}             whereas  [ends in a noun]
+-는 반면{에|}                 whereas  [verbs]  [있다/없다]  [ends in a noun]
+-(으)ㄹ 때                    when  [ends in a noun]
+-(으)ㄹ 겸                    also to; while (doing)  [verbs]  [ends in a noun]
+-(으)ㄹ 정도로                to the extent that
+-(으)ㄹ 뿐만 아니라           not only … but also
+-(으)ㄹ까 봐{서|}             for fear that; in case
+-는 듯{이|}                   as if  [verbs]  [있다/없다]
+-(으)ㄴ 듯{이|}               as if
+-(으)ㄹ 듯{이|}               as if (will)
+-아/어/여 {가지고|갖고}       (do) and then; because
 
 # Written-style connectives, and a few colloquial ones
--(으)므로           conn                               "because; since (written)"
--길래              conn                               "since; because (colloquial -기에)"
--게끔              conn                               "so that (emphatic -게)"
--느니              conn verb                          "rather than …"
--(으)니만{큼|치}     conn                               "since; inasmuch as"
--느니만{큼|치}       conn verb                          "since; inasmuch as"
--(으)ㄴ/는바         conn 는+:었,겠                      "as; since; and so (formal)"
--던바              conn                               "as it turned out (formal)"
--(으)ㄴ즉{|슨}       conn                               "as for …; since (literary)"
--(으)ㄴ/는지라       conn 는+:었,겠                      "since; as (literary)"
--(으)ㄹ지언정        conn                               "even if; rather … than"
--(으)ㄹ{는지|런지:nonstd} conn                         "whether (will); I wonder whether"
--거니와            conn                               "not only …, but; granted that …"
--거늘              conn                               "although; since (literary)"
--건{마는|만}        conn                               "although (literary)"
--건                conn                               "whether …, or (short for -거나)"
--(으)련{마는|만}     conn                               "would …, but"
--(으)려니와         conn                               "granted that …, (and) also"
--(으)나마           conn                               "though (only); poor as it is"
--(으)락             conn                               "now …, now … (alternating)"
--(ㄴ/는)다느니       conn not:이다,아니다,더,리          "saying that …, or that …"
--라느니             conn after:이다,아니다              "saying (it is) …, or …"
--(으)라느니          conn after:stem,시 not:이다,아니다   "telling (one) to …, or …"
--자느니             conn verb                          "suggesting …, or …"
--(ㄴ/는)답시고       conn not:이다,아니다,더,리          "on the pretext that …"
--랍시고             conn after:이다,아니다              "on the pretext that (it is) …"
--(ㄴ/는)다손         conn not:이다,아니다,더,리          "even supposing that (-다손 치더라도)"
--(으)십사           conn after:stem                    "(asking) that (one respected) …"
--노라고             conn verb not:더,리                 "(I) did …, (but); trying to"
--(으)ㄹ라치면        conn verb reg:colloq               "whenever (one tries to) …"
--지만서도           conn reg:colloq                    "but (colloquial -지만)"
--(으)ㄹ세라         conn                               "for fear that …"
--(으)리만{큼|치}     conn                               "to the degree that …"
--노라{면|니|니까}    conn verb not:더,리                 "while (I keep) …; as (I) …"
--노니              conn verb not:더,리                 "as; since (literary)"
+-(으)므로                     because; since (written)
+-길래                         since; because (colloquial -기에)
+-게끔                         so that (emphatic -게)
+-느니                         rather than …  [verbs]
+-(으)니만{큼|치}              since; inasmuch as
+-느니만{큼|치}                since; inasmuch as  [verbs]
+-(으)ㄴ/는바                  as; since; and so (formal)  [는 form after -었- -겠-]  [not after -더-]
+-던바                         as it turned out (formal)
+-(으)ㄴ즉{|슨}                as for …; since (literary)
+-(으)ㄴ/는지라                since; as (literary)  [는 form after -었- -겠-]
+-(으)ㄹ지언정                 even if; rather … than
+-(으)ㄹ{는지|런지:nonstandard}  whether (will); I wonder whether
+-거니와                       not only …, but; granted that …
+-거늘                         although; since (literary)
+-(으)ㄹ진대                   since …; if … (literary)
+-(으)랴                       what with …ing (일하랴 공부하랴); (literary, at the end) would …? (누가 알랴)
+-건{마는|만}                  although (literary)
+-건                           whether …, or (short for -거나)
+-(으)련{마는|만}              would …, but
+-(으)려니와                   granted that …, (and) also
+-(으)나마                     though (only); poor as it is
+-(으)락                       now …, now … (alternating)
+-(ㄴ/는)다느니                saying that …, or that …  [not after 이다 아니다 -더- -리-]
+-라느니                       saying (it is) …, or …  [after 이다 아니다]
+-(으)라느니                   telling (one) to …, or …  [after stem -시-]  [not after 이다 아니다]
+-자느니                       suggesting …, or …  [verbs]
+-(ㄴ/는)답시고                on the pretext that …  [not after 이다 아니다 -더- -리-]
+-랍시고                       on the pretext that (it is) …  [after 이다 아니다]
+-(ㄴ/는)다손                  even supposing that (-다손 치더라도)  [not after 이다 아니다 -더- -리-]
+-(으)십사                     (asking) that (one respected) …  [after stem]
+-노라고                       (I) did …, (but); trying to  [verbs]  [not after -더- -리-]
+-(으)ㄹ라치면                 whenever (one tries to) …  [verbs]  [colloquial]
+-지만서도                     but (colloquial -지만)  [colloquial]
+-(으)ㄹ세라                   for fear that …
+-(으)리만{큼|치}              to the degree that …
+-노라{면|니|니까}             while (I keep) …; as (I) …  [verbs]  [not after -더- -리-]
+-노니                         as; since (literary)  [verbs]  [not after -더- -리-]

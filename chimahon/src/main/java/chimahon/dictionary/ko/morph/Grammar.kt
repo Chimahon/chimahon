@@ -29,19 +29,20 @@ internal class Grammar(
     fun line(pattern: String): GrammarLine? = byPattern[pattern]?.minByOrNull { if (it.kind == Kind.FINAL) 0 else 1 }
 
     init {
-        // `after:`, `not:` and `는+:` name the stem, a pre-final or a predicate; a typo would silently never match.
+        // `[after …]`, `[not after …]` and `[는 form after …]` name pre-finals by their short form;
+        // a typo would silently never match.
         val prefinals = lines.filter { it.kind == Kind.PREFINAL }.map { it.key }.toSet()
         for (line in lines) {
             for (v in line.after.orEmpty() + line.not + line.neunAfter) {
                 if (v != GrammarFile.STEM && v !in prefinals && !v.endsWith("다")) {
-                    throw GrammarParseException("$line: `$v` is not `stem`, a pre-final or a predicate")
+                    throw GrammarParseException("$line: no pre-final -$v-")
                 }
             }
         }
         for (form in facts.forms) {
             for (pattern in form.patterns) {
                 if (line(pattern) == null) {
-                    throw GrammarParseException("lexicon.kg: form ${form.surface}: no line `$pattern`")
+                    throw GrammarParseException("lexicon.kg: [forms] ${form.surface}: no line `$pattern`")
                 }
             }
         }
@@ -65,7 +66,10 @@ internal class Grammar(
     }
 }
 
-/** Parser for `lexicon.kg` (see `resources/ko/grammar/README.md`). */
+/**
+ * Parser for `lexicon.kg` (see `resources/ko/grammar/README.md`): sections of words, forms,
+ * contractions and spellings, each under a `[header]`.
+ */
 internal object LexiconFile {
 
     fun parse(text: String): LexicalFacts {
@@ -76,38 +80,48 @@ internal object LexiconFile {
         val classes = LinkedHashMap<StemClass, MutableList<String>>()
         val forms = ArrayList<FormFact>()
         val contractions = ArrayList<Contraction>()
+        val spellings = ArrayList<Respelling>()
+        val alsoRegular = HashSet<String>()
+        var section: String? = null
         text.lineSequence().forEachIndexed { index, raw ->
             val line = raw.substringBefore('#').trim()
             if (line.isEmpty()) return@forEachIndexed
-            val tokens = line.split(Regex("\\s+"))
             fun fail(why: String): Nothing = throw GrammarParseException("lexicon.kg:${index + 1}: $why in `$raw`")
-            when (tokens[0]) {
-                "hon-si" -> honSi += tokens.drop(1)
-                "exist" -> exist += tokens.drop(1)
-                "copula" -> copula += tokens.drop(1)
-                "defective" -> defective += tokens.drop(1)
-                "class" -> {
-                    // class <code> <lemma…>, *X for X and every word that ends in it
-                    val cls = tokens.getOrNull(1)?.let(StemClass::fromCode)
-                    if (cls !in StemClasses.LISTED) {
-                        fail("expected `class <${StemClasses.LISTED.joinToString("|") { it.code }}> <lemmas…>`")
-                    }
-                    if (tokens.size < 3) fail("no lemmas")
-                    classes.getOrPut(cls!!) { ArrayList() } += tokens.drop(2)
+            if (line.startsWith("[")) {
+                if (!line.endsWith("]") || line.count { it == '[' } != 1) fail("a section header is one [name]")
+                section = line.substring(1, line.length - 1).trim()
+                return@forEachIndexed
+            }
+            val tokens = line.split(Regex("\\s+"))
+            when (val name = section ?: fail("a line before the first [section]")) {
+                "honorific 시" -> honSi += tokens
+                "existential" -> exist += tokens
+                "copula" -> copula += tokens
+                "consonant endings only" -> defective += tokens
+                "also regular" -> alsoRegular += tokens
+                "forms" -> {
+                    // <surface> = <lemma> <morphemes…>
+                    if (tokens.size < 4 || tokens[1] != "=") fail("expected `<surface> = <lemma> <morphemes…>`")
+                    forms += FormFact(tokens[0], tokens[2], tokens.drop(3))
                 }
-                "form" -> {
-                    // form <surface> = <lemma> <patterns…>
-                    if (tokens.size < 5 || tokens[2] != "=") fail("expected `form <surface> = <lemma> <patterns…>`")
-                    forms += FormFact(tokens[1], tokens[3], tokens.drop(4))
+                "contractions" -> {
+                    if (tokens.size != 3 || tokens[1] != "→") fail("expected `<full> → <short>`")
+                    contractions += Contraction(tokens[0], tokens[2])
                 }
-                "contract" -> {
-                    if (tokens.size != 4 || tokens[2] != "→") fail("expected `contract <full> → <short>`")
-                    contractions += Contraction(tokens[1], tokens[3])
+                else -> if (name.endsWith(SPELLINGS)) {
+                    val register = Register.fromTag(name.removeSuffix(SPELLINGS)) ?: fail("unknown register in [$name]")
+                    if (tokens.size != 3 || tokens[1] != "→") fail("expected `<standard> → <written>`")
+                    if (!Hangul.allSyllables(tokens[0]) || !Hangul.allSyllables(tokens[2])) fail("a spelling is written in syllables")
+                    spellings += Respelling(tokens[0], tokens[2], register)
+                } else {
+                    val cls = if (name.startsWith(LIKE)) StemClasses.LISTED[name.removePrefix(LIKE)] else null
+                    cls ?: fail("unknown section [$name]")
+                    classes.getOrPut(cls) { ArrayList() } += tokens
                 }
-                else -> fail("unknown fact `${tokens[0]}`")
             }
         }
         val listed = classes.values.flatten().map { it.removePrefix("*") }
+        for (l in alsoRegular) if (l !in listed) throw GrammarParseException("lexicon.kg: [also regular] `$l` is in no class")
         for (lemmas in listOf(honSi, exist, copula, defective, listed)) {
             for (l in lemmas) if (!l.endsWith("다") || l.length < 2 || !Hangul.allSyllables(l)) {
                 throw GrammarParseException("lexicon.kg: `$l` is not a predicate lemma")
@@ -116,6 +130,12 @@ internal object LexiconFile {
         listed.groupingBy { it }.eachCount().filterValues { it > 1 }.keys.firstOrNull()?.let {
             throw GrammarParseException("lexicon.kg: `$it` is in two classes")
         }
-        return LexicalFacts(honSi, exist, copula, defective, classes, forms, contractions)
+        return LexicalFacts(honSi, exist, copula, defective, classes, forms, alsoRegular, contractions, spellings)
     }
+
+    /** `[conjugates like 돕다]`: the class of the lemma named, from [StemClasses.LISTED]. */
+    private const val LIKE = "conjugates like "
+
+    /** `[colloquial spellings]`: respellings in that register. */
+    private const val SPELLINGS = " spellings"
 }

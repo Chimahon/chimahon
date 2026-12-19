@@ -4,6 +4,7 @@ import chimahon.anki.AnkiAppSelection
 import chimahon.anki.AnkiProfile
 import chimahon.anki.AnkiProfileStore
 import chimahon.audio.WordAudioPreferences
+import chimahon.dictionary.AnalyzerRegistry
 import chimahon.dictionary.ParserMode
 import chimahon.ocr.history.SCREEN_OCR_HISTORY_DEFAULT_LIMIT
 import tachiyomi.core.common.preference.Preference
@@ -92,13 +93,16 @@ class DictionaryPreferences(
 
     fun autoKanaConversion() = preferenceStore.getBoolean("pref_dict_auto_kana_conversion", true)
 
-    fun koreanParserMode() = preferenceStore.getString("pref_dict_korean_parser_mode", ParserMode.Legacy)
+    /** The [ParserMode] setting of a language that has an analyzer in [AnalyzerRegistry]. */
+    fun parserModePreference(languageCode: String) = preferenceStore.getString(
+        // Korean's key predates the per-language setting.
+        if (languageCode == "ko") "pref_dict_korean_parser_mode" else "pref_dict_parser_mode_$languageCode",
+        ParserMode.Legacy,
+    )
 
     /** The [ParserMode] of a profile language: only a language with an analyzer has a setting. */
-    fun parserMode(languageCode: String): String = when (languageCode) {
-        "ko" -> koreanParserMode().get()
-        else -> ParserMode.Legacy
-    }
+    fun parserMode(languageCode: String): String =
+        if (AnalyzerRegistry.get(languageCode) == null) ParserMode.Legacy else parserModePreference(languageCode).get()
 
     /** Show a morpheme breakdown's rows open instead of its one-line summary. */
     fun morphemeBreakdownExpanded() = preferenceStore.getBoolean("pref_dict_morpheme_breakdown_expanded", false)

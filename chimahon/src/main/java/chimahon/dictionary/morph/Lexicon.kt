@@ -33,12 +33,12 @@ internal class RulePos(private val names: Map<String, Pos>) {
 }
 
 /**
- * The lexicon over the installed dictionaries of one native lookup session. Each term is queried
- * once: the results stay in a small bounded cache that parts of speech and the lookup's own cards
- * both read; existence and parts of speech are cached for the session's life. Safe to share between
- * concurrent lookups.
+ * The lexicon over the installed dictionaries of one native lookup session. A term's results stay
+ * in a small bounded cache that parts of speech and the lookup's own cards both read; existence and
+ * parts of speech are cached for the session's life (cleared past [HAS_CACHE] terms). Safe to share
+ * between concurrent lookups.
  */
-internal class HoshiLexicon(private val session: Long, private val rulePos: RulePos) : Lexicon {
+internal class HoshiLexicon(val session: Long, private val rulePos: RulePos) : Lexicon {
     private val hasCache = ConcurrentHashMap<String, Boolean>()
     private val posCache = ConcurrentHashMap<String, Set<Pos>>()
     private val queryCache = BoundedCache<String, Array<TermResult>>(QUERY_CACHE)
@@ -59,6 +59,19 @@ internal class HoshiLexicon(private val session: Long, private val rulePos: Rule
     private companion object {
         const val HAS_CACHE = 50_000
         const val QUERY_CACHE = 128
+    }
+}
+
+/** The [HoshiLexicon] of the latest session, for an analyzer to keep; [invalidate] when the session changes. */
+internal class SessionLexicon(private val rulePos: RulePos) {
+    @Volatile
+    private var cached: HoshiLexicon? = null
+
+    fun of(session: Long): HoshiLexicon =
+        cached?.takeIf { it.session == session } ?: HoshiLexicon(session, rulePos).also { cached = it }
+
+    fun invalidate() {
+        cached = null
     }
 }
 

@@ -9,7 +9,7 @@ import org.junit.jupiter.api.Test
 class PhonologyTest {
 
     private fun piece(pattern: String): Piece =
-        GrammarFile.parseLine("test.kg", 1, "$pattern  final 해 decl  \"x\"").variants.single().head.piece
+        GrammarFile.parse("test.kg", "[final] [해체]\n$pattern  x").single().variants.single().head.piece
 
     private val eoseo = piece("-아/어/여서")
     private val eoyo = piece("-아/어/여요")
@@ -18,7 +18,7 @@ class PhonologyTest {
     private val eunikka = piece("-(으)니까")
     private val seumnida = piece("-(스)ㅂ니다")
     private val eulkka = piece("-(으)ㄹ까")
-    private val past = GrammarFile.parseLine("test.kg", 1, "-았/었/였-  prefinal order:2  \"past\"").variants.single().head.piece
+    private val past = GrammarFile.parse("test.kg", "[pre-final]\n-았/었/였-  past  [order 2]").single().variants.single().head.piece
 
     private fun join(stem: String, cls: StemClass, p: Piece, honSi: Boolean = false, yang: Boolean? = null) =
         Phonology.join(Host(stem, cls, yang = yang, honSi = honSi), p)
