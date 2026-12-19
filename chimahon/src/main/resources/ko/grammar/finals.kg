@@ -1,0 +1,84 @@
+# Sentence-final endings (종결 어미), by speech level. 요 may follow the 해체 finals (먹지 → 먹지요);
+# [takes 요] allows it after another level (먹나요) and [no 요] forbids it. The finals only the
+# copula takes are in copula.kg. README.md explains the patterns and the tags.
+
+[final] [해라체]
+# plain / written
+-(ㄴ/는)다                    plain statement
+-(느/으)냐                    plain question (written)  [는 form after -었- -겠-]
+-냐                           plain question
+-니                           question (to a friend or child)  [not after -더-]
+-디                           did …? (asking what someone saw; like -더냐)  [not after -더-]
+-아/어/여라                   plain command; (adjectives) how …!  [after stem -시-]
+-(으)라                       command (written, indirect)  [verbs]  [after stem -시-]
+-자                           let's …  [verbs]  [after stem -시-]
+-자꾸나                       let's … (warmly)  [verbs]
+-(는)구나                     I see that …; oh, …!
+-라                           (after -더-) I saw that …; (after -리-) will  [after -더- -리-]
+-(느/으)니라                  it is so (literary: a truth or rule)  [는 form after -었- -겠-]
+-노라                         I (hereby) …; solemn statement (literary)  [verbs]  [not after -더- -리-]
+-(으)ㄹ지어다                 shall …; let it be so (literary command)  [verbs]
+-(으)렷다                     surely …; …, mind you (old-fashioned)
+-(으)ㄹ꼬                     I wonder …? (literary: 어찌할꼬)
+-(으)ㄴ/는고                  …? (literary, with a question word: 누구인고)  [는 form after -었- -겠-]
+-(으)마                       I promise to …  [verbs]
+-(으)렴                       why don't you … (gentle)  [verbs]
+-(으)려무나                   why don't you … (gentle)  [verbs]
+-거라                         do …! (old-fashioned)  [verbs]
+-너라                         come …! (with 오다)  [after 오다]
+-잖{니|냐:colloquial}         isn't it …? (from -지 않니)
+
+[final] [해체]
+# casual
+-아/어/여                     casual  [not after 이다 아니다]  [no 요]
+-지                           …, right?; surely
+-(는)군                       I see that …
+-(으)ㄹ까                     shall (I/we) …?; I wonder
+-(으)ㄹ{게|께:nonstandard}    I'll … (for you)  [verbs]
+-(으)ㄹ래                     want to …; will you …?  [verbs]
+-(으)ㄹ{걸|껄:nonstandard}    I bet …; should have …
+-(으)ㄹ라                     (I'm afraid) it might …  [verbs]
+-(으)려나                     I wonder if …
+-잖아                         …, you know (from -지 않아)
+-아/어/여야지                 should …; must …
+-고말고                       of course; certainly
+-(으)ㄴ/는걸                  …, you know; actually …  [는 form after -었- -겠-]
+-데                           (I saw / found that) …
+-(으)ㄹ밖에                   there is nothing for it but …
+-남                           I wonder …? (casual)  [colloquial]
+-(으)ㄴ/는감                  is it that …? (casual)  [는 form after -었- -겠-]  [not after -더-]  [colloquial]
+-던감                         was it that …? (casual)  [colloquial]
+
+[final] [해요체]
+# polite
+-아/어/여요                   polite
+
+[final] [하게체]
+# to a junior, older style
+-네                           oh, … (discovery); (하게) statement  [takes 요]
+-나                           question (soft)  [takes 요]
+-(으)ㄴ/는가                  question (soft, written)  [는 form after -었- -겠-]  [takes 요]
+-(는)구{먼|만:colloquial|면:nonstandard}  I see that …  [takes 요]
+-게                           do … (to a junior)  [verbs]
+-(으)세                       let's … (to a junior)  [verbs]
+-(으)ㅁ세                     I will … (하게)  [verbs]
+-(으)ㄹ세                     it is … (하게): 나일세
+
+[final] [하오체]
+# old-fashioned formal
+-(으)오                       하오 style  [not after -었- -겠-]
+-소                           하오 style (after a consonant, -았/었-, -겠-)  [after a consonant]
+-(는)구{려|료:nonstandard}    I see that … (하오)
+
+[final] [하십시오체]
+# formal polite
+-(스)ㅂ니다                   formal polite statement
+-(스)ㅂ니까                   formal polite question
+-(스)ㅂ디다                   I saw that … (formal)
+-(스)ㅂ디까                   did you see that …? (formal)
+-(으)ㅂ시다                   let's … (formal)  [verbs]
+-ㅂ시오                       please do … (with -(으)시-)  [after -시-]
+-(스)ㅂ지요                   …, sir (deferential; often 갑죠)  [colloquial]
+-(으)소서                     please … (prayer, 하소서; literary)
+-읍{니다|디다}                formal polite (pre-1988 spelling of -습니다)  [after a consonant]  [archaic]
+-읍{니까|디까}                formal polite question (pre-1988 spelling)  [after a consonant]  [archaic]

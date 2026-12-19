@@ -314,6 +314,7 @@ fun OcrLookupPopup(
     val ankiSyncOnCreate = activeProfile.ankiSyncOnCreate
 
     val showFreqHarmonic by dictionaryPreferences.showFrequencyHarmonic().collectAsState()
+    val morphemeBreakdownExpanded by dictionaryPreferences.morphemeBreakdownExpanded().collectAsState()
     val showFreqAverage by dictionaryPreferences.showFrequencyAverage().collectAsState()
     val groupTerms by dictionaryPreferences.groupTerms().collectAsState()
     val showPitchDiagram by dictionaryPreferences.showPitchDiagram().collectAsState()
@@ -942,7 +943,8 @@ fun OcrLookupPopup(
     val configuredPlanBuilder = rememberDictionaryPlanBuilder(
         with(density) { actualWidthDp.roundToPx() }, popupFontSizePref, eInkMode, customCss, activeProfile, groupTerms,
         eu.kanade.tachiyomi.ui.dictionary.compose.NativeCardOptions(showFreqHarmonic, showFreqAverage,
-            showPitchDiagram, showPitchNumber, showPitchText, groupPitches),
+            showPitchDiagram, showPitchNumber, showPitchText, groupPitches, breakdownExpanded = morphemeBreakdownExpanded,
+            breakdownAlternativeLabel = context.stringResource(MR.strings.dict_morpheme_alternative)),
         compactGlossary = compactGlossary,
         compactTags = compactTags,
     )

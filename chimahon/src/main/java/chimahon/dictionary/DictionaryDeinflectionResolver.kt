@@ -230,6 +230,7 @@ internal fun resolveDictionaryDeinflections(
                         process = processSteps,
                         term = cleanedTerm,
                         preprocessorSteps = raw.preprocessorSteps,
+                        breakdown = raw.breakdown,
                     ),
                 )
             } else if (nestedDeinflections.isNotEmpty() && hop < MAX_DEINFLECTION_HOPS) {

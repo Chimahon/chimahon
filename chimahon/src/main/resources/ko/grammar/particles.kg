@@ -1,0 +1,103 @@
+# Particles (조사). A pair X/Y is X after a consonant and Y after a vowel ([vowel form first]:
+# the other way round); (이) is written only after a consonant. The category decides stacking:
+#   [case]         structural case          [possessive]  의 (ends a stack)
+#   [adverbial]    adverbial case           [conjunctive] and / with
+#   [보조사]       auxiliary particles      [요]          요 (ends a word)
+#   [vocative]     directly on a noun
+# README.md explains the patterns and the tags.
+
+[particle] [case]
+이/가               subject
+을/를               object
+
+[particle] [adverbial]
+# 께서 marks the subject but stacks like an adverbial case (께서는, 께서도), so it is filed as one.
+께서                subject (honorific)
+
+[particle] [possessive]
+의                  possessive ('s, of)
+
+[particle] [adverbial]
+에                  at; to; in
+에서                at; in (action); from
+서                  at; from (short for 에서: 여기서, 어디서)  [after a vowel]
+에게                to (a person)
+한테                to (a person, spoken)
+께                  to (a person, honorific)
+에게서              from (a person)
+한테서              from (a person, spoken)
+(으)로              to; toward; by; as
+(으)로서            as (a capacity)
+(으)로써            by means of
+(으)로부터          from
+보다                than
+처럼                like
+같이                like; as
+만큼                as … as
+에다{가|}           onto; in addition to
+더러                to (a person, telling)
+보고                to (a person, telling: 나보고)
+
+[particle] [conjunctive]
+와/과               and; with  [vowel form first]
+하고                and; with (spoken)
+(이)랑              and; with (casual)
+(이)며              and (listing)
+
+[particle] [보조사]
+은/는               topic; contrast
+도                  also; even
+만                  only; (after a sentence ender: 했다만) …, but  [after sentence enders]
+마는                …, but (after a sentence ender: 했다마는; written)  [after sentence enders]
+까지                until; up to; even
+부터                from; starting with
+마저                even (the last one)
+조차                even (unexpectedly)
+밖에                nothing but (with a negative)
+뿐                  only
+마다                every
+대로                according to; as
+(이)나              or; as many as; … or something
+(이)라도            even if it's just; at least
+(이)야              only if it's; as for
+(이){든지|든가|든}  any; whether
+(이)나마            even if only
+(이)야말로          precisely; indeed
+커녕                far from; let alone
+들                  (plural)
+ㄴ                  topic (contracted 는)  [short for 은/는]  [colloquial]
+
+[particle] [case]
+ㄹ                  object (contracted 를)  [short for 을/를]  [colloquial]
+
+[particle] [요]
+요                  polite
+
+[particle] [vocative]
+아/야               (calling someone)  [nouns of 2+ syllables]
+(이)여              O … (calling, literary)
+(이)시여            O … (calling, honorific literary)
+
+# Less common particles
+[particle] [보조사]
+치고                for a …; considering it is …
+토록                to the extent of; throughout (평생토록)
+따라                of all (days): 오늘따라
+
+[particle] [adverbial]
+마따나              as (someone) said: 말마따나
+
+[particle] [보조사]
+깨나                a fair amount of: 돈깨나
+
+[particle] [adverbial]
+마냥                like (colloquial 처럼)  [colloquial]
+만치                as … as (colloquial 만큼)  [colloquial]
+
+[particle] [보조사]
+일랑                as for
+을랑                as for  [after a consonant]
+ㄹ랑                as for (after a vowel)
+인즉{|슨}           as for; speaking of: 말인즉  [after a consonant]
+ㄴ즉{|슨}           as for; speaking of (after a vowel): 얘긴즉
+두                  also (colloquial 도: 나두)  [colloquial]

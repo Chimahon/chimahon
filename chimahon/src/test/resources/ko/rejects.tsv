@@ -1,0 +1,77 @@
+# Readings that must never be produced over fixture lexicon A.
+# query <TAB> lemma <TAB> scope
+#   scope empty:     no reading of this lemma covers the whole query.
+#   scope standard:  no unflagged reading of this lemma covers the whole query (a flagged one may).
+
+# Vowel endings
+가아	가다
+서어	서다
+오아	오다
+
+# Irregular stems
+나서	낫다
+누우어서	눕다
+누우으면서	눕다
+도오면서	돕다
+도워서	돕다
+# ㅂ → 오 only in 돕다 and 곱다 (lexicon.kg)
+이와	입다
+기와	깁다
+# 놓다 alone is 놔; other ㅎ stems in ㅗ or ㅓ do not change that way
+놔	넣다
+재	좋다
+제	좋다
+누래서	누렇다	standard
+# No dictionary says which class a stem takes, so a form of another class its shape allows is
+# read too (푸어서 as 푸다): StemClassTest checks the real word ranks first.
+
+# ㄹ stems
+알니까	알다
+알으니까	알다
+앏니다	알다
+알습니다	알다
+알읍시다	알다
+알으오	알다
+알을까	알다
+
+# Pre-final order
+먹었는다	먹다
+먹었는구나	먹다
+먹겠었다	먹다
+가시시다	가다
+
+# 요 by speech level
+먹는다요	먹다
+가자요	가다
+
+# Honorific 시 fusion only where 시 is honorific
+마세요	마시다
+모세요	모시다
+
+# Agreeing alternatives
+넘칠락 말랑 하다	넘치다
+
+# -(느/으)니라 takes 으 after an adjective
+좋니라	좋다
+좋느니라	좋다	standard
+
+# Junctions only inside constructions
+사과 먹고	사과
+먹고 가다	먹다
+
+# Review fixes
+강	가다
+가구	가다
+싸서	쓰다
+따서	뜨다
+아퍼서	아프다	standard
+바뻐	바쁘다	standard
+노고	놓다
+노자	놓다
+그렇으면	그렇다
+돕아	돕다
+건내	건너다
+정치	정하다
+먹어을랑 보다	먹다
+가면 안도 돼	가다
+먹어도 져	먹다

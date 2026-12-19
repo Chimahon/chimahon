@@ -20,6 +20,8 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
 import chimahon.GlossaryEntry
+import chimahon.MorphemePart
+import chimahon.MorphemeTag
 import chimahon.anki.AnkiProfile
 import chimahon.diagnostics.LookupProfiler
 import chimahon.renderer.DictionaryCore
@@ -29,12 +31,17 @@ import org.json.JSONTokener
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import java.net.URLEncoder
 import java.util.IdentityHashMap
 import kotlin.math.roundToInt
 
 internal data class NativeCardOptions(val harmonic: Boolean = false, val average: Boolean = false,
     val pitchDiagram: Boolean = true, val pitchNumber: Boolean = true, val pitchText: Boolean = true,
-    val groupPitches: Boolean = false)
+    val groupPitches: Boolean = false,
+    /** Morpheme breakdowns start with their rows shown instead of the one-line summary. */
+    val breakdownExpanded: Boolean = false,
+    /** Starts a breakdown's line for another reading of the word ("or"). */
+    val breakdownAlternativeLabel: String = "or")
 
 data class NativeCardUiState(
     val open: Set<Int>,
@@ -48,23 +55,29 @@ internal class NativeCardPiece(val nodes: List<StructuredNode>, val css: ParsedC
     val left: Int = 0, val before: Int = 0, val after: Int = 0, val action: String? = null,
     val definitionIndex: Int = 0)
 
+/**
+ * Whether the piece shows with the dictionary groups in [open] expanded and the details (process or
+ * breakdown rows) [details] shown. Plan preparation compiles what this shows at first.
+ */
+internal fun NativeCardPiece.visible(open: Set<Int>, details: Boolean): Boolean = when {
+    action == "process-details" || action == "breakdown-details" -> details
+    action == "process" -> expanded == details
+    group < 0 || expanded == null -> true
+    else -> (group in open) == expanded
+}
+
 internal class NativeTermCard(val card: TermCard, val pieces: List<NativeCardPiece>,
     val presentation: TermCardPresentation, val layout: NativeGlossaryLayoutContext,
     val documents: Map<List<StructuredNode>, NativeGlossaryDocument>, val profilingId: Long,
     val appearance: DictionaryRenderAppearance, val index: Int,
     val chromeStyle: NativeChromeStyle = NativeChromeStyle.defaults(
-        appearance.onBg, appearance.bg, appearance.border, appearance.accent, appearance.colorScheme.onPrimary)) {
+        appearance.onBg, appearance.bg, appearance.border, appearance.accent, appearance.colorScheme.onPrimary),
+    /** Whether the process / breakdown details start shown (the expand-breakdown switch). */
+    val initialDetails: Boolean = false) {
     val initiallyOpen = card.dictGroups.indices.filter { presentation.groups[it].initiallyExpanded }.toSet()
     /* Only the visible card is ever shown, so flattening every card's pieces during plan assembly
        is wasted work; build it on first use instead. */
-    val initial: NativeGlossaryDocument by lazy { assemble(documents, initiallyOpen, false) }
-
-    fun visible(piece: NativeCardPiece, open: Set<Int>, details: Boolean): Boolean = when {
-        piece.action == "process-details" -> details
-        piece.action == "process" -> piece.expanded == details
-        piece.group < 0 || piece.expanded == null -> true
-        else -> (piece.group in open) == piece.expanded
-    }
+    val initial: NativeGlossaryDocument by lazy { assemble(documents, initiallyOpen, initialDetails) }
 
     fun assemble(ready: Map<List<StructuredNode>, NativeGlossaryDocument>, open: Set<Int>, details: Boolean,
         selected: String? = null,
@@ -79,12 +92,13 @@ internal class NativeTermCard(val card: TermCard, val pieces: List<NativeCardPie
         val padRight = ((chromeStyle.entriesPadRightDp ?: 12f) * density).roundToInt().coerceAtLeast(0)
         val contentWidth = (layout.viewportWidth - padLeft - padRight).coerceAtLeast(1)
         val visiblePieces = pieces.mapIndexedNotNull { pieceIndex, piece ->
-            if (!visible(piece, open, details)) return@mapIndexedNotNull null
+            if (!piece.visible(open, details)) return@mapIndexedNotNull null
             val document = detailsDocuments[pieceIndex] ?: checkNotNull(ready[piece.nodes])
             Triple(pieceIndex, piece, document)
         }
         val fragments = visiblePieces.mapIndexed { idx, (pieceIndex, piece, document) ->
-            val action = piece.action?.let { name -> StructuredNode.Element(StructuredTag.Summary,
+            // Breakdown rows carry links, so they are not one tap target the way a toggle row is.
+            val action = piece.action?.takeIf { it != "breakdown-details" }?.let { name -> StructuredNode.Element(StructuredTag.Summary,
                 listOf(StructuredNode.Text(if (piece.group >= 0) card.dictGroups[piece.group].title else card.expression)),
                 StructuredAttributes(properties = mapOf("cardAction" to name))) }
             val highlighted = piece.action?.startsWith("group:") == true && card.dictGroups[piece.group].dictName == selected
@@ -153,7 +167,32 @@ internal fun nativeCardPieces(card: TermCard, presentation: TermCardPresentation
     if (tags.isNotEmpty()) add(before = 2) {
         element("div", "headword-tag-list") { tags.take(8).forEach { tagChip(it) } }
     }
-    if (card.process.isNotEmpty() && card.process.map { it.name } != listOf(card.expression)) {
+    val breakdown = card.breakdown
+    // A breakdown names the same steps as the deinflection rows, so a card shows one or the other.
+    if (breakdown != null) {
+        // The line goes on from the headword above, unless the headword is another word.
+        val lemma = breakdown.lemma.takeUnless { it.isEmpty() || it == card.expression || it == card.reading }
+        val lead = breakdown.lemma.isNotEmpty()
+        for (expanded in listOf(false, true)) add(before = 2, action = "process", expanded = expanded) {
+            element("div", "morpheme-summary") {
+                morphemeChain(lemma, lead, breakdown.parts, arrow = if (expanded) "\u25be" else "\u25b8")
+                breakdown.tags.forEach { morphemeTag(it) }
+            }
+        }
+        add(before = 2, action = "breakdown-details") {
+            element("div", "morpheme-details") {
+                breakdown.parts.forEach { morphemeRow(it, inner = false) }
+                breakdown.fullForm?.let { full -> element("div", "morpheme-full") { text("= $full") } }
+                breakdown.alternatives.forEach { alternative ->
+                    element("div", "morpheme-alternative") {
+                        element("span", "morpheme-or") { text(options.breakdownAlternativeLabel + " ") }
+                        morphemeChain(lemma, lead, alternative.parts, arrow = null)
+                        alternative.tags.forEach { morphemeTag(it) }
+                    }
+                }
+            }
+        }
+    } else if (card.process.isNotEmpty() && card.process.map { it.name } != listOf(card.expression)) {
         if (card.process.all { it.description.isBlank() }) {
             add(before = 2) {
                 element("div", "entry-deinflection-row") {
@@ -403,6 +442,65 @@ private fun compactGlossarySource(glosses: List<GlossaryEntry>, compactTags: Boo
         .toString()
 }
 
+/**
+ * `+ -었- + -다고 하다 + -더- + -ㄴ데 ▸`: the forms the word used, hyphens and plus signs muted.
+ * [lemma] is shown first when the card's headword is another word; [lead] starts the line with `+`
+ * because it goes on from a lemma. Each `+ part` stays on one line when the chain wraps.
+ */
+private fun NativeCardBuilder.morphemeChain(lemma: String?, lead: Boolean, parts: List<MorphemePart>, arrow: String?) {
+    if (lemma != null) element("span", "morpheme-lemma") { text(lemma) }
+    parts.forEachIndexed { i, part ->
+        if (i > 0 || lemma != null) text(" ")
+        element("span", "morpheme-unit") {
+            if (i > 0 || lead) element("span", "morpheme-plus") { text("+ ") }
+            morphemeForm(part.form, part.unwritten)
+            if (arrow != null && i == parts.lastIndex) element("span", "morpheme-arrow") { text(" $arrow") }
+        }
+    }
+}
+
+/** `-었-` with its hyphens muted; an unwritten part (the Korean copula `(이)`) muted whole. */
+private fun NativeCardBuilder.morphemeForm(form: String, unwritten: Boolean) {
+    if (unwritten) {
+        element("span", "morpheme-unwritten") { text(form) }
+        return
+    }
+    val before = if (form.length > 1 && form.startsWith("-")) "-" else ""
+    val after = if (form.length > 2 && form.endsWith("-")) "-" else ""
+    if (before.isNotEmpty()) element("span", "morpheme-hyphen") { text(before) }
+    element("span", "morpheme-part") { text(form.substring(before.length, form.length - after.length)) }
+    if (after.isNotEmpty()) element("span", "morpheme-hyphen") { text(after) }
+}
+
+/** A breakdown tag, coloured like the dictionaries' own tags of its category. */
+private fun NativeCardBuilder.morphemeTag(tag: MorphemeTag) {
+    element("span", "tag morpheme-tag") {
+        tag.category?.let { attribute("data-category", it) }
+        element("span", "tag-label") { text(tag.label) }
+    }
+}
+
+/**
+ * One expanded row: the full pattern and its meaning, then its kind and notes. The whole row
+ * opens the morpheme's dictionary entry when a dictionary has one.
+ */
+private fun NativeCardBuilder.morphemeRow(part: MorphemePart, inner: Boolean) {
+    val classes = buildString {
+        append("morpheme-row")
+        if (inner) append(" morpheme-inner")
+    }
+    val lookup = part.lookup
+    element(if (lookup != null) "a" else "div", classes) {
+        if (lookup != null) attribute("href", "?query=" + URLEncoder.encode(lookup, "UTF-8"))
+        element("div", "morpheme-line") {
+            element("span", if (lookup != null) "morpheme-pattern morpheme-link" else "morpheme-pattern") { text(part.pattern) }
+            if (part.gloss.isNotBlank()) element("span", "morpheme-gloss") { text(part.gloss) }
+        }
+        element("div", "morpheme-kind") { text((listOf(part.kind) + part.notes).joinToString(" \u00b7 ")) }
+    }
+    part.inner.forEach { morphemeRow(it, inner = true) }
+}
+
 private fun NativeCardBuilder.pitchImage(morae: List<String>, high: BooleanArray, color: String) {
     val slots = morae.size
     if (slots == 0) return
@@ -452,7 +550,7 @@ internal fun NativeTermCardContent(model: NativeTermCard, profile: AnkiProfile,
     cardStates: MutableMap<Int, NativeCardUiState>? = null) {
     val persisted = remember(model, cardStates) { cardStates?.get(model.index) }
     var open by remember(model, cardStates) { mutableStateOf(persisted?.open ?: model.initiallyOpen) }
-    var processDetails by remember(model, cardStates) { mutableStateOf(persisted?.processDetails ?: false) }
+    var processDetails by remember(model, cardStates) { mutableStateOf(persisted?.processDetails ?: model.initialDetails) }
     var selected by remember(model, cardStates) { mutableStateOf<String?>(persisted?.selected) }
     var selectedText by remember(model) { mutableStateOf<String?>(null) }
     var detailsState by remember(model, cardStates) { mutableStateOf<Map<Int, Set<Int>>>(persisted?.detailsState ?: emptyMap()) }
@@ -469,7 +567,7 @@ internal fun NativeTermCardContent(model: NativeTermCard, profile: AnkiProfile,
         nextDetails: Map<Int, Set<Int>> = detailsState,
     ) {
         val store = cardStates ?: return
-        if (nextOpen == model.initiallyOpen && !nextProcess && nextSelected == null && nextDetails.isEmpty()) {
+        if (nextOpen == model.initiallyOpen && nextProcess == model.initialDetails && nextSelected == null && nextDetails.isEmpty()) {
             store.remove(model.index)
         } else {
             store[model.index] = NativeCardUiState(nextOpen, nextProcess, nextSelected, nextDetails)
@@ -483,7 +581,7 @@ internal fun NativeTermCardContent(model: NativeTermCard, profile: AnkiProfile,
     }
 
     LaunchedEffect(model, open, processDetails, selected, detailsState) {
-        if (open == model.initiallyOpen && !processDetails && selected == null && detailsState.isEmpty() &&
+        if (open == model.initiallyOpen && processDetails == model.initialDetails && selected == null && detailsState.isEmpty() &&
             document === model.initial) return@LaunchedEffect
         val snapshot = ready
         val wantedOpen = open
@@ -493,7 +591,7 @@ internal fun NativeTermCardContent(model: NativeTermCard, profile: AnkiProfile,
         val result = withContext(glossaryPreparationDispatcher) {
             val caller = currentCoroutineContext()
             val preparedDocuments = IdentityHashMap<List<StructuredNode>, NativeGlossaryDocument>().apply { putAll(snapshot) }
-            val missing = model.pieces.filter { model.visible(it, wantedOpen, wantedDetails) && !preparedDocuments.containsKey(it.nodes) }
+            val missing = model.pieces.filter { it.visible(wantedOpen, wantedDetails) && !preparedDocuments.containsKey(it.nodes) }
             if (missing.isNotEmpty()) NativeCoreCompiler(model.layout.density, model.layout.direction, model.layout.resolver,
                 model.layout.secondary, model.layout.border, fontFiles = model.layout.fontFiles,
                 language = model.layout.language, compactGlossary = model.layout.compactGlossary,

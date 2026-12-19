@@ -287,7 +287,7 @@ class AppModule(val app: Application) : InjektModule {
             val dictionaryPreferences = get<DictionaryPreferences>()
             DictionaryRepository(
                 externalFilesDir = app.getExternalFilesDir(null),
-                koreanParserMode = { dictionaryPreferences.koreanParserMode().get() },
+                parserMode = dictionaryPreferences::parserMode,
             )
         }
         addSingletonFactory { chimahon.novel.plugin.NovelPluginManager(get()) }
