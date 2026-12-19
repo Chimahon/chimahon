@@ -1,4 +1,4 @@
-﻿package chimahon.novel.ui.reader
+package chimahon.novel.ui.reader
 
 import android.content.Context
 import android.graphics.Bitmap
@@ -146,6 +146,7 @@ fun NativeReaderView(
                     is ReaderCommand.ApplySettings -> Unit // settings arrive as props
                     is ReaderCommand.ClearSelection -> session.clearSelection()
                     is ReaderCommand.Paginate -> session.paginate(cmd.forward)
+                    is ReaderCommand.SeekPage -> session.seekToPage(cmd.pageIndex)
                     is ReaderCommand.ChangeFocusMode -> Unit // focus is ReaderScreen chrome here
                     is ReaderCommand.ChangeMode -> Unit // continuous handled by ReaderScreen choice
                     is ReaderCommand.UpdateTextColor -> Unit
@@ -166,38 +167,19 @@ fun NativeReaderView(
         }
     }
 
-    // React to chapter-state changes from the drain (update{} alone is not
-    // reliably re-invoked on state read only inside it). Layout on IO.
-    // The HUD bars inset the viewport (below) in both modes, so text at
-    // the start/end of a column is never under a bar; toggling them
-    // changes the layout size and forces a relayout (position is restored
-    // by source offset).
-    val hudInsetActive = hudVisible
-    var prevHudInset by remember { mutableStateOf(hudInsetActive) }
-    val hudInsetForce = hudInsetActive != prevHudInset
-    androidx.compose.runtime.SideEffect { prevHudInset = hudInsetActive }
-    LaunchedEffect(bookReady, chapterUrl, chapterProgress, jumpFragment, readerSettings, hudInsetActive) {
+    // Keep the HUD floating over the page (Manga Reader parity) so toggling
+    // the bars never triggers a relayout, resize, or page-count shift.
+    LaunchedEffect(bookReady, chapterUrl, chapterProgress, jumpFragment, readerSettings) {
         if (!bookReady) return@LaunchedEffect
         val url = chapterUrl ?: return@LaunchedEffect
         withContext(Dispatchers.IO) {
-            session.loadChapterIfNeeded(url, chapterProgress, jumpFragment, hudInsetForce)
+            session.loadChapterIfNeeded(url, chapterProgress, jumpFragment)
         }
     }
 
-    val hudTopPad = if (hudInsetActive) {
-        WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding() + 64.dp
-    } else {
-        0.dp
-    }
-    val hudBottomPad = if (hudInsetActive) {
-        WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding() + 72.dp
-    } else {
-        0.dp
-    }
     Box(
         modifier = modifier
-            .background(Color(readerSettings.backgroundColor))
-            .padding(top = hudTopPad, bottom = hudBottomPad),
+            .background(Color(readerSettings.backgroundColor)),
     ) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
@@ -696,6 +678,7 @@ private class NativeReaderSession(private val appContext: Context) {
             loadedSpine = spine
             vertical = NativeEpub.isVertical(doc)
             pageCount = NativeEpub.pageCount(doc).coerceAtLeast(1)
+            val publishedCount = pageCount
             // Convert to a page only now, against the new document: a
             // captured source offset maps directly; a saved fraction uses
             // the 0-based anchor span [firstAnchor..lastAnchor] so <head> bytes
@@ -718,6 +701,8 @@ private class NativeReaderSession(private val appContext: Context) {
                 }
                 else -> pageIndex
             }.coerceIn(0, pageCount - 1)
+            val publishedIndex = pageIndex
+            (container ?: page)?.post { bridge?.updatePageInfo(publishedIndex, publishedCount) }
             // Only consume pendingJump when this layout is for the target spine;
             // an unrelated relayout of the previous chapter must not drop it.
             pendingJump?.let { (jumpSpine, jumpOffset) ->
@@ -1338,10 +1323,16 @@ private class NativeReaderSession(private val appContext: Context) {
         if (root == null) return
         val zoneY = tapTopZonePx()
         val zoneX = (viewportWidth * tapZonePercent / 100f).coerceAtLeast(1f)
-        if (vy < zoneY || vy > viewportHeight - zoneY) {
+        val allowEdges = settings.tapHudZone == chimahon.novel.data.NovelTapHudZone.EDGES ||
+            settings.tapHudZone == chimahon.novel.data.NovelTapHudZone.BOTH
+        val allowCenter = settings.tapHudZone == chimahon.novel.data.NovelTapHudZone.CENTER ||
+            settings.tapHudZone == chimahon.novel.data.NovelTapHudZone.BOTH
+        if (allowEdges && (vy < zoneY || vy > viewportHeight - zoneY)) {
             onTapTop()
             return
         }
+        val forwardStep = if (settings.invertTapZones) -1 else 1
+        val backwardStep = -forwardStep
         if (vertical) {
             val rtl = synchronized(lock) {
                 documentHandle != 0L && NativeEpub.isVerticalRtl(documentHandle)
@@ -1349,14 +1340,16 @@ private class NativeReaderSession(private val appContext: Context) {
             val forwardEdge = if (rtl) vx < zoneX else vx > viewportWidth - zoneX
             val backwardEdge = if (rtl) vx > viewportWidth - zoneX else vx < zoneX
             when {
-                forwardEdge -> scrollByPage(1)
-                backwardEdge -> scrollByPage(-1)
+                forwardEdge -> scrollByPage(forwardStep)
+                backwardEdge -> scrollByPage(backwardStep)
+                allowCenter -> onTapTop()
                 else -> onTap()
             }
         } else {
             when {
-                vx > viewportWidth - zoneX -> scrollByPage(1)
-                vx < zoneX -> scrollByPage(-1)
+                vx > viewportWidth - zoneX -> scrollByPage(forwardStep)
+                vx < zoneX -> scrollByPage(backwardStep)
+                allowCenter -> onTapTop()
                 else -> onTap()
             }
         }
@@ -1441,7 +1434,36 @@ private class NativeReaderSession(private val appContext: Context) {
         if (p == lastReportedProgress) return
         if (!force && kotlin.math.abs(p - lastReportedProgress) < 0.0005) return
         lastReportedProgress = p
+        val publishedIndex = scrollCurrentPage
+        val publishedCount = pageCount
+        bridge?.updatePageInfo(publishedIndex, publishedCount)
         onProgressChanged(p)
+    }
+
+    fun seekToPage(index: Int) {
+        val root = container ?: page ?: return
+        root.post {
+            if (documentHandle == 0L || pageCount <= 0) return@post
+            pinnedRestorePos = null
+            val target = index.coerceIn(0, pageCount - 1)
+            pageIndex = target
+            bridge?.updatePageInfo(target, pageCount)
+            if (continuous) {
+                scrollCurrentPage = target
+                updateScrollWindow(target)
+                suppressPageTurned = true
+                if (vertical) {
+                    hScrollView?.scrollTo(scrollXForPage(target), 0)
+                } else {
+                    scrollView?.scrollTo(0, scrollYForPage(target))
+                }
+                suppressPageTurned = false
+                reportScrollProgress(force = true)
+            } else {
+                showPage(target, animate = false)
+                reportProgress()
+            }
+        }
     }
 
     private fun jumpToFragment(id: String) {
@@ -1554,6 +1576,9 @@ private class NativeReaderSession(private val appContext: Context) {
         }
         if (p == lastReportedProgress) return
         lastReportedProgress = p
+        val publishedIndex = pageIndex
+        val publishedCount = pageCount
+        (container ?: page)?.post { bridge?.updatePageInfo(publishedIndex, publishedCount) }
         onProgressChanged(p)
     }
 
@@ -1797,19 +1822,30 @@ private class NativeReaderSession(private val appContext: Context) {
         val view = page ?: return
         val zoneX = (view.width * tapZonePercent / 100f).coerceAtLeast(1f)
         val zoneY = tapTopZonePx()
+        val allowEdges = settings.tapHudZone == chimahon.novel.data.NovelTapHudZone.EDGES ||
+            settings.tapHudZone == chimahon.novel.data.NovelTapHudZone.BOTH
+        val allowCenter = settings.tapHudZone == chimahon.novel.data.NovelTapHudZone.CENTER ||
+            settings.tapHudZone == chimahon.novel.data.NovelTapHudZone.BOTH
+        val doForward = { if (settings.invertTapZones) turnBackward() else turnForward() }
+        val doBackward = { if (settings.invertTapZones) turnForward() else turnBackward() }
+        // Check full-width top/bottom strips before side page-turn zones so
+        // Top/Bottom and Both behave identically in paged and continuous modes
+        // and match NovelTapZonesOverlay pixel-for-pixel.
+        if (allowEdges && (y < zoneY || y > view.height - zoneY)) {
+            if (y < zoneY) onTapTop() else onTapBottom()
+            return
+        }
         when {
             vertical -> {
-                if (x < zoneX) turnForward()
-                else if (x > view.width - zoneX) turnBackward()
-                else if (y < zoneY) onTapTop()
-                else if (y > view.height - zoneY) onTapBottom()
+                if (x < zoneX) doForward()
+                else if (x > view.width - zoneX) doBackward()
+                else if (allowCenter) onTapTop()
                 else onTap()
             }
             else -> {
-                if (x > view.width - zoneX) turnForward()
-                else if (x < zoneX) turnBackward()
-                else if (y < zoneY) onTapTop()
-                else if (y > view.height - zoneY) onTapBottom()
+                if (x > view.width - zoneX) doForward()
+                else if (x < zoneX) doBackward()
+                else if (allowCenter) onTapTop()
                 else onTap()
             }
         }

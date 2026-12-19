@@ -3,54 +3,62 @@ package chimahon.novel.ui.reader
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -61,34 +69,90 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogWindowProvider
 import chimahon.novel.data.CustomReaderTheme
 import chimahon.novel.data.FontManager
+import chimahon.novel.data.NovelProgressFormat
+import chimahon.novel.data.NovelTapHudZone
 import chimahon.novel.data.StatisticsAutostartMode
 import chimahon.novel.data.Theme
-import kotlinx.coroutines.flow.first
+import com.github.skydoves.colorpicker.compose.BrightnessSlider
+import com.github.skydoves.colorpicker.compose.HsvColorPicker
+import com.github.skydoves.colorpicker.compose.rememberColorPickerController
+import dev.icerock.moko.resources.StringResource
+import eu.kanade.presentation.components.TabbedDialog
+import eu.kanade.presentation.components.TabbedDialogPaddings
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.launch
+import tachiyomi.i18n.MR
+import tachiyomi.i18n.kmk.KMR
+import tachiyomi.presentation.core.components.CheckboxItem
+import tachiyomi.presentation.core.components.HeadingItem
+import tachiyomi.presentation.core.components.SelectItem
+import tachiyomi.presentation.core.components.SettingsChipRow
+import tachiyomi.presentation.core.components.SettingsItemsPaddings
+import tachiyomi.presentation.core.components.Pill
+import tachiyomi.presentation.core.components.SliderItem
+import tachiyomi.presentation.core.components.material.Slider
+import tachiyomi.presentation.core.i18n.stringResource
 import kotlin.math.roundToInt
 
-@OptIn(ExperimentalMaterial3Api::class)
+private enum class PreviewSlider {
+    FONT_SIZE,
+    LINE_HEIGHT,
+    HORIZONTAL_PADDING,
+    VERTICAL_PADDING,
+    CHARACTER_SPACING,
+    PARAGRAPH_SPACING,
+    TAP_ZONE,
+}
+
 @Composable
 fun AppearanceSheet(
     viewModel: ReaderViewModel,
     additionalSettings: @Composable ColumnScope.() -> Unit = {},
+    onPreviewStateChanged: (hideHud: Boolean, showTapZones: Boolean) -> Unit = { _, _ -> },
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
-    val scrollState = rememberScrollState()
     val scope = rememberCoroutineScope()
 
     var importedFonts by remember { mutableStateOf(FontManager.getImportedFonts(context)) }
     val allFonts = remember(importedFonts) { FontManager.defaultFonts + importedFonts }
+
+    var activePreviewSlider by remember { mutableStateOf<PreviewSlider?>(null) }
+    val isPreviewing = activePreviewSlider != null
+    val isAdjustingTapZone = activePreviewSlider == PreviewSlider.TAP_ZONE
+    val onPreviewChange: (PreviewSlider, Boolean) -> Unit = { slider, active ->
+        activePreviewSlider = when {
+            active -> slider
+            activePreviewSlider == slider -> null
+            else -> activePreviewSlider
+        }
+    }
+    LaunchedEffect(isPreviewing, isAdjustingTapZone) {
+        onPreviewStateChanged(isPreviewing, isAdjustingTapZone)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onPreviewStateChanged(false, false) }
+    }
+    val chromeAlpha by animateFloatAsState(
+        targetValue = if (isPreviewing) 0f else 1f,
+        animationSpec = tween(durationMillis = 150),
+        label = "sheetChromeAlpha",
+    )
 
     var isImporting by remember { mutableStateOf(false) }
     var showCustomThemeDialog by remember { mutableStateOf(false) }
@@ -100,7 +164,6 @@ fun AppearanceSheet(
     var renameTarget by remember { mutableStateOf<CustomReaderTheme?>(null) }
     var deleteTarget by remember { mutableStateOf<CustomReaderTheme?>(null) }
     var renameInput by remember { mutableStateOf("") }
-    var einkExpanded by remember { mutableStateOf(false) }
 
     val fontPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -117,80 +180,53 @@ fun AppearanceSheet(
         }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp)
-                .padding(bottom = 32.dp)
-                .verticalScroll(scrollState),
-            verticalArrangement = Arrangement.spacedBy(24.dp),
-        ) {
-            Text(
-                "Appearance",
-                style = MaterialTheme.typography.headlineSmall,
-                modifier = Modifier.padding(top = 16.dp),
-            )
+    val tabTitles = persistentListOf(
+        stringResource(KMR.strings.novel_tab_appearance),
+        stringResource(KMR.strings.novel_tab_layout),
+        stringResource(KMR.strings.novel_tab_general),
+    )
+    val pagerState = rememberPagerState { tabTitles.size }
 
-            // Theme (moved to top)
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Theme", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                val currentCustomTheme = viewModel.customThemes.find { it.backgroundColor == viewModel.customBackgroundColor && it.textColor == viewModel.customTextColor }
-                    ?: CustomReaderTheme(
-                        backgroundColor = viewModel.customBackgroundColor,
-                        textColor = viewModel.customTextColor,
-                    )
-                val customThemeChoices = remember(
-                    viewModel.customThemes,
-                    viewModel.theme,
-                    viewModel.customBackgroundColor,
-                    viewModel.customTextColor,
-                ) {
-                    if (viewModel.theme == Theme.CUSTOM && currentCustomTheme !in viewModel.customThemes) {
-                        listOf(currentCustomTheme) + viewModel.customThemes
-                    } else {
-                        viewModel.customThemes
-                    }
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    readerThemeOptions.forEach { option ->
-                        ReaderThemeSwatchButton(
-                            label = option.label,
-                            backgroundColor = option.backgroundColor,
-                            textColor = option.textColor,
-                            splitBackgroundColor = option.splitBackgroundColor,
-                            selected = viewModel.theme == option.theme,
-                            onClick = { viewModel.updateTheme(option.theme) },
-                        )
-                    }
-                    customThemeChoices.forEachIndexed { index, customTheme ->
-                        ReaderThemeSwatchButton(
-                            label = customTheme.name.ifBlank { "Custom ${index + 1}" },
-                            backgroundColor = customTheme.backgroundColor,
-                            textColor = customTheme.textColor,
-                            selected = viewModel.theme == Theme.CUSTOM &&
-                                viewModel.customBackgroundColor == customTheme.backgroundColor &&
-                                viewModel.customTextColor == customTheme.textColor,
-                            onClick = { viewModel.applyCustomTheme(customTheme) },
-                            onLongClick = {
-                                renameTarget = customTheme
-                                renameInput = customTheme.name
-                            },
-                            onDeleteClick = { deleteTarget = customTheme },
-                        )
-                    }
-                    AddThemeButton(
-                        onClick = {
+    BoxWithConstraints {
+        TabbedDialog(
+            modifier = Modifier.heightIn(max = maxHeight * 0.78f),
+            onDismissRequest = onDismiss,
+            tabTitles = tabTitles,
+            pagerState = pagerState,
+            enableSwipeDismiss = !isPreviewing,
+            chromeAlpha = chromeAlpha,
+        ) { page ->
+            val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
+            LaunchedEffect(isPreviewing) {
+                dialogWindow?.setDimAmount(if (isPreviewing) 0f else 0.5f)
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState(), enabled = !isPreviewing)
+                    .padding(vertical = TabbedDialogPaddings.Vertical),
+            ) {
+                when (page) {
+                    0 -> AppearanceTab(
+                        viewModel = viewModel,
+                        allFonts = allFonts,
+                        importedFonts = importedFonts,
+                        isImporting = isImporting,
+                        activePreviewSlider = activePreviewSlider,
+                        chromeAlpha = chromeAlpha,
+                        onPreviewChange = onPreviewChange,
+                        onImportFont = {
+                            fontPickerLauncher.launch(
+                                arrayOf("application/font-ttf", "application/x-font-ttf", "font/ttf", "application/octet-stream"),
+                            )
+                        },
+                        onDeleteFont = { font ->
+                            FontManager.deleteFont(context, font)
+                            importedFonts = FontManager.getImportedFonts(context)
+                            viewModel.updateSelectedFont(FontManager.defaultFonts.first())
+                        },
+                        onAddTheme = {
                             draftThemeName = ""
                             draftBackgroundColor = viewModel.customBackgroundColor
                             draftTextColor = viewModel.customTextColor
@@ -198,518 +234,29 @@ fun AppearanceSheet(
                             draftTextInput = colorToHex(viewModel.customTextColor)
                             showCustomThemeDialog = true
                         },
+                        onRenameTheme = { theme ->
+                            renameTarget = theme
+                            renameInput = theme.name
+                        },
+                        onDeleteTheme = { theme -> deleteTarget = theme },
                     )
-                }
 
-                if (viewModel.theme == Theme.SYSTEM) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                    ) {
-                        Text("System uses Sepia", style = MaterialTheme.typography.bodyMedium)
-                        Switch(
-                            checked = viewModel.systemLightSepia,
-                            onCheckedChange = { viewModel.updateSystemLightSepia(it) },
-                        )
-                    }
-                }
-            }
-
-            // Layout Mode
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Mode", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    SegmentedButton(
-                        selected = !viewModel.continuousMode,
-                        onClick = { viewModel.updateContinuousMode(false) },
-                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                    ) {
-                        Text("Paginated")
-                    }
-                    SegmentedButton(
-                        selected = viewModel.continuousMode,
-                        onClick = { viewModel.updateContinuousMode(true) },
-                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                    ) {
-                        Text("Continuous")
-                    }
-                }
-            }
-
-            // Typography
-            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                Text("Typography", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-
-                // Font Family
-                var fontExpanded by remember { mutableStateOf(false) }
-                ExposedDropdownMenuBox(
-                    expanded = fontExpanded,
-                    onExpandedChange = { fontExpanded = it },
-                ) {
-                    OutlinedTextField(
-                        value = viewModel.selectedFont,
-                        onValueChange = {},
-                        readOnly = true,
-                        label = { Text("Font Family") },
-                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = fontExpanded) },
-                        modifier = Modifier.menuAnchor().fillMaxWidth(),
+                    1 -> LayoutTab(
+                        viewModel = viewModel,
+                        activePreviewSlider = activePreviewSlider,
+                        chromeAlpha = chromeAlpha,
+                        onPreviewChange = onPreviewChange,
                     )
-                    ExposedDropdownMenu(
-                        expanded = fontExpanded,
-                        onDismissRequest = { fontExpanded = false },
-                    ) {
-                        allFonts.forEach { font ->
-                            DropdownMenuItem(
-                                text = { Text(font) },
-                                onClick = {
-                                    viewModel.updateSelectedFont(font)
-                                    fontExpanded = false
-                                },
-                            )
-                        }
-                    }
-                }
 
-                // Import Font Button
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = { fontPickerLauncher.launch(arrayOf("application/font-ttf", "application/x-font-ttf", "font/ttf", "application/octet-stream")) },
-                        modifier = Modifier.weight(1f),
-                        enabled = !isImporting,
-                    ) {
-                        if (isImporting) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp,
-                            )
-                        } else {
-                            Text("Import Font")
-                        }
-                    }
-
-                    // Delete imported font button
-                    if (importedFonts.contains(viewModel.selectedFont)) {
-                        OutlinedButton(
-                            onClick = {
-                                FontManager.deleteFont(context, viewModel.selectedFont)
-                                importedFonts = FontManager.getImportedFonts(context)
-                                viewModel.updateSelectedFont(FontManager.defaultFonts.first())
-                            },
-                            modifier = Modifier.weight(1f),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = MaterialTheme.colorScheme.error,
-                            ),
-                        ) {
-                            Text("Delete Font")
-                        }
-                    }
-                }
-
-                // Font Size
-                Column {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text("Font Size", style = MaterialTheme.typography.bodyMedium)
-                        Text("${if (viewModel.fontSize % 1.0 == 0.0) viewModel.fontSize.toInt() else viewModel.fontSize}px", style = MaterialTheme.typography.bodyMedium)
-                    }
-                    Slider(
-                        value = viewModel.fontSize.toFloat(),
-                        onValueChange = { viewModel.updateFontSize((it * 2f).roundToInt() / 2.0) },
-                        valueRange = 12f..72f,
-                        steps = 119,
-                    )
-                }
-
-                // Line Height
-                Column {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text("Line Height", style = MaterialTheme.typography.bodyMedium)
-                        Text("%.2f".format(viewModel.lineHeight), style = MaterialTheme.typography.bodyMedium)
-                    }
-                    Slider(
-                        value = viewModel.lineHeight.toFloat(),
-                        onValueChange = { viewModel.updateLineHeight((it * 20f).roundToInt() / 20.0) },
-                        valueRange = 1.0f..2.5f,
-                        steps = 29,
-                    )
-                }
-
-                // Hide Furigana
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                ) {
-                    Text("Hide Furigana", style = MaterialTheme.typography.bodyMedium)
-                    Switch(
-                        checked = viewModel.hideFurigana,
-                        onCheckedChange = { viewModel.updateHideFurigana(it) },
-                    )
-                }
-
-                // Keep screen on
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                ) {
-                    Text("Keep screen on", style = MaterialTheme.typography.bodyMedium)
-                    Switch(
-                        checked = viewModel.keepScreenOn,
-                        onCheckedChange = { viewModel.updateKeepScreenOn(it) },
+                    2 -> GeneralTab(
+                        viewModel = viewModel,
+                        activePreviewSlider = activePreviewSlider,
+                        chromeAlpha = chromeAlpha,
+                        onPreviewChange = onPreviewChange,
+                        additionalSettings = additionalSettings,
                     )
                 }
             }
-
-            // Margins
-            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                Text("Margins", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-
-                Column {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text("Horizontal Padding", style = MaterialTheme.typography.bodyMedium)
-                        Text("${if (viewModel.horizontalPadding % 1.0 == 0.0) viewModel.horizontalPadding.toInt() else viewModel.horizontalPadding}%", style = MaterialTheme.typography.bodyMedium)
-                    }
-                    Slider(
-                        value = viewModel.horizontalPadding.toFloat(),
-                        onValueChange = { viewModel.updateHorizontalPadding((it * 2f).roundToInt() / 2.0) },
-                        valueRange = 0f..50f,
-                        steps = 99,
-                    )
-                }
-
-                Column {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text("Vertical Padding", style = MaterialTheme.typography.bodyMedium)
-                        Text("${if (viewModel.verticalPadding % 1.0 == 0.0) viewModel.verticalPadding.toInt() else viewModel.verticalPadding}%", style = MaterialTheme.typography.bodyMedium)
-                    }
-                    Slider(
-                        value = viewModel.verticalPadding.toFloat(),
-                        onValueChange = { viewModel.updateVerticalPadding((it * 2f).roundToInt() / 2.0) },
-                        valueRange = 0f..50f,
-                        steps = 99,
-                    )
-                }
-            }
-
-            // Layout Settings
-            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                Text("Layout", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-
-                // Writing Mode
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Writing Mode", style = MaterialTheme.typography.labelMedium)
-                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                        SegmentedButton(
-                            selected = viewModel.verticalWriting,
-                            onClick = { viewModel.updateVerticalWriting(true) },
-                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                        ) {
-                            Text("Vertical")
-                        }
-                        SegmentedButton(
-                            selected = !viewModel.verticalWriting,
-                            onClick = { viewModel.updateVerticalWriting(false) },
-                            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                        ) {
-                            Text("Horizontal")
-                        }
-                    }
-                }
-
-                // Tap Zone Size
-                Column {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text("Tap Zone Size (Navigation)", style = MaterialTheme.typography.bodyMedium)
-                        Text("${viewModel.tapZonePercent}%", style = MaterialTheme.typography.bodyMedium)
-                    }
-                    Slider(
-                        value = viewModel.tapZonePercent.toFloat(),
-                        onValueChange = { viewModel.updateTapZonePercent(it.roundToInt()) },
-                        valueRange = 0f..40f,
-                        steps = 39,
-                    )
-                }
-
-                // Advanced Header
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { viewModel.updateLayoutAdvanced(!viewModel.layoutAdvanced) }
-                        .padding(vertical = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                ) {
-                    Text("Advanced", style = MaterialTheme.typography.bodyMedium)
-                    Icon(
-                        imageVector = if (viewModel.layoutAdvanced) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                        contentDescription = if (viewModel.layoutAdvanced) "Collapse" else "Expand",
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
-                }
-
-                // Advanced settings - only visible when enabled
-                if (viewModel.layoutAdvanced) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
-                    ) {
-                        // Avoid Page Break
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                        ) {
-                            Text("Avoid Page Break", style = MaterialTheme.typography.bodySmall)
-                            Switch(
-                                checked = viewModel.avoidPageBreak,
-                                onCheckedChange = { viewModel.updateAvoidPageBreak(it) },
-                                modifier = Modifier.scale(0.85f),
-                            )
-                        }
-
-                        // Justify Text
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                        ) {
-                            Text("Justify Text", style = MaterialTheme.typography.bodySmall)
-                            Switch(
-                                checked = viewModel.justifyText,
-                                onCheckedChange = { viewModel.updateJustifyText(it) },
-                                modifier = Modifier.scale(0.85f),
-                            )
-                        }
-
-                        // Character Spacing
-                        Column {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text("Character Spacing", style = MaterialTheme.typography.bodySmall)
-                                Text("%.2f".format(viewModel.characterSpacing), style = MaterialTheme.typography.bodySmall)
-                            }
-                            Slider(
-                                value = viewModel.characterSpacing.toFloat(),
-                                onValueChange = { viewModel.updateCharacterSpacing((it * 20f).roundToInt() / 20.0) },
-                                valueRange = 0f..0.5f,
-                                steps = 9,
-                            )
-                        }
-
-                        // Paragraph Spacing
-                        Column {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text("Paragraph Spacing", style = MaterialTheme.typography.bodySmall)
-                                Text("%.2f em".format(viewModel.paragraphSpacing), style = MaterialTheme.typography.bodySmall)
-                            }
-                            Slider(
-                                value = viewModel.paragraphSpacing.toFloat(),
-                                onValueChange = { viewModel.updateParagraphSpacing((it * 20f).roundToInt() / 20.0) },
-                                valueRange = 0f..2f,
-                                steps = 39,
-                            )
-                        }
-                    }
-                }
-            }
-
-            // E-Ink
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { einkExpanded = !einkExpanded }
-                        .padding(vertical = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                ) {
-                    Text("E-Ink", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                    Icon(
-                        imageVector = if (einkExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                        contentDescription = if (einkExpanded) "Collapse" else "Expand",
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
-                }
-
-                if (einkExpanded) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
-                    ) {
-                        // Refresh on page turn
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                        ) {
-                            Text("Refresh on page turn", style = MaterialTheme.typography.bodyMedium)
-                            Switch(
-                                checked = viewModel.einkRefreshOnPageTurn,
-                                onCheckedChange = { viewModel.updateEinkRefreshOnPageTurn(it) },
-                            )
-                        }
-
-                        // Refresh on scroll/movement
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                        ) {
-                            Text("Refresh on scroll", style = MaterialTheme.typography.bodyMedium)
-                            Switch(
-                                checked = viewModel.einkRefreshOnScroll,
-                                onCheckedChange = { viewModel.updateEinkRefreshOnScroll(it) },
-                            )
-                        }
-
-                        if (viewModel.einkRefreshOnPageTurn) {
-// Duration
-                                Column {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                    ) {
-                                        Text("Duration", style = MaterialTheme.typography.bodyMedium)
-                                        Text("${viewModel.einkRefreshDurationMillis} ms", style = MaterialTheme.typography.bodyMedium)
-                                    }
-                                    Slider(
-                                        value = (viewModel.einkRefreshDurationMillis / 100).toFloat(),
-                                        onValueChange = { viewModel.updateEinkRefreshDurationMillis((it * 100).roundToInt()) },
-                                        valueRange = 1f..15f,
-                                        steps = 14,
-                                    )
-                                }
-
-                                // Delay
-                                Column {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                    ) {
-                                        Text("Delay", style = MaterialTheme.typography.bodyMedium)
-                                        Text("${viewModel.einkRefreshDelayMillis} ms", style = MaterialTheme.typography.bodyMedium)
-                                    }
-                                    Slider(
-                                        value = (viewModel.einkRefreshDelayMillis / 100).toFloat(),
-                                        onValueChange = { viewModel.updateEinkRefreshDelayMillis((it * 100).roundToInt()) },
-                                        valueRange = 0f..10f,
-                                        steps = 10,
-                                    )
-                                }
-
-                            // Interval
-                            Column {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Text("Every Nth page", style = MaterialTheme.typography.bodyMedium)
-                                    Text("${viewModel.einkRefreshPageInterval}", style = MaterialTheme.typography.bodyMedium)
-                                }
-                                Slider(
-                                    value = viewModel.einkRefreshPageInterval.toFloat(),
-                                    onValueChange = { viewModel.updateEinkRefreshPageInterval(it.roundToInt()) },
-                                    valueRange = 1f..10f,
-                                    steps = 9,
-                                )
-                            }
-
-                            // Color
-                            Text("Refresh color", style = MaterialTheme.typography.bodyMedium)
-                            val einkColor = runCatching { EinkRefreshColor.valueOf(viewModel.einkRefreshColor) }
-                                .getOrDefault(EinkRefreshColor.BLACK)
-                            val einkColorOptions = listOf(
-                                EinkRefreshColor.BLACK to "Black",
-                                EinkRefreshColor.WHITE to "White",
-                                EinkRefreshColor.WHITE_BLACK to "White→Black",
-                            )
-                            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                                einkColorOptions.forEachIndexed { index, (value, label) ->
-                                    SegmentedButton(
-                                        selected = einkColor == value,
-                                        onClick = { viewModel.updateEinkRefreshColor(value.name) },
-                                        shape = SegmentedButtonDefaults.itemShape(index = index, count = einkColorOptions.size),
-                                    ) {
-                                        Text(label)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Storage
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Storage", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                Column {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text("Chapter Cache Size", style = MaterialTheme.typography.bodyMedium)
-                        Text("${viewModel.chapterCacheSizeMb} MB", style = MaterialTheme.typography.bodyMedium)
-                    }
-                    Slider(
-                        value = viewModel.chapterCacheSizeMb.toFloat(),
-                        onValueChange = { viewModel.updateChapterCacheSizeMb((it / 10f).roundToInt() * 10) },
-                        valueRange = 10f..1000f,
-                        steps = 98,
-                    )
-                }
-            }
-
-            // Statistics
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Statistics", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                val statsOptions = listOf(
-                    StatisticsAutostartMode.OFF to "Off",
-                    StatisticsAutostartMode.ON to "On open",
-                    StatisticsAutostartMode.PAGETURN to "On page turn",
-                )
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    statsOptions.forEachIndexed { index, (mode, label) ->
-                        SegmentedButton(
-                            selected = viewModel.statisticsAutostartMode == mode,
-                            onClick = { viewModel.updateStatisticsAutostartMode(mode) },
-                            shape = SegmentedButtonDefaults.itemShape(index = index, count = statsOptions.size),
-                        ) {
-                            Text(label)
-                        }
-                    }
-                }
-            }
-
-            // Additional app-side settings (like volume buttons)
-            additionalSettings()
         }
     }
 
@@ -746,15 +293,15 @@ fun AppearanceSheet(
     renameTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { renameTarget = null },
-            title = { Text("Rename theme") },
+            title = { Text(stringResource(KMR.strings.novel_theme_rename_title)) },
             text = {
                 OutlinedTextField(
                     value = renameInput,
                     onValueChange = { renameInput = it },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
-                    label = { Text("Theme name") },
-                    placeholder = { Text("Enter a name") },
+                    label = { Text(stringResource(KMR.strings.novel_theme_name_label)) },
+                    placeholder = { Text(stringResource(KMR.strings.novel_theme_name_placeholder)) },
                 )
             },
             confirmButton = {
@@ -764,37 +311,573 @@ fun AppearanceSheet(
                         renameTarget = null
                     },
                     enabled = renameInput.isNotBlank(),
-                ) { Text("Rename") }
+                ) { Text(stringResource(KMR.strings.novel_action_rename)) }
             },
             dismissButton = {
-                TextButton(onClick = { renameTarget = null }) { Text("Cancel") }
+                TextButton(onClick = { renameTarget = null }) { Text(stringResource(MR.strings.action_cancel)) }
             },
         )
     }
 
     deleteTarget?.let { target ->
+        val displayName = target.name.ifBlank { stringResource(KMR.strings.novel_theme_custom) }
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
-            title = { Text("Delete theme") },
-            text = { Text("Delete \"${target.name.ifBlank { "Custom theme" }}\"?") },
+            title = { Text(stringResource(KMR.strings.novel_theme_delete_title)) },
+            text = { Text(stringResource(KMR.strings.novel_theme_delete_confirm, displayName)) },
             confirmButton = {
                 TextButton(
                     onClick = {
                         viewModel.deleteCustomTheme(target)
                         deleteTarget = null
                     },
-                ) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                ) { Text(stringResource(MR.strings.action_delete), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
-                TextButton(onClick = { deleteTarget = null }) { Text("Cancel") }
+                TextButton(onClick = { deleteTarget = null }) { Text(stringResource(MR.strings.action_cancel)) }
             },
         )
     }
 }
 
+@Composable
+private fun AppearanceTab(
+    viewModel: ReaderViewModel,
+    allFonts: List<String>,
+    importedFonts: List<String>,
+    isImporting: Boolean,
+    activePreviewSlider: PreviewSlider?,
+    chromeAlpha: Float,
+    onPreviewChange: (PreviewSlider, Boolean) -> Unit,
+    onImportFont: () -> Unit,
+    onDeleteFont: (String) -> Unit,
+    onAddTheme: () -> Unit,
+    onRenameTheme: (CustomReaderTheme) -> Unit,
+    onDeleteTheme: (CustomReaderTheme) -> Unit,
+) {
+    Column(modifier = Modifier.graphicsLayer { alpha = chromeAlpha }) {
+        HeadingItem(MR.strings.pref_reader_theme)
+
+        val currentCustomTheme = viewModel.customThemes.find {
+            it.backgroundColor == viewModel.customBackgroundColor && it.textColor == viewModel.customTextColor
+        } ?: CustomReaderTheme(
+            backgroundColor = viewModel.customBackgroundColor,
+            textColor = viewModel.customTextColor,
+        )
+        val customThemeChoices = remember(
+            viewModel.customThemes,
+            viewModel.theme,
+            viewModel.customBackgroundColor,
+            viewModel.customTextColor,
+        ) {
+            if (viewModel.theme == Theme.CUSTOM && currentCustomTheme !in viewModel.customThemes) {
+                listOf(currentCustomTheme) + viewModel.customThemes
+            } else {
+                viewModel.customThemes
+            }
+        }
+
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = SettingsItemsPaddings.Horizontal, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            itemsIndexed(readerThemeOptions) { _, option ->
+                ReaderThemeSwatchButton(
+                    label = stringResource(option.labelRes),
+                    backgroundColor = option.backgroundColor,
+                    textColor = option.textColor,
+                    splitBackgroundColor = option.splitBackgroundColor,
+                    selected = viewModel.theme == option.theme,
+                    onClick = { viewModel.updateTheme(option.theme) },
+                )
+            }
+            itemsIndexed(customThemeChoices) { index, customTheme ->
+                ReaderThemeSwatchButton(
+                    label = customTheme.name.ifBlank {
+                        stringResource(KMR.strings.novel_theme_custom_indexed, index + 1)
+                    },
+                    backgroundColor = customTheme.backgroundColor,
+                    textColor = customTheme.textColor,
+                    selected = viewModel.theme == Theme.CUSTOM &&
+                        viewModel.customBackgroundColor == customTheme.backgroundColor &&
+                        viewModel.customTextColor == customTheme.textColor,
+                    onClick = { viewModel.applyCustomTheme(customTheme) },
+                    onLongClick = { onRenameTheme(customTheme) },
+                    onDeleteClick = { onDeleteTheme(customTheme) },
+                )
+            }
+            item {
+                AddThemeButton(onClick = onAddTheme)
+            }
+        }
+
+        if (viewModel.theme == Theme.SYSTEM) {
+            CheckboxItem(
+                label = stringResource(KMR.strings.novel_system_uses_sepia),
+                checked = viewModel.systemLightSepia,
+                onClick = { viewModel.updateSystemLightSepia(!viewModel.systemLightSepia) },
+            )
+        }
+
+        HeadingItem(KMR.strings.novel_typography)
+
+        val selectedFontIndex = allFonts.indexOf(viewModel.selectedFont).coerceAtLeast(0)
+        SelectItem(
+            label = stringResource(KMR.strings.novel_font_family),
+            options = allFonts.toTypedArray(),
+            selectedIndex = selectedFontIndex,
+            onSelect = { index -> viewModel.updateSelectedFont(allFonts[index]) },
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = SettingsItemsPaddings.Horizontal, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedButton(
+                onClick = onImportFont,
+                modifier = Modifier.weight(1f),
+                enabled = !isImporting,
+            ) {
+                if (isImporting) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                } else {
+                    Text(stringResource(KMR.strings.novel_import_font))
+                }
+            }
+            if (importedFonts.contains(viewModel.selectedFont)) {
+                OutlinedButton(
+                    onClick = { onDeleteFont(viewModel.selectedFont) },
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                ) {
+                    Text(stringResource(KMR.strings.novel_delete_font))
+                }
+            }
+        }
+    }
+
+    val fontSizeHalfSteps = (viewModel.fontSize * 2.0).roundToInt().coerceIn(24, 144)
+    PreviewSliderItem(
+        id = PreviewSlider.FONT_SIZE,
+        activePreviewSlider = activePreviewSlider,
+        chromeAlpha = chromeAlpha,
+        value = fontSizeHalfSteps,
+        valueRange = 24..144,
+        label = stringResource(KMR.strings.novel_font_size),
+        valueString = if (fontSizeHalfSteps % 2 == 0) "${fontSizeHalfSteps / 2}px" else "${fontSizeHalfSteps / 2.0}px",
+        onChange = { viewModel.updateFontSize(it / 2.0) },
+        onPreviewChange = onPreviewChange,
+    )
+
+    val lineHeightSteps = (viewModel.lineHeight * 20.0).roundToInt().coerceIn(20, 50)
+    PreviewSliderItem(
+        id = PreviewSlider.LINE_HEIGHT,
+        activePreviewSlider = activePreviewSlider,
+        chromeAlpha = chromeAlpha,
+        value = lineHeightSteps,
+        valueRange = 20..50,
+        label = stringResource(KMR.strings.novel_line_height),
+        valueString = "%.2f".format(lineHeightSteps / 20.0),
+        onChange = { viewModel.updateLineHeight(it / 20.0) },
+        onPreviewChange = onPreviewChange,
+    )
+
+    Box(modifier = Modifier.graphicsLayer { alpha = chromeAlpha }) {
+        CheckboxItem(
+            label = stringResource(KMR.strings.novel_hide_furigana),
+            checked = viewModel.hideFurigana,
+            onClick = { viewModel.updateHideFurigana(!viewModel.hideFurigana) },
+        )
+    }
+}
+
+@Composable
+private fun LayoutTab(
+    viewModel: ReaderViewModel,
+    activePreviewSlider: PreviewSlider?,
+    chromeAlpha: Float,
+    onPreviewChange: (PreviewSlider, Boolean) -> Unit,
+) {
+    Column(modifier = Modifier.graphicsLayer { alpha = chromeAlpha }) {
+        SettingsChipRow(KMR.strings.novel_mode) {
+            FilterChip(
+                selected = !viewModel.continuousMode,
+                onClick = { viewModel.updateContinuousMode(false) },
+                label = { Text(stringResource(KMR.strings.novel_mode_paginated)) },
+            )
+            FilterChip(
+                selected = viewModel.continuousMode,
+                onClick = { viewModel.updateContinuousMode(true) },
+                label = { Text(stringResource(KMR.strings.novel_mode_continuous)) },
+            )
+        }
+
+        SettingsChipRow(KMR.strings.novel_writing_mode) {
+            FilterChip(
+                selected = viewModel.verticalWriting,
+                onClick = { viewModel.updateVerticalWriting(true) },
+                label = { Text(stringResource(KMR.strings.novel_writing_vertical)) },
+            )
+            FilterChip(
+                selected = !viewModel.verticalWriting,
+                onClick = { viewModel.updateVerticalWriting(false) },
+                label = { Text(stringResource(KMR.strings.novel_writing_horizontal)) },
+            )
+        }
+
+        HeadingItem(KMR.strings.novel_margins)
+    }
+
+    val hPadSteps = (viewModel.horizontalPadding * 2.0).roundToInt().coerceIn(0, 100)
+    PreviewSliderItem(
+        id = PreviewSlider.HORIZONTAL_PADDING,
+        activePreviewSlider = activePreviewSlider,
+        chromeAlpha = chromeAlpha,
+        value = hPadSteps,
+        valueRange = 0..100,
+        label = stringResource(KMR.strings.novel_horizontal_padding),
+        valueString = if (hPadSteps % 2 == 0) "${hPadSteps / 2}%" else "${hPadSteps / 2.0}%",
+        onChange = { viewModel.updateHorizontalPadding(it / 2.0) },
+        onPreviewChange = onPreviewChange,
+    )
+
+    val vPadSteps = (viewModel.verticalPadding * 2.0).roundToInt().coerceIn(0, 100)
+    PreviewSliderItem(
+        id = PreviewSlider.VERTICAL_PADDING,
+        activePreviewSlider = activePreviewSlider,
+        chromeAlpha = chromeAlpha,
+        value = vPadSteps,
+        valueRange = 0..100,
+        label = stringResource(KMR.strings.novel_vertical_padding),
+        valueString = if (vPadSteps % 2 == 0) "${vPadSteps / 2}%" else "${vPadSteps / 2.0}%",
+        onChange = { viewModel.updateVerticalPadding(it / 2.0) },
+        onPreviewChange = onPreviewChange,
+    )
+
+    Column(modifier = Modifier.graphicsLayer { alpha = chromeAlpha }) {
+        CheckboxItem(
+            label = stringResource(KMR.strings.novel_advanced),
+            checked = viewModel.layoutAdvanced,
+            onClick = { viewModel.updateLayoutAdvanced(!viewModel.layoutAdvanced) },
+        )
+
+        if (viewModel.layoutAdvanced) {
+            CheckboxItem(
+                label = stringResource(KMR.strings.novel_avoid_page_break),
+                checked = viewModel.avoidPageBreak,
+                onClick = { viewModel.updateAvoidPageBreak(!viewModel.avoidPageBreak) },
+            )
+            CheckboxItem(
+                label = stringResource(KMR.strings.novel_justify_text),
+                checked = viewModel.justifyText,
+                onClick = { viewModel.updateJustifyText(!viewModel.justifyText) },
+            )
+        }
+    }
+
+    if (viewModel.layoutAdvanced) {
+        val charSteps = (viewModel.characterSpacing * 20.0).roundToInt().coerceIn(0, 10)
+        PreviewSliderItem(
+            id = PreviewSlider.CHARACTER_SPACING,
+            activePreviewSlider = activePreviewSlider,
+            chromeAlpha = chromeAlpha,
+            value = charSteps,
+            valueRange = 0..10,
+            label = stringResource(KMR.strings.novel_character_spacing),
+            valueString = "%.2f".format(charSteps / 20.0),
+            onChange = { viewModel.updateCharacterSpacing(it / 20.0) },
+            onPreviewChange = onPreviewChange,
+        )
+
+        val paraSteps = (viewModel.paragraphSpacing * 20.0).roundToInt().coerceIn(0, 40)
+        PreviewSliderItem(
+            id = PreviewSlider.PARAGRAPH_SPACING,
+            activePreviewSlider = activePreviewSlider,
+            chromeAlpha = chromeAlpha,
+            value = paraSteps,
+            valueRange = 0..40,
+            label = stringResource(KMR.strings.novel_paragraph_spacing),
+            valueString = "%.2f em".format(paraSteps / 20.0),
+            onChange = { viewModel.updateParagraphSpacing(it / 20.0) },
+            onPreviewChange = onPreviewChange,
+        )
+    }
+}
+
+@Composable
+private fun GeneralTab(
+    viewModel: ReaderViewModel,
+    activePreviewSlider: PreviewSlider?,
+    chromeAlpha: Float,
+    onPreviewChange: (PreviewSlider, Boolean) -> Unit,
+    additionalSettings: @Composable ColumnScope.() -> Unit,
+) {
+    Column(modifier = Modifier.graphicsLayer { alpha = chromeAlpha }) {
+        HeadingItem(KMR.strings.novel_controls)
+
+        CheckboxItem(
+            label = stringResource(KMR.strings.novel_keep_screen_on),
+            checked = viewModel.keepScreenOn,
+            onClick = { viewModel.updateKeepScreenOn(!viewModel.keepScreenOn) },
+        )
+
+        SettingsChipRow(KMR.strings.novel_tap_hud_zone) {
+            listOf(
+                NovelTapHudZone.EDGES to KMR.strings.novel_tap_hud_edges,
+                NovelTapHudZone.CENTER to KMR.strings.novel_tap_hud_center,
+                NovelTapHudZone.BOTH to KMR.strings.novel_tap_hud_both,
+            ).forEach { (zone, labelRes) ->
+                FilterChip(
+                    selected = viewModel.tapHudZone == zone,
+                    onClick = { viewModel.updateTapHudZone(zone) },
+                    label = { Text(stringResource(labelRes)) },
+                )
+            }
+        }
+    }
+
+    PreviewSliderItem(
+        id = PreviewSlider.TAP_ZONE,
+        activePreviewSlider = activePreviewSlider,
+        chromeAlpha = chromeAlpha,
+        value = viewModel.tapZonePercent.coerceIn(0, 40),
+        valueRange = 0..40,
+        label = stringResource(KMR.strings.novel_tap_zone_size),
+        valueString = "${viewModel.tapZonePercent}%",
+        onChange = { viewModel.updateTapZonePercent(it) },
+        onPreviewChange = onPreviewChange,
+    )
+
+    Column(modifier = Modifier.graphicsLayer { alpha = chromeAlpha }) {
+        CheckboxItem(
+            label = stringResource(KMR.strings.novel_invert_tap_zones),
+            checked = viewModel.invertTapZones,
+            onClick = { viewModel.updateInvertTapZones(!viewModel.invertTapZones) },
+        )
+
+        HeadingItem(KMR.strings.novel_progress_bar)
+
+        CheckboxItem(
+            label = stringResource(KMR.strings.novel_show_progress_bar),
+            checked = viewModel.showPageNumber,
+            onClick = { viewModel.updateShowPageNumber(!viewModel.showPageNumber) },
+        )
+
+        if (viewModel.showPageNumber) {
+            FlowRow(
+                modifier = Modifier.padding(
+                    horizontal = SettingsItemsPaddings.Horizontal,
+                    vertical = 2.dp,
+                ),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilterChip(
+                    selected = viewModel.progressFormat == NovelProgressFormat.PAGES,
+                    onClick = { viewModel.updateProgressFormat(NovelProgressFormat.PAGES) },
+                    label = { Text(stringResource(KMR.strings.novel_progress_pages)) },
+                )
+                FilterChip(
+                    selected = viewModel.progressFormat == NovelProgressFormat.CHARACTERS,
+                    onClick = { viewModel.updateProgressFormat(NovelProgressFormat.CHARACTERS) },
+                    label = { Text(stringResource(KMR.strings.novel_progress_characters)) },
+                )
+            }
+            FlowRow(
+                modifier = Modifier.padding(
+                    start = SettingsItemsPaddings.Horizontal,
+                    end = SettingsItemsPaddings.Horizontal,
+                    bottom = SettingsItemsPaddings.Vertical,
+                ),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilterChip(
+                    selected = viewModel.showProgressPercentage,
+                    onClick = { viewModel.updateShowProgressPercentage(!viewModel.showProgressPercentage) },
+                    label = { Text(stringResource(KMR.strings.novel_progress_percentage)) },
+                )
+                FilterChip(
+                    selected = viewModel.showProgressSpeed,
+                    onClick = { viewModel.updateShowProgressSpeed(!viewModel.showProgressSpeed) },
+                    label = { Text(stringResource(KMR.strings.novel_progress_speed)) },
+                )
+                FilterChip(
+                    selected = viewModel.showProgressTimeLeft,
+                    onClick = { viewModel.updateShowProgressTimeLeft(!viewModel.showProgressTimeLeft) },
+                    label = { Text(stringResource(KMR.strings.novel_progress_time_left)) },
+                )
+            }
+        }
+
+        Column(content = additionalSettings)
+
+        HeadingItem(KMR.strings.novel_eink)
+
+        CheckboxItem(
+            label = stringResource(KMR.strings.novel_eink_refresh_page),
+            checked = viewModel.einkRefreshOnPageTurn,
+            onClick = { viewModel.updateEinkRefreshOnPageTurn(!viewModel.einkRefreshOnPageTurn) },
+        )
+        CheckboxItem(
+            label = stringResource(KMR.strings.novel_eink_refresh_scroll),
+            checked = viewModel.einkRefreshOnScroll,
+            onClick = { viewModel.updateEinkRefreshOnScroll(!viewModel.einkRefreshOnScroll) },
+        )
+
+        if (viewModel.einkRefreshOnPageTurn) {
+            val durationSteps = (viewModel.einkRefreshDurationMillis / 100).coerceIn(1, 15)
+            SliderItem(
+                value = durationSteps,
+                valueRange = 1..15,
+                label = stringResource(KMR.strings.novel_eink_duration),
+                valueString = "${durationSteps * 100} ms",
+                onChange = { viewModel.updateEinkRefreshDurationMillis(it * 100) },
+            )
+
+            val delaySteps = (viewModel.einkRefreshDelayMillis / 100).coerceIn(0, 10)
+            SliderItem(
+                value = delaySteps,
+                valueRange = 0..10,
+                label = stringResource(KMR.strings.novel_eink_delay),
+                valueString = "${delaySteps * 100} ms",
+                onChange = { viewModel.updateEinkRefreshDelayMillis(it * 100) },
+            )
+
+            SliderItem(
+                value = viewModel.einkRefreshPageInterval.coerceIn(1, 10),
+                valueRange = 1..10,
+                label = stringResource(KMR.strings.novel_eink_interval),
+                valueString = "${viewModel.einkRefreshPageInterval}",
+                onChange = { viewModel.updateEinkRefreshPageInterval(it) },
+            )
+
+            val einkColor = runCatching { EinkRefreshColor.valueOf(viewModel.einkRefreshColor) }
+                .getOrDefault(EinkRefreshColor.BLACK)
+            SettingsChipRow(KMR.strings.novel_eink_color) {
+                listOf(
+                    EinkRefreshColor.BLACK to KMR.strings.novel_eink_color_black,
+                    EinkRefreshColor.WHITE to KMR.strings.novel_eink_color_white,
+                    EinkRefreshColor.WHITE_BLACK to KMR.strings.novel_eink_color_white_black,
+                ).forEach { (value, labelRes) ->
+                    FilterChip(
+                        selected = einkColor == value,
+                        onClick = { viewModel.updateEinkRefreshColor(value.name) },
+                        label = { Text(stringResource(labelRes)) },
+                    )
+                }
+            }
+        }
+
+        HeadingItem(KMR.strings.novel_storage)
+
+        val cacheSteps = (viewModel.chapterCacheSizeMb / 10).coerceIn(1, 100)
+        SliderItem(
+            value = cacheSteps,
+            valueRange = 1..100,
+            label = stringResource(KMR.strings.novel_chapter_cache_size),
+            valueString = "${cacheSteps * 10} MB",
+            onChange = { viewModel.updateChapterCacheSizeMb(it * 10) },
+        )
+
+        SettingsChipRow(KMR.strings.novel_stats_autostart) {
+            listOf(
+                StatisticsAutostartMode.OFF to KMR.strings.novel_stats_off,
+                StatisticsAutostartMode.ON to KMR.strings.novel_stats_on_open,
+                StatisticsAutostartMode.PAGETURN to KMR.strings.novel_stats_on_page_turn,
+            ).forEach { (mode, labelRes) ->
+                FilterChip(
+                    selected = viewModel.statisticsAutostartMode == mode,
+                    onClick = { viewModel.updateStatisticsAutostartMode(mode) },
+                    label = { Text(stringResource(labelRes)) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PreviewSliderItem(
+    id: PreviewSlider,
+    activePreviewSlider: PreviewSlider?,
+    chromeAlpha: Float,
+    value: Int,
+    valueRange: IntProgression,
+    label: String,
+    valueString: String,
+    onChange: (Int) -> Unit,
+    onPreviewChange: (PreviewSlider, Boolean) -> Unit,
+) {
+    val haptic = LocalHapticFeedback.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val isDragged by interactionSource.collectIsDraggedAsState()
+    val isAdjusting = isPressed || isDragged
+    val isThisActive = activePreviewSlider == id
+    val itemAlpha = if (isThisActive) 1f else chromeAlpha
+    val pillAlpha = if (isThisActive) 1f - chromeAlpha else 0f
+
+    LaunchedEffect(isAdjusting) {
+        onPreviewChange(id, isAdjusting)
+    }
+
+    val pillColor = MaterialTheme.colorScheme.surfaceContainerHigh
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer { alpha = itemAlpha }
+            .padding(horizontal = (SettingsItemsPaddings.Horizontal - 12.dp).coerceAtLeast(0.dp)),
+    ) {
+        // Floating pill appears behind the active slider while dragging so the rest
+        // of the sheet and backdrop dim can fade out without interrupting the gesture.
+        Surface(
+            modifier = Modifier
+                .matchParentSize()
+                .graphicsLayer { alpha = pillAlpha },
+            shape = RoundedCornerShape(24.dp),
+            color = pillColor.copy(alpha = 0.94f),
+            tonalElevation = 4.dp,
+        ) {}
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = SettingsItemsPaddings.Vertical),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                Pill(
+                    text = valueString,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = pillColor,
+                )
+            }
+            Slider(
+                value = value,
+                onValueChange = {
+                    if (it != value) {
+                        onChange(it)
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                },
+                valueRange = valueRange,
+                interactionSource = interactionSource,
+            )
+        }
+    }
+}
+
 private data class ReaderThemeOption(
     val theme: Theme,
-    val label: String,
+    val labelRes: StringResource,
     val backgroundColor: Int,
     val textColor: Int,
     val splitBackgroundColor: Int? = null,
@@ -803,40 +886,38 @@ private data class ReaderThemeOption(
 private val readerThemeOptions = listOf(
     ReaderThemeOption(
         theme = Theme.SYSTEM,
-        label = "System",
+        labelRes = KMR.strings.novel_theme_system,
         backgroundColor = 0xFFFFFFFF.toInt(),
         textColor = 0xFF111111.toInt(),
         splitBackgroundColor = 0xFF121212.toInt(),
     ),
     ReaderThemeOption(
         theme = Theme.LIGHT,
-        label = "Light",
+        labelRes = KMR.strings.novel_theme_light,
         backgroundColor = 0xFFFFFFFF.toInt(),
         textColor = 0xFF111111.toInt(),
     ),
     ReaderThemeOption(
-        theme = Theme.DARK,
-        label = "Dark",
-        backgroundColor = 0xFF121212.toInt(),
-        textColor = 0xFFE0E0E0.toInt(),
-    ),
-    ReaderThemeOption(
         theme = Theme.SEPIA,
-        label = "Sepia",
+        labelRes = KMR.strings.novel_theme_sepia,
         backgroundColor = 0xFFF2E2C9.toInt(),
         textColor = 0xFF3C2C1C.toInt(),
     ),
     ReaderThemeOption(
+        theme = Theme.DARK,
+        labelRes = KMR.strings.novel_theme_dark,
+        backgroundColor = 0xFF121212.toInt(),
+        textColor = 0xFFE0E0E0.toInt(),
+    ),
+    ReaderThemeOption(
         theme = Theme.PURE_BLACK,
-        label = "AMOLED",
+        labelRes = KMR.strings.novel_theme_amoled,
         backgroundColor = 0xFF000000.toInt(),
         textColor = 0xFFE0E0E0.toInt(),
     ),
 )
 
-private fun colorToHex(color: Int): String {
-    return "#%06X".format(color and 0x00FFFFFF)
-}
+private fun colorToHex(color: Int): String = "#%06X".format(color and 0x00FFFFFF)
 
 private fun parseColorInput(value: String): Int? {
     val input = value.trim()
@@ -889,161 +970,160 @@ private fun ReaderThemeSwatchButton(
 ) {
     val haptic = LocalHapticFeedback.current
     var showMenu by remember { mutableStateOf(false) }
-    Surface(
-        modifier = Modifier
-            .width(84.dp)
-            .height(64.dp)
-            .combinedClickable(
-                onClick = { onClick() },
-                onLongClick = if (onLongClick != null) {
-                    {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        showMenu = true
-                    }
-                } else null,
-            ),
-        shape = RoundedCornerShape(8.dp),
-        color = if (selected) {
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.36f)
-        } else {
-            MaterialTheme.colorScheme.surface
-        },
-        border = BorderStroke(
-            width = if (selected) 2.dp else 1.dp,
-            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-        ),
+
+    Column(
+        modifier = Modifier.width(72.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        DropdownMenu(
-            expanded = showMenu,
-            onDismissRequest = { showMenu = false },
-        ) {
-            DropdownMenuItem(
-                text = { Text("Rename") },
-                onClick = {
-                    showMenu = false
-                    onLongClick?.invoke()
-                },
-            )
-            if (onDeleteClick != null) {
-                DropdownMenuItem(
-                    text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
-                    onClick = {
-                        showMenu = false
-                        onDeleteClick()
-                    },
-                )
-            }
-        }
-        Column(
+        Box(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(6.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(5.dp),
+                .fillMaxWidth()
+                .height(52.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color(backgroundColor))
+                .border(
+                    width = if (selected) 2.5.dp else 1.dp,
+                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                    shape = RoundedCornerShape(12.dp),
+                )
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClick = if (onLongClick != null) {
+                        {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            showMenu = true
+                        }
+                    } else null,
+                ),
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(28.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(Color(backgroundColor))
-                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(6.dp)),
-            ) {
-                if (splitBackgroundColor != null) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .fillMaxHeight()
-                            .fillMaxWidth(0.48f)
-                            .background(Color(splitBackgroundColor)),
-                    )
-                }
-                Text(
-                    text = "Aa",
-                    modifier = Modifier.align(Alignment.Center),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = Color(textColor),
+            if (splitBackgroundColor != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .fillMaxHeight()
+                        .fillMaxWidth(0.5f)
+                        .background(Color(splitBackgroundColor)),
                 )
             }
             Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                maxLines = 1,
-                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                text = "Aa",
+                modifier = Modifier.align(Alignment.Center),
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium),
+                color = if (splitBackgroundColor != null) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    Color(textColor)
+                },
             )
+            if (selected) {
+                Icon(
+                    imageVector = Icons.Filled.CheckCircle,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(4.dp)
+                        .size(16.dp)
+                        .background(MaterialTheme.colorScheme.surface, CircleShape),
+                )
+            }
+            DropdownMenu(
+                expanded = showMenu,
+                onDismissRequest = { showMenu = false },
+            ) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(KMR.strings.novel_action_rename)) },
+                    onClick = {
+                        showMenu = false
+                        onLongClick?.invoke()
+                    },
+                )
+                if (onDeleteClick != null) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(MR.strings.action_delete), color = MaterialTheme.colorScheme.error) },
+                        onClick = {
+                            showMenu = false
+                            onDeleteClick()
+                        },
+                    )
+                }
+            }
         }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
 @Composable
 private fun AddThemeButton(onClick: () -> Unit) {
-    Surface(
-        modifier = Modifier
-            .width(64.dp)
-            .height(64.dp)
-            .clickable { onClick() },
-        shape = RoundedCornerShape(8.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    Column(
+        modifier = Modifier.width(64.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Column(
-            modifier = Modifier.fillMaxSize(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                .clickable(onClick = onClick),
+            contentAlignment = Alignment.Center,
         ) {
             Icon(
                 imageVector = Icons.Default.Add,
-                contentDescription = "Add custom theme",
+                contentDescription = stringResource(KMR.strings.novel_theme_new_title),
                 tint = MaterialTheme.colorScheme.primary,
             )
-            Text("New", style = MaterialTheme.typography.labelSmall)
         }
+        Text(
+            text = stringResource(KMR.strings.novel_theme_new),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
     }
 }
 
-@Composable
-private fun ColorReviewChip(
-    label: String,
-    parsedColor: Int?,
-    modifier: Modifier = Modifier,
-) {
-    Surface(
-        modifier = modifier.height(48.dp),
-        shape = RoundedCornerShape(8.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-        border = BorderStroke(
-            1.dp,
-            if (parsedColor == null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outlineVariant,
-        ),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(20.dp)
-                    .background(Color(parsedColor ?: 0x00000000), RoundedCornerShape(5.dp))
-                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(5.dp)),
-            )
-            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    text = parsedColor?.let(::colorToHex) ?: "Invalid",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (parsedColor == null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                )
-            }
-        }
-    }
+private val paperPresetColors = listOf(
+    0xFFFFFFFF.toInt(),
+    0xFFFBF7F0.toInt(),
+    0xFFF2E2C9.toInt(),
+    0xFFE8DCC4.toInt(),
+    0xFFE3ECDF.toInt(),
+    0xFFE2EBF2.toInt(),
+    0xFF23272E.toInt(),
+    0xFF1A1612.toInt(),
+    0xFF121212.toInt(),
+    0xFF000000.toInt(),
+)
+
+private val inkPresetColors = listOf(
+    0xFF111111.toInt(),
+    0xFF2C2C2E.toInt(),
+    0xFF3C2C1C.toInt(),
+    0xFF2B3A2E.toInt(),
+    0xFF1F2D3D.toInt(),
+    0xFFB8B2A6.toInt(),
+    0xFFD8D8DC.toInt(),
+    0xFFE0E0E0.toInt(),
+    0xFFF2E2C9.toInt(),
+    0xFFFFFFFF.toInt(),
+)
+
+private fun contrastRatio(foreground: Color, background: Color): Double {
+    val l1 = maxOf(foreground.luminance(), background.luminance()).toDouble()
+    val l2 = minOf(foreground.luminance(), background.luminance()).toDouble()
+    return (l1 + 0.05) / (l2 + 0.05)
 }
 
 @Composable
@@ -1063,89 +1143,194 @@ private fun CustomThemeDialog(
     val parsedTextColor = parseColorInput(textColorInput)
     val backgroundColorValid = parsedBackgroundColor != null
     val textColorValid = parsedTextColor != null
-    val previewBackgroundColor = parsedBackgroundColor ?: backgroundColor
-    val previewTextColor = parsedTextColor ?: textColor
+    val previewBgInt = parsedBackgroundColor ?: backgroundColor
+    val previewTxtInt = parsedTextColor ?: textColor
+    val previewBg = Color(previewBgInt)
+    val previewTxt = Color(previewTxtInt)
+
+    var editingTarget by remember { mutableIntStateOf(0) }
+    val activeColorInt = if (editingTarget == 0) previewBgInt else previewTxtInt
+    val activeInput = if (editingTarget == 0) backgroundColorInput else textColorInput
+    val activeValid = if (editingTarget == 0) backgroundColorValid else textColorValid
+    val onActiveInput: (String) -> Unit = { value ->
+        if (editingTarget == 0) onBackgroundColorInputChange(value) else onTextColorInputChange(value)
+    }
+
+    val controller = rememberColorPickerController()
+    var syncingFromInput by remember { mutableStateOf(false) }
+
+    LaunchedEffect(editingTarget) {
+        syncingFromInput = true
+        controller.selectByColor(Color(activeColorInt), fromUser = false)
+        syncingFromInput = false
+    }
+
+    val ratio = remember(previewBg, previewTxt) { contrastRatio(previewTxt, previewBg) }
+    val contrastGood = ratio >= 4.5
+    val presets = if (editingTarget == 0) paperPresetColors else inkPresetColors
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Save theme") },
+        title = { Text(stringResource(KMR.strings.novel_theme_new_title)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(8.dp),
-                    color = Color(previewBackgroundColor),
+                    shape = RoundedCornerShape(12.dp),
+                    color = previewBg,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 ) {
                     Column(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = themeName.ifBlank { stringResource(KMR.strings.novel_theme_custom) },
+                                style = MaterialTheme.typography.titleSmall,
+                                color = previewTxt,
+                                maxLines = 1,
+                            )
+                            Surface(
+                                shape = CircleShape,
+                                color = if (contrastGood) {
+                                    previewTxt.copy(alpha = 0.12f)
+                                } else {
+                                    MaterialTheme.colorScheme.errorContainer
+                                },
+                            ) {
+                                Text(
+                                    text = "%.1f:1".format(ratio),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (contrastGood) previewTxt else MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
                         Text(
-                            text = themeName.ifBlank { "Custom" },
-                            style = MaterialTheme.typography.titleSmall,
-                            color = Color(previewTextColor),
+                            text = "吾輩は猫である。名前はまだ無い。",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = previewTxt,
                         )
                         Text(
-                            text = "Sample reader text",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = Color(previewTextColor),
+                            text = stringResource(KMR.strings.novel_theme_sample_text),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = previewTxt.copy(alpha = 0.78f),
                         )
                     }
                 }
 
-                OutlinedTextField(
-                    value = themeName,
-                    onValueChange = onThemeNameChange,
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    listOf(
+                        stringResource(KMR.strings.novel_theme_background) to previewBg,
+                        stringResource(KMR.strings.novel_theme_text) to previewTxt,
+                    ).forEachIndexed { index, (label, swatch) ->
+                        SegmentedButton(
+                            selected = editingTarget == index,
+                            onClick = { editingTarget = index },
+                            shape = SegmentedButtonDefaults.itemShape(index = index, count = 2),
+                            icon = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(14.dp)
+                                        .clip(CircleShape)
+                                        .background(swatch)
+                                        .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape),
+                                )
+                            },
+                        ) {
+                            Text(label)
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    presets.forEach { preset ->
+                        val selected = (activeColorInt and 0x00FFFFFF) == (preset and 0x00FFFFFF)
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(Color(preset))
+                                .border(
+                                    width = if (selected) 2.5.dp else 1.dp,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                    shape = CircleShape,
+                                )
+                                .clickable {
+                                    syncingFromInput = true
+                                    onActiveInput(colorToHex(preset))
+                                    controller.selectByColor(Color(preset), fromUser = false)
+                                    syncingFromInput = false
+                                },
+                        )
+                    }
+                }
+
+                Box(
                     modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    label = { Text("Name") },
-                    placeholder = { Text("Theme name") },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    HsvColorPicker(
+                        modifier = Modifier.size(190.dp),
+                        controller = controller,
+                        initialColor = Color(activeColorInt),
+                        onColorChanged = { envelope ->
+                            if (envelope.fromUser && !syncingFromInput) {
+                                onActiveInput(colorToHex(envelope.color.toArgb()))
+                            }
+                        },
+                    )
+                }
+
+                BrightnessSlider(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(24.dp),
+                    controller = controller,
+                    borderRadius = 12.dp,
+                    initialColor = Color(activeColorInt),
                 )
 
-                OutlinedTextField(
-                    value = backgroundColorInput,
-                    onValueChange = onBackgroundColorInputChange,
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    label = { Text("Background") },
-                    placeholder = { Text("Hex or RGB") },
-                    isError = !backgroundColorValid,
-                    supportingText = {
-                        if (!backgroundColorValid) {
-                            Text("Enter a hex or RGB color")
-                        }
-                    },
-                )
-                OutlinedTextField(
-                    value = textColorInput,
-                    onValueChange = onTextColorInputChange,
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    label = { Text("Text") },
-                    placeholder = { Text("Hex or RGB") },
-                    isError = !textColorValid,
-                    supportingText = {
-                        if (!textColorValid) {
-                            Text("Enter a hex or RGB color")
-                        }
-                    },
-                )
-
-                Text("Review", style = MaterialTheme.typography.labelMedium)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    ColorReviewChip(
-                        label = "Background",
-                        parsedColor = parsedBackgroundColor,
+                    OutlinedTextField(
+                        value = themeName,
+                        onValueChange = onThemeNameChange,
                         modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        label = { Text(stringResource(KMR.strings.novel_theme_name_label)) },
                     )
-                    ColorReviewChip(
-                        label = "Text",
-                        parsedColor = parsedTextColor,
-                        modifier = Modifier.weight(1f),
+                    OutlinedTextField(
+                        value = activeInput,
+                        onValueChange = { value ->
+                            onActiveInput(value)
+                            parseColorInput(value)?.let { parsed ->
+                                syncingFromInput = true
+                                controller.selectByColor(Color(parsed), fromUser = false)
+                                syncingFromInput = false
+                            }
+                        },
+                        modifier = Modifier.width(124.dp),
+                        singleLine = true,
+                        label = { Text(stringResource(KMR.strings.novel_theme_hex)) },
+                        isError = !activeValid,
                     )
                 }
             }
@@ -1155,12 +1340,12 @@ private fun CustomThemeDialog(
                 onClick = onConfirm,
                 enabled = backgroundColorValid && textColorValid,
             ) {
-                Text("Save")
+                Text(stringResource(MR.strings.action_save))
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancel")
+                Text(stringResource(MR.strings.action_cancel))
             }
         },
     )

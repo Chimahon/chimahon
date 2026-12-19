@@ -1,4 +1,4 @@
-﻿package chimahon.novel.ui.reader
+package chimahon.novel.ui.reader
 
 import android.content.Context
 import android.util.Log
@@ -64,6 +64,7 @@ sealed interface ReaderCommand {
     data class ApplySettings(val settings: ReaderSettings) : ReaderCommand
     data class ChangeFocusMode(val focusMode: Boolean) : ReaderCommand
     data class Paginate(val forward: Boolean) : ReaderCommand
+    data class SeekPage(val pageIndex: Int) : ReaderCommand
     data object ClearSelection : ReaderCommand
     data class HighlightSelection(val charCount: Int) : ReaderCommand
     data class GetSelectionRects(val charCount: Int, val startOffset: Int = 0) : ReaderCommand
@@ -91,6 +92,8 @@ data class ReaderSettings(
     val hideFurigana: Boolean = false,
     val layoutAdvanced: Boolean = false,
     val tapZonePercent: Int = 20,
+    val tapHudZone: chimahon.novel.data.NovelTapHudZone = chimahon.novel.data.NovelTapHudZone.EDGES,
+    val invertTapZones: Boolean = false,
     val continuousMode: Boolean = false,
 )
 
@@ -108,6 +111,10 @@ class ReaderBridge {
     var chapterTitle: String? by mutableStateOf(null)
         private set
     var progress: Double by mutableDoubleStateOf(0.0)
+        private set
+    var pageIndex: Int by mutableIntStateOf(0)
+        private set
+    var pageCount: Int by mutableIntStateOf(0)
         private set
     val pendingCommands = mutableStateListOf<ReaderCommand>()
 
@@ -137,8 +144,17 @@ class ReaderBridge {
         this.progress = progress
     }
 
+    fun updatePageInfo(pageIndex: Int, pageCount: Int) {
+        this.pageIndex = pageIndex
+        this.pageCount = pageCount
+    }
+
     fun paginate(forward: Boolean) {
         send(ReaderCommand.Paginate(forward))
+    }
+
+    fun seekPage(pageIndex: Int) {
+        send(ReaderCommand.SeekPage(pageIndex))
     }
 }
 
@@ -260,6 +276,13 @@ class ReaderViewModel(
     var hideFurigana by mutableStateOf(false)
     var layoutAdvanced by mutableStateOf(false)
     var tapZonePercent by mutableIntStateOf(20)
+    var tapHudZone by mutableStateOf(chimahon.novel.data.NovelTapHudZone.EDGES)
+    var invertTapZones by mutableStateOf(false)
+    var showPageNumber by mutableStateOf(true)
+    var progressFormat by mutableStateOf(chimahon.novel.data.NovelProgressFormat.PAGES)
+    var showProgressPercentage by mutableStateOf(false)
+    var showProgressSpeed by mutableStateOf(false)
+    var showProgressTimeLeft by mutableStateOf(false)
     var keepScreenOn by mutableStateOf(false)
     var systemLightSepia by mutableStateOf(false)
     var einkRefreshOnPageTurn by mutableStateOf(false)
@@ -745,6 +768,27 @@ class ReaderViewModel(
             settings.chapterTapZones.collect { tapZonePercent = it }
         }
         scope.launch {
+            settings.tapHudZone.collect { tapHudZone = it }
+        }
+        scope.launch {
+            settings.invertTapZones.collect { invertTapZones = it }
+        }
+        scope.launch {
+            settings.showPageNumber.collect { showPageNumber = it }
+        }
+        scope.launch {
+            settings.progressFormat.collect { progressFormat = it }
+        }
+        scope.launch {
+            settings.showProgressPercentage.collect { showProgressPercentage = it }
+        }
+        scope.launch {
+            settings.showProgressSpeed.collect { showProgressSpeed = it }
+        }
+        scope.launch {
+            settings.showProgressTimeLeft.collect { showProgressTimeLeft = it }
+        }
+        scope.launch {
             settings.justifyText.collect { justifyText = it }
         }
         scope.launch {
@@ -812,6 +856,13 @@ class ReaderViewModel(
     fun updateParagraphSpacing(value: Double) = scope.launch { settings.setParagraphSpacing(value) }
     fun updateLayoutAdvanced(value: Boolean) = scope.launch { settings.setLayoutAdvanced(value) }
     fun updateTapZonePercent(value: Int) = scope.launch { settings.setChapterTapZones(value) }
+    fun updateTapHudZone(value: chimahon.novel.data.NovelTapHudZone) = scope.launch { settings.setTapHudZone(value) }
+    fun updateInvertTapZones(value: Boolean) = scope.launch { settings.setInvertTapZones(value) }
+    fun updateShowPageNumber(value: Boolean) = scope.launch { settings.setShowPageNumber(value) }
+    fun updateProgressFormat(value: chimahon.novel.data.NovelProgressFormat) = scope.launch { settings.setProgressFormat(value) }
+    fun updateShowProgressPercentage(value: Boolean) = scope.launch { settings.setShowProgressPercentage(value) }
+    fun updateShowProgressSpeed(value: Boolean) = scope.launch { settings.setShowProgressSpeed(value) }
+    fun updateShowProgressTimeLeft(value: Boolean) = scope.launch { settings.setShowProgressTimeLeft(value) }
     fun updateKeepScreenOn(value: Boolean) = scope.launch { settings.setKeepScreenOn(value) }
     fun updateSystemLightSepia(value: Boolean) = scope.launch { settings.setSystemLightSepia(value) }
     fun updateEinkRefreshOnPageTurn(value: Boolean) = scope.launch { settings.setEinkRefreshOnPageTurn(value) }
@@ -879,6 +930,8 @@ class ReaderViewModel(
             hideFurigana = hideFurigana,
             layoutAdvanced = layoutAdvanced,
             tapZonePercent = tapZonePercent,
+            tapHudZone = tapHudZone,
+            invertTapZones = invertTapZones,
             continuousMode = continuousMode,
         )
     }
@@ -889,25 +942,64 @@ class ReaderViewModel(
 
     fun getChapterTitle(chapterIndex: Int): String? {
         val href = document.getChapterHref(chapterIndex) ?: return null
-        // Try TOC lookup first
-        val tocLabel = findTocLabel(document.tableOfContents, href)
+        // Exact normalized path / spine match first so p-1.xhtml never matches p-10.xhtml.
+        val tocLabel = findTocLabel(document.tableOfContents, href, chapterIndex)
         if (tocLabel != null) return tocLabel
         // Fallback to file name without path
         return href.substringAfterLast("/").substringBefore(".")
     }
 
-    private fun findTocLabel(toc: List<chimahon.novel.data.epub.TocEntry>, href: String): String? {
-        val fileName = href.substringAfterLast("/")
-        for (entry in toc) {
-            val entryHref = entry.href ?: continue
-            // Check if the href ends with the same file name
-            if (entryHref.endsWith(fileName) || entryHref.contains(fileName.substringBefore("."))) {
-                return entry.label
+    private fun normalizeHref(raw: String): String {
+        val stripped = raw.substringBefore('#').substringBefore('?')
+        val decoded = runCatching { java.net.URLDecoder.decode(stripped, "UTF-8") }.getOrDefault(stripped)
+        return decoded.replace('\\', '/').trimStart('/', '.')
+    }
+
+    private fun findTocLabel(
+        toc: List<chimahon.novel.data.epub.TocEntry>,
+        href: String,
+        chapterIndex: Int,
+    ): String? {
+        val targetPath = normalizeHref(href)
+        val targetFile = targetPath.substringAfterLast('/')
+        var fileMatch: String? = null
+        var spineMatch: String? = null
+        var bestPrecedingSpine = -1
+        var bestPrecedingLabel: String? = null
+
+        fun scan(entries: List<chimahon.novel.data.epub.TocEntry>): String? {
+            for (entry in entries) {
+                val entryHref = entry.href
+                if (entryHref != null) {
+                    val entryPath = normalizeHref(entryHref)
+                    if (entryPath.equals(targetPath, ignoreCase = true) ||
+                        targetPath.endsWith("/$entryPath", ignoreCase = true) ||
+                        entryPath.endsWith("/$targetPath", ignoreCase = true)
+                    ) {
+                        return entry.label
+                    }
+                    if (fileMatch == null && entryPath.substringAfterLast('/').equals(targetFile, ignoreCase = true)) {
+                        fileMatch = entry.label
+                    }
+                    val entrySpine = getSpineIndexForHref(entryHref)
+                    if (entrySpine != null) {
+                        if (spineMatch == null && entrySpine == chapterIndex) {
+                            spineMatch = entry.label
+                        }
+                        if (entrySpine <= chapterIndex && entrySpine >= bestPrecedingSpine) {
+                            bestPrecedingSpine = entrySpine
+                            bestPrecedingLabel = entry.label
+                        }
+                    }
+                }
+                scan(entry.children)?.let { return it }
             }
-            val found = findTocLabel(entry.children, href)
-            if (found != null) return found
+            return null
         }
-        return null
+
+        // Fall back to the nearest preceding TOC entry for multi-file chapters
+        // (e.g. p-003.xhtml belonging to a chapter whose TOC entry starts at p-001.xhtml).
+        return scan(toc) ?: fileMatch ?: spineMatch ?: bestPrecedingLabel
     }
 
     fun getFlattenedToc(): List<chimahon.novel.data.epub.TocEntry> {
