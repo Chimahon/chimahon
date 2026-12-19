@@ -1,5 +1,6 @@
 package chimahon.dictionary.ko.morph
 
+import chimahon.dictionary.morph.Pos
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable
@@ -84,12 +85,25 @@ class CoverageAuditTest {
         return out.distinct()
     }
 
-    private fun covered(row: Row): String? {
+    /** A word that shows [Row.term], and its best breakdown. */
+    private data class Example(val surface: String, val parse: Parse) {
+        override fun toString() = surface
+    }
+
+    private fun covered(row: Row): Example? {
         for ((surface, lemma) in surfaces(row)) {
-            val parses = analyzer.analyze(surface, lexicon)
-            if (parses.any { it.lemma == lemma && it.end == surface.length && it.parts.isNotEmpty() }) return surface
+            val parse = analyzer.analyze(surface, lexicon)
+                .firstOrNull { it.lemma == lemma && it.end == surface.length && it.parts.isNotEmpty() }
+            if (parse != null) return Example(surface, parse)
         }
         return null
+    }
+
+    /** The grammar makes [row] from several lines: either a dictionary composite or a missing line. */
+    private fun combined(row: Row, example: Example): Boolean {
+        val shown = example.parse.parts.filter { !it.unwritten && it.label != "-이-" }
+        val term = row.term.trimStart('-').trimEnd('-')
+        return shown.size > 1 && shown.none { it.label.replace(Regex("[-()/ ]"), "").contains(term) }
     }
 
     @Test
@@ -120,6 +134,13 @@ class CoverageAuditTest {
             appendLine()
             appendLine("## Waived")
             waivedGaps.forEach { appendLine("${it.term}\t${it.kind}\t${waivers[it.term to it.kind]}") }
+            appendLine()
+            appendLine("## Produced as a combination (a dictionary composite, or a line worth adding)")
+            for (row in rows) {
+                val example = examples[row] ?: continue
+                if (!combined(row, example)) continue
+                appendLine("${row.term}\t${row.kind}\t${example.surface}\t${example.parse.summary}")
+            }
         }
         File("build/reports").mkdirs()
         File("build/reports/ko-audit.txt").writeText(report)

@@ -26,7 +26,6 @@ internal object Hangul {
     fun isSyllable(c: Char): Boolean = c.code in BASE..LAST
     fun isJamo(c: Char): Boolean = c.code in 0x3131..0x3163
     fun isVowelJamo(c: Char): Boolean = c in VOWELS
-    fun isHangul(c: Char): Boolean = isSyllable(c) || isJamo(c)
 
     fun initial(c: Char): Char = INITIALS[(c.code - BASE) / (21 * 28)]
     fun vowel(c: Char): Char = VOWELS[(c.code - BASE) % (21 * 28) / 28]
@@ -66,11 +65,6 @@ internal object Hangul {
     fun endsWithVowel(text: String): Boolean {
         val c = text.lastOrNull() ?: return false
         return isSyllable(c) && final(c) == NONE
-    }
-
-    fun endsWithFinal(text: String, final: Char): Boolean {
-        val c = text.lastOrNull() ?: return false
-        return isSyllable(c) && final(c) == final
     }
 
     /** Yang vowels select 아 in vowel harmony. */

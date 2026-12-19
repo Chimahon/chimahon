@@ -1,6 +1,7 @@
 # Dictionary endings and particles the grammar deliberately does not produce (CoverageAuditTest).
 # term <TAB> kind (ending / particle) <TAB> reason
 ㄴ고	ending	archaic or literary
+ㄴ댄다	ending	spoken contraction of -ㄴ다고 한다; the quotative rule makes the standard 간단다
 ㄴ뎁쇼	ending	dated deferential speech (-ㅂ쇼 / -ㅂ네)
 ㄴ지고	ending	archaic or literary
 ㄹ가	ending	dialect or nonstandard spelling
@@ -67,7 +68,6 @@
 늬라고	ending	dialect or nonstandard spelling
 니까느루	ending	dialect or nonstandard spelling
 더뇨	ending	archaic or literary
-더니마는	ending	full form of -더니만; 마는 is not in the grammar
 더니이까	ending	archaic or literary
 더라손	ending	archaic or literary
 더이까	ending	archaic or literary
@@ -149,7 +149,6 @@
 으께	ending	dialect or nonstandard spelling
 으뇨	ending	archaic or literary
 으니까느루	ending	dialect or nonstandard spelling
-으니라	ending	archaic or literary
 으니라고	ending	archaic or literary
 으라손	ending	archaic or literary
 으랴	ending	archaic or literary

@@ -220,7 +220,8 @@ android {
                 "META-INF/NOTICE",
                 "META-INF/README.md",
                 "META-INF/versions/9/OSGI-INF/MANIFEST.MF",
-                "ko/grammar/README.md",
+                // Notes for grammar authors beside a morphological analyzer's data files.
+                "**/grammar/README.md",
             )
         }
         jniLibs {

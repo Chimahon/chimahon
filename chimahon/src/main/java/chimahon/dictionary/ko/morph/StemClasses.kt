@@ -1,6 +1,7 @@
 package chimahon.dictionary.ko.morph
 
 import chimahon.dictionary.ko.morph.Hangul.NONE
+import chimahon.dictionary.morph.Lexicon
 
 /** One way a lemma may conjugate. */
 internal data class StemReading(
@@ -9,10 +10,17 @@ internal data class StemReading(
     val yang: Boolean? = null,
     val honSi: Boolean = false,
     val copLike: Boolean = false,
-    /** Where the class stands among those the stem's shape allows: 0 is the usual one. */
+    /** Where the class stands among those the stem allows: 0 is the usual one. */
     val rank: Int = 0,
+    /** The stem drops its final consonant (놓다 conjugated like 노다: 논다, 노라). */
+    val dropsFinal: Boolean = false,
+    /** The register of every form this reading makes. */
+    val register: Register? = null,
 ) {
-    fun host(stem: String): Host = Host(stem, cls, yang, honSi, copLike)
+    fun host(stem: String): Host {
+        val text = if (dropsFinal) stem.dropLast(1) + Hangul.withoutFinal(stem.last()) else stem
+        return Host(text, cls, yang, honSi, copLike)
+    }
 }
 
 /**
@@ -28,6 +36,11 @@ internal data class LexicalFacts(
     val copula: Set<String> = emptySet(),
     /** Stems that take only consonant endings (갖다, 머물다, 서둘다). */
     val defective: Set<String> = emptySet(),
+    /**
+     * The classes no shape predicts (ㅂ→오, 놓다, the 이렇다 group), each with its lemmas. `*곱다`
+     * is 곱다 and every word that ends in it (곱디곱다); a plain lemma is that word only.
+     */
+    val classes: Map<StemClass, List<String>> = emptyMap(),
     /** Suppletive or irregular whole forms: 마 = 말다 -아/어/여. */
     val forms: List<FormFact> = emptyList(),
     /** Spelling contractions across a morpheme boundary: 지요 → 죠, 것을 → 걸. */
@@ -43,25 +56,33 @@ internal data class FormFact(val surface: String, val lemma: String, val pattern
 /**
  * The conjugation classes (irregular families) a lemma may belong to. No dictionary says which
  * class a homonym takes, so every class the stem's shape allows is offered, the usual one first:
- * 물어 is 물다 and 묻다 alike, and the generator keeps whichever reproduces the text.
+ * 물어 is 물다 and 묻다 alike, and the generator keeps whichever reproduces the text. The few
+ * classes no shape predicts ([LISTED]) come from the lists in `lexicon.kg`.
  *
  * A compound takes the harmony of the predicate it ends in, when that is a word (손쓰다 → 쓰다:
  * 손써, not 손싸). The class rules themselves live in [Phonology]; this only lists the choices.
  */
 internal class StemClasses(private val facts: LexicalFacts) {
 
-    fun readings(lemma: String, lexicon: KoreanLexicon): List<StemReading> {
+    fun readings(lemma: String, lexicon: Lexicon): List<StemReading> {
         if (!lemma.endsWith("다") || lemma.length < 2) return emptyList()
         val stem = lemma.dropLast(1)
         if (!Hangul.allSyllables(stem)) return emptyList()
-        val honSi = isHonSi(lemma)
-        val base = when {
-            lemma in facts.copula -> listOf(StemReading(StemClass.REGULAR, copLike = true))
-            lemma in facts.defective -> listOf(StemReading(StemClass.DEFECTIVE))
-            stem.last() == '하' -> listOf(StemReading(StemClass.HA))
-            else -> candidates(head(stem, lexicon)).mapIndexed { i, o -> StemReading(o.cls, o.yang, rank = i) }
+        val base = when (lemma) {
+            in facts.copula -> listOf(StemReading(StemClass.REGULAR, copLike = true))
+            in facts.defective -> listOf(StemReading(StemClass.DEFECTIVE))
+            else -> listed(lemma) ?: shapeReadings(head(stem, lexicon))
         }
-        return if (honSi) base.map { it.copy(honSi = true) } else base
+        return if (isHonSi(lemma)) base.map { it.copy(honSi = true) } else base
+    }
+
+    /** The readings `lexicon.kg` fixes for [lemma] or a word it ends in, or null. */
+    private fun listed(lemma: String): List<StemReading>? {
+        for ((cls, words) in facts.classes) {
+            val listed = words.any { if (it.startsWith('*')) lemma.endsWith(it.drop(1)) else lemma == it }
+            if (listed) return listedReadings(cls)
+        }
+        return null
     }
 
     private fun isHonSi(lemma: String): Boolean {
@@ -72,7 +93,7 @@ internal class StemClasses(private val facts: LexicalFacts) {
     }
 
     /** The longest whole-syllable predicate [stem] ends in that is a word, or [stem] itself. */
-    private fun head(stem: String, lexicon: KoreanLexicon): String {
+    private fun head(stem: String, lexicon: Lexicon): String {
         for (k in 1 until stem.length) {
             val head = stem.substring(k)
             if (lexicon.has(head + "다")) return head
@@ -80,37 +101,49 @@ internal class StemClasses(private val facts: LexicalFacts) {
         return stem
     }
 
-    /** The standard 아/어 forms of [stem] under [option] (registers excluded). */
-    fun vowelForms(stem: String, option: Option): List<String> =
-        Phonology.join(Host(stem, option.cls, option.yang), Piece(Lead.VOWEL, ""))
-            .filter { it.register == null }
-            .map { it.text }
-
     companion object {
-        /** A class choice; [yang] is set only where harmony is itself the question (ㅡ stems). */
-        data class Option(val cls: StemClass, val yang: Boolean? = null)
+        /** The classes only `lexicon.kg` assigns. */
+        val LISTED = setOf(StemClass.B_O, StemClass.NOH, StemClass.H_AE)
 
-        /** The classes a stem's last syllable allows, the most usual first. */
-        fun candidates(stem: String): List<Option> {
+        /** The readings of a lemma `lexicon.kg` puts in [cls]. */
+        fun listedReadings(cls: StemClass): List<StemReading> = listOf(
+            StemReading(cls),
+            when (cls) {
+                // 놔, 놨다 are standard; 놓다 conjugated like 노다 (논다, 노라, 노니) is colloquial, and
+                // that stem takes only consonant endings (its vowel forms are 놔 again).
+                StemClass.NOH -> StemReading(
+                    StemClass.DEFECTIVE, rank = 1, dropsFinal = true, register = Register.COLLOQUIAL,
+                )
+                // A homonym may be regular (곱다 "numb": 곱아).
+                else -> StemReading(StemClass.REGULAR, rank = 1)
+            },
+        )
+
+        /** The readings a stem's last syllable allows, the most usual first. */
+        fun shapeReadings(stem: String): List<StemReading> {
             val last = stem.last()
             val v = Hangul.vowel(last)
             val f = Hangul.final(last)
-            return when {
-                last == '하' -> listOf(Option(StemClass.HA))
-                f == 'ㄷ' -> listOf(Option(StemClass.REGULAR), Option(StemClass.D))
-                f == 'ㅅ' -> listOf(Option(StemClass.S), Option(StemClass.REGULAR))
-                f == 'ㅂ' -> listOf(Option(StemClass.B_WU), Option(StemClass.REGULAR), Option(StemClass.B_O))
-                f == 'ㄼ' -> listOf(Option(StemClass.REGULAR), Option(StemClass.B_WU))
-                f == 'ㅎ' -> listOf(Option(StemClass.H), Option(StemClass.H_AE), Option(StemClass.REGULAR), Option(StemClass.NOH))
-                last == '르' -> listOf(Option(StemClass.REU), Option(StemClass.REGULAR, false), Option(StemClass.REGULAR, true), Option(StemClass.REO))
+            val classes: List<Pair<StemClass, Boolean?>> = when {
+                last == '하' -> listOf(StemClass.HA to null)
+                f == 'ㄷ' -> listOf(StemClass.REGULAR to null, StemClass.D to null)
+                f == 'ㅅ' -> listOf(StemClass.S to null, StemClass.REGULAR to null)
+                f == 'ㅂ' -> listOf(StemClass.B_WU to null, StemClass.REGULAR to null)
+                f == 'ㄼ' -> listOf(StemClass.REGULAR to null, StemClass.B_WU to null)
+                // 빨갛다 → 빨개, 하얗다 → 하얘, 누렇다 → 누레; 좋다 and 넣다 are regular.
+                f == 'ㅎ' && v in "ㅏㅑㅓㅕ" -> listOf(StemClass.H to null, StemClass.REGULAR to null)
+                last == '르' -> listOf(
+                    StemClass.REU to null, StemClass.REGULAR to false, StemClass.REGULAR to true, StemClass.REO to null,
+                )
                 f == NONE && v == 'ㅡ' -> {
                     val prevYang = stem.getOrNull(stem.length - 2)?.let { Hangul.isYang(Hangul.vowel(it)) } ?: false
-                    listOf(Option(StemClass.REGULAR, prevYang), Option(StemClass.REGULAR, !prevYang))
+                    listOf(StemClass.REGULAR to prevYang, StemClass.REGULAR to !prevYang)
                 }
-                f == NONE && v == 'ㅓ' && stem.length >= 2 -> listOf(Option(StemClass.REGULAR), Option(StemClass.IREO))
-                last == '푸' -> listOf(Option(StemClass.PU), Option(StemClass.REGULAR))
-                else -> listOf(Option(StemClass.REGULAR))
+                f == NONE && v == 'ㅓ' && stem.length >= 2 -> listOf(StemClass.REGULAR to null, StemClass.IREO to null)
+                last == '푸' -> listOf(StemClass.PU to null, StemClass.REGULAR to null)
+                else -> listOf(StemClass.REGULAR to null)
             }
+            return classes.mapIndexed { i, (cls, yang) -> StemReading(cls, yang, rank = i) }
         }
     }
 }

@@ -31,7 +31,7 @@ import androidx.core.net.toUri
 import androidx.core.text.HtmlCompat
 import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
-import chimahon.dictionary.ko.KoreanParserMode
+import chimahon.dictionary.ParserMode
 import eu.kanade.domain.base.BasePreferences
 import eu.kanade.domain.extension.interactor.TrustExtension
 import eu.kanade.domain.source.service.SourcePreferences
@@ -216,8 +216,8 @@ object SettingsAdvancedScreen : SearchableSettings {
                 Preference.PreferenceItem.ListPreference(
                     preference = dictionaryPreferences.koreanParserMode(),
                     entries = persistentMapOf(
-                        KoreanParserMode.Legacy to stringResource(MR.strings.pref_dict_korean_parser_legacy),
-                        KoreanParserMode.Analyzer to stringResource(MR.strings.pref_dict_korean_parser_analyzer),
+                        ParserMode.Legacy to stringResource(MR.strings.pref_dict_korean_parser_legacy),
+                        ParserMode.Analyzer to stringResource(MR.strings.pref_dict_korean_parser_analyzer),
                     ),
                     title = stringResource(MR.strings.pref_dict_korean_parser),
                     subtitle = stringResource(MR.strings.pref_dict_korean_parser_summary),
@@ -226,7 +226,7 @@ object SettingsAdvancedScreen : SearchableSettings {
                     preference = dictionaryPreferences.morphemeBreakdownExpanded(),
                     title = stringResource(MR.strings.pref_dict_morpheme_breakdown_expanded),
                     subtitle = stringResource(MR.strings.pref_dict_morpheme_breakdown_expanded_summary),
-                    enabled = koreanParser == KoreanParserMode.Analyzer,
+                    enabled = koreanParser == ParserMode.Analyzer,
                 ),
             ),
         )

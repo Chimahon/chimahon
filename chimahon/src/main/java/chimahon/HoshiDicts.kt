@@ -79,6 +79,7 @@ data class KanjiResult(
     val entries: Array<KanjiEntry>,
 )
 
+// @JvmOverloads keeps the five-argument constructor that hoshidicts_jni.cpp calls.
 data class LookupResult @JvmOverloads constructor(
     val matched: String,
     val deinflected: String,

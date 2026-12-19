@@ -1,6 +1,6 @@
 # The few lexical facts no sound rule predicts and no dictionary field marks. Every list is closed;
-# each entry has a test. Irregular-class membership is not here: every class a stem's shape allows
-# is tried (StemClasses), the usual one first.
+# each entry has a test. Most irregular-class membership is not here: every class a stem's shape
+# allows is tried (StemClasses), the usual one first. Only the classes below are listed.
 
 # Stems whose final 시 behaves like the honorific -(으)시-: 시 + 어요 may become 세요 (계세요,
 # 주무세요), so 마시다 gives only 마셔요. These are historical honorific verbs; no dictionary marks
@@ -10,7 +10,7 @@ hon-si     계시다 주무시다 잡수시다 곕시다 드시다 편찮으시�
 
 # Existential predicates: they take the verb forms of -는, -(는)군, -(으)ㄴ/는데 (있는, 없는데)
 # though dictionaries often class them as adjectives. Compounds inherit it (재미있다, 맛없다).
-exist      있다 없다 계시다
+exist      있다 없다
 
 # The copula and its negation take the copula endings (copula.kg).
 copula     이다 아니다
@@ -18,6 +18,16 @@ copula     이다 아니다
 # Stems that take only consonant endings: no 갖어, 머물어, 서둘어 (these are short forms of
 # 가지다, 머무르다, 서두르다, 서투르다).
 defective  갖다 머물다 서둘다 서툴다
+
+# Classes no shape predicts. `class <class> <lemmas…>`; `*X` is X and every word that ends in it.
+# ㅂ becomes 오 before 아 only in 돕다 and 곱다 (도와, 고와, 곱디고와); every other ㅂ stem takes 우.
+class ㅂ오  *돕다 *곱다
+# 놓다: 놓아 / 놔, 놓았다 / 놨다 (내놔, 털어놨다). Its forms with a stem 노- (논다, 노라, 노니) are
+# colloquial; no other ㅎ stem in ㅗ changes (좋아, not 좌).
+class 놓    *놓다
+# ㅎ + 어 → ㅐ in the 이렇다 group (이래, 어때), where other ㅎ stems in ㅓ take ㅔ (누레). Whole
+# words only: 둥그렇다 ends in 그렇다 but takes 둥그레.
+class ㅎ애  이렇다 그렇다 저렇다 요렇다 고렇다 조렇다 어떻다 아무렇다
 
 # Whole forms that no rule produces. `form <surface> = <lemma> <morphemes…>`; morphemes are
 # written as in the other files.

@@ -113,7 +113,7 @@
 에서		c
 도		c
 
-# Ported from the old chain analyzer's tests
+# For the longer chains
 읽다	verb
 찾다	verb
 찾아오다	verb
@@ -140,3 +140,15 @@
 볼다	verb
 # OPENDICT gives 거다 only as an archaic ending and a dialect adverb: no rules.
 거다
+# Stem classes no shape predicts, and 하 contractions
+넣다	verb
+입다	verb
+깁다	verb
+누렇다	adj
+둥그렇다	adj
+내려놓다	verb
+갖다	verb
+생각	noun
+생각하다	verb
+흔하다	adj
+간편하다	adj

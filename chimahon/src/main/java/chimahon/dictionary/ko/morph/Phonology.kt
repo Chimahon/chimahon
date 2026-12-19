@@ -93,6 +93,8 @@ internal data class Joined(
     val register: Register? = null,
     val note: String? = null,
     val unwritten: Boolean = false,
+    /** The stem's 하 contracted into the ending (생각지, 흔치): the index cannot see the stem. */
+    val haContracted: Boolean = false,
 )
 
 /** The open end of a word: realized text so far and how its last morpheme joins. */
@@ -115,9 +117,6 @@ internal data class Host(
  */
 internal object Phonology {
 
-    /** The note on a 하 contraction (생각지); the stem's 하 is not written. */
-    const val HA_CONTRACTED = "하 contracted"
-
     fun join(host: Host, piece: Piece): List<Joined> {
         if (host.text.isEmpty()) return listOf(Joined(standalone(piece)))
         val raw = when (host.cls) {
@@ -130,11 +129,13 @@ internal object Phonology {
     }
 
     /**
-     * Whether a (으) ending takes 으 after [host]: its last syllable keeps a consonant (other than
-     * a dropping ㄹ) once irregular changes apply. Null when no consonant ending can attach.
+     * Whether [host] as written ends in a consonant other than ㄹ, so that the verb-present marker
+     * is 는 rather than ㄴ: 먹는다, 갖는다, 듣는다, but 간다, 안다 (알다).
      */
-    fun takesEu(host: Host): Boolean? =
-        if (host.text.isEmpty() || !Hangul.isSyllable(host.last)) null else epentheticBase(host)?.consonantFinal
+    fun takesNeun(host: Host): Boolean {
+        val last = host.text.lastOrNull() ?: return false
+        return Hangul.isSyllable(last) && Hangul.final(last) != NONE && Hangul.final(last) != 'ㄹ'
+    }
 
     /**
      * The allomorph [piece] takes after [host], as a learner names it before any sound change:
@@ -148,11 +149,11 @@ internal object Phonology {
         val fin = if (syllable) Hangul.final(last) else NONE
         return when (piece.lead) {
             Lead.PLAIN, Lead.CODA -> piece.body
-            Lead.SEU -> if (!syllable || fin == NONE || (fin == 'ㄹ' && host.cls != StemClass.D)) piece.body else "습" + piece.body.drop(1)
+            Lead.SEU -> if (!syllable || fin == NONE || fin == 'ㄹ') piece.body else "습" + piece.body.drop(1)
             Lead.EPEN -> {
                 // The stem as the dictionary spells it decides, before its irregular change:
                 // 춥다 takes -으면 (추우면), 하얗다 -은 (하얀), 알다 -면 (알면).
-                val consonant = syllable && fin != NONE && (fin != 'ㄹ' || host.cls == StemClass.D)
+                val consonant = syllable && fin != NONE && fin != 'ㄹ'
                 if (!consonant) {
                     piece.body
                 } else {
@@ -255,7 +256,8 @@ internal object Phonology {
         }
 
         if (host.cls == StemClass.HA && t.length >= 2 && last == '하' && firstInitial in "ㄱㄷㅈ") {
-            // 하 contraction (맞춤법 §40): 생각하지 → 생각지, 흔하지 → 흔치, 간편하게 → 간편케.
+            // 하 contraction (맞춤법 §40): after a voiceless final 하 drops (생각하건대 → 생각건대,
+            // 깨끗하지 → 깨끗지); otherwise its ㅎ aspirates the ending (흔하지 → 흔치, 간편하게 → 간편케).
             val before = t[t.length - 2]
             if (Hangul.isSyllable(before)) {
                 val beforeFinal = Hangul.finalTail(Hangul.final(before))
@@ -264,7 +266,7 @@ internal object Phonology {
                 } else {
                     t.dropLast(1) + aspirate(first) + body.drop(1)
                 }
-                out += Joined(contracted, note = HA_CONTRACTED)
+                out += Joined(contracted, haContracted = true)
             }
         }
 
@@ -366,8 +368,8 @@ internal object Phonology {
         val rest = body.drop(1)
         return when {
             host.cls == StemClass.DEFECTIVE && fin == NONE -> emptyList()
-            fin == NONE -> listOf(Joined(t.dropLast(1) + Hangul.withFinal(last, 'ㅂ') + rest))
-            fin == 'ㄹ' && host.cls != StemClass.D -> listOf(Joined(t.dropLast(1) + Hangul.withFinal(last, 'ㅂ') + rest))
+            // An open syllable takes ㅂ as its final, and so does an ㄹ stem, dropping its ㄹ (압니다).
+            fin == NONE || fin == 'ㄹ' -> listOf(Joined(t.dropLast(1) + Hangul.withFinal(last, 'ㅂ') + rest))
             else -> listOf(Joined(t + "습" + rest))
         }
     }
@@ -430,22 +432,16 @@ internal object Phonology {
                 out += Joined(head + Hangul.withFinal(last, kept) + joined + rest)
             }
             StemClass.H -> {
-                val changed = when (v) {
-                    'ㅏ' -> 'ㅐ'
-                    'ㅑ' -> 'ㅒ'
-                    'ㅓ' -> 'ㅔ'
-                    'ㅕ' -> 'ㅖ'
-                    else -> 'ㅐ'
+                // 빨개, 하얘, 누레, 허예; ㅐ and ㅔ (ㅒ and ㅖ) are often confused.
+                val (changed, confused) = when (v) {
+                    'ㅏ' -> 'ㅐ' to 'ㅔ'
+                    'ㅑ' -> 'ㅒ' to 'ㅖ'
+                    'ㅓ' -> 'ㅔ' to 'ㅐ'
+                    'ㅕ' -> 'ㅖ' to 'ㅒ'
+                    else -> return out
                 }
                 fused(Hangul.syllable(Hangul.initial(last), changed, jong))
-                val confused = when (changed) {
-                    'ㅐ' -> 'ㅔ'
-                    'ㅔ' -> 'ㅐ'
-                    'ㅒ' -> 'ㅖ'
-                    'ㅖ' -> 'ㅒ'
-                    else -> null
-                }
-                if (confused != null) fused(Hangul.syllable(Hangul.initial(last), confused, jong), Register.NONSTANDARD)
+                fused(Hangul.syllable(Hangul.initial(last), confused, jong), Register.NONSTANDARD)
             }
             StemClass.H_AE -> {
                 fused(Hangul.syllable(Hangul.initial(last), 'ㅐ', jong))
@@ -589,7 +585,7 @@ internal object Phonology {
     // ---- fused quotative 하 -------------------------------------------------------------------
 
     /**
-     * A quotative whose 고 dropped and whose 하 fuses into the syllable before it (krpart3):
+     * A quotative whose 고 dropped and whose 하 fuses into the syllable before it:
      * before a vowel ending 해 fronts that vowel (다→대, 냐→냬, 라→래, 자→재, 려 unchanged);
      * otherwise the 하 syllable disappears and its final moves left (간다 + 한다 → 간단다).
      */

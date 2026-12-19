@@ -55,15 +55,14 @@ class GrammarFileTest {
             val junctions = v.rest.filterIsInstance<Segment.Junction>()
             // Each space may be written or not: 2 junctions × 2 spellings = 4 spacings per variant.
             assertEquals(2, junctions.size, v.label)
-            assertTrue(junctions.none { it.joined }, v.label)
             assertEquals(Segment.Pred("하다"), v.rest.last(), v.label)
         }
     }
 
     @Test
-    fun `a tilde is a tight junction`() {
+    fun `a tilde is a junction shown without a space`() {
         val v = line("-아/어/여~빠지다  cons  \"utterly\"").variants.single()
-        assertTrue(v.rest.filterIsInstance<Segment.Junction>().single().joined)
+        assertEquals(listOf(Segment.Junction, Segment.Pred("빠지다")), v.rest)
         assertEquals("-아/어/여빠지다", v.display)
     }
 
@@ -121,6 +120,64 @@ class GrammarFileTest {
         assertTrue(unknown.message!!.contains("x.kg"), unknown.message)
         assertThrows(GrammarParseException::class.java) { line("-고  conn  no closing quote") }
         assertThrows(GrammarParseException::class.java) { GrammarFile.expand("-(으)ㄹ{게|께:bogus}") }
+    }
+
+    @Test
+    fun `attributes are checked against the kind and given once`() {
+        val bad = listOf(
+            "-고  conn decl  \"and\"", // a mood on a connective
+            "-지  final 해 decl|maybe  \"right?\"", // an unknown mood
+            "-고  conn 해  \"and\"", // a level on a connective
+            "-지  final 해 ender  \"right?\"", // a particle attribute
+            "-고  conn order:2  \"and\"", // a pre-final attribute
+            "-고  conn reg:archaic reg:colloq  \"and\"", // twice
+            "-고  conn after:  \"and\"", // an empty value
+            "-게  final 해 noun→verb  \"do\"", // a derivation attribute
+        )
+        for (text in bad) assertThrows(GrammarParseException::class.java, { line(text) }, text)
+    }
+
+    @Test
+    fun `a shape alone keeps a construction's default host`() {
+        assertEquals(setOf(GrammarFile.STEM, "시"), line("-고 싶다  cons after:C  \"want\"").after)
+        assertEquals('C', line("-고 싶다  cons after:C  \"want\"").shape)
+        assertNull(line("-고 싶다  cons after:any  \"want\"").after)
+    }
+
+    @Test
+    fun `after and not name a stem, a pre-final or a predicate`() {
+        val base = Grammar.fromResources()
+        val typo = GrammarFile.parse("x.kg", "-고  conn not:엇  \"and\"")
+        assertThrows(GrammarParseException::class.java) { Grammar(base.lines + typo, base.facts) }
+        val form = LexiconFile.parse("form 마 = 말다 -아/어/여요요")
+        assertThrows(GrammarParseException::class.java) { Grammar(base.lines, form) }
+    }
+
+    @Test
+    fun `lexicon facts parse`() {
+        val facts = LexiconFile.parse(
+            """
+            hon-si   계시다
+            class ㅂ오  *돕다 *곱다
+            class ㅎ애  그렇다
+            contract 지요 → 죠
+            form 마 = 말다 -아/어/여
+            """.trimIndent(),
+        )
+        assertEquals(setOf("계시다"), facts.honSi)
+        assertEquals(listOf("*돕다", "*곱다"), facts.classes[StemClass.B_O])
+        assertEquals(listOf(Contraction("지요", "죠")), facts.contractions)
+        assertEquals(FormFact("마", "말다", listOf("-아/어/여")), facts.forms.single())
+        val bad = listOf(
+            "class ㄷ 듣다", // a class the shape already offers
+            "class ㅂ오", // no lemmas
+            "class ㅂ오 돕기", // not a predicate
+            "class ㅂ오 돕다\nclass 놓 돕다", // two classes
+            "exist 있", // not a predicate
+            "contract 지요 죠", // no arrow
+            "bogus 있다",
+        )
+        for (text in bad) assertThrows(GrammarParseException::class.java, { LexiconFile.parse(text) }, text)
     }
 
     @Test

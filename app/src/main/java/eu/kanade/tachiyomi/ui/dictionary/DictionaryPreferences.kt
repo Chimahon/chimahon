@@ -4,7 +4,7 @@ import chimahon.anki.AnkiAppSelection
 import chimahon.anki.AnkiProfile
 import chimahon.anki.AnkiProfileStore
 import chimahon.audio.WordAudioPreferences
-import chimahon.dictionary.ko.KoreanParserMode
+import chimahon.dictionary.ParserMode
 import chimahon.ocr.history.SCREEN_OCR_HISTORY_DEFAULT_LIMIT
 import tachiyomi.core.common.preference.Preference
 import tachiyomi.core.common.preference.PreferenceStore
@@ -92,7 +92,13 @@ class DictionaryPreferences(
 
     fun autoKanaConversion() = preferenceStore.getBoolean("pref_dict_auto_kana_conversion", true)
 
-    fun koreanParserMode() = preferenceStore.getString("pref_dict_korean_parser_mode", KoreanParserMode.Legacy)
+    fun koreanParserMode() = preferenceStore.getString("pref_dict_korean_parser_mode", ParserMode.Legacy)
+
+    /** The [ParserMode] of a profile language: only a language with an analyzer has a setting. */
+    fun parserMode(languageCode: String): String = when (languageCode) {
+        "ko" -> koreanParserMode().get()
+        else -> ParserMode.Legacy
+    }
 
     /** Show a morpheme breakdown's rows open instead of its one-line summary. */
     fun morphemeBreakdownExpanded() = preferenceStore.getBoolean("pref_dict_morpheme_breakdown_expanded", false)

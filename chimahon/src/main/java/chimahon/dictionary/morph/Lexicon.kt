@@ -1,35 +1,33 @@
-package chimahon.dictionary.ko.morph
+package chimahon.dictionary.morph
 
 import chimahon.HoshiDicts
 import chimahon.TermResult
 import java.util.concurrent.ConcurrentHashMap
 
-/** Parts of speech the analyzer can use as (soft) evidence. */
+/** Parts of speech an analyzer can use as (soft) evidence. */
 internal enum class Pos { VERB, ADJ, NOUN }
 
 /**
- * The only thing the analyzer asks of a dictionary. Any installed dictionary works: it must say
- * which words exist; its standard Yomitan `rules` may add a part of speech. Nothing else in a
- * dictionary is read: glossaries, tags and notes differ from one dictionary to the next.
+ * The only thing a morphological analyzer asks of a dictionary. Any installed dictionary works: it
+ * must say which words exist; its standard Yomitan `rules` may add a part of speech. Nothing else in
+ * a dictionary is read: glossaries, tags and notes differ from one dictionary to the next.
  */
-internal interface KoreanLexicon {
+internal interface Lexicon {
     fun has(term: String): Boolean
 
     /** The parts of speech the `rules` of [term]'s entries give; empty when unknown. */
     fun pos(term: String): Set<Pos>
 }
 
-/** Reads the parts of speech of the standard Yomitan `rules` field. */
-internal object LexEvidence {
+/** Reads parts of speech from the Yomitan `rules` field, by the rule names a language's dictionaries use. */
+internal class RulePos(private val names: Map<String, Pos>) {
 
-    private val rulePos = mapOf("v" to Pos.VERB, "adj" to Pos.ADJ, "n" to Pos.NOUN)
-
-    fun pos(rules: String): Set<Pos> = rules.split(' ').mapNotNullTo(HashSet()) { rulePos[it] }
+    fun of(rules: String): Set<Pos> = rules.split(' ').mapNotNullTo(HashSet()) { names[it] }
 
     /** The parts of speech of [term]'s own entries among [results]. */
-    fun pos(term: String, results: Array<TermResult>): Set<Pos> {
+    fun of(term: String, results: Array<TermResult>): Set<Pos> {
         val out = HashSet<Pos>()
-        for (r in results) if (r.expression == term || r.reading == term) out += pos(r.rules)
+        for (r in results) if (r.expression == term || r.reading == term) out += of(r.rules)
         return out
     }
 }
@@ -40,7 +38,7 @@ internal object LexEvidence {
  * both read; existence and parts of speech are cached for the session's life. Safe to share between
  * concurrent lookups.
  */
-internal class HoshiLexicon(private val session: Long) : KoreanLexicon {
+internal class HoshiLexicon(private val session: Long, private val rulePos: RulePos) : Lexicon {
     private val hasCache = ConcurrentHashMap<String, Boolean>()
     private val posCache = ConcurrentHashMap<String, Set<Pos>>()
     private val queryCache = BoundedCache<String, Array<TermResult>>(QUERY_CACHE)
@@ -55,7 +53,7 @@ internal class HoshiLexicon(private val session: Long) : KoreanLexicon {
 
     override fun pos(term: String): Set<Pos> {
         if (posCache.size > HAS_CACHE) posCache.clear()
-        return posCache.getOrPut(term) { if (!has(term)) emptySet() else LexEvidence.pos(term, query(term)) }
+        return posCache.getOrPut(term) { if (!has(term)) emptySet() else rulePos.of(term, query(term)) }
     }
 
     private companion object {

@@ -50,7 +50,7 @@ internal enum class ParticleCat(val code: String, val label: String) {
 
 /** Word categories used by soft host conditions. */
 internal enum class Cat(val code: String) {
-    VERB("verb"), ADJ("adj"), EXIST("exist"), COP("cop"), HOST("host"), NOUN("noun");
+    VERB("verb"), ADJ("adj"), EXIST("exist"), ADV("adv"), NOUN("noun");
 
     companion object {
         private val byCode = entries.associateBy { it.code }
@@ -81,10 +81,10 @@ internal data class Head(
 /** One step of a line after its head. */
 internal sealed interface Segment {
     /**
-     * A space that may be dropped, with licensed particles before it. [joined] (`~`) marks one the
-     * standard spelling writes together: it is shown without a space but behaves the same.
+     * A space that may be dropped, with licensed particles before it. One written `~` (the standard
+     * spelling joins the words) is shown without a space but behaves the same.
      */
-    data class Junction(val joined: Boolean) : Segment
+    data object Junction : Segment
 
     /** A fixed word: the bound noun 수, 거, the second half of 말락. */
     data class Literal(val text: String) : Segment
@@ -136,7 +136,6 @@ internal data class GrammarLine(
     /** A particle that may also follow a sentence ender (했다만, 합니다만). */
     val ender: Boolean,
     val order: Int,
-    val tail: Cat?,
     val particleCat: ParticleCat?,
     val vowelFirst: Boolean,
     val minHostSyllables: Int,
@@ -190,6 +189,7 @@ internal object GrammarFile {
     private val kindWords = Kind.entries.map { it.code }.toSet()
     private val spaces = Regex("\\s+")
     private val moodList = Regex("[a-z]+(\\|[a-z]+)*")
+    private val moods = setOf("decl", "q", "imp", "prop", "excl", "promise", "warn")
     private val groupRegex = Regex("\\{([^\\{\\}]*)\\}") // every brace escaped: Android's ICU rejects a bare }
 
     fun parseLine(source: String, lineNumber: Int, line: String): GrammarLine {
@@ -217,7 +217,6 @@ internal object GrammarFile {
         var showContracted = false
         var ender = false
         var order = 0
-        var tail: Cat? = null
         var particleCat: ParticleCat? = null
         var vowelFirst = false
         var minHost = 0
@@ -225,62 +224,53 @@ internal object GrammarFile {
         var derivClass: StemClass? = null
         var prefer: String? = null
 
+        val given = HashSet<String>()
         for (attr in tokens.drop(kindIndex + 1)) {
-            val levelCode = Level.fromCode(attr)
-            if (levelCode != null) {
-                level = levelCode
-            } else {
-                when {
-                    attr == "verb" || attr == "adj" || attr == "exist" -> hostCats += Cat.fromCode(attr)!!
-                    attr == "cop" -> copulaOnly = true
-                    attr.startsWith("after:") -> {
-                        afterGiven = true
-                        val values = attr.removePrefix("after:").split(',')
-                        for (v in values) {
-                            when (v) {
-                                "C" -> shape = 'C'
-                                "V" -> shape = 'V'
-                                "any" -> Unit
-                                else -> (after ?: HashSet<String>().also { after = it }).add(v)
-                            }
+            // Each attribute once, and only on the kinds it applies to.
+            val (name, kinds) = attributeOf(attr)
+            if (!given.add(name)) throw GrammarParseException("`$name` given twice")
+            if (kinds != null && kind !in kinds) throw GrammarParseException("`$attr` does not apply to ${kind.code}")
+            when {
+                Level.fromCode(attr) != null -> level = Level.fromCode(attr)
+                attr == "verb" || attr == "adj" || attr == "exist" -> hostCats += Cat.fromCode(attr)!!
+                attr == "cop" -> copulaOnly = true
+                attr.startsWith("after:") -> for (v in values(attr)) {
+                    when (v) {
+                        "C" -> shape = 'C'
+                        "V" -> shape = 'V'
+                        "any" -> afterGiven = true
+                        else -> {
+                            afterGiven = true
+                            (after ?: HashSet<String>().also { after = it }).add(v)
                         }
                     }
-                    attr.startsWith("not:") -> not += attr.removePrefix("not:").split(',')
-                    attr.startsWith("reg:") -> register = Register.fromCode(attr.removePrefix("reg:"))
-                        ?: throw GrammarParseException("unknown register $attr")
-                    attr == "+요" -> yo = true
-                    attr == "-요" -> yo = false
-                    attr.startsWith("는+:") -> neunAfter += attr.removePrefix("는+:").split(',')
-                    attr == "contract:고하" -> contract = true
-                    attr == "show:contracted" -> showContracted = true
-                    attr == "ender" && kind == Kind.PARTICLE -> ender = true
-                    attr.startsWith("order:") -> order = attr.removePrefix("order:").toIntOrNull()
-                        ?: throw GrammarParseException("bad $attr")
-                    attr.startsWith("tail:") -> tail = Cat.fromCode(attr.removePrefix("tail:"))
-                        ?: throw GrammarParseException("bad $attr")
-                    attr == "vc" -> vowelFirst = true
-                    attr.startsWith("min:") -> minHost = attr.removePrefix("min:").toIntOrNull()
-                        ?: throw GrammarParseException("bad $attr")
-                    ParticleCat.fromCode(attr) != null && kind == Kind.PARTICLE -> particleCat = ParticleCat.fromCode(attr)
-                    attr.startsWith("noun→") -> attr.removePrefix("noun→").split('|').forEach {
-                        derivTo += when (it) {
-                            "verb" -> Cat.VERB
-                            "adj" -> Cat.ADJ
-                            "adv" -> Cat.HOST
-                            "noun" -> Cat.NOUN
-                            else -> throw GrammarParseException("bad $attr")
-                        }
-                    }
-                    attr.startsWith("class=") -> derivClass = when (val c = attr.removePrefix("class=")) {
-                        "하" -> StemClass.HA
-                        "regular" -> StemClass.REGULAR
-                        "ㅂ" -> StemClass.B_WU
-                        else -> StemClass.fromCode(c) ?: throw GrammarParseException("bad $attr")
-                    }
-                    attr.startsWith("prefer:") -> prefer = attr.removePrefix("prefer:")
-                    attr.matches(moodList) -> moods += attr.split('|')
-                    else -> throw GrammarParseException("unknown attribute `$attr`")
                 }
+                attr.startsWith("not:") -> not += values(attr)
+                attr.startsWith("reg:") -> register = Register.fromCode(attr.removePrefix("reg:"))
+                    ?: throw GrammarParseException("unknown register $attr")
+                attr == "+요" -> yo = true
+                attr == "-요" -> yo = false
+                attr.startsWith("는+:") -> neunAfter += values(attr)
+                attr == "contract:고하" -> contract = true
+                attr == "show:contracted" -> showContracted = true
+                attr == "ender" -> ender = true
+                attr.startsWith("order:") -> order = attr.removePrefix("order:").toIntOrNull()
+                    ?: throw GrammarParseException("bad $attr")
+                attr == "vc" -> vowelFirst = true
+                attr.startsWith("min:") -> minHost = attr.removePrefix("min:").toIntOrNull()
+                    ?: throw GrammarParseException("bad $attr")
+                ParticleCat.fromCode(attr) != null -> particleCat = ParticleCat.fromCode(attr)
+                attr.startsWith("noun→") -> for (v in attr.removePrefix("noun→").split('|')) {
+                    derivTo += Cat.fromCode(v)?.takeIf { it in DERIVED } ?: throw GrammarParseException("bad $attr")
+                }
+                attr.startsWith("class=") -> derivClass = when (val c = attr.removePrefix("class=")) {
+                    "하" -> StemClass.HA
+                    "regular" -> StemClass.REGULAR
+                    "ㅂ" -> StemClass.B_WU
+                    else -> StemClass.fromCode(c) ?: throw GrammarParseException("bad $attr")
+                }
+                attr.startsWith("prefer:") -> prefer = attr.removePrefix("prefer:")
+                else -> moods += attr.split('|')
             }
         }
         if (kind == Kind.PARTICLE && particleCat == null) throw GrammarParseException("particle without a category")
@@ -296,10 +286,40 @@ internal object GrammarFile {
             source = source, lineNumber = lineNumber, pattern = pattern, kind = kind, gloss = gloss,
             level = level, moods = moods, hostCats = hostCats, copulaOnly = copulaOnly, after = after, not = not,
             shape = shape, register = register, yo = yo, neunAfter = neunAfter, contract = contract,
-            showContracted = showContracted, ender = ender, order = order, tail = tail, particleCat = particleCat,
+            showContracted = showContracted, ender = ender, order = order, particleCat = particleCat,
             vowelFirst = vowelFirst, minHostSyllables = minHost, derivTo = derivTo, derivClass = derivClass,
             prefer = prefer, variants = variants,
         )
+    }
+
+    /** What a `noun→` derivation may make. */
+    private val DERIVED = setOf(Cat.VERB, Cat.ADJ, Cat.ADV, Cat.NOUN)
+
+    /**
+     * An attribute's name (for the once-only check) and the kinds it applies to (null: any), or
+     * an error for a word that is no attribute.
+     */
+    private fun attributeOf(attr: String): Pair<String, Set<Kind>?> = when {
+        Level.fromCode(attr) != null -> "level" to setOf(Kind.FINAL)
+        attr == "verb" || attr == "adj" || attr == "exist" || attr == "cop" -> attr to null
+        attr == "+요" || attr == "-요" -> "요" to null
+        attr == "contract:고하" || attr == "show:contracted" -> attr to setOf(Kind.CONS)
+        attr.startsWith("order:") -> "order" to setOf(Kind.PREFINAL)
+        attr == "ender" || attr == "vc" || attr.startsWith("min:") -> attr.substringBefore(':') to setOf(Kind.PARTICLE)
+        ParticleCat.fromCode(attr) != null -> "category" to setOf(Kind.PARTICLE)
+        attr.startsWith("noun→") -> "noun→" to setOf(Kind.DERIV)
+        attr.startsWith("class=") -> "class" to setOf(Kind.DERIV)
+        attr.startsWith("prefer:") -> "prefer" to setOf(Kind.DERIV)
+        attr.startsWith("after:") || attr.startsWith("not:") || attr.startsWith("는+:") || attr.startsWith("reg:") ->
+            attr.substringBefore(':') to null
+        attr.matches(moodList) && attr.split('|').all { it in moods } -> "mood" to setOf(Kind.FINAL)
+        else -> throw GrammarParseException("unknown attribute `$attr`")
+    }
+
+    private fun values(attr: String): List<String> {
+        val values = attr.substringAfter(':').split(',')
+        if (values.any { it.isEmpty() }) throw GrammarParseException("empty value in `$attr`")
+        return values
     }
 
     /**
@@ -335,16 +355,14 @@ internal object GrammarFile {
     }
 
     private fun compileVariant(label: String, register: Register?, kind: Kind): Variant {
-        // Split on junctions: a space is a junction with particles, `~` a tight one.
+        // Split on junctions: a space, or `~` where the standard spelling joins the words.
         val tokens = ArrayList<String>()
-        val joints = ArrayList<Boolean>()
         val current = StringBuilder()
         for (c in label) {
             if (c == ' ' || c == '~') {
                 if (current.isEmpty()) throw GrammarParseException("empty token")
                 tokens += current.toString()
                 current.clear()
-                joints += c == '~'
             } else {
                 current.append(c)
             }
@@ -375,7 +393,7 @@ internal object GrammarFile {
             head = parseHead(first, kind, splitBody = false).first
         }
         for (i in 1 until tokens.size) {
-            rest += Segment.Junction(joints[i - 1])
+            rest += Segment.Junction
             val token = tokens[i]
             val last = i == tokens.size - 1
             if (last && kind == Kind.CONS) rest += predOrCopula(token) else rest += literalOrCopula(token)

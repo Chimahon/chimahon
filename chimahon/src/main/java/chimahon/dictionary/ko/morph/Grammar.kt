@@ -28,6 +28,25 @@ internal class Grammar(
     /** The line written exactly as [pattern] (used by `form` facts); a final wins over a connective. */
     fun line(pattern: String): GrammarLine? = byPattern[pattern]?.minByOrNull { if (it.kind == Kind.FINAL) 0 else 1 }
 
+    init {
+        // `after:`, `not:` and `는+:` name the stem, a pre-final or a predicate; a typo would silently never match.
+        val prefinals = lines.filter { it.kind == Kind.PREFINAL }.map { it.key }.toSet()
+        for (line in lines) {
+            for (v in line.after.orEmpty() + line.not + line.neunAfter) {
+                if (v != GrammarFile.STEM && v !in prefinals && !v.endsWith("다")) {
+                    throw GrammarParseException("$line: `$v` is not `stem`, a pre-final or a predicate")
+                }
+            }
+        }
+        for (form in facts.forms) {
+            for (pattern in form.patterns) {
+                if (line(pattern) == null) {
+                    throw GrammarParseException("lexicon.kg: form ${form.surface}: no line `$pattern`")
+                }
+            }
+        }
+    }
+
     companion object {
         val FILES = listOf(
             "prefinals.kg", "finals.kg", "connectives.kg", "adnominals.kg", "copula.kg",
@@ -54,6 +73,7 @@ internal object LexiconFile {
         val exist = HashSet<String>()
         val copula = HashSet<String>()
         val defective = HashSet<String>()
+        val classes = LinkedHashMap<StemClass, MutableList<String>>()
         val forms = ArrayList<FormFact>()
         val contractions = ArrayList<Contraction>()
         text.lineSequence().forEachIndexed { index, raw ->
@@ -66,6 +86,15 @@ internal object LexiconFile {
                 "exist" -> exist += tokens.drop(1)
                 "copula" -> copula += tokens.drop(1)
                 "defective" -> defective += tokens.drop(1)
+                "class" -> {
+                    // class <code> <lemma…>, *X for X and every word that ends in it
+                    val cls = tokens.getOrNull(1)?.let(StemClass::fromCode)
+                    if (cls !in StemClasses.LISTED) {
+                        fail("expected `class <${StemClasses.LISTED.joinToString("|") { it.code }}> <lemmas…>`")
+                    }
+                    if (tokens.size < 3) fail("no lemmas")
+                    classes.getOrPut(cls!!) { ArrayList() } += tokens.drop(2)
+                }
                 "form" -> {
                     // form <surface> = <lemma> <patterns…>
                     if (tokens.size < 5 || tokens[2] != "=") fail("expected `form <surface> = <lemma> <patterns…>`")
@@ -78,11 +107,15 @@ internal object LexiconFile {
                 else -> fail("unknown fact `${tokens[0]}`")
             }
         }
-        for (lemmas in listOf(honSi, exist, copula, defective)) {
-            for (l in lemmas) if (!l.endsWith("다") || !Hangul.allSyllables(l)) {
+        val listed = classes.values.flatten().map { it.removePrefix("*") }
+        for (lemmas in listOf(honSi, exist, copula, defective, listed)) {
+            for (l in lemmas) if (!l.endsWith("다") || l.length < 2 || !Hangul.allSyllables(l)) {
                 throw GrammarParseException("lexicon.kg: `$l` is not a predicate lemma")
             }
         }
-        return LexicalFacts(honSi, exist, copula, defective, forms, contractions)
+        listed.groupingBy { it }.eachCount().filterValues { it > 1 }.keys.firstOrNull()?.let {
+            throw GrammarParseException("lexicon.kg: `$it` is in two classes")
+        }
+        return LexicalFacts(honSi, exist, copula, defective, classes, forms, contractions)
     }
 }

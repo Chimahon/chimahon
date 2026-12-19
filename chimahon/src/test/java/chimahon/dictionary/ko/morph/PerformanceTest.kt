@@ -28,7 +28,7 @@ class PerformanceTest {
     }
 
     @Test
-    fun `a long sentence stays within the step limit and budget`() {
+    fun `a long sentence stays within budget`() {
         val q = "먹어버렸습니다 높아지셨더군요 바에야 친군데"
         // The grammar and stem index load once, at warm-up in the app.
         Fixtures.analyzer.analyze("가요", Fixtures.lexiconA)

@@ -130,12 +130,33 @@ class PhonologyTest {
 
     @Test
     fun `epenthetic 으 depends on the host's last consonant`() {
-        assertEquals(true, Phonology.takesEu(Host("먹", StemClass.REGULAR)))
-        assertEquals(false, Phonology.takesEu(Host("가", StemClass.REGULAR)))
-        assertEquals(false, Phonology.takesEu(Host("알", StemClass.REGULAR)))
+        assertEquals(setOf("먹으면"), standard("먹", StemClass.REGULAR, eumyeon))
+        assertEquals(setOf("가면"), standard("가", StemClass.REGULAR, eumyeon))
+        assertEquals(setOf("알면"), standard("알", StemClass.REGULAR, eumyeon))
         // 듣다 → 들으면, 낫다 → 나으면, 눕다 → 누우면.
         assertEquals(setOf("들으면"), standard("듣", StemClass.D, eumyeon))
         assertEquals(setOf("나으면"), standard("낫", StemClass.S, eumyeon))
         assertEquals(setOf("누우면"), standard("눕", StemClass.B_WU, eumyeon))
+    }
+
+    @Test
+    fun `the verb-present marker follows the stem as written`() {
+        assertTrue(Phonology.takesNeun(Host("먹", StemClass.REGULAR)))
+        assertTrue(Phonology.takesNeun(Host("갖", StemClass.DEFECTIVE)))
+        assertTrue(Phonology.takesNeun(Host("듣", StemClass.D)))
+        assertFalse(Phonology.takesNeun(Host("가", StemClass.REGULAR)))
+        assertFalse(Phonology.takesNeun(Host("알", StemClass.REGULAR)))
+    }
+
+    @Test
+    fun `하 drops after a voiceless final and aspirates the ending otherwise`() {
+        val ji = Piece(Lead.PLAIN, "지")
+        val contracted = { stem: String, piece: Piece -> join(stem, StemClass.HA, piece).filter { it.haContracted }.map { it.text } }
+        assertEquals(listOf("생각지"), contracted("생각하", ji))
+        assertEquals(listOf("생각건대"), contracted("생각하", Piece(Lead.PLAIN, "건대")))
+        assertEquals(listOf("깨끗지"), contracted("깨끗하", ji))
+        assertEquals(listOf("흔치"), contracted("흔하", ji))
+        assertEquals(listOf("간편케"), contracted("간편하", Piece(Lead.PLAIN, "게")))
+        assertTrue(contracted("하", ji).isEmpty())
     }
 }

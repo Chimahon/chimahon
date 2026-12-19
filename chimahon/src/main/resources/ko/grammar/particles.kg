@@ -37,6 +37,7 @@
 은/는           particle aux             "topic; contrast"
 도             particle aux             "also; even"
 만             particle aux ender       "only; (after a sentence ender: 했다만) …, but"
+마는            particle aux ender       "…, but (after a sentence ender: 했다마는; written)"
 까지            particle aux             "until; up to; even"
 부터            particle aux             "from; starting with"
 마저            particle aux             "even (the last one)"
@@ -59,10 +60,10 @@
 요             particle yo              "polite"
 
 아/야           particle voc min:2       "(calling someone)"
-(이)여          particle voc reg:archaic  "O … (calling, literary)"
-(이)시여         particle voc reg:archaic  "O … (calling, honorific literary)"
+(이)여          particle voc  "O … (calling, literary)"
+(이)시여         particle voc  "O … (calling, honorific literary)"
 
-# Found missing by the dictionary audit
+# Less common particles
 치고            particle aux             "for a …; considering it is …"
 토록            particle aux             "to the extent of; throughout (평생토록)"
 따라            particle aux             "of all (days): 오늘따라"

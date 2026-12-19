@@ -6,13 +6,13 @@
 -(ㄴ/는)다          final 해라 decl                     "plain statement"
 -(느/으)냐          final 해라 q 는+:었,겠                "plain question (written)"
 -냐                final 해라 q                        "plain question"
--니                final 해라 q                        "question (to a friend or child)"
+-니                final 해라 q not:더                 "question (to a friend or child)"
 -아/어/여라          final 해라 imp|excl                 "plain command; (adjectives) how …!"
 -(으)라            final 해라 imp verb                 "command (written, indirect)"
 -자                final 해라 prop verb                "let's …"
 -(는)구나           final 해라 excl                     "I see that …; oh, …!"
 -라                final 해라 decl after:더,리           "(after -더-) I saw that …; (after -리-) will"
--(느)니라           final 해라 decl reg:archaic          "it is so (archaic)"
+-(느/으)니라         final 해라 decl 는+:었,겠             "it is so (literary: a truth or rule)"
 -노라              final 해라 decl verb not:더,리         "I (hereby) …; solemn statement (literary)"
 -(으)마            final 해라 promise verb             "I promise to …"
 -(으)렴            final 해라 imp verb                 "why don't you … (gentle)"
@@ -59,7 +59,7 @@
 -(으)ㅂ시다          final 하십시오 prop verb             "let's … (formal)"
 -ㅂ시오             final 하십시오 imp after:시           "please do … (with -(으)시-)"
 
-# Found missing by the dictionary audit
+# Less common finals
 -데                final 해 decl|q                    "(I saw / found that) …"
 -자꾸나             final 해라 prop verb               "let's … (warmly)"
 -(으)ㄹ밖에         final 해 decl                      "there is nothing for it but …"
@@ -69,6 +69,6 @@
 -던감              final 해 q reg:colloq              "was it that …? (casual)"
 -(스)ㅂ{죠|지요}     final 하십시오 decl|q reg:colloq    "…, sir (deferential)"
 -(으)ㄹ세           final 하게 decl                    "it is … (하게): 나일세"
--(으)소서           final 하십시오 imp reg:archaic      "please … (prayer, 하소서)"
+-(으)소서           final 하십시오 imp                 "please … (prayer, 하소서; literary)"
 -읍{니다|디다}       final 하십시오 decl after:C reg:archaic "formal polite (pre-1988 spelling of -습니다)"
 -읍{니까|디까}       final 하십시오 q after:C reg:archaic    "formal polite question (pre-1988 spelling)"

@@ -1,7 +1,10 @@
 package chimahon.dictionary.ko.morph
 
+import chimahon.dictionary.morph.Lexicon
+import chimahon.dictionary.morph.Pos
+
 /** A dictionary made of fixture rows: headwords and the parts of speech their `rules` give. */
-internal class FixtureLexicon(private val words: Map<String, Set<Pos>>) : KoreanLexicon {
+internal class FixtureLexicon(private val words: Map<String, Set<Pos>>) : Lexicon {
     override fun has(term: String): Boolean = term in words
     override fun pos(term: String): Set<Pos> = words[term].orEmpty()
 

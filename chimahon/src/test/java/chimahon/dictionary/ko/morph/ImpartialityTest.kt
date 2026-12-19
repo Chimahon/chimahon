@@ -1,10 +1,11 @@
 package chimahon.dictionary.ko.morph
 
+import chimahon.dictionary.morph.Lexicon
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.DynamicTest
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestFactory
-import org.junit.jupiter.api.Assertions.assertTrue
 
 /**
  * The analyzer must not depend on how a dictionary is made. The case table runs over three
@@ -13,7 +14,7 @@ import org.junit.jupiter.api.Assertions.assertTrue
  */
 class ImpartialityTest {
 
-    private fun best(query: String, lexicon: KoreanLexicon): Parse? {
+    private fun best(query: String, lexicon: Lexicon): Parse? {
         val parses = Fixtures.analyzer.analyze(Normalized.of(query, KoreanMorphologyLookup.MAX_CHARS).text, lexicon)
         return KoreanAnalyzer.group(parses).firstOrNull()?.best
     }

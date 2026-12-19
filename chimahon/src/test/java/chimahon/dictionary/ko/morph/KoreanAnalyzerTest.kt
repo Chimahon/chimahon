@@ -1,6 +1,8 @@
 package chimahon.dictionary.ko.morph
 
 import chimahon.TermResult
+import chimahon.dictionary.morph.Lexicon
+import chimahon.dictionary.morph.Pos
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.DynamicTest
@@ -15,7 +17,7 @@ class KoreanAnalyzerTest {
 
     private val analyzer = Fixtures.analyzer
 
-    private fun analyze(query: String, lexicon: KoreanLexicon = Fixtures.lexiconA): List<Parse> =
+    private fun analyze(query: String, lexicon: Lexicon = Fixtures.lexiconA): List<Parse> =
         analyzer.analyze(Normalized.of(query, KoreanMorphologyLookup.MAX_CHARS).text, lexicon)
 
     @TestFactory
@@ -40,7 +42,7 @@ class KoreanAnalyzerTest {
     fun flagged(): List<DynamicTest> = Fixtures.tsv("ko/flagged.tsv").map { (query, lemma, flag) ->
         DynamicTest.dynamicTest("$query → $lemma [$flag]") {
             val parses = analyze(query)
-            val hit = parses.any { it.lemma == lemma && it.end == query.length && it.flags.any { f -> f.label == flag } }
+            val hit = parses.any { it.lemma == lemma && it.end == query.length && Flag.valueOf(flag) in it.flags }
             assertTrue(hit, "for $query expected $lemma flagged $flag\n${Fixtures.dump(parses)}")
         }
     }
@@ -95,7 +97,7 @@ class KoreanAnalyzerTest {
 
     @Test
     fun `each part names the allomorph the word used`() {
-        fun forms(query: String, lexicon: KoreanLexicon = Fixtures.lexiconA) =
+        fun forms(query: String, lexicon: Lexicon = Fixtures.lexiconA) =
             Fixtures.analyzer.analyze(query, lexicon).first().parts.map { it.form }
         val lexicon = Fixtures.lexiconA.with("아름답다" to setOf(Pos.ADJ))
         assertEquals(listOf("-었-", "-다고 하다", "-더-", "-ㄴ데"), forms("아름다웠다던데", lexicon))
@@ -161,7 +163,7 @@ class KoreanAnalyzerTest {
 
     @Test
     fun `a contraction is spelled out in full and nothing else is`() {
-        fun full(query: String, lexicon: KoreanLexicon = Fixtures.lexiconA) = Fixtures.analyzer.analyze(query, lexicon).first().full
+        fun full(query: String, lexicon: Lexicon = Fixtures.lexiconA) = Fixtures.analyzer.analyze(query, lexicon).first().full
         val lexicon = Fixtures.lexiconA.with("아름답다" to setOf(Pos.ADJ))
         assertEquals("아름다웠다고 하던데", full("아름다웠다던데", lexicon))
         assertEquals("간다고 해도", full("간대도"))
@@ -183,9 +185,6 @@ class KoreanAnalyzerTest {
         // Or spelled like the stem and the ending's first syllable (없어, a song title).
         val withNoun = Fixtures.lexiconA.with("없어" to setOf(Pos.NOUN))
         assertEquals("없다 + -아/어/여서", Fixtures.analyzer.analyze("없어서", withNoun).first().summary)
-        // A stem that changed its own consonant still ranks after one written as is: 들다 before 듣다.
-        val lemmas = KoreanAnalyzer.group(analyze("들어서").filter { it.end == 3 }).map { it.lemma }
-        assertTrue(lemmas.indexOf("들다") < lemmas.indexOf("듣다"), lemmas.toString())
     }
 
     @Test
@@ -202,6 +201,7 @@ class KoreanAnalyzerTest {
         assertEquals("가다 + -는", analyze("가는").first().summary)
         // 들어서: the compound 들어서다 is written whole; 들다 before 듣다, whose ㄷ became ㄹ.
         val lemmas = KoreanAnalyzer.group(analyze("들어서").filter { it.end == 3 }).map { it.lemma }
+        assertTrue(lemmas.containsAll(listOf("들다", "듣다")), lemmas.toString())
         assertTrue(lemmas.indexOf("들다") < lemmas.indexOf("듣다"), lemmas.toString())
     }
 

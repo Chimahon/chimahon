@@ -52,36 +52,38 @@ internal object InverseIndex {
 
     private fun build(): Map<Int, Set<Inverse>> {
         val out = HashMap<Int, MutableSet<Inverse>>()
-        val probes = ArrayList<Host>()
-        for (vowel in Hangul.VOWELS) {
-            for (final in Hangul.FINALS) {
-                for (prev in listOf("가", "거")) {
+        // Each probe is a stem and one way it may conjugate.
+        val probes = ArrayList<Pair<String, Host>>()
+        fun probe(stem: String, readings: List<StemReading>) {
+            for (r in readings) probes += stem to r.host(stem)
+        }
+        for (prev in listOf("가", "거")) {
+            for (vowel in Hangul.VOWELS) {
+                for (final in Hangul.FINALS) {
                     val stem = prev + Hangul.syllable('ㄱ', vowel, final)
-                    for (option in StemClasses.candidates(stem)) probes += Host(stem, option.cls, option.yang)
+                    probe(stem, StemClasses.shapeReadings(stem))
                 }
             }
+            // Classes that depend on the exact syllable, or that only lexicon.kg assigns.
+            for (last in listOf("르", "하", "푸")) probe(prev + last, StemClasses.shapeReadings(prev + last))
+            probe(prev + "곱", StemClasses.listedReadings(StemClass.B_O))
+            probe(prev + "놓", StemClasses.listedReadings(StemClass.NOH))
+            probe(prev + "렇", StemClasses.listedReadings(StemClass.H_AE))
+            probes += prev + "시" to Host(prev + "시", StemClass.REGULAR, honSi = true)
+            probes += prev + "르" to Host(prev + "르", StemClass.REO)
+            probes += prev + "러" to Host(prev + "러", StemClass.IREO)
         }
-        // Classes that depend on the exact syllable.
-        for (prev in listOf("가", "거")) {
-            for (last in listOf("르", "하", "푸", "오", "놓")) {
-                val stem = prev + last
-                for (option in StemClasses.candidates(stem)) probes += Host(stem, option.cls, option.yang)
-            }
-            probes += Host(prev + "시", StemClass.REGULAR, honSi = true)
-            probes += Host(prev + "르", StemClass.REO)
-            probes += Host(prev + "러", StemClass.IREO)
-        }
-        probes += Host("이", StemClass.REGULAR, copLike = true)
-        probes += Host("아니", StemClass.REGULAR, copLike = true)
-        for (host in probes) {
-            val i = host.text.length - 1
-            val stemLast = host.text[i]
+        probes += "이" to Host("이", StemClass.REGULAR, copLike = true)
+        probes += "아니" to Host("아니", StemClass.REGULAR, copLike = true)
+        for ((stem, host) in probes) {
+            val i = stem.length - 1
+            val stemLast = stem[i]
             for (piece in probePieces) {
                 for (joined in Phonology.join(host, piece)) {
-                    if (joined.note == Phonology.HA_CONTRACTED) continue
+                    if (joined.haContracted) continue
                     val surface = joined.text.getOrNull(i) ?: continue
                     if (!Hangul.isSyllable(surface) || Hangul.initial(surface) != Hangul.initial(stemLast)) continue
-                    val gained = if (i > 0 && joined.text[i - 1] != host.text[i - 1]) Hangul.final(joined.text[i - 1]) else NONE
+                    val gained = if (i > 0 && joined.text[i - 1] != stem[i - 1]) Hangul.final(joined.text[i - 1]) else NONE
                     out.getOrPut(key(Hangul.vowel(surface), Hangul.final(surface))) { HashSet() } +=
                         Inverse(Hangul.vowel(stemLast), Hangul.final(stemLast), gained)
                 }

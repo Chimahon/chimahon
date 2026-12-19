@@ -13,8 +13,17 @@
 누우어서	눕다
 누우으면서	눕다
 도오면서	돕다
+도워서	돕다
+# ㅂ → 오 only in 돕다 and 곱다 (lexicon.kg)
+이와	입다
+기와	깁다
+# 놓다 alone is 놔; other ㅎ stems in ㅗ or ㅓ do not change that way
+놔	넣다
+재	좋다
+제	좋다
+누래서	누렇다	standard
 # No dictionary says which class a stem takes, so a form of another class its shape allows is
-# read too (도워서 as 돕다, 푸어서 as 푸다): StemClassTest checks the real word ranks first.
+# read too (푸어서 as 푸다): StemClassTest checks the real word ranks first.
 
 # ㄹ stems
 알니까	알다
@@ -41,6 +50,10 @@
 
 # Agreeing alternatives
 넘칠락 말랑 하다	넘치다
+
+# -(느/으)니라 takes 으 after an adjective
+좋니라	좋다
+좋느니라	좋다	standard
 
 # Junctions only inside constructions
 사과 먹고	사과

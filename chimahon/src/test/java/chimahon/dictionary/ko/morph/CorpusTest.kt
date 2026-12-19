@@ -1,5 +1,7 @@
 package chimahon.dictionary.ko.morph
 
+import chimahon.dictionary.morph.Lexicon
+import chimahon.dictionary.morph.Pos
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
@@ -106,7 +108,7 @@ class CorpusTest {
  * A Yomitan dictionary zip held compactly enough for a test JVM: each entry is a 64-bit hash of
  * its term with the parts of speech its `rules` give in the low bits, in one sorted array.
  */
-private class ZipLexicon(zip: File) : KoreanLexicon {
+private class ZipLexicon(zip: File) : Lexicon {
 
     private var keys = LongArray(1 shl 21)
     private var size = 0
@@ -120,7 +122,7 @@ private class ZipLexicon(zip: File) : KoreanLexicon {
                 for (row in bank) {
                     val cols = row.jsonArray
                     val rules = (cols[3] as? JsonPrimitive)?.content.orEmpty()
-                    add(cols[0].jsonPrimitive.content, LexEvidence.pos(rules))
+                    add(cols[0].jsonPrimitive.content, KoreanMorphologyLookup.rulePos.of(rules))
                 }
             }
         }
