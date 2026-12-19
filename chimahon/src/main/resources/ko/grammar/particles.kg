@@ -1,0 +1,78 @@
+# Particles (조사). A pair X/Y is X after a consonant and Y after a vowel (`vc`: the other way
+# round); (이) is written only after a consonant. The category decides stacking (README.md):
+#   case  structural case       gen  possessive (ends a stack)   adv  adverbial case
+#   conj  conjunctive           aux  보조사                         yo   요 (ends a word)
+#   voc   vocative (directly on a noun of min: syllables)
+
+이/가           particle case            "subject"
+을/를           particle case            "object"
+# 께서 marks the subject but stacks like an adverbial case (께서는, 께서도), so it is filed as one.
+께서            particle adv             "subject (honorific)"
+의             particle gen             "possessive ('s, of)"
+
+에             particle adv             "at; to; in"
+에서            particle adv             "at; in (action); from"
+서              particle adv after:V     "at; from (short for 에서: 여기서, 어디서)"
+에게            particle adv             "to (a person)"
+한테            particle adv             "to (a person, spoken)"
+께             particle adv             "to (a person, honorific)"
+에게서           particle adv             "from (a person)"
+한테서           particle adv             "from (a person, spoken)"
+(으)로          particle adv             "to; toward; by; as"
+(으)로서         particle adv             "as (a capacity)"
+(으)로써         particle adv             "by means of"
+(으)로부터       particle adv             "from"
+보다            particle adv             "than"
+처럼            particle adv             "like"
+같이            particle adv             "like; as"
+만큼            particle adv             "as … as"
+에다{가|}        particle adv             "onto; in addition to"
+더러            particle adv             "to (a person, telling)"
+
+와/과           particle conj vc         "and; with"
+하고            particle conj            "and; with (spoken)"
+(이)랑          particle conj            "and; with (casual)"
+(이)며          particle conj            "and (listing)"
+
+은/는           particle aux             "topic; contrast"
+도             particle aux             "also; even"
+만             particle aux ender       "only; (after a sentence ender: 했다만) …, but"
+까지            particle aux             "until; up to; even"
+부터            particle aux             "from; starting with"
+마저            particle aux             "even (the last one)"
+조차            particle aux             "even (unexpectedly)"
+밖에            particle aux             "nothing but (with a negative)"
+뿐             particle aux             "only"
+마다            particle aux             "every"
+대로            particle aux             "according to; as"
+(이)나          particle aux             "or; as many as; … or something"
+(이)라도         particle aux             "even if it's just; at least"
+(이)야          particle aux             "only if it's; as for"
+(이){든지|든가|든} particle aux            "any; whether"
+(이)나마         particle aux             "even if only"
+(이)야말로       particle aux             "precisely; indeed"
+커녕            particle aux             "far from; let alone"
+들             particle aux             "(plural)"
+ㄴ             particle aux reg:colloq   "topic (contracted 는)"
+ㄹ             particle case reg:colloq  "object (contracted 를)"
+
+요             particle yo              "polite"
+
+아/야           particle voc min:2       "(calling someone)"
+(이)여          particle voc reg:archaic  "O … (calling, literary)"
+(이)시여         particle voc reg:archaic  "O … (calling, honorific literary)"
+
+# Found missing by the dictionary audit
+치고            particle aux             "for a …; considering it is …"
+토록            particle aux             "to the extent of; throughout (평생토록)"
+따라            particle aux             "of all (days): 오늘따라"
+마따나          particle adv             "as (someone) said: 말마따나"
+깨나            particle aux             "a fair amount of: 돈깨나"
+마냥            particle adv reg:colloq  "like (colloquial 처럼)"
+만치            particle adv reg:colloq  "as … as (colloquial 만큼)"
+일랑            particle aux             "as for"
+을랑            particle aux after:C     "as for"
+ㄹ랑            particle aux             "as for (after a vowel)"
+인즉{|슨}       particle aux after:C     "as for; speaking of: 말인즉"
+ㄴ즉{|슨}       particle aux             "as for; speaking of (after a vowel): 얘긴즉"
+두             particle aux reg:colloq  "also (colloquial 도: 나두)"

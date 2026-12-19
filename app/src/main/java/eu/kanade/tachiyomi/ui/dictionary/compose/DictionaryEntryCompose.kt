@@ -107,6 +107,7 @@ import chimahon.DictionaryStyle
 import chimahon.FrequencyEntry
 import chimahon.GlossaryEntry
 import chimahon.LookupResult
+import chimahon.MorphemeBreakdown
 import chimahon.PitchEntry
 import chimahon.anki.AnkiProfile
 import chimahon.diagnostics.LookupProfiler
@@ -124,6 +125,9 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import kotlinx.collections.immutable.ImmutableMap
 import kotlinx.collections.immutable.toImmutableMap
+import tachiyomi.i18n.MR
+import tachiyomi.presentation.core.i18n.stringResource
+import tachiyomi.presentation.core.util.collectAsState
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import kotlin.math.abs
@@ -149,6 +153,8 @@ internal data class TermCard(
      * entry would have used.
      */
     val resultIndex: Int = -1,
+    /** The analyzer's morpheme breakdown, shown in place of the deinflection steps. */
+    val breakdown: MorphemeBreakdown? = null,
 )
 
 @Immutable
@@ -391,6 +397,8 @@ fun DictionaryEntryCompose(
     // while the native list viewport starts below RecursiveNavBar. Paging uses this outer height.
     var contentViewportHeightPx by remember { mutableIntStateOf(0) }
     val dictionaryPreferences = remember { Injekt.get<DictionaryPreferences>() }
+    val morphemeBreakdownExpanded by dictionaryPreferences.morphemeBreakdownExpanded().collectAsState()
+    val morphemeAlternativeLabel = stringResource(MR.strings.dict_morpheme_alternative)
 
     LaunchedEffect(results, isLoading) {
         onContentReadyChange?.invoke(!isLoading)
@@ -404,7 +412,8 @@ fun DictionaryEntryCompose(
     val layoutDirection = LocalLayoutDirection.current
     val fontResolver = LocalFontFamilyResolver.current
     val builder = rememberDictionaryPlanBuilder(popupWidthPx, fontSize, eInkMode, customCss, activeProfile, groupTerms,
-        NativeCardOptions(showFrequencyHarmonic, showFrequencyAverage, showPitchDiagram, showPitchNumber, showPitchText, groupPitches), appearance,
+        NativeCardOptions(showFrequencyHarmonic, showFrequencyAverage, showPitchDiagram, showPitchNumber, showPitchText, groupPitches,
+            breakdownExpanded = morphemeBreakdownExpanded, breakdownAlternativeLabel = morphemeAlternativeLabel), appearance,
         compactGlossary, compactTags)
     val providedPlan = planSlot?.matching(builder, results, styles, entryJsons) ?: renderPreparation
     val suppliedPlan = providedPlan?.takeIf { resultsAreOrdered && it.matches(builder, results, styles, entryJsons) }
@@ -1041,6 +1050,7 @@ internal suspend fun buildCards(
         val seenGlosses = HashMap<String, MutableSet<Pair<String, String>>>()
         val frequencies = LinkedHashMap<String, FrequencyEntry>()
         val pitches = LinkedHashMap<String, PitchEntry>()
+        var breakdown: MorphemeBreakdown? = null
 
         fun finish(): TermCard {
             val groups = glosses.values.sortedBy { rank(it.dictName) }.map { group ->
@@ -1063,6 +1073,7 @@ internal suspend fun buildCards(
                 frequencies = frequencies.values.toList(),
                 pitches = pitches.values.toList(),
                 resultIndex = resultIndex,
+                breakdown = breakdown,
             )
         }
     }
@@ -1093,6 +1104,7 @@ internal suspend fun buildCards(
         if (acc.rules.isBlank()) acc.rules = result.term.rules
         if (acc.matched.isBlank()) acc.matched = result.matched
         for (p in result.process) acc.process.add(ProcessStep(p.name, p.description))
+        if (acc.breakdown == null) acc.breakdown = result.breakdown
         for (g in result.term.glossaries) {
             val group = acc.glosses.getOrPut(g.dictName) {
                 DictionaryGroup(g.dictName, titles.getOrPut(g.dictName) { resolveTitle(g.dictName) }, mutableListOf())

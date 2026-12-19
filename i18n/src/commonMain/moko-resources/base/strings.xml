@@ -418,6 +418,9 @@
     <string name="pref_dict_korean_parser_summary">Choose the parser used for Korean dictionary lookups</string>
     <string name="pref_dict_korean_parser_legacy">Legacy parser</string>
     <string name="pref_dict_korean_parser_analyzer">Morpheme analyzer</string>
+    <string name="pref_dict_morpheme_breakdown_expanded">Expand morpheme breakdown</string>
+    <string name="pref_dict_morpheme_breakdown_expanded_summary">Show every morpheme of an analyzed word instead of the one-line summary</string>
+    <string name="dict_morpheme_alternative">or</string>
     <string name="pref_category_ocr">OCR</string>
     <string name="pref_ocr_summary">Engine, appearance, cache</string>
     <string name="pref_category_engine">Engine</string>

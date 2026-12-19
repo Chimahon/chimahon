@@ -12,8 +12,8 @@ import chimahon.dictionary.resolveDictionaryDeinflections
 import chimahon.dictionary.touchDictionariesDir
 import chimahon.dictionary.writeDictionaryTypes
 import chimahon.diagnostics.LookupProfiler
-import chimahon.dictionary.ko.KoreanAnalyzerDeinflector
 import chimahon.dictionary.ko.KoreanParserMode
+import chimahon.dictionary.ko.morph.KoreanMorphologyLookup
 import chimahon.ocr.effectiveSearchResolution
 import chimahon.ocr.nextWordBoundarySubstring
 import org.json.JSONArray
@@ -86,6 +86,13 @@ class DictionaryRepository(
      * @param profileId optional profile ID for dedup tracking (empty = legacy callers)
      */
     fun warmUp(paths: DictionaryPaths, profileId: String = "", profilingId: Long = 0) {
+        if (koreanParserMode() == KoreanParserMode.Analyzer) {
+            try {
+                KoreanMorphologyLookup.warmUp()
+            } catch (e: Exception) {
+                Log.e("DictionaryRepo", "Korean analyzer failed to load", e)
+            }
+        }
         // Cheap check first, under the read lock, so the common "nothing changed" case never
         // contends with concurrent lookups. rebuildQuery + getStyles are the expensive part and
         // only belong behind the write lock.
@@ -115,6 +122,7 @@ class DictionaryRepository(
                 kanjiPaths = paths.kanjiPaths.toTypedArray(),
             ) }
             cachedStyles = LookupProfiler.section(profilingId, "engine.styles") { HoshiDicts.getStyles(activeSession).toList() }
+            KoreanMorphologyLookup.invalidate()
             configuredPaths = paths
             if (profileId.isNotEmpty()) lastWarmedProfileId = profileId
             clearCoalescedLookup()
@@ -153,13 +161,23 @@ class DictionaryRepository(
 
         val effectiveLang = languageCode.lowercase()
 
-        val genericDeinflector = if (effectiveLang == "ja") null else LookupProfiler.section(requestId, "deinflector.init") { if (effectiveLang == "ko" && koreanParserMode() == KoreanParserMode.Analyzer) {
-            KoreanAnalyzerDeinflector
+        // The Korean morpheme analyzer: one card per lemma, each with its breakdown. If it fails,
+        // the lookup goes on with the legacy parser.
+        val analyzed = if (effectiveLang == "ko" && koreanParserMode() == KoreanParserMode.Analyzer) {
+            try {
+                KoreanMorphologyLookup.lookup(activeSession, query, maxResults, requestId)
+            } catch (e: Exception) {
+                Log.e("DictionaryRepo", "Korean analyzer failed", e)
+                null
+            }
         } else {
+            null
+        }
+        val genericDeinflector = if (effectiveLang == "ja" || analyzed != null) null else LookupProfiler.section(requestId, "deinflector.init") {
             chimahon.dictionary.DeinflectorRegistry.get(effectiveLang)
-        } }
+        }
 
-        val usedNativeLookup = effectiveLang == "ja" || genericDeinflector == null
+        val usedNativeLookup = analyzed == null && (effectiveLang == "ja" || genericDeinflector == null)
 
         fun nativeLookup() = LookupProfiler.section(requestId, "jni.lookup") {
             if (requestId != 0L) HoshiDicts.lookupProfiled(activeSession, query, maxResults, 25, requestId).toList()
@@ -167,7 +185,17 @@ class DictionaryRepository(
         }
 
         var dictionaryDeinflectionsApplied = false
-        val results = if (usedNativeLookup) {
+        val results = if (analyzed != null) {
+            val resolution = resolveDictionaryDeinflections(
+                rawResults = analyzed,
+                queryTerms = { candidate ->
+                    LookupProfiler.section(requestId, "jni.query") { HoshiDicts.query(activeSession, candidate) }
+                },
+                preProcess = null,
+                maxResults = maxResults,
+            )
+            if (resolution.modified) resolution.results else analyzed.take(maxResults)
+        } else if (usedNativeLookup) {
             val nativeRaw = nativeLookup()
             val resolution = resolveDictionaryDeinflections(
                 rawResults = nativeRaw,
@@ -262,13 +290,14 @@ class DictionaryRepository(
         return readLocked {
             val activeSession = session ?: return@readLocked 0
             val effectiveLang = languageCode.lowercase()
-            val genericDeinflector = if (effectiveLang == "ja") null else {
-                if (effectiveLang == "ko" && koreanParserMode() == KoreanParserMode.Analyzer) {
-                    KoreanAnalyzerDeinflector
-                } else {
-                    chimahon.dictionary.DeinflectorRegistry.get(effectiveLang)
+            if (effectiveLang == "ko" && koreanParserMode() == KoreanParserMode.Analyzer) {
+                try {
+                    return@readLocked KoreanMorphologyLookup.matchLength(activeSession, query, scanLength)
+                } catch (e: Exception) {
+                    Log.e("DictionaryRepo", "Korean analyzer failed", e)
                 }
             }
+            val genericDeinflector = if (effectiveLang == "ja") null else chimahon.dictionary.DeinflectorRegistry.get(effectiveLang)
             if (effectiveLang == "ja" || genericDeinflector == null) {
                 HoshiDicts.matchLength(activeSession, query, scanLength)
             } else {
@@ -382,6 +411,7 @@ class DictionaryRepository(
         try {
             configuredPaths = DictionaryPaths()
             lastWarmedProfileId = ""
+            KoreanMorphologyLookup.invalidate()
             clearCoalescedLookup()
         } finally {
             sessionLock.writeLock().unlock()
@@ -393,6 +423,7 @@ class DictionaryRepository(
         try {
             session?.let(HoshiDicts::destroyLookupObject)
             session = null
+            KoreanMorphologyLookup.invalidate()
             configuredPaths = DictionaryPaths()
             cachedStyles = emptyList()
             lastWarmedProfileId = ""

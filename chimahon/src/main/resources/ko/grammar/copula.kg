@@ -1,0 +1,15 @@
+# Endings only the copula -이- (이다) and 아니다 take, directly after 이 / 아니. Every other ending
+# the copula takes is the ordinary one (학생이다, 학생인데, 학생이었어요, 학생입니다).
+# After a vowel the 이 may fuse or go unwritten (의사예요, 의사였다, 의사다); the breakdown still shows it.
+
+-야                final 해 decl|q cop -요              "casual (is)"
+-에요              final 해요 decl|q cop               "polite (is)"
+-라                conn cop                           "as it is; (아니라) not …, but"
+-라서              conn cop                           "because (it is)"
+-라도              conn cop                           "even if (it is)"
+-라면              conn cop                           "if (it is)"
+-라야              conn cop                           "only if (it is)"
+-자               conn cop                           "and at the same time (is)"
+-라{든지|든가|든}    conn cop                           "whether (it is)"
+-로구나            final 해라 excl cop reg:archaic      "oh, it is …!"
+-올시다            final 하십시오 decl cop reg:archaic   "it is (old-fashioned formal)"

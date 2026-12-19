@@ -1,0 +1,21 @@
+# Productive derivational suffixes. A derived reading is offered only when no dictionary headword
+# covers the whole word, and it ranks below every headword. The suffix decides how the new word
+# conjugates (class=), so 공주다워요 and 촌스러워서 follow the ㅂ class without being listed.
+# Unproductive suffixes (-롭다) are left out: 자유롭다 comes only from the dictionary.
+
+-하다         deriv noun→verb|adj  class=하                 "do / be (… 하다)"
+-되다         deriv noun→verb      class=regular            "be done; become"
+-시키다        deriv noun→verb      class=regular prefer:하다  "make (someone) do"
+-답다         deriv noun→adj       class=ㅂ                 "befitting; like a true …"
+-스럽다        deriv noun→adj       class=ㅂ                 "having the air of; -ish"
+-껏          deriv noun→adv                               "to the full extent of"
+-받다         deriv noun→verb      class=regular            "receive; be …-ed (관심받다)"
+-당하다        deriv noun→verb      class=하                 "suffer; be …-ed (고문당하다)"
+
+# Noun to noun: the result is still a noun, so particles follow (번씩이나, 원짜리가).
+-님          deriv noun→noun                              "(honorific: 선생님)"
+-쯤          deriv noun→noun                              "about; around"
+-씩          deriv noun→noun                              "each; apiece"
+-짜리         deriv noun→noun                              "worth; costing; aged"
+-째          deriv noun→noun                              "-th; for (a period): 사흘째"
+-끼리         deriv noun→noun                              "among (themselves)"

@@ -1,0 +1,12 @@
+# Pre-final endings (선어말 어미). They stack in `order:` (시 < 었 < 겠/리 < 옵 < 더), each at most once.
+# See README.md for the notation.
+
+-(으)시-            prefinal order:1                    "honorific (the subject is respected)"
+-았/었/였-           prefinal order:2                    "past"
+-았었/었었/였었-      prefinal order:2                    "past perfect; had …, but no longer"
+-겠-               prefinal order:3                    "will; must be (conjecture); intention"
+-(으)리-            prefinal order:3 reg:archaic         "will (literary)"
+-(으)옵-            prefinal order:4 reg:archaic         "humble (archaic)"
+-사옵-              prefinal order:4 after:C reg:archaic  "humble (archaic)"
+-삽-               prefinal order:4 after:C reg:archaic  "humble (archaic)"
+-더-               prefinal order:5                    "retrospective: I saw / found that …"

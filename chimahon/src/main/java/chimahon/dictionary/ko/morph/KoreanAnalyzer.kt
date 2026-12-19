@@ -1,0 +1,1318 @@
+package chimahon.dictionary.ko.morph
+
+/** Why a parse ranks lower. Each is shown in the breakdown and adds its penalty. */
+internal enum class Flag(val label: String, val penalty: Int) {
+    CROSS_CATEGORY("cross-category", 1),
+    VOCATIVE("vocative", 1),
+    COLLOQUIAL(Register.COLLOQUIAL),
+    NORTH(Register.NORTH),
+    DERIVED("derived", 2),
+    /** A derivation whose base lacks the form its line prefers (X시키다 with no X하다). */
+    UNATTESTED("unattested", 2),
+    ARCHAIC(Register.ARCHAIC),
+    NONSTANDARD(Register.NONSTANDARD),
+    ;
+
+    constructor(register: Register) : this(register.label, register.penalty)
+
+    companion object {
+        fun of(register: Register): Flag = when (register) {
+            Register.COLLOQUIAL -> COLLOQUIAL
+            Register.NORTH -> NORTH
+            Register.ARCHAIC -> ARCHAIC
+            Register.NONSTANDARD -> NONSTANDARD
+        }
+    }
+}
+
+/** One morpheme (or construction) of a parse, as the breakdown shows it. */
+internal data class Part(
+    /** The learner pattern: `-아/어/여 버리다`, `-(으)시-`, `이/가`, `-이-`. */
+    val label: String,
+    /** Null for the copula -이-. */
+    val kind: Kind?,
+    val line: GrammarLine?,
+    /** The text this part added to the word (may be empty where it merged). */
+    val realized: String,
+    /** A sound change or contraction at this part: `시+어요 → 세요`, `다고 해도 → 대도`. */
+    val note: String? = null,
+    val register: Register? = null,
+    /** The copula's 이 is not written (친군데, 의사다). */
+    val unwritten: Boolean = false,
+    /** Particles written inside a construction's junction (잊어만 가다). */
+    val inner: List<Part> = emptyList(),
+    /** Headwords to link to, best first (a construction's predicate or noun). */
+    val lookup: List<String> = emptyList(),
+    /** Where its realization ends in the analyzed text. */
+    val end: Int = 0,
+    /**
+     * The allomorph the word used, in the same notation: `-었-` for `-았/었/였-`, `-ㄴ데` for
+     * `-(으)ㄴ/는데`, `가` for `이/가`, `(이)` for an unwritten copula. Null where none applies.
+     */
+    val form: String? = null,
+    /** The piece that was joined, so the word can be spelled again without a contraction. */
+    val piece: Piece? = null,
+    /** How to undo a quotative contraction at this part (간다 하지, 간대도). */
+    val restore: Restore? = null,
+) {
+    val isCopula: Boolean get() = kind == null
+}
+
+/** A quotative contraction to undo when spelling the full form. */
+internal sealed interface Restore {
+    /** 고 was dropped at [at] (간다 하지 = 간다고 하지). */
+    data class Insert(val at: Int, val text: String) : Restore
+
+    /** 하 fused into the ending (간대도): the full form is [prefix] then 하 and the later parts joined again. */
+    data class Fused(val prefix: String) : Restore
+}
+
+internal enum class RootType { PREDICATE, NOUN, HEADWORD, NONE }
+
+/** One reading of the start of the query: a lemma and the morphemes that follow it. */
+internal data class Parse(
+    /** The dictionary form; empty for a query that starts with an ending. */
+    val lemma: String,
+    val root: RootType,
+    val parts: List<Part>,
+    /** Length of the analyzed text this parse covers. */
+    val end: Int,
+    val penalty: Int,
+    val flags: Set<Flag>,
+    val posConfirmed: Boolean,
+    /**
+     * How much of the lemma is written at the start of the text (들어서다 in 들어서: 4). The stem's
+     * last syllable counts when only the ending changed it (봐, 해, 갈), and a stem written whole
+     * counts one more for its 다, so it ties with a noun spelled like the stem and its ending's
+     * first syllable (없다 and the noun 없어 in 없어서; 찾다 and a noun 찾다 in 찾다가).
+     */
+    val written: Int = lemma.length,
+    /** How much of the stem a sound change of the stem itself rewrote (가늘다 in 가는: 1; 듣다 in 들어: 1). */
+    val altered: Int = 0,
+    /** How far from usual the stem classes are, summed over the predicates (묻다 in 물어 conjugates as ㄷ: 1). */
+    val rarer: Int = 0,
+    /** The stem's last vowel fused with the ending (들어스다 in 들어서), a last resort between equals. */
+    val fused: Boolean = false,
+    /** The text with its contractions undone (간대도 → 간다고 해도); null when nothing contracted. */
+    val full: String? = null,
+) {
+    val exact: Boolean get() = root == RootType.HEADWORD
+    val unwrittenCopula: Boolean get() = parts.any { it.isCopula && it.unwritten }
+    val labels: List<String> get() = parts.map { it.label }
+    val summary: String get() = (listOf(lemma) + labels).filter { it.isNotEmpty() }.joinToString(" + ")
+}
+
+/** The best parse of one lemma and up to three other ways to read the same span. */
+internal data class LemmaGroup(val lemma: String, val best: Parse, val alternatives: List<Parse>)
+
+/**
+ * The learner-oriented Korean morpheme analyzer.
+ *
+ * Analysis is generate-and-verify: stems are proposed from the end of a surface syllable
+ * ([InverseIndex]) and kept if the dictionary has the lemma; then the bundled grammar is walked
+ * forward, every step realized with [Phonology.join], and a parse survives only while its
+ * realization is exactly the input. The dictionary only says which words exist (and, optionally,
+ * their parts of speech and conjugations); the segmentation is the grammar's.
+ */
+internal class KoreanAnalyzer(private val grammar: Grammar = Grammar.default) {
+
+    /** Every parse of a prefix of [text] (already normalized), best first. */
+    fun analyze(text: String, lexicon: KoreanLexicon): List<Parse> {
+        if (text.isEmpty()) return emptyList()
+        val out = ArrayList<Parse>()
+        for ((i, expansion) in expansions(text).withIndex()) {
+            val search = Search(grammar, expansion.text, lexicon, primary = i == 0)
+            search.run()
+            for (p in search.out) expansion.mapBack(p)?.let(out::add)
+        }
+        return dedupe(out).sortedWith(RANK)
+    }
+
+    /**
+     * Spelling contractions (`lexicon.kg`: 지요 → 죠, 것을 → 걸) span a morpheme boundary, so the
+     * forward realization cannot meet them one morpheme at a time. The query is also analyzed with
+     * them undone; a parse from an expanded text is mapped back and keeps a note.
+     */
+    private fun expansions(text: String): List<Expansion> {
+        val identity = Expansion(text, IntArray(text.length + 1) { it }, emptyList())
+        val found = ArrayList<Pair<Int, Contraction>>()
+        for (c in grammar.facts.contractions) {
+            var i = text.indexOf(c.short)
+            while (i >= 0) {
+                found += i to c
+                i = text.indexOf(c.short, i + 1)
+            }
+        }
+        if (found.isEmpty()) return listOf(identity)
+        found.sortBy { it.first }
+        val chosen = ArrayList<Pair<Int, Contraction>>()
+        for (f in found) {
+            if (chosen.size == MAX_EXPANSIONS) break
+            val last = chosen.lastOrNull()
+            if (last == null || f.first >= last.first + last.second.short.length) chosen += f
+        }
+        val out = arrayListOf(identity)
+        for (mask in 1 until (1 shl chosen.size)) {
+            val sb = StringBuilder()
+            val map = ArrayList<Int>()
+            val regions = ArrayList<Region>()
+            var i = 0
+            while (i < text.length) {
+                val hit = chosen.indices.firstOrNull { (mask shr it) and 1 == 1 && chosen[it].first == i }
+                if (hit != null) {
+                    val c = chosen[hit].second
+                    val start = sb.length
+                    sb.append(c.full)
+                    repeat(c.full.length) { map += i }
+                    regions += Region(start, sb.length, "${c.full} → ${c.short}")
+                    i += c.short.length
+                } else {
+                    sb.append(text[i])
+                    map += i
+                    i++
+                }
+            }
+            map += text.length
+            out += Expansion(sb.toString(), map.toIntArray(), regions)
+        }
+        return out
+    }
+
+    private data class Region(val start: Int, val end: Int, val note: String)
+
+    private class Expansion(val text: String, val map: IntArray, val regions: List<Region>) {
+        fun mapBack(p: Parse): Parse? {
+            if (regions.isEmpty()) return p
+            if (regions.any { p.end > it.start && p.end < it.end }) return null
+            val covered = regions.filter { it.end <= p.end }
+            // Parses that never reach an expansion are found in the identity text too.
+            if (covered.isEmpty()) return null
+            var parts = p.parts
+            for (r in covered) {
+                // Noted on the part the contraction starts in: 지요 → 죠 on -지, not on 요.
+                val i = parts.indexOfFirst { it.end > r.start }
+                if (i >= 0) parts = parts.toMutableList().also { it[i] = it[i].copy(note = listOfNotNull(it[i].note, r.note).joinToString("; ")) }
+            }
+            fun remap(part: Part): Part = part.copy(end = map[part.end.coerceIn(0, map.size - 1)], inner = part.inner.map(::remap))
+            val full = p.full ?: text.substring(0, p.end)
+            return p.copy(end = map[p.end], parts = parts.map(::remap), full = full)
+        }
+    }
+
+    companion object {
+        const val MAX_PARTS = 12
+        const val MAX_CONS = 3
+        const val MAX_JUNCTIONS = 3
+        const val MAX_COPULAS = 2
+        const val MAX_QUOTES = 2
+        const val MAX_STEM = 10
+        const val MAX_NOUN = 12
+        const val MAX_HEADWORD = 24
+        const val MAX_STEPS = 60_000
+        private const val MAX_EXPANSIONS = 2
+
+        /**
+         * Longer match; exact standard headword; fewer penalties; a predicate before a noun with
+         * only 요; fewer morphemes (a compound such as 높아지다 before 높다 + -아/어/여지다); more
+         * of the lemma written (들어서다 before 들다 in 들어서), then less of the stem rewritten by
+         * its own sound change (가다 before 가늘다 in 가는); confirmed part of speech; a predicate
+         * before a noun with an unwritten copula, then before any noun (보다 before the noun 봐 in
+         * 봐도); a stem written as is before one whose vowel fused (들어서다 before 들어스다).
+         */
+        val RANK: Comparator<Parse> = compareBy(
+            { -it.end },
+            { if (it.exact) 0 else 1 },
+            { it.penalty },
+            // A noun with only 요 after it (마세 + 요, 가세 + 요) is an elliptic answer, rarer than any predicate reading.
+            { if (it.root == RootType.NOUN && it.parts.lastOrNull()?.line?.particleCat == ParticleCat.YO) 1 else 0 },
+            { it.parts.size },
+            // A lemma the dictionary's rules mark as a noun or predicate before one they leave
+            // unmarked (거 before 거다, an ending and an adverb, in 거라고); no rules, no change.
+            { if (it.posConfirmed) 0 else 1 },
+            { -it.written },
+            { it.altered },
+            { it.rarer },
+            { if (it.unwrittenCopula) 1 else 0 },
+            { if (it.root == RootType.NOUN) 1 else 0 },
+            { if (it.fused) 1 else 0 },
+        )
+
+        fun dedupe(parses: List<Parse>): List<Parse> =
+            parses.groupBy { listOf(it.lemma, it.root, it.end, it.labels) }.values.map { same -> same.minWith(RANK) }
+
+        /** One group per lemma, in rank order; alternatives cover the same span as the best parse. */
+        fun group(ranked: List<Parse>): List<LemmaGroup> {
+            val byLemma = LinkedHashMap<String, MutableList<Parse>>()
+            for (p in ranked) byLemma.getOrPut(p.lemma) { ArrayList() } += p
+            return byLemma.map { (lemma, parses) ->
+                val best = parses.first()
+                val alternatives = if (best.exact) {
+                    emptyList()
+                } else {
+                    // Readings much longer than the best one are noise (나에겐 as 나 + 에 + -이- + -게 + ㄴ).
+                    parses.asSequence().drop(1)
+                        .filter { !it.exact && it.end == best.end && it.labels != best.labels && it.parts.size <= best.parts.size + 1 }
+                        .distinctBy { it.labels }
+                        .take(3)
+                        .toList()
+                }
+                LemmaGroup(lemma, best, alternatives)
+            }
+        }
+    }
+}
+
+// ---- search -------------------------------------------------------------------------------------
+
+/** Codas a following particle or ending may add to a noun's last syllable (친군데, 난, 날, 의삽니다, 친굼). */
+private val HIDING_CODAS = setOf('ㄴ', 'ㄹ', 'ㅁ', 'ㅂ')
+
+/** Single-piece endings a later join may rewrite: pre-finals (가세요), connectives and nominalizers (먹진, 먹긴). */
+private val REWRITABLE = setOf(Kind.PREFINAL, Kind.CONN, Kind.NOM)
+
+/** The predicate the next ending attaches to, with the evidence soft conditions use. */
+private data class PredCtx(
+    val lemma: String,
+    val verb: Boolean,
+    val adj: Boolean,
+    val exist: Boolean,
+    val copula: Boolean,
+) {
+    /** Parts of speech decide nothing when there are none, or both. */
+    val posKnown: Boolean get() = verb != adj
+}
+
+private val COPULA_CTX = PredCtx("이다", verb = false, adj = false, exist = false, copula = true)
+
+/** Where the walk is: what may come next. */
+private enum class Phase { PRED, FINAL, CONN, ADN, NOM, NOUN, PART, YO, QUOTE, ADV }
+
+/** Which particles may attach: any, or only 보조사 (after a connective or an adverb). */
+private enum class Scope { ALL, AUX }
+
+private data class Root(val lemma: String, val type: RootType, val posConfirmed: Boolean)
+
+/** A quotative whose 하 fused into it: the next join records the contraction on its part. */
+private data class Fusion(val at: Int, val syllable: Char, val showContracted: Boolean)
+
+private data class St(
+    val root: Root,
+    /** Next unread index of the text. */
+    val pos: Int,
+    /** Where the current word segment starts; [host]'s text is realized from here. */
+    val segStart: Int,
+    val host: Host,
+    val phase: Phase,
+    val pred: PredCtx?,
+    /** What came right before: [GrammarFile.STEM], a pre-final key, or null. */
+    val prev: String?,
+    /** Highest pre-final order used so far. */
+    val order: Int = 0,
+    val parts: List<Part> = emptyList(),
+    val penalty: Int = 0,
+    val flags: Set<Flag> = emptySet(),
+    /** The class ranks of the stems chosen so far (see [Parse.rarer]). */
+    val rarer: Int = 0,
+    val cons: Int = 0,
+    val junctions: Int = 0,
+    val copulas: Int = 0,
+    val quotes: Int = 0,
+    val stack: List<ParticleCat> = emptyList(),
+    val scope: Scope = Scope.ALL,
+    val usedParticles: Set<GrammarLine> = emptySet(),
+    /** The copula -이- was entered; its part is added with the next join (which shows if it is written). */
+    val pendingCopula: Boolean = false,
+    /** After an ending (했어서일까요) the copula is written: 먹고다 is not 먹고 + -이- + -다. */
+    val copulaWritten: Boolean = false,
+    val fusion: Fusion? = null,
+    /** The last ending, for 요 licensing. */
+    val lastLine: GrammarLine? = null,
+    /**
+     * [host]'s last syllable still differs from the input: the next join must change it
+     * (친구 in 친군데, 에게 in 나에겐, 시 in 가세요). Nothing is accepted while open.
+     */
+    val open: Boolean = false,
+) {
+    fun flagged(flag: Flag): St = copy(penalty = penalty + flag.penalty, flags = flags + flag)
+}
+
+/** One way a piece realizes at the current position. */
+private data class Real(
+    val start: Int,
+    val end: Int,
+    /** The whole joined text from the segment start: the next host. */
+    val text: String,
+    val realized: String,
+    val note: String?,
+    val register: Register?,
+    val unwritten: Boolean,
+    val piece: Piece,
+    /** The last syllable differs from the input and must be rewritten by the next join (가시 → 가세요). */
+    val tentative: Boolean = false,
+)
+
+/** A multi-word line (construction or connective) being matched segment by segment. */
+private data class Build(
+    val line: GrammarLine,
+    val variant: Variant,
+    val start: Int,
+    val register: Register?,
+    val note: String?,
+    /** 고 dropped from a quotative: its junction takes no particles. */
+    val dropped: Boolean,
+    /** Particles written in a junction, by junction ordinal. */
+    val inserted: Map<Int, String> = emptyMap(),
+    /** A particle written as the coda of the syllable before a junction (순 in 갈 순 없다), by ordinal. */
+    val codas: Map<Int, Char> = emptyMap(),
+    val inner: List<Part> = emptyList(),
+    /** The allomorph of the head the word used: ㄹ in 갈 수 있다, 어 in 먹어 버리다. */
+    val head: String? = null,
+    val restore: Restore? = null,
+) {
+    /**
+     * The label with any particles written into its junctions: `-(으)ㄹ 수도 있다`, `-(으)ㄹ 순 없다`;
+     * with [head], the head's allomorph replaces its pattern (`-ㄹ 수도 있다`).
+     */
+    fun label(head: String? = null): String {
+        val source = if (head == null) variant.label else "-" + head + variant.label.substring(headLength())
+        val sb = StringBuilder()
+        var j = 0
+        for (c in source) {
+            if (c == ' ' || c == '~') {
+                codas[j]?.let { if (sb.isNotEmpty()) sb.setCharAt(sb.length - 1, it) }
+                val particle = inserted[j]
+                if (particle != null) sb.append(particle)
+                if (c == ' ' || particle != null) sb.append(' ')
+                j++
+            } else {
+                sb.append(c)
+            }
+        }
+        return sb.toString()
+    }
+
+    fun ordinal(idx: Int): Int = variant.rest.subList(0, idx).count { it is Segment.Junction }
+
+    /** How much of the label is the head: up to the first junction, or before a predicate written on (-아/어/여지다). */
+    private fun headLength(): Int {
+        val label = variant.label
+        val cut = label.indexOfFirst { it == ' ' || it == '~' }
+        if (cut >= 0) return cut
+        return when (val seg = variant.rest.firstOrNull()) {
+            is Segment.Pred -> label.length - seg.lemma.length
+            Segment.Copula -> label.length - COPULA_TAIL.length
+            else -> label.length
+        }
+    }
+
+    fun part(realized: String, end: Int, lookup: List<String>): Part =
+        Part(label(), line.kind, line, realized, note, register, inner = inner, lookup = lookup, end = end, form = head?.let(::label), restore = restore)
+}
+
+/** How a construction ending in the copula is written: `-고 난리(이)다`. */
+private const val COPULA_TAIL = "(이)다"
+
+private class Search(
+    private val grammar: Grammar,
+    private val q: String,
+    private val lexicon: KoreanLexicon,
+    /** The unexpanded query: exact headwords and headless chains are read only from it. */
+    private val primary: Boolean,
+) {
+    val out = ArrayList<Parse>()
+    private val facts = grammar.facts
+    private var steps = 0
+    private val ctxCache = HashMap<String, PredCtx>()
+
+    fun run() {
+        val wordEnd = q.indexOf(' ').let { if (it < 0) q.length else it }
+        if (primary) {
+            for (e in 1..minOf(q.length, KoreanAnalyzer.MAX_HEADWORD)) {
+                if (q[e - 1] == ' ') continue
+                val w = q.substring(0, e)
+                if (lexicon.has(w)) out += Parse(w, RootType.HEADWORD, emptyList(), e, 0, emptySet(), true)
+            }
+        }
+        val seen = HashSet<String>()
+        for (e in 1..minOf(wordEnd, KoreanAnalyzer.MAX_STEM)) {
+            // 생각지 = 생각하 + 지: the contracted 하 leaves no syllable for the index to see.
+            val proposals = InverseIndex.stemsEndingAt(q, e) + if (e >= 2) listOf(q.substring(0, e) + "하") else emptyList()
+            for (stem in proposals) {
+                if (!Hangul.allSyllables(stem) || !seen.add(stem)) continue
+                val lemma = stem + "다"
+                if (lexicon.has(lemma)) startPredicate(lemma)
+            }
+        }
+        for (form in facts.forms) {
+            if (q.startsWith(form.surface) && lexicon.has(form.lemma)) startForm(form)
+        }
+        for (e in 1..minOf(wordEnd, KoreanAnalyzer.MAX_NOUN)) {
+            val noun = q.substring(0, e)
+            if (lexicon.has(noun)) startNoun(noun)
+            // A noun whose last syllable took a coda ending: 친군데 (친구 + -이- + -ㄴ데), 난 (나 + ㄴ).
+            val last = q[e - 1]
+            if (Hangul.hasFinal(last) && Hangul.final(last) in HIDING_CODAS) {
+                val bare = q.substring(0, e - 1) + Hangul.withoutFinal(last)
+                if (lexicon.has(bare)) startNoun(bare, hidden = true)
+            }
+        }
+        // 었습니다, 까지만: only when no stem or noun reading reaches the end of the word.
+        if (primary && (out.maxOfOrNull { it.end } ?: 0) < wordEnd) startHeadless()
+    }
+
+    // ---- roots ------------------------------------------------------------------------------
+
+    private fun ctx(lemma: String): PredCtx = ctxCache.getOrPut(lemma) {
+        if (lemma in facts.copula) {
+            PredCtx(lemma, verb = false, adj = false, exist = false, copula = true)
+        } else {
+            val pos = lexicon.pos(lemma)
+            PredCtx(
+                lemma,
+                verb = Pos.VERB in pos,
+                adj = Pos.ADJ in pos,
+                exist = facts.exist.any { lemma == it || lemma.endsWith(it) },
+                copula = false,
+            )
+        }
+    }
+
+    private fun startPredicate(lemma: String) {
+        val pos = lexicon.pos(lemma)
+        // Its rules say it is something else only (a noun 아다).
+        if (pos.isNotEmpty() && Pos.VERB !in pos && Pos.ADJ !in pos) return
+        val readings = grammar.stemClasses.readings(lemma, lexicon)
+        if (readings.isEmpty()) return
+        val confirmed = Pos.VERB in pos || Pos.ADJ in pos
+        val ctx = ctx(lemma)
+        val stem = lemma.dropLast(1)
+        for (r in readings) {
+            val root = Root(lemma, RootType.PREDICATE, confirmed)
+            visit(St(root, pos = 0, segStart = 0, host = r.host(stem), phase = Phase.PRED, pred = ctx, prev = GrammarFile.STEM, rarer = r.rank))
+        }
+    }
+
+    private fun startNoun(noun: String, hidden: Boolean = false) {
+        val pos = lexicon.pos(noun)
+        val isNoun = Pos.NOUN in pos
+        // Only a predicate by its rules (있다 + 는 is never 있다는).
+        if (pos.isNotEmpty() && !isNoun) return
+        val root = Root(noun, RootType.NOUN, isNoun)
+        visit(St(root, pos = noun.length, segStart = 0, host = Host(noun, StemClass.NOUN), phase = Phase.NOUN, pred = null, prev = null, open = hidden))
+    }
+
+    private fun startForm(form: FormFact) {
+        val lines = form.patterns.map { grammar.line(it) ?: return }
+        val noun = lines.first().kind == Kind.PARTICLE
+        val pos = lexicon.pos(form.lemma)
+        val root = Root(
+            form.lemma,
+            if (noun) RootType.NOUN else RootType.PREDICATE,
+            if (noun) Pos.NOUN in pos else Pos.VERB in pos || Pos.ADJ in pos,
+        )
+        val base = St(
+            root, pos = 0, segStart = 0, host = Host(form.lemma, StemClass.NOUN),
+            phase = if (noun) Phase.NOUN else Phase.PRED,
+            pred = if (noun) null else ctx(form.lemma),
+            prev = if (noun) null else GrammarFile.STEM,
+        )
+        applyForm(base, form, lines, 0)
+    }
+
+    /** A `form` fact: the surface stands for the lemma and these morphemes (마 = 말다 + -아/어/여). */
+    private fun applyForm(base: St, form: FormFact, lines: List<GrammarLine>, start: Int) {
+        val end = start + form.surface.length
+        val stemText = if (form.lemma.endsWith("다")) form.lemma.dropLast(1) else form.lemma
+        val note = "$stemText + ${form.patterns.joinToString(" + ")} → ${form.surface}"
+        // The allomorph the regular join would have used: 가 in 내가 (나 + 이/가), -아요 in 마요.
+        val host = Host(stemText, if (form.lemma.endsWith("다")) StemClass.REGULAR else StemClass.NOUN)
+        fun formOf(line: GrammarLine): String? {
+            val head = line.variants.first().head
+            val piece = when {
+                line.kind == Kind.PARTICLE -> particlePieces(head, line, host).singleOrNull()
+                head.marker == Marker.NONE -> head.piece
+                else -> null
+            } ?: return null
+            val allomorph = Phonology.allomorph(host, piece)
+            return when (line.kind) {
+                Kind.PARTICLE, Kind.QUOTE -> allomorph
+                Kind.PREFINAL -> "-$allomorph-"
+                else -> "-$allomorph"
+            }
+        }
+        val parts = lines.mapIndexed { i, line ->
+            Part(
+                line.variants.first().display, line.kind, line, if (i == 0) form.surface else "", if (i == 0) note else null,
+                end = end, form = if (i == 0) formOf(line) else null,
+            )
+        }
+        val last = lines.last()
+        val phase = when (last.kind) {
+            Kind.PARTICLE -> if (last.particleCat == ParticleCat.YO) Phase.YO else Phase.PART
+            Kind.FINAL -> Phase.FINAL
+            Kind.CONN -> Phase.CONN
+            Kind.ADN -> Phase.ADN
+            Kind.NOM -> Phase.NOM
+            else -> return
+        }
+        visit(
+            base.copy(
+                pos = end, segStart = start, host = Host(q.substring(start, end), StemClass.PLAIN), phase = phase,
+                parts = base.parts + parts, prev = null, stack = lines.mapNotNull { it.particleCat },
+                usedParticles = lines.filter { it.kind == Kind.PARTICLE }.toSet(), lastLine = last,
+            ),
+        )
+    }
+
+    /** A query that starts with an ending or particle (었습니다, 에서도). */
+    private fun startHeadless() {
+        val root = Root("", RootType.NONE, false)
+        visit(St(root, pos = 0, segStart = 0, host = Host("", StemClass.PLAIN), phase = Phase.PRED, pred = null, prev = null))
+        visit(St(root, pos = 0, segStart = 0, host = Host("", StemClass.NOUN), phase = Phase.PART, pred = null, prev = null))
+    }
+
+    // ---- the walk ---------------------------------------------------------------------------
+
+    private fun visit(s: St) {
+        if (++steps > KoreanAnalyzer.MAX_STEPS || s.parts.size > KoreanAnalyzer.MAX_PARTS) return
+        when (s.phase) {
+            Phase.PRED -> predSteps(s)
+            Phase.FINAL -> {
+                accept(s)
+                if (s.lastLine?.takesYo == true) yoStep(s)
+                // 만 after a sentence ender (했다만, 합니다만); after a 해 / 해요 form it would be -지만.
+                val level = s.lastLine?.level
+                if (level != null && level != Level.HAE && level != Level.HAEYO) particleSteps(s, Scope.AUX, allowYo = false, ender = true)
+                quoteSteps(s)
+            }
+            Phase.CONN -> {
+                accept(s)
+                if (s.lastLine?.takesYo == true) yoStep(s)
+                particleSteps(s, Scope.AUX, allowYo = false)
+                copulaStep(s)
+            }
+            Phase.NOM -> {
+                accept(s)
+                particleSteps(s, Scope.ALL)
+                copulaStep(s)
+            }
+            Phase.NOUN -> {
+                if (s.parts.isNotEmpty()) accept(s)
+                particleSteps(s, s.scope)
+                if (s.scope == Scope.ALL) {
+                    copulaStep(s)
+                    quoteSteps(s)
+                }
+                if (s.root.type == RootType.NOUN && s.parts.isEmpty()) derivSteps(s)
+            }
+            Phase.PART -> {
+                accept(s)
+                particleSteps(s, s.scope)
+                val last = s.stack.lastOrNull()
+                if (s.scope == Scope.ALL && (last == ParticleCat.ADV || last == ParticleCat.AUX)) copulaStep(s)
+            }
+            Phase.QUOTE -> {
+                accept(s)
+                yoStep(s)
+            }
+            Phase.ADN, Phase.YO, Phase.ADV -> accept(s)
+        }
+    }
+
+    private fun accept(s: St) {
+        if (s.pos <= 0 || s.pendingCopula || s.fusion != null || s.open) return
+        val lemma = s.root.lemma
+        val predicate = s.root.type == RootType.PREDICATE
+        val stemLength = if (predicate) lemma.length - 1 else lemma.length
+        var written = 0
+        var fused = false
+        while (written < lemma.length && written < q.length) {
+            val a = lemma[written]
+            val b = q[written]
+            if (a != b) {
+                // Only the ending may have changed the stem's last syllable: a vowel fused in
+                // (보+아 → 봐, 하+여 → 해) or a consonant added (가+ㄹ → 갈). A stem that loses or
+                // changes its own final consonant (알 → 아, 듣 → 들) is altered.
+                if (written != stemLength - 1 || !endingOnly(a, b)) break
+                fused = Hangul.vowel(a) != Hangul.vowel(b)
+                written++
+                break
+            }
+            written++
+        }
+        val stemWritten = minOf(written, stemLength)
+        val altered = stemLength - stemWritten
+        val score = if (!predicate) written else stemWritten + if (altered == 0) 1 else 0
+        out += Parse(lemma, s.root.type, s.parts, s.pos, s.penalty, s.flags, s.root.posConfirmed, score, altered, s.rarer, fused, fullForm(s))
+    }
+
+    /**
+     * The text up to [s] with a quotative contraction undone: 간대도 → 간다고 해도, 간다 하지 → 간다고 하지.
+     * Null when nothing contracted, and when two did: one word rarely has two, and half undone would mislead.
+     */
+    private fun fullForm(s: St): String? {
+        val i = s.parts.indexOfFirst { it.restore != null }
+        if (i < 0 || s.parts.count { it.restore != null } > 1) return null
+        return when (val restore = s.parts[i].restore!!) {
+            is Restore.Insert -> q.substring(0, restore.at) + restore.text + q.substring(restore.at, s.pos)
+            is Restore.Fused -> {
+                // Spell 하 and every later morpheme again, the standard way (하+여도 → 해도, 하+더+ㄴ데 → 하던데).
+                var host = Host("하", StemClass.HA)
+                for (p in s.parts.subList(i + 1, s.parts.size)) {
+                    val piece = p.piece ?: return null
+                    val joined = Phonology.join(host, piece).filter { it.register == null }.minByOrNull { it.text.length } ?: return null
+                    host = when (p.kind) {
+                        Kind.PREFINAL -> Host(joined.text, StemClass.PLAIN, honSi = p.line?.key == "시")
+                        Kind.PARTICLE, Kind.QUOTE -> Host(joined.text, StemClass.NOUN)
+                        else -> Host(joined.text, StemClass.PLAIN)
+                    }
+                }
+                restore.prefix + host.text
+            }
+        }
+    }
+
+    /** [written] is [stem] with only an ending's vowel or consonant merged into it. */
+    private fun endingOnly(stem: Char, written: Char): Boolean =
+        Hangul.isSyllable(stem) && Hangul.isSyllable(written) && !Hangul.hasFinal(stem) &&
+            Hangul.initial(stem) == Hangul.initial(written)
+
+    // ---- endings ------------------------------------------------------------------------------
+
+    private fun predSteps(s: St) {
+        for (line in grammar.predLines) {
+            if (!allowed(line, s)) continue
+            val soft = softMismatch(line, s)
+            for (variant in line.variants) {
+                // The copula fuses with the ending's first syllable (의사 + -에요 → 의사예요).
+                val anchor = if (line.kind == Kind.PREFINAL || line.contract || s.host.cls == StemClass.COPULA || s.host.copLike) null else variant.head.piece.anchor
+                if (anchor != null && !anchored(anchor, s.segStart)) continue
+                for ((piece, markerCross) in headPieces(variant.head, line, s)) {
+                    val cross = soft || markerCross
+                    attach(s, line, variant, piece, cross, dropped = false)
+                    if (line.contract && piece.body.length > 1 && piece.body.endsWith("고")) {
+                        // krpart3: 고 may drop (간다 하지), and 하 may then fuse (간대도, 가련다).
+                        val short = piece.copy(body = piece.body.dropLast(1))
+                        attach(s, line, variant, short, cross, dropped = true)
+                        fuse(s, line, variant, short, cross)
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * A quick filter: the piece's first full syllable occurs in the text, or does with a coda a
+     * contracted particle added (지 in 먹진, 서 in 먹어선).
+     */
+    private fun anchored(anchor: Char, from: Int): Boolean {
+        val open = Hangul.isSyllable(anchor) && !Hangul.hasFinal(anchor)
+        for (i in from until q.length) {
+            val c = q[i]
+            if (c == anchor) return true
+            if (open && Hangul.hasFinal(c) && Hangul.withoutFinal(c) == anchor) return true
+        }
+        return false
+    }
+
+    /** Hard conditions: copula-only lines, `after:` / `not:`, consonant / vowel shape, pre-final order. */
+    private fun allowed(line: GrammarLine, s: St): Boolean {
+        val ctx = s.pred
+        if (line.copulaOnly && (ctx?.copula != true || s.prev != GrammarFile.STEM)) return false
+        if (ctx == null && line.kind == Kind.CONS) return false
+        line.after?.let { after -> if (after.none { matches(it, s) }) return false }
+        if (line.not.any { matches(it, s) }) return false
+        line.shape?.let { shape ->
+            val last = s.host.text.lastOrNull() ?: return false
+            if ((shape == 'C') != Hangul.hasFinal(last)) return false
+        }
+        if (line.kind == Kind.PREFINAL && line.order <= s.order) return false
+        if (line.kind == Kind.CONS && s.cons >= KoreanAnalyzer.MAX_CONS) return false
+        return true
+    }
+
+    /** `after:` / `not:` vocabulary: `stem`, a pre-final key, or a lemma (`이다` is the copula). */
+    private fun matches(token: String, s: St): Boolean {
+        if (token == GrammarFile.STEM) return s.prev == GrammarFile.STEM
+        if (token.length >= 2 && token.endsWith("다") && Hangul.allSyllables(token)) {
+            val ctx = s.pred ?: return false
+            if (s.prev != GrammarFile.STEM) return false
+            return if (token == "이다") ctx.copula && ctx.lemma == "이다" else ctx.lemma == token || ctx.lemma.endsWith(token)
+        }
+        return s.prev == token
+    }
+
+    /** A verb / adj / exist condition the predicate's part-of-speech evidence contradicts. */
+    private fun softMismatch(line: GrammarLine, s: St): Boolean {
+        if (line.hostCats.isEmpty()) return false
+        val ctx = s.pred ?: return false
+        if (ctx.copula) return true
+        val ok = (Cat.VERB in line.hostCats && ctx.verb) ||
+            (Cat.ADJ in line.hostCats && ctx.adj) ||
+            (Cat.EXIST in line.hostCats && ctx.exist)
+        return !ok && ctx.posKnown
+    }
+
+    /**
+     * The pieces a head may take here, each with whether it contradicts the predicate's category.
+     * The verb-present markers pick 는 / 느 / ㄴ forms for a present verb and the plain form
+     * otherwise; with no evidence both are tried.
+     */
+    private fun headPieces(head: Head, line: GrammarLine, s: St): List<Pair<Piece, Boolean>> {
+        val body = head.piece.body
+        val verbal: Piece
+        val plain: Piece
+        when (head.marker) {
+            Marker.NEUN_N -> {
+                verbal = if (Phonology.takesEu(s.host) == true) Piece(Lead.PLAIN, "는$body") else Piece(Lead.CODA, "ㄴ$body")
+                plain = Piece(Lead.PLAIN, body)
+            }
+            Marker.NEUN -> {
+                verbal = Piece(Lead.PLAIN, "는$body")
+                plain = Piece(Lead.PLAIN, body)
+            }
+            Marker.NEU -> {
+                verbal = Piece(Lead.PLAIN, "느$body")
+                plain = Piece(Lead.PLAIN, body)
+            }
+            Marker.NEU_EU -> {
+                verbal = Piece(Lead.PLAIN, "느$body")
+                plain = Piece(Lead.EPEN, body)
+            }
+            Marker.EU_N_NEUN -> {
+                verbal = Piece(Lead.PLAIN, "는$body")
+                plain = Piece(Lead.EPEN, "ㄴ$body")
+            }
+            else -> return listOf(head.piece to false)
+        }
+        val prev = s.prev
+        if (prev != null && prev in line.neunAfter) return listOf(verbal to false)
+        if (prev != null && prev in grammar.tenseKeys) return listOf(plain to false)
+        val ctx = s.pred ?: return listOf(verbal to false, plain to false)
+        return when {
+            ctx.copula -> listOf(plain to false)
+            // 있다 / 없다 take 는 forms (있는데, 있느냐, 있는군 or 있군), but 있다 rather than 있는다.
+            ctx.exist -> when (head.marker) {
+                Marker.NEUN_N -> listOf(plain to false, verbal to true)
+                Marker.NEUN -> listOf(verbal to false, plain to false)
+                else -> listOf(verbal to false, plain to true)
+            }
+            ctx.verb && !ctx.adj -> listOf(verbal to false, plain to true)
+            ctx.adj && !ctx.verb -> listOf(plain to false, verbal to true)
+            else -> listOf(verbal to false, plain to false)
+        }
+    }
+
+    private fun attach(s: St, line: GrammarLine, variant: Variant, piece: Piece, cross: Boolean, dropped: Boolean) {
+        // Endings a later join may rewrite: 시 in 가세요, and those a contracted particle follows
+        // (먹진 = 먹지 + ㄴ, 먹어선, 먹긴, 먹길; 먹진 않다 before a junction).
+        val tentative = if (variant.rest.isEmpty()) line.kind in REWRITABLE else variant.rest.first() is Segment.Junction
+        // A dropped 고 is still part of the construction's name: 간다 하지 shows -ㄴ다고 하다.
+        val named = if (dropped) piece.copy(body = piece.body + "고") else piece
+        for (r in realize(s, piece, tentative)) {
+            val register = worst(r.register, variant.register, line.register)
+            val base = commit(s, r, cross, listOfNotNull(r.register, variant.register, line.register))
+            val allomorph = Phonology.allomorph(s.host, named, r.register)
+            if (variant.rest.isEmpty()) {
+                if (s.fusion?.showContracted == true) {
+                    finish(base, line, r.text)
+                } else {
+                    val note = if (s.fusion != null) null else r.note
+                    val form = if (line.kind == Kind.PREFINAL) "-$allomorph-" else "-$allomorph"
+                    val part = Part(variant.display, line.kind, line, r.realized, note, register, end = r.end, form = form, piece = piece)
+                    finish(base.copy(parts = base.parts + part), line, r.text)
+                }
+            } else {
+                val note = if (dropped) "고 omitted" else r.note
+                val restore = if (dropped) Restore.Insert(r.end, "고") else null
+                segments(base.copy(host = Host(r.text, StemClass.PLAIN)), Build(line, variant, r.start, register, note, dropped, head = allomorph, restore = restore), 0)
+            }
+        }
+    }
+
+    /** A quotative with 고 dropped whose 하 fuses into the next ending: 간다 + 해도 → 간대도. */
+    private fun fuse(s: St, line: GrammarLine, variant: Variant, piece: Piece, cross: Boolean) {
+        if (s.cons >= KoreanAnalyzer.MAX_CONS) return
+        for (r in realize(s, piece, tentative = true)) {
+            val last = r.text.last()
+            if (!Hangul.isSyllable(last) || Hangul.hasFinal(last)) continue
+            val base = commit(s, r, cross, listOfNotNull(r.register, variant.register, line.register))
+            val head = Phonology.allomorph(s.host, piece.copy(body = piece.body + "고"), r.register)
+            val form = Build(line, variant, r.start, null, null, dropped = true, head = head).label(head)
+            val restore = Restore.Fused(q.substring(0, s.segStart) + r.text + "고 ")
+            val part = Part(
+                variant.display, line.kind, line, r.realized, null, worst(r.register, variant.register, line.register),
+                lookup = listOf("하다"), end = r.end, form = form, restore = restore,
+            )
+            visit(
+                base.copy(
+                    host = Host(r.text, StemClass.FUSED_HA), phase = Phase.PRED, pred = ctx("하다"),
+                    prev = GrammarFile.STEM, order = 0, parts = base.parts + part, cons = s.cons + 1,
+                    fusion = Fusion(r.end - 1, last, line.showContracted), lastLine = null,
+                ),
+            )
+        }
+    }
+
+    /** After a one-piece line: where the word may go next. */
+    private fun finish(s: St, line: GrammarLine, text: String) {
+        val host = Host(text, StemClass.PLAIN)
+        when (line.kind) {
+            Kind.PREFINAL -> visit(s.copy(host = host.copy(honSi = line.key == "시"), phase = Phase.PRED, prev = line.key, order = line.order))
+            Kind.FINAL -> visit(s.copy(host = host, phase = Phase.FINAL, prev = null, lastLine = line))
+            Kind.CONN -> visit(s.copy(host = host, phase = Phase.CONN, prev = null, lastLine = line))
+            Kind.ADN -> visit(s.copy(host = host, phase = Phase.ADN, prev = null))
+            Kind.NOM -> visit(s.copy(host = host, phase = Phase.NOM, prev = null, stack = emptyList(), scope = Scope.ALL, usedParticles = emptySet()))
+            else -> Unit
+        }
+    }
+
+    // ---- multi-word lines -------------------------------------------------------------------
+
+    private fun segments(s: St, b: Build, idx: Int) {
+        val rest = b.variant.rest
+        if (idx == rest.size) {
+            // A multi-word connective ends on a word: 먹기 때문에.
+            if (b.line.kind != Kind.CONN) return
+            val part = b.part(q.substring(b.start, s.pos), s.pos, emptyList())
+            visit(s.copy(host = Host(q.substring(s.segStart, s.pos), StemClass.PLAIN), phase = Phase.CONN, prev = null, parts = s.parts + part, lastLine = b.line))
+            return
+        }
+        when (val seg = rest[idx]) {
+            is Segment.Junction -> junction(s, b, idx)
+            is Segment.Literal -> literal(s, b, idx, seg.text)
+            is Segment.Pred -> predSegment(s, b, seg)
+            Segment.Copula -> copulaSegment(s, b)
+        }
+    }
+
+    /**
+     * A fixed word of a construction (수, 거). Before a junction it may hide a contracted particle
+     * in its last syllable (갈 순 없다 = 수 + ㄴ), which the junction's particles must then supply.
+     */
+    private fun literal(s: St, b: Build, idx: Int, text: String) {
+        val end = s.pos + text.length
+        if (end > q.length) return
+        if (q.startsWith(text, s.pos)) {
+            segments(s.copy(pos = end, host = Host(q.substring(s.segStart, end), StemClass.NOUN)), b, idx + 1)
+            return
+        }
+        val bare = text.last()
+        val seen = q[end - 1]
+        val hidden = b.variant.rest.getOrNull(idx + 1) is Segment.Junction &&
+            q.regionMatches(s.pos, text, 0, text.length - 1) && Hangul.isSyllable(bare) && !Hangul.hasFinal(bare) &&
+            Hangul.hasFinal(seen) && Hangul.withoutFinal(seen) == bare && Hangul.final(seen) in HIDING_CODAS
+        if (hidden) segments(s.copy(pos = end, host = Host(q.substring(s.segStart, s.pos) + text, StemClass.NOUN), open = true), b, idx + 1)
+    }
+
+    private fun junction(s: St, b: Build, idx: Int) {
+        if (s.junctions >= KoreanAnalyzer.MAX_JUNCTIONS) return
+        crossJunction(s, b, idx)
+        val scope = if (b.dropped) null else junctionScope(b, idx)
+        if (scope != null) junctionParticles(s, b, idx, scope, depth = 0)
+    }
+
+    /**
+     * Which particles a junction takes, from what is to its left: after a noun (수, 적, -기) any;
+     * after a connective (-아/어/여, -고, -지) only 보조사; after an adnominal (-(으)ㄴ, -는) none.
+     */
+    private fun junctionScope(b: Build, idx: Int): Scope? {
+        if (idx > 0 && b.variant.rest[idx - 1] is Segment.Literal) return Scope.ALL
+        val piece = b.variant.head.piece
+        val body = piece.body
+        return when {
+            piece.lead == Lead.VOWEL -> Scope.AUX
+            body == "는" || body == "던" || body == "ㄴ" || body == "ㄹ" -> null
+            body.endsWith("기") || body == "ㅁ" -> Scope.ALL
+            else -> Scope.AUX
+        }
+    }
+
+    private fun junctionParticles(s: St, b: Build, idx: Int, scope: Scope, depth: Int) {
+        if (depth >= 2) return
+        val host = Host(s.host.text, StemClass.NOUN)
+        val probe = s.copy(host = host)
+        for (line in grammar.particles) {
+            val cat = line.particleCat ?: continue
+            if (cat == ParticleCat.YO || cat == ParticleCat.VOC || cat == ParticleCat.GEN) continue
+            if (scope == Scope.AUX && cat != ParticleCat.AUX) continue
+            if (line in s.usedParticles || !stackAllows(s.stack, cat)) continue
+            for (variant in line.variants) {
+                for (piece in particlePieces(variant.head, line, host)) {
+                    for (r in realize(probe, piece, tentative = true)) {
+                        if (r.end < s.pos || r.text == host.text) continue
+                        val next = commit(s, r, false, listOfNotNull(r.register, variant.register, line.register))
+                        val ordinal = b.ordinal(idx)
+                        val register = worst(r.register, variant.register, line.register)
+                        val built = if (r.end == s.pos) {
+                            // A particle written as a coda (순 = 수 + ㄴ, 진 = 지 + ㄴ): it rewrites the last syllable.
+                            val syllable = r.text.last()
+                            val written = b.inserted[ordinal]
+                            val inner = Part(variant.display, Kind.PARTICLE, line, syllable.toString(), r.note, register, end = r.end, form = Phonology.allomorph(host, piece), piece = piece)
+                            if (written.isNullOrEmpty()) {
+                                b.copy(codas = b.codas + (ordinal to syllable), inner = b.inner + inner)
+                            } else {
+                                b.copy(inserted = b.inserted + (ordinal to written.dropLast(1) + syllable), inner = b.inner + inner)
+                            }
+                        } else {
+                            val text = q.substring(s.pos, r.end)
+                            val inner = Part(variant.display, Kind.PARTICLE, line, text, r.note, register, end = r.end, form = Phonology.allomorph(host, piece), piece = piece)
+                            b.copy(inserted = b.inserted + (ordinal to (b.inserted[ordinal].orEmpty() + text)), inner = b.inner + inner)
+                        }
+                        val s2 = next.copy(host = Host(r.text, StemClass.NOUN), stack = s.stack + cat, usedParticles = s.usedParticles + line)
+                        crossJunction(s2, built, idx)
+                        junctionParticles(s2, built, idx, scope, depth + 1)
+                    }
+                }
+            }
+        }
+    }
+
+    /** The optional space of a junction; the next segment starts after it. */
+    private fun crossJunction(s: St, b: Build, idx: Int) {
+        if (s.open) return
+        var p = s.pos
+        if (p < q.length && q[p] == ' ') p++
+        if (p >= q.length) return
+        segments(s.copy(pos = p, segStart = p, junctions = s.junctions + 1, stack = emptyList(), usedParticles = emptySet()), b, idx + 1)
+    }
+
+    private fun predSegment(s: St, b: Build, seg: Segment.Pred) {
+        val start = s.pos
+        if (start >= q.length) return
+        // Shown with the auxiliary's stem (어버리, 어만 가): a later ending may rewrite its last syllable (리+었 → 렸).
+        val part = b.part(q.substring(b.start, start) + seg.stem, start, listOf(seg.lemma))
+        val base = s.copy(
+            segStart = start, phase = Phase.PRED, pred = ctx(seg.lemma), prev = GrammarFile.STEM, order = 0,
+            parts = s.parts + part, cons = s.cons + 1, stack = emptyList(), scope = Scope.ALL,
+            usedParticles = emptySet(), lastLine = null,
+        )
+        // The citation form: 잊어 가다 is 잊다 + -아/어/여 가다, with no further ending.
+        if (q.startsWith(seg.lemma, start)) accept(base.copy(pos = start + seg.lemma.length))
+        for (r in grammar.stemClasses.readings(seg.lemma, lexicon)) {
+            visit(base.copy(host = r.host(seg.stem), rarer = base.rarer + r.rank))
+        }
+        for (form in facts.forms) {
+            if (form.lemma != seg.lemma || !q.startsWith(form.surface, start)) continue
+            val lines = form.patterns.map { grammar.line(it) }
+            if (lines.any { it == null }) continue
+            applyForm(base, form, lines.filterNotNull(), start)
+        }
+    }
+
+    /** A construction that ends in the copula: `-고 난리(이)다`. Its label already shows (이)다. */
+    private fun copulaSegment(s: St, b: Build) {
+        val noun = q.substring(s.segStart, s.pos)
+        val literal = (b.variant.rest.lastOrNull { it is Segment.Literal } as? Segment.Literal)?.text
+        val part = b.part(q.substring(b.start, s.pos), s.pos, listOfNotNull(literal))
+        // The citation form: 하고 난리이다 / 하고 난리다.
+        val citation = when {
+            q.startsWith("이다", s.pos) -> "이다"
+            Hangul.endsWithVowel(noun) && q.startsWith("다", s.pos) -> "다"
+            else -> null
+        }
+        if (citation != null) accept(s.copy(pos = s.pos + citation.length, parts = s.parts + part))
+        visit(
+            s.copy(
+                host = Host(noun + "이", StemClass.COPULA), phase = Phase.PRED, pred = COPULA_CTX, prev = GrammarFile.STEM,
+                order = 0, parts = s.parts + part, cons = s.cons + 1, copulas = s.copulas + 1, stack = emptyList(),
+                scope = Scope.ALL, usedParticles = emptySet(), lastLine = null,
+            ),
+        )
+    }
+
+    // ---- nouns, particles, the copula ---------------------------------------------------------
+
+    private fun copulaStep(s: St) {
+        if (s.copulas >= KoreanAnalyzer.MAX_COPULAS) return
+        // Only a bare noun may hide the copula's coda ending in its last syllable (친군데).
+        if (s.open && s.phase != Phase.NOUN) return
+        val text = s.host.text
+        if (text.isEmpty()) return
+        visit(
+            s.copy(
+                host = Host(text + "이", StemClass.COPULA), phase = Phase.PRED, pred = COPULA_CTX, prev = GrammarFile.STEM,
+                order = 0, pendingCopula = true, copulaWritten = s.phase == Phase.CONN, copulas = s.copulas + 1,
+                stack = emptyList(), scope = Scope.ALL,
+                usedParticles = emptySet(), lastLine = null,
+            ),
+        )
+    }
+
+    private fun yoStep(s: St) {
+        if (s.open) return
+        val host = Host(s.host.text, StemClass.NOUN)
+        val line = grammar.yo
+        for (r in realize(s.copy(host = host), line.variants.first().head.piece)) {
+            if (r.end <= s.pos) continue
+            val next = commit(s, r, false, emptyList())
+            visit(
+                next.copy(
+                    host = Host(r.text, StemClass.NOUN), phase = Phase.YO,
+                    parts = next.parts + Part(
+                        line.variants.first().display, Kind.PARTICLE, line, r.realized, r.note, end = r.end,
+                        form = Phonology.allomorph(host, line.variants.first().head.piece), piece = line.variants.first().head.piece,
+                    ),
+                ),
+            )
+        }
+    }
+
+    private fun particleSteps(s: St, scope: Scope, allowYo: Boolean = true, ender: Boolean = false) {
+        val hostText = s.host.text
+        val host = Host(hostText, StemClass.NOUN)
+        val probe = s.copy(host = host)
+        for (line in grammar.particles) {
+            val cat = line.particleCat ?: continue
+            if (ender && !line.ender) continue
+            if (cat == ParticleCat.YO && !allowYo) continue
+            if (scope == Scope.AUX && cat != ParticleCat.AUX && cat != ParticleCat.YO) continue
+            if (line in s.usedParticles || !stackAllows(s.stack, cat)) continue
+            if (cat == ParticleCat.VOC && (s.phase != Phase.NOUN || s.parts.isNotEmpty() || hostText.length < line.minHostSyllables)) continue
+            line.shape?.let { shape ->
+                val last = hostText.lastOrNull()
+                if (last == null || !Hangul.isSyllable(last) || (shape == 'C') != Hangul.hasFinal(last)) continue
+            }
+            for (variant in line.variants) {
+                for (piece in particlePieces(variant.head, line, host)) {
+                    // Tentative: a contracted particle may follow and rewrite the last syllable (에게 + ㄴ → 에겐).
+                    for (r in realize(probe, piece, tentative = cat != ParticleCat.YO)) {
+                        if (r.end < s.pos || r.text == hostText) continue
+                        val next = commit(s, r, false, listOfNotNull(r.register, variant.register, line.register))
+                            .let { if (cat == ParticleCat.VOC) it.flagged(Flag.VOCATIVE) else it }
+                        val part = Part(
+                            variant.display, Kind.PARTICLE, line, r.realized, r.note, worst(r.register, variant.register, line.register),
+                            end = r.end, form = Phonology.allomorph(host, piece), piece = piece,
+                        )
+                        visit(
+                            next.copy(
+                                host = Host(r.text, StemClass.NOUN),
+                                // Nothing follows a particle after a sentence ender.
+                                phase = if (cat == ParticleCat.YO || ender) Phase.YO else Phase.PART,
+                                parts = next.parts + part, stack = s.stack + cat, usedParticles = s.usedParticles + line, scope = scope,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /** Direct-quote markers after a sentence or a noun: 바빠라고, 선생님이라고. */
+    private fun quoteSteps(s: St) {
+        if (s.quotes >= KoreanAnalyzer.MAX_QUOTES || s.open) return
+        val host = Host(s.host.text, StemClass.NOUN)
+        val probe = s.copy(host = host)
+        for (line in grammar.quotes) {
+            for (variant in line.variants) {
+                for (piece in particlePieces(variant.head, line, host)) {
+                    for (r in realize(probe, piece)) {
+                        if (r.end <= s.pos) continue
+                        val next = commit(s, r, false, listOfNotNull(r.register, variant.register, line.register))
+                        val part = Part(
+                            variant.display, Kind.QUOTE, line, r.realized, r.note, worst(variant.register, line.register),
+                            end = r.end, form = Phonology.allomorph(host, piece), piece = piece,
+                        )
+                        visit(
+                            next.copy(
+                                host = Host(r.text, StemClass.NOUN), phase = Phase.QUOTE,
+                                parts = next.parts + part, quotes = s.quotes + 1, stack = emptyList(), lastLine = null,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Productive derivation from a noun headword, only when the derived word is not itself a
+     * headword: 공주 + -답다 → 공주다워요. The suffix decides the conjugation class.
+     */
+    private fun derivSteps(s: St) {
+        val noun = s.root.lemma
+        if (s.open || s.segStart != 0 || s.pos != noun.length || s.pos >= q.length) return
+        for (line in grammar.derivations) {
+            val variant = line.variants.first()
+            val suffix = variant.head.piece.body
+            val next = q[s.pos]
+            if (!Hangul.isSyllable(next) || Hangul.initial(next) != Hangul.initial(suffix[0])) continue
+            val part = Part(variant.display, Kind.DERIV, line, "", end = s.pos, form = variant.display)
+            if (suffix.endsWith("다")) {
+                val lemma = noun + suffix
+                if (lexicon.has(lemma)) continue
+                var st = s.copy(
+                    pos = 0, host = Host(noun + suffix.dropLast(1), line.derivClass ?: StemClass.REGULAR), phase = Phase.PRED,
+                    pred = PredCtx(lemma, verb = Cat.VERB in line.derivTo, adj = Cat.ADJ in line.derivTo, exist = false, copula = false),
+                    prev = GrammarFile.STEM, parts = listOf(part),
+                ).flagged(Flag.DERIVED)
+                if (line.prefer != null && !lexicon.has(noun + line.prefer)) st = st.flagged(Flag.UNATTESTED)
+                if (q.startsWith(suffix, s.pos)) accept(st.copy(pos = s.pos + suffix.length))
+                visit(st)
+            } else if (q.startsWith(suffix, s.pos)) {
+                val end = s.pos + suffix.length
+                val derived = listOf(part.copy(realized = suffix, end = end))
+                if (Cat.NOUN in line.derivTo) {
+                    // A noun stays a noun (번 + -씩), so particles and the copula may follow.
+                    if (lexicon.has(noun + suffix)) continue
+                    visit(s.copy(pos = end, host = Host(noun + suffix, StemClass.NOUN), parts = derived).flagged(Flag.DERIVED))
+                } else {
+                    visit(s.copy(pos = end, phase = Phase.ADV, parts = derived).flagged(Flag.DERIVED))
+                }
+            }
+        }
+    }
+
+    private fun stackAllows(stack: List<ParticleCat>, cat: ParticleCat): Boolean {
+        if (stack.size >= 3) return false
+        val prev = stack.lastOrNull() ?: return true
+        if (prev == ParticleCat.GEN || prev == ParticleCat.YO || prev == ParticleCat.VOC) return false
+        return when (cat) {
+            // 의 also follows 와/과 (너와의 약속).
+            ParticleCat.GEN -> prev == ParticleCat.ADV || prev == ParticleCat.AUX || prev == ParticleCat.CONJ
+            ParticleCat.CASE, ParticleCat.CONJ, ParticleCat.ADV -> prev == ParticleCat.ADV || prev == ParticleCat.AUX
+            // A 보조사 replaces structural case rather than following it: 책도, never 책을도.
+            ParticleCat.AUX -> prev != ParticleCat.CASE
+            ParticleCat.YO -> true
+            ParticleCat.VOC -> false
+        }
+    }
+
+    /** A particle's form after [host]: 이 or 가, 이나 or 나; both after a non-Hangul word. */
+    private fun particlePieces(head: Head, line: GrammarLine, host: Host): List<Piece> {
+        val last = host.text.lastOrNull()
+        val known = last != null && Hangul.isSyllable(last)
+        val consonant = known && Hangul.hasFinal(last)
+        return when (head.marker) {
+            Marker.PAIR -> {
+                val (a, b) = head.pair!!
+                val afterConsonant = if (line.vowelFirst) b else a
+                val afterVowel = if (line.vowelFirst) a else b
+                when {
+                    !known -> listOf(afterConsonant, afterVowel)
+                    consonant -> listOf(afterConsonant)
+                    else -> listOf(afterVowel)
+                }.map { Piece(Lead.PLAIN, it) }
+            }
+            Marker.I -> {
+                val body = head.piece.body
+                when {
+                    !known -> listOf("이$body", body)
+                    consonant -> listOf("이$body")
+                    else -> listOf(body)
+                }.map { Piece(Lead.PLAIN, it) }
+            }
+            else -> listOf(head.piece)
+        }
+    }
+
+    // ---- realization ------------------------------------------------------------------------
+
+    /**
+     * Every way [piece] joins the host that still matches the text. With [tentative] the last
+     * syllable may differ from the input in all but its initial, for an ending the next one fuses
+     * with (가시 + 어요 → 가세요, 간다 + 해도 → 간대도); the next join must then match exactly.
+     */
+    private fun realize(s: St, piece: Piece, tentative: Boolean = false): List<Real> {
+        val host = s.host
+        val joined = Phonology.join(host, piece)
+        if (joined.isEmpty()) return emptyList()
+        val out = ArrayList<Real>(2)
+        for (j in joined) {
+            val t = j.text
+            if (t.isEmpty()) continue
+            if (s.pendingCopula && s.copulaWritten && j.unwritten) continue
+            val exact = q.startsWith(t, s.segStart)
+            if (!exact && !(tentative && openTail(t, s.segStart))) continue
+            val d = commonPrefix(host.text, t)
+            val appended = if (d >= host.text.length) t.substring(host.text.length) else null
+            val note = when {
+                j.unwritten -> null
+                j.note != null -> j.note
+                host.text.isEmpty() -> null
+                appended != null && naive(piece, appended) -> null
+                else -> {
+                    val k = minOf(d, host.text.length - 1)
+                    "${host.text.substring(k)}+${piece.written} → ${t.substring(k)}"
+                }
+            }
+            val from = minOf(d, t.length)
+            out += Real(s.segStart + from, s.segStart + t.length, t, t.substring(from), note, j.register, j.unwritten, piece, !exact)
+        }
+        return out
+    }
+
+    /** [t] matches the input at [start] but for an open last syllable with the same initial. */
+    private fun openTail(t: String, start: Int): Boolean {
+        val end = start + t.length
+        if (end > q.length || !q.regionMatches(start, t, 0, t.length - 1)) return false
+        val a = t.last()
+        val b = q[end - 1]
+        return Hangul.isSyllable(a) && Hangul.isSyllable(b) && !Hangul.hasFinal(a) && Hangul.initial(a) == Hangul.initial(b)
+    }
+
+    /** Whether [appended] is the piece simply written after the host (no note needed). */
+    private fun naive(piece: Piece, appended: String): Boolean = when (piece.lead) {
+        Lead.PLAIN -> appended == piece.body
+        Lead.EPEN -> appended == piece.body || appended == withEu(piece.body)
+        Lead.SEU -> appended == "습" + piece.body.drop(1)
+        Lead.VOWEL -> appended.isNotEmpty() && Hangul.isSyllable(appended[0]) && Hangul.initial(appended[0]) == 'ㅇ' &&
+            Hangul.vowel(appended[0]) in "ㅏㅓㅕ" && Hangul.final(appended[0]) == piece.jong && appended.drop(1) == piece.body
+        Lead.CODA -> false
+    }
+
+    private fun withEu(body: String): String {
+        val first = body.first()
+        return if (Hangul.isJamo(first)) Hangul.syllable('ㅇ', 'ㅡ', first) + body.drop(1) else "으$body"
+    }
+
+    /**
+     * Moves the walk past a realization: records the copula part a previous step left pending
+     * and the contraction note of a fused quotative, and adds the flags.
+     */
+    private fun commit(s: St, r: Real, cross: Boolean, registers: List<Register>): St {
+        var parts = s.parts
+        val fusion = s.fusion
+        if (fusion != null && parts.isNotEmpty()) {
+            val ha = Phonology.join(Host("하", StemClass.HA), r.piece).filter { it.register == null }.minByOrNull { it.text.length }?.text
+                ?: ("하" + r.piece.written)
+            val contracted = q.substring(fusion.at, r.end)
+            val note = "${fusion.syllable}고 $ha → $contracted"
+            val last = parts.last()
+            parts = parts.dropLast(1) + if (fusion.showContracted) {
+                last.copy(label = "-$contracted", realized = contracted, note = note, end = r.end, form = "-$contracted", restore = null)
+            } else {
+                last.copy(note = note)
+            }
+        }
+        if (s.pendingCopula) {
+            val at = s.segStart + s.host.text.length - 1
+            val written = if (!r.unwritten && at < r.end && q[at] == '이') "이" else ""
+            parts = parts + Part(
+                "-이-", null, null, written, unwritten = r.unwritten, lookup = listOf("이다"), end = at + written.length,
+                form = if (r.unwritten) "(이)" else "이",
+            )
+        }
+        var penalty = s.penalty
+        val flags = HashSet(s.flags)
+        if (cross) {
+            penalty += Flag.CROSS_CATEGORY.penalty
+            flags += Flag.CROSS_CATEGORY
+        }
+        for (register in registers) {
+            val f = Flag.of(register)
+            penalty += f.penalty
+            flags += f
+        }
+        return s.copy(pos = r.end, parts = parts, penalty = penalty, flags = flags, pendingCopula = false, fusion = null, open = r.tentative)
+    }
+
+    private fun commonPrefix(a: String, b: String): Int {
+        val n = minOf(a.length, b.length)
+        var i = 0
+        while (i < n && a[i] == b[i]) i++
+        return i
+    }
+
+    private fun worst(vararg registers: Register?): Register? = registers.filterNotNull().maxByOrNull { it.penalty }
+}

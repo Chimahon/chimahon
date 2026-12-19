@@ -1,0 +1,142 @@
+# Fixture dictionary for the Korean analyzer tests.
+# headword <TAB> parts of speech, as Yomitan `rules` give them (verb, adj, noun; comma-separated;
+#   may be empty) <TAB> c = only in lexicon C
+#
+# Lexicon A: every row except `c`, with parts of speech.
+# Lexicon B: the same headwords, no parts of speech (a bare custom dictionary).
+# Lexicon C: lexicon A plus the `c` rows: ending headwords spelled the way KRDICT spells them.
+
+먹다	verb
+버리다	verb
+높다	adj
+높아지다	verb
+지다	verb
+바	noun
+가다	verb
+계시다	verb
+주무시다	verb
+잡수시다	verb
+드시다	verb
+들다	verb
+말다	verb
+마시다	verb
+모시다	verb
+보다	verb
+잊다	verb
+않다	verb,adj
+있다	verb,adj
+없다	adj
+수	noun
+거	noun
+것	noun
+하다	verb
+출발하다	verb
+출발	noun
+예쁘다	adj
+넘치다	verb
+난리	noun
+친구	noun
+의사	noun
+학생	noun
+공주	noun
+촌	noun
+공부	noun
+공부하다	verb
+마음	noun
+마음껏
+자유	noun
+자유롭다	adj
+듣다	verb
+낫다	verb,adj
+나다	verb
+눕다	verb
+돕다	verb
+곱디곱다	adj
+곱다	adj
+크다	verb,adj
+고프다	adj
+따르다	verb
+들르다	verb
+손쓰다	verb
+쓰다	verb
+모르다	verb
+노르다	adj
+이르다	verb,adj
+알다	verb
+빨갛다	adj
+하얗다	adj
+이렇다	adj
+이러다	verb
+어쩌다	verb
+푸다	verb
+섧다	adj
+서럽다	adj
+되다	verb
+개다	verb
+쉬다	verb
+웃기다	verb
+행복하다	adj
+행복	noun
+날다	verb
+나	noun
+너	noun
+저	noun
+누구	noun
+학교	noun
+여기	noun
+이것	noun
+이거	noun
+뭐	noun
+이다
+아니다	adj
+좁다	adj
+선생님	noun
+바쁘다	adj
+놓다	verb
+낳다	verb
+오다	verb
+서다	verb
+싶다	adj
+같다	adj
+시키다	verb
+사과	noun
+-었-		c
+-습니다		c
+-어요		c
+-시-		c
+-으시-		c
+-더-		c
+-군		c
+-는데		c
+-은데		c
+-고		c
+에서		c
+도		c
+
+# Ported from the old chain analyzer's tests
+읽다	verb
+찾다	verb
+찾아오다	verb
+찾아보다	verb
+갖추다	verb
+나누다	verb
+좋다	adj
+내다	verb
+켜다	verb
+고맙다	adj
+부르다	verb
+
+# Found by the corpus test
+번	noun
+원	noun
+관심	noun
+고문	noun
+연습	noun
+사람	noun
+주다	verb
+가늘다	adj
+갈다	verb
+# Dialect or obsolete words some dictionaries list: nothing marks them, so they compete.
+볼다	verb
+# OPENDICT gives 거다 only as an archaic ending and a dialect adverb: no rules.
+거다

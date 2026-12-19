@@ -209,6 +209,7 @@ object SettingsAdvancedScreen : SearchableSettings {
     private fun getDictionaryGroup(
         dictionaryPreferences: DictionaryPreferences,
     ): Preference.PreferenceGroup {
+        val koreanParser by dictionaryPreferences.koreanParserMode().collectAsState()
         return Preference.PreferenceGroup(
             title = stringResource(MR.strings.pref_category_dictionary),
             preferenceItems = persistentListOf(
@@ -220,6 +221,12 @@ object SettingsAdvancedScreen : SearchableSettings {
                     ),
                     title = stringResource(MR.strings.pref_dict_korean_parser),
                     subtitle = stringResource(MR.strings.pref_dict_korean_parser_summary),
+                ),
+                Preference.PreferenceItem.SwitchPreference(
+                    preference = dictionaryPreferences.morphemeBreakdownExpanded(),
+                    title = stringResource(MR.strings.pref_dict_morpheme_breakdown_expanded),
+                    subtitle = stringResource(MR.strings.pref_dict_morpheme_breakdown_expanded_summary),
+                    enabled = koreanParser == KoreanParserMode.Analyzer,
                 ),
             ),
         )

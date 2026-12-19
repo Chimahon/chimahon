@@ -1,0 +1,73 @@
+# Sentence-final endings (종결 어미), by speech level. 요 may follow 해-level finals
+# (먹지 → 먹지요) unless a line says -요; +요 allows it elsewhere (먹나요).
+# Copula-only finals are in copula.kg. See README.md for the notation.
+
+# 해라체 (plain / written)
+-(ㄴ/는)다          final 해라 decl                     "plain statement"
+-(느/으)냐          final 해라 q 는+:었,겠                "plain question (written)"
+-냐                final 해라 q                        "plain question"
+-니                final 해라 q                        "question (to a friend or child)"
+-아/어/여라          final 해라 imp|excl                 "plain command; (adjectives) how …!"
+-(으)라            final 해라 imp verb                 "command (written, indirect)"
+-자                final 해라 prop verb                "let's …"
+-(는)구나           final 해라 excl                     "I see that …; oh, …!"
+-라                final 해라 decl after:더,리           "(after -더-) I saw that …; (after -리-) will"
+-(느)니라           final 해라 decl reg:archaic          "it is so (archaic)"
+-(으)마            final 해라 promise verb             "I promise to …"
+-(으)렴            final 해라 imp verb                 "why don't you … (gentle)"
+-(으)려무나         final 해라 imp verb                 "why don't you … (gentle)"
+-거라               final 해라 imp verb                 "do …! (old-fashioned)"
+-너라               final 해라 imp after:오다             "come …! (with 오다)"
+
+# 해체 (casual)
+-아/어/여           final 해 decl|q|imp|prop -요 not:이다,아니다   "casual"
+-지                final 해 decl|q|prop                "…, right?; surely"
+-(는)군             final 해 excl                       "I see that …"
+-(으)ㄹ까           final 해 q                          "shall (I/we) …?; I wonder"
+-(으)ㄹ{게|께:nonstd} final 해 promise verb             "I'll … (for you)"
+-(으)ㄹ래           final 해 decl|q verb                "want to …; will you …?"
+-(으)ㄹ{걸|껄:nonstd} final 해 excl                     "I bet …; should have …"
+-(으)ㄹ라           final 해 warn verb                  "(I'm afraid) it might …"
+-(으)려나           final 해 q                          "I wonder if …"
+-잖아               final 해 decl|q                     "…, you know (from -지 않아)"
+-잖{니|냐:colloq}     final 해라 q                       "isn't it …? (from -지 않니)"
+-아/어/여야지        final 해 decl                       "should …; must …"
+-(으)ㄴ/는걸         final 해 excl 는+:었,겠               "…, you know; actually …"
+
+# 해요체 (polite)
+-아/어/여요          final 해요 decl|q|imp|prop          "polite"
+
+# 하게체 (to a junior, older style)
+-네                final 하게 decl|excl +요            "oh, … (discovery); (하게) statement"
+-나                final 하게 q +요                    "question (soft)"
+-(으)ㄴ/는가         final 하게 q +요 는+:었,겠            "question (soft, written)"
+-(는)구{먼|만:colloq|면:nonstd} final 하게 excl +요                 "I see that …"
+-게                final 하게 imp verb                 "do … (to a junior)"
+-(으)세            final 하게 prop verb                "let's … (to a junior)"
+
+# 하오체 (old-fashioned formal)
+-(으)오            final 하오 decl|q|imp not:었,겠       "하오 style"
+-소                final 하오 decl|q after:C            "하오 style (after a consonant, -았/었-, -겠-)"
+-(는)구{려|료:nonstd} final 하오 excl                     "I see that … (하오)"
+
+# 하십시오체 (formal polite)
+-(스)ㅂ니다          final 하십시오 decl                  "formal polite statement"
+-(스)ㅂ니까          final 하십시오 q                     "formal polite question"
+-(스)ㅂ디다          final 하십시오 decl                  "I saw that … (formal)"
+-(스)ㅂ디까          final 하십시오 q                     "did you see that …? (formal)"
+-(으)ㅂ시다          final 하십시오 prop verb             "let's … (formal)"
+-ㅂ시오             final 하십시오 imp after:시           "please do … (with -(으)시-)"
+
+# Found missing by the dictionary audit
+-데                final 해 decl|q                    "(I saw / found that) …"
+-자꾸나             final 해라 prop verb               "let's … (warmly)"
+-(으)ㄹ밖에         final 해 decl                      "there is nothing for it but …"
+-(으)ㅁ세           final 하게 promise verb            "I will … (하게)"
+-남                final 해 q reg:colloq              "I wonder …? (casual)"
+-(으)ㄴ/는감         final 해 q 는+:었,겠 reg:colloq      "is it that …? (casual)"
+-던감              final 해 q reg:colloq              "was it that …? (casual)"
+-(스)ㅂ{죠|지요}     final 하십시오 decl|q reg:colloq    "…, sir (deferential)"
+-(으)ㄹ세           final 하게 decl                    "it is … (하게): 나일세"
+-(으)소서           final 하십시오 imp reg:archaic      "please … (prayer, 하소서)"
+-읍{니다|디다}       final 하십시오 decl after:C reg:archaic "formal polite (pre-1988 spelling of -습니다)"
+-읍{니까|디까}       final 하십시오 q after:C reg:archaic    "formal polite question (pre-1988 spelling)"

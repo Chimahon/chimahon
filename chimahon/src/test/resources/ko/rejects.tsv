@@ -1,0 +1,47 @@
+# Readings that must never be produced over fixture lexicon A.
+# query <TAB> lemma <TAB> scope
+#   scope empty:     no reading of this lemma covers the whole query.
+#   scope standard:  no unflagged reading of this lemma covers the whole query (a flagged one may).
+
+# Vowel endings
+가아	가다
+서어	서다
+오아	오다
+
+# Irregular stems
+나서	낫다
+누우어서	눕다
+누우으면서	눕다
+도오면서	돕다
+# No dictionary says which class a stem takes, so a form of another class its shape allows is
+# read too (도워서 as 돕다, 푸어서 as 푸다): StemClassTest checks the real word ranks first.
+
+# ㄹ stems
+알니까	알다
+알으니까	알다
+앏니다	알다
+알습니다	알다
+알읍시다	알다
+알으오	알다
+알을까	알다
+
+# Pre-final order
+먹었는다	먹다
+먹었는구나	먹다
+먹겠었다	먹다
+가시시다	가다
+
+# 요 by speech level
+먹는다요	먹다
+가자요	가다
+
+# Honorific 시 fusion only where 시 is honorific
+마세요	마시다
+모세요	모시다
+
+# Agreeing alternatives
+넘칠락 말랑 하다	넘치다
+
+# Junctions only inside constructions
+사과 먹고	사과
+먹고 가다	먹다

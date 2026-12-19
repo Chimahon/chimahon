@@ -263,9 +263,12 @@ internal class DictionaryPlanBuilder(
                     presentation.add(built.shown)
                     cardPieces.add(built.pieces)
                     val items = ArrayList<GlossaryLayoutWork>()
+                    // Compile what the card shows first: the summary row, or the rows when they start open.
+                    val details = cardOptions.breakdownExpanded && card.breakdown != null
                     for (piece in built.pieces) {
                         if (piece.action == "process-details") continue
-                        if (piece.action == "process" && piece.expanded == true) continue
+                        if (piece.action == "breakdown-details" && !details) continue
+                        if (piece.action == "process" && piece.expanded != details) continue
                         if (piece.group >= 0 && piece.expanded != null && piece.expanded != built.groups[piece.group].initiallyExpanded) continue
                         if (seen.put(piece.nodes, true) != null) continue
                         items.add(GlossaryLayoutWork(piece.nodes, piece.dictionary, nativeCoreSourceSize(piece.nodes),
@@ -277,7 +280,8 @@ internal class DictionaryPlanBuilder(
             fun nativeCardsFor(range: IntRange): List<NativeTermCard> = range.map { i ->
                 val own = IdentityHashMap<List<StructuredNode>, NativeGlossaryDocument>()
                 cardPieces[i].forEach { piece -> documents[piece.nodes]?.let { own[piece.nodes] = it } }
-                NativeTermCard(planCards[i], cardPieces[i], presentation[i], layout, own, id, appearance, i, chromeStyle)
+                NativeTermCard(planCards[i], cardPieces[i], presentation[i], layout, own, id, appearance, i, chromeStyle,
+                    initialDetails = cardOptions.breakdownExpanded && planCards[i].breakdown != null)
             }
             fun planFor(count: Int, cards: List<NativeTermCard>): RenderPlan {
                 /* A published plan must own an immutable snapshot: the worker keeps filling

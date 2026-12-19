@@ -94,6 +94,9 @@ class DictionaryPreferences(
 
     fun koreanParserMode() = preferenceStore.getString("pref_dict_korean_parser_mode", KoreanParserMode.Legacy)
 
+    /** Show a morpheme breakdown's rows open instead of its one-line summary. */
+    fun morphemeBreakdownExpanded() = preferenceStore.getBoolean("pref_dict_morpheme_breakdown_expanded", false)
+
     fun recursiveLookupMode() = preferenceStore.getString("pref_dict_recursive_lookup_mode", "tabs")
 
     /** Whether horizontal swipe-to-dismiss is enabled on dictionary popups. */

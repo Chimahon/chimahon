@@ -1,0 +1,10 @@
+# Adnominal endings (관형사형 어미) turn a predicate into a modifier of the next noun; nominalizers
+# (명사형 어미) turn it into a noun that takes particles.
+
+-는               adn verb exist not:었,더           "(that) is …ing; (that) …s"
+-(으)ㄴ            adn not:더                       "(verbs) that …ed; (adjectives) that is …"
+-(으)ㄹ            adn                             "(that) will …; to …"
+-던               adn                             "(that) used to / was …ing"
+
+-기               nom                             "…ing (nominalizer)"
+-(으)ㅁ            nom                             "…ing; the fact of (nominalizer)"

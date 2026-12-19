@@ -220,6 +220,7 @@ android {
                 "META-INF/NOTICE",
                 "META-INF/README.md",
                 "META-INF/versions/9/OSGI-INF/MANIFEST.MF",
+                "ko/grammar/README.md",
             )
         }
         jniLibs {

@@ -1,0 +1,249 @@
+# Dictionary endings and particles the grammar deliberately does not produce (CoverageAuditTest).
+# term <TAB> kind (ending / particle) <TAB> reason
+ㄴ고	ending	archaic or literary
+ㄴ뎁쇼	ending	dated deferential speech (-ㅂ쇼 / -ㅂ네)
+ㄴ지고	ending	archaic or literary
+ㄹ가	ending	dialect or nonstandard spelling
+ㄹ깝쇼	ending	dated deferential speech (-ㅂ쇼 / -ㅂ네)
+ㄹ꺼나	ending	dialect or nonstandard spelling
+ㄹ꼬	ending	archaic or literary
+ㄹ꾸	ending	dialect or nonstandard spelling
+ㄹ데라니	ending	archaic or literary
+ㄹ랴고	ending	dialect or nonstandard spelling
+ㄹ러니	ending	archaic or literary
+ㄹ러라	ending	archaic or literary
+ㄹ런가	ending	archaic or literary
+ㄹ런고	ending	archaic or literary
+ㄹ레	ending	dialect or nonstandard spelling
+ㄹ레라	ending	archaic or literary
+ㄹ사	ending	archaic or literary
+ㄹ사록	ending	dialect or nonstandard spelling
+ㄹ새	ending	archaic or literary
+ㄹ세말이지	ending	archaic or literary
+ㄹ손가	ending	archaic or literary
+ㄹ시	ending	archaic or literary
+ㄹ시고	ending	archaic or literary
+ㄹ쏘냐	ending	archaic or literary
+ㄹ쏜가	ending	archaic or literary
+ㄹ이만큼	ending	archaic or literary
+ㄹ작시면	ending	archaic or literary
+ㄹ지니	ending	archaic or literary
+ㄹ지니라	ending	archaic or literary
+ㄹ지라	ending	archaic or literary
+ㄹ지로다	ending	archaic or literary
+ㄹ지며	ending	archaic or literary
+ㄹ지어다	ending	archaic or literary
+ㄹ진대	ending	archaic or literary
+ㄹ진대는	ending	archaic or literary
+ㄹ진댄	ending	archaic or literary
+ㄹ진저	ending	archaic or literary
+ㅁ마	ending	dialect or nonstandard spelling
+ㅁ에랴	ending	archaic or literary
+ㅂ네	ending	dated deferential speech (-ㅂ쇼 / -ㅂ네)
+ㅂ늰다	ending	dialect or nonstandard spelling
+ㅂ딘다	ending	dialect or nonstandard spelling
+ㅂ쇼	ending	dated deferential speech (-ㅂ쇼 / -ㅂ네)
+ㅂ시사	ending	archaic or literary
+ㅂ시오	ending	generated after -(으)시- (가십시오); without it archaic
+거드면	ending	dialect or nonstandard spelling
+것다	ending	colloquial -겠다; not generated
+것마는	ending	archaic or literary
+게시리	ending	dialect or nonstandard spelling
+고저	ending	archaic or literary
+관데	ending	archaic or literary
+나이까	ending	archaic or literary
+노니	ending	archaic or literary
+노라	ending	archaic or literary
+뇨	ending	archaic or literary
+누	ending	dialect or nonstandard spelling
+누나	ending	dialect or nonstandard spelling
+누만	ending	dialect or nonstandard spelling
+누먼	ending	dialect or nonstandard spelling
+느뇨	ending	archaic or literary
+느라니	ending	dialect or nonstandard spelling
+느라면	ending	dialect or nonstandard spelling
+는고	ending	archaic or literary
+는궈니	ending	dialect or nonstandard spelling
+는뎁쇼	ending	dated deferential speech (-ㅂ쇼 / -ㅂ네)
+는지고	ending	archaic or literary
+늬라고	ending	dialect or nonstandard spelling
+니까느루	ending	dialect or nonstandard spelling
+더뇨	ending	archaic or literary
+더니마는	ending	full form of -더니만; 마는 is not in the grammar
+더니이까	ending	archaic or literary
+더라손	ending	archaic or literary
+더이까	ending	archaic or literary
+더이다	ending	archaic or literary
+던고	ending	archaic or literary
+드구나	ending	nonstandard spelling of -더- / -던- (드, 든); not generated, to keep -든(지) unambiguous
+드구료	ending	nonstandard spelling of -더- / -던- (드, 든); not generated, to keep -든(지) unambiguous
+드구면	ending	nonstandard spelling of -더- / -던- (드, 든); not generated, to keep -든(지) unambiguous
+드군	ending	nonstandard spelling of -더- / -던- (드, 든); not generated, to keep -든(지) unambiguous
+드냐	ending	nonstandard spelling of -더- / -던- (드, 든); not generated, to keep -든(지) unambiguous
+드니	ending	nonstandard spelling of -더- / -던- (드, 든); not generated, to keep -든(지) unambiguous
+드니라	ending	nonstandard spelling of -더- / -던- (드, 든); not generated, to keep -든(지) unambiguous
+드라	ending	nonstandard spelling of -더- / -던- (드, 든); not generated, to keep -든(지) unambiguous
+드라도	ending	nonstandard spelling of -더- / -던- (드, 든); not generated, to keep -든(지) unambiguous
+드라면	ending	nonstandard spelling of -더- / -던- (드, 든); not generated, to keep -든(지) unambiguous
+드래도	ending	nonstandard spelling of -더- / -던- (드, 든); not generated, to keep -든(지) unambiguous
+든걸	ending	nonstandard spelling of -더- / -던- (드, 든); not generated, to keep -든(지) unambiguous
+든고	ending	nonstandard spelling of -더- / -던- (드, 든); not generated, to keep -든(지) unambiguous
+든데	ending	nonstandard spelling of -더- / -던- (드, 든); not generated, to keep -든(지) unambiguous
+디	ending	dialect or nonstandard spelling
+라손	ending	archaic or literary
+랴	ending	archaic or literary
+랴마는	ending	archaic or literary
+러니	ending	archaic or literary
+러니라	ending	archaic or literary
+러니이까	ending	archaic or literary
+러니이다	ending	archaic or literary
+러라	ending	archaic or literary
+러이까	ending	archaic or literary
+런가	ending	archaic or literary
+렷다	ending	archaic or literary
+리까	ending	archaic or literary
+리로다	ending	archaic or literary
+사	ending	archaic or literary
+사오	ending	archaic humble style (-사오- / -(으)옵- family)
+사오니까	ending	archaic humble style (-사오- / -(으)옵- family)
+사오리까	ending	archaic humble style (-사오- / -(으)옵- family)
+사오리다	ending	archaic humble style (-사오- / -(으)옵- family)
+사오리이까	ending	archaic humble style (-사오- / -(으)옵- family)
+사오리이다	ending	archaic humble style (-사오- / -(으)옵- family)
+사오이다	ending	archaic humble style (-사오- / -(으)옵- family)
+사옵나이까	ending	archaic humble style (-사오- / -(으)옵- family)
+사옵나이다	ending	archaic humble style (-사오- / -(으)옵- family)
+사옵니까	ending	archaic humble style (-사오- / -(으)옵- family)
+사옵니다	ending	archaic humble style (-사오- / -(으)옵- family)
+사옵디까	ending	archaic humble style (-사오- / -(으)옵- family)
+사옵디다	ending	archaic humble style (-사오- / -(으)옵- family)
+사옵시	ending	archaic humble style (-사오- / -(으)옵- family)
+사와	ending	archaic humble style (-사오- / -(으)옵- family)
+사외다	ending	archaic humble style (-사오- / -(으)옵- family)
+사이다	ending	archaic or literary
+세나	ending	archaic or literary
+소다	ending	archaic or literary
+소이까	ending	archaic or literary
+소이다	ending	archaic or literary
+쇠다	ending	archaic or literary
+습네	ending	dated deferential speech (-ㅂ쇼 / -ㅂ네)
+습늰다	ending	dialect or nonstandard spelling
+습딘다	ending	dialect or nonstandard spelling
+시압	ending	archaic humble style (-사오- / -(으)옵- family)
+아라우	ending	dialect or nonstandard spelling
+아지이다	ending	archaic or literary
+어지이다	ending	archaic or literary
+언마는	ending	archaic or literary
+언만	ending	archaic or literary
+언정	ending	archaic or literary
+여지이다	ending	archaic or literary
+연만	ending	archaic or literary
+오리까	ending	archaic or literary
+오리이까	ending	archaic or literary
+오리이다	ending	archaic or literary
+오이까	ending	archaic or literary
+오이다	ending	archaic or literary
+올습니다	ending	archaic or literary
+옵나이까	ending	archaic humble style (-사오- / -(으)옵- family)
+옵나이다	ending	archaic humble style (-사오- / -(으)옵- family)
+외다	ending	archaic or literary
+우	ending	colloquial variant of -(으)오; generating it adds noise (배우 → 배다)
+으께	ending	dialect or nonstandard spelling
+으뇨	ending	archaic or literary
+으니까느루	ending	dialect or nonstandard spelling
+으니라	ending	archaic or literary
+으니라고	ending	archaic or literary
+으라손	ending	archaic or literary
+으랴	ending	archaic or literary
+으랴마는	ending	archaic or literary
+으렷다	ending	archaic or literary
+으리까	ending	archaic or literary
+으리로다	ending	archaic or literary
+으사	ending	archaic or literary
+으사이다	ending	archaic or literary
+으세나	ending	archaic or literary
+으시압	ending	archaic humble style (-사오- / -(으)옵- family)
+으오	ending	archaic humble style (-사오- / -(으)옵- family)
+으오니까	ending	archaic humble style (-사오- / -(으)옵- family)
+으오리까	ending	archaic humble style (-사오- / -(으)옵- family)
+으오리다	ending	archaic humble style (-사오- / -(으)옵- family)
+으오리이까	ending	archaic humble style (-사오- / -(으)옵- family)
+으오리이다	ending	archaic humble style (-사오- / -(으)옵- family)
+으오이다	ending	archaic humble style (-사오- / -(으)옵- family)
+으옵나이까	ending	archaic humble style (-사오- / -(으)옵- family)
+으옵나이다	ending	archaic humble style (-사오- / -(으)옵- family)
+으옵니까	ending	archaic humble style (-사오- / -(으)옵- family)
+으옵니다	ending	archaic humble style (-사오- / -(으)옵- family)
+으옵디까	ending	archaic humble style (-사오- / -(으)옵- family)
+으옵디다	ending	archaic humble style (-사오- / -(으)옵- family)
+으옵시	ending	archaic humble style (-사오- / -(으)옵- family)
+으와	ending	archaic humble style (-사오- / -(으)옵- family)
+으외다	ending	archaic or literary
+으우	ending	colloquial variant of -(으)오; generating it adds noise (배우 → 배다)
+으이	ending	archaic or literary
+은고	ending	archaic or literary
+은뎁쇼	ending	dated deferential speech (-ㅂ쇼 / -ㅂ네)
+은지고	ending	archaic or literary
+을깝쇼	ending	dated deferential speech (-ㅂ쇼 / -ㅂ네)
+을꼬	ending	archaic or literary
+을데라니	ending	archaic or literary
+을락	ending	only inside -(으)ㄹ락 말락 하다, which the grammar has
+을러니	ending	archaic or literary
+을러라	ending	archaic or literary
+을런가	ending	archaic or literary
+을런고	ending	archaic or literary
+을레	ending	dialect or nonstandard spelling
+을레라	ending	archaic or literary
+을사	ending	archaic or literary
+을새	ending	archaic or literary
+을세말이지	ending	archaic or literary
+을소냐	ending	archaic or literary
+을손가	ending	archaic or literary
+을시	ending	archaic or literary
+을시고	ending	archaic or literary
+을싸록	ending	dialect or nonstandard spelling
+을쏘냐	ending	archaic or literary
+을쏜가	ending	archaic or literary
+을이만큼	ending	archaic or literary
+을작시면	ending	archaic or literary
+을지니	ending	archaic or literary
+을지니라	ending	archaic or literary
+을지라	ending	archaic or literary
+을지로다	ending	archaic or literary
+을지며	ending	archaic or literary
+을지어다	ending	archaic or literary
+을진대	ending	archaic or literary
+을진대는	ending	archaic or literary
+을진댄	ending	archaic or literary
+을진저	ending	archaic or literary
+음에랴	ending	archaic or literary
+읍늰다	ending	pre-1988 spelling of -습- (now -습니다)
+읍딘다	ending	pre-1988 spelling of -습- (now -습니다)
+읍쇼	ending	pre-1988 spelling of -습- (now -습니다)
+읍시사	ending	pre-1988 spelling of -습- (now -습니다)
+읍시오	ending	pre-1988 spelling of -습- (now -습니다)
+읍죠	ending	pre-1988 spelling of -습- (now -습니다)
+읍지요	ending	pre-1988 spelling of -습- (now -습니다)
+자손	ending	archaic or literary
+자오	ending	archaic humble style (-사오- / -(으)옵- family)
+자옵시	ending	archaic humble style (-사오- / -(으)옵- family)
+잡	ending	archaic humble style (-사오- / -(으)옵- family)
+곧	particle	archaic or literary
+그려	particle	dated sentence-final particle (좋네그려)
+께압서	particle	archaic or literary
+께오서	particle	archaic or literary
+께옵서	particle	archaic or literary
+끄정	particle	dialect or nonstandard spelling
+버덤	particle	dialect or nonstandard spelling
+사말로	particle	archaic or literary
+새려	particle	archaic or literary
+새로에	particle	archaic or literary
+서껀	particle	dialect or nonstandard spelling
+설라믄	particle	dialect or nonstandard spelling
+안테로	particle	dialect or nonstandard spelling
+이나따나	particle	dialect or nonstandard spelling
+이랴	particle	archaic or literary
+카냥	particle	dialect or nonstandard spelling
+헌테	particle	dialect or nonstandard spelling
+옵소서	ending	archaic humble style (-사오- / -(으)옵- family)
+으옵소서	ending	archaic humble style (-사오- / -(으)옵- family)
