@@ -1153,13 +1153,33 @@ Java_chimahon_nativeepub_NativeEpub_wordAt(JNIEnv*, jclass, jlong handle, jint p
       std::size_t len = 1;
       return epub::classify_char(epub::decode_utf8_at(fragment.text, 0, len));
     };
-    if (mode == 1) {
+    if (mode == 1 || mode == 2) {
       // PHRASE: forward to the next sentence delimiter, ignoring ruby.
+      // Mode 2 snaps the starting fragment back to the beginning of its word
+      // (space-delimited / word scan resolution).
       if (!usable(first)) return -1;
-      const std::size_t begin = fragments[first].source_begin;
-      std::size_t end = fragments[first].source_end;
       const int block = fragments[first].block;
-      for (std::size_t i = first + 1; i < fragments.size(); ++i) {
+      std::size_t start_idx = first;
+      if (mode == 2) {
+        const epub::CharClass cls = frag_class(first);
+        if (cls != epub::CharClass::Other) {
+          std::size_t rightBegin = fragments[first].source_begin;
+          bool crossedRuby = false;
+          for (std::size_t i = first; i > 0;) {
+            --i;
+            if (fragments[i].block != block) break;
+            if (fragments[i].ruby) { crossedRuby = true; continue; }
+            if (!usable(i) || frag_class(i) != cls) break;
+            if (!crossedRuby && fragments[i].source_end != rightBegin) break;
+            start_idx = i;
+            rightBegin = fragments[i].source_begin;
+            crossedRuby = false;
+          }
+        }
+      }
+      const std::size_t begin = fragments[start_idx].source_begin;
+      std::size_t end = fragments[start_idx].source_end;
+      for (std::size_t i = start_idx + 1; i < fragments.size(); ++i) {
         const auto& fragment = fragments[i];
         if (fragment.block != block) break;
         if (fragment.ruby || fragment.source_end <= fragment.source_begin ||

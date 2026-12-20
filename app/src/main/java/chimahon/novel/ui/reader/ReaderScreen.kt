@@ -85,6 +85,7 @@ fun ReaderScreen(
     additionalSettings: @Composable ColumnScope.() -> Unit = {},
     settingsNamespace: String? = null,
     onSelectionRectsReceived: ((String) -> Unit)? = null,
+    scanWholeWord: Boolean = false,
     recognizeImage: suspend (Bitmap, OcrLanguage) -> List<OcrResult> = { _, _ -> emptyList() },
     onImageOcrLookupRequested: (String, String, Int, Float, Float, Float, Float, Boolean, Bitmap) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
 ) {
@@ -436,6 +437,7 @@ fun ReaderScreen(
                             onDismissPopupRequested = onDismissPopupRequested,
                             onInternalLinkClicked = { viewModel.jumpToUrl(it) },
                             onSelectionRectsReceived = onSelectionRectsReceived,
+                            scanWholeWord = scanWholeWord,
                             onPageTurned = {
                                 selectionAction = null
                                 if (showHudNow) onShowHudChanged(false)

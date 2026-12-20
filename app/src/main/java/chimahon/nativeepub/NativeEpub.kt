@@ -56,7 +56,8 @@ object NativeEpub {
 
     /** Strict-hit word/phrase at a point. mode 0 = single word (long-press
      *  start), mode 1 = forward phrase to the next sentence delimiter
-     *  (tap lookup, WebView parity). -1 when the point is on no character. */
+     *  (tap lookup, WebView parity), mode 2 = same as mode 1 but snapped back
+     *  to the start of the tapped word. -1 when the point is on no character. */
     @JvmStatic external fun wordAt(document: Long, page: Int, x: Float, y: Float, mode: Int): Long
     /** Matched subrange -> source bytes. UTF-16 offset, code-point count. */
     @JvmStatic external fun selectionTrim(

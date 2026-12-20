@@ -84,6 +84,7 @@ fun NativeReaderView(
     onDismissPopupRequested: () -> Unit = {},
     onInternalLinkClicked: (url: String) -> Unit = {},
     onSelectionRectsReceived: ((String) -> Unit)? = null,
+    scanWholeWord: Boolean = false,
     onPageTurned: () -> Unit = {},
     onScrollMoved: () -> Unit = {},
     onImageTapped: (String) -> Unit = {},
@@ -194,7 +195,7 @@ fun NativeReaderView(
                 }
             },
             update = { view ->
-                session.updateSettings(viewModel, readerSettings, isPopupActive, hudVisible, swipeThresholdPx)
+                session.updateSettings(viewModel, readerSettings, isPopupActive, hudVisible, swipeThresholdPx, scanWholeWord)
             },
         )
     }
@@ -261,6 +262,7 @@ private class NativeReaderSession(private val appContext: Context) {
     private var anchorEnd = -1
     // Tap mode: no handles.
     private var selectionShowHandles = true
+    private var scanWholeWord = false
 
     // â”€â”€ Continuous (scroll) mode state â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     // Page-slot window ported from the standalone reader's ScrollPageWindow:
@@ -458,9 +460,11 @@ private class NativeReaderSession(private val appContext: Context) {
         isPopupActive: Boolean,
         hudVisible: Boolean = false,
         swipeThresholdPx: Int = this.swipeThresholdPx,
+        scanWholeWord: Boolean = this.scanWholeWord,
     ) {
         this.viewModel = viewModel
         this.swipeThresholdPx = swipeThresholdPx
+        this.scanWholeWord = scanWholeWord
         val changed = settings != this.settings
         val hudChanged = this.hudVisible != hudVisible
         // Capture by source offset before anything (mode switch, relayout
@@ -1854,7 +1858,8 @@ private class NativeReaderSession(private val appContext: Context) {
     /** Tap lookup: forward phrase, strict hit. */
     private fun tryTapLookup(x: Float, y: Float): Boolean {
         if (documentHandle == 0L) return false
-        val packed = NativeEpub.wordAt(documentHandle, pageIndex, x - marginX, y - marginY, 1)
+        val mode = if (scanWholeWord) 2 else 1
+        val packed = NativeEpub.wordAt(documentHandle, pageIndex, x - marginX, y - marginY, mode)
         if (packed == -1L) return false
         val b = (packed shr 32).toInt()
         val e = packed.toInt()
@@ -1875,7 +1880,8 @@ private class NativeReaderSession(private val appContext: Context) {
 
     private fun tryScrollTapLookup(page: Int, x: Float, y: Float): Boolean {
         if (documentHandle == 0L) return false
-        val packed = NativeEpub.wordAt(documentHandle, page, x, y, 1)
+        val mode = if (scanWholeWord) 2 else 1
+        val packed = NativeEpub.wordAt(documentHandle, page, x, y, mode)
         if (packed == -1L) return false
         val b = (packed shr 32).toInt()
         val e = packed.toInt()

@@ -176,6 +176,9 @@ open class NovelReaderActivity : ComponentActivity() {
     /** Override to receive selection rects from JS for native highlight overlay. */
     protected open fun getSelectionRectsCallback(): ((String) -> Unit)? = null
 
+    /** Override to snap single-tap lookups back to the start of the tapped word. */
+    protected open fun shouldSnapLookupToWordStart(): Boolean = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -248,6 +251,7 @@ open class NovelReaderActivity : ComponentActivity() {
                         additionalSettings = { AdditionalAppearanceSettings() },
                         settingsNamespace = getSettingsNamespace(),
                         onSelectionRectsReceived = getSelectionRectsCallback(),
+                        scanWholeWord = shouldSnapLookupToWordStart(),
                         recognizeImage = { bitmap, language -> recognizeImage(bitmap, language) },
                         onImageOcrLookupRequested = { word, sentence, sentenceOffset, x, y, w, h, vertical, bitmap ->
                             onImageOcrLookupRequested(word, sentence, sentenceOffset, x, y, w, h, vertical, bitmap)

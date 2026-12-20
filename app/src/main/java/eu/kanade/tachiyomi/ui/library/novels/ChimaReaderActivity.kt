@@ -226,6 +226,11 @@ class ChimaReaderActivity : NovelReaderActivity() {
         return profile.id.takeIf { it.isNotEmpty() }
     }
 
+    override fun shouldSnapLookupToWordStart(): Boolean {
+        val profile = cachedActiveProfile ?: getOrRefreshLookupPaths().first
+        return chimahon.ocr.shouldScanWholeWord(profile.scanResolution, profile.languageCode)
+    }
+
     override fun getSelectionRectsCallback(): ((String) -> Unit) = { json ->
         runOnUiThread {
             pendingLookupRects.clear()
@@ -531,7 +536,6 @@ class ChimaReaderActivity : NovelReaderActivity() {
             )
         }
         eu.kanade.presentation.theme.TachiyomiTheme {
-            SelectionHighlightOverlay()
             val state = lookupState
             if (state != null || popupVisible) {
                 val popupState = state ?: LookupState("", "", 0f, 0f, 0f, 0f, isVerticalWriting, chimahon.anki.AnkiProfile.EMPTY)
@@ -735,25 +739,5 @@ class ChimaReaderActivity : NovelReaderActivity() {
             }
         }
         return null
-    }
-
-    /**
-     * Compose overlay that paints selection highlights from JS geometry.
-     */
-    @Composable
-    private fun SelectionHighlightOverlay() {
-        if (selectionRects.isEmpty()) return
-        val rects = selectionRects.toList()
-        val highlightColor = Color(0x66A0A0A0)
-
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            for (rect in rects) {
-                drawRect(
-                    color = highlightColor,
-                    topLeft = Offset(rect.x, rect.y),
-                    size = Size(rect.width, rect.height),
-                )
-            }
-        }
     }
 }

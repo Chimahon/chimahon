@@ -179,34 +179,59 @@ inline std::optional<Caret> caret_test(const std::vector<Fragment>& fragments, P
 inline std::vector<Rect> selection_rects(const std::vector<Fragment>& fragments,
                                          std::size_t begin, std::size_t end,
                                          bool vertical = false) {
-  std::vector<Rect> rects;
-  if (end <= begin) return rects;
+  struct LineFrag { Rect line_rect; Rect tight_rect; };
+  std::vector<LineFrag> items;
+  if (end <= begin) return {};
   for (const auto& f : fragments) {
     if (f.ruby || f.source_end <= f.source_begin) continue;
     if (f.source_end <= begin || f.source_begin >= end) continue;
-    rects.push_back(f.bounds);
+    Rect tight = f.bounds;
+    if (!vertical && f.writing == Writing::horizontal && !f.glyphs.empty() && f.font_size > 0) {
+      // Keep selection tightly wrapped around the text glyphs instead of
+      // spanning inter-line leading or ruby space above the baseline.
+      const double baseline = f.glyphs.front().baseline_y;
+      const double top = std::max(f.bounds.y, baseline - f.font_size * 0.92);
+      const double bot = std::min(f.bounds.y + f.bounds.height, baseline + f.font_size * 0.26);
+      if (bot > top) {
+        tight.y = top;
+        tight.height = bot - top;
+      }
+    }
+    items.push_back({f.bounds, tight});
   }
-  if (rects.size() < 2) return rects;
+  if (items.empty()) return {};
+  if (items.size() == 1) return {items.front().tight_rect};
   const auto band = [vertical](const Rect& r) { return vertical ? r.x : r.y; };
   const auto start = [vertical](const Rect& r) { return vertical ? r.y : r.x; };
   const auto length = [vertical](const Rect& r) { return vertical ? r.height : r.width; };
-  std::sort(rects.begin(), rects.end(), [&](const Rect& a, const Rect& b) {
-    const double ba = band(a), bb = band(b);
+  std::sort(items.begin(), items.end(), [&](const LineFrag& a, const LineFrag& b) {
+    const double ba = band(a.line_rect), bb = band(b.line_rect);
     if (std::abs(ba - bb) > 0.5) return ba < bb;
-    return start(a) < start(b);
+    return start(a.tight_rect) < start(b.tight_rect);
   });
   // One band per line: a selection is continuous, so the gaps between words
   // must be filled too. Per-word boxes looked striped.
   std::vector<Rect> merged;
-  for (const auto& rect : rects) {
-    if (merged.empty() || std::abs(band(rect) - band(merged.back())) > 0.5) {
+  double current_band = 0.0;
+  for (const auto& item : items) {
+    const auto& rect = item.tight_rect;
+    const double b = band(item.line_rect);
+    if (merged.empty() || std::abs(b - current_band) > 0.5) {
       merged.push_back(rect);
+      current_band = b;
       continue;
     }
     Rect& last = merged.back();
     const double tail = std::max(start(last) + length(last), start(rect) + length(rect));
-    if (vertical) last.height = tail - last.y;
-    else last.width = tail - last.x;
+    if (vertical) {
+      last.height = tail - last.y;
+    } else {
+      last.width = tail - last.x;
+      const double top = std::min(last.y, rect.y);
+      const double bot = std::max(last.y + last.height, rect.y + rect.height);
+      last.y = top;
+      last.height = bot - top;
+    }
   }
   return merged;
 }
