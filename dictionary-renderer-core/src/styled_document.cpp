@@ -271,6 +271,7 @@ enum DeclFlags : uint8_t {
     kDeclImportant = 1 << 4,
     kDeclInherited = 1 << 5,
     kDeclRadius = 1 << 6,
+    kDeclBackground = 1 << 7,
 };
 inline uint8_t classify_decl_flags(std::string_view name, std::string_view value, bool important = false) {
     uint8_t f = 0;
@@ -279,6 +280,8 @@ inline uint8_t classify_decl_flags(std::string_view name, std::string_view value
     if (name == "border" || (name.starts_with("border-") && name.find("radius") == std::string_view::npos)) f |= kDeclBorder;
     if (name.ends_with("-radius") && (name.starts_with("border-") || name == "-webkit-border-radius"))
         f |= kDeclRadius;
+    if (name == "background" || name == "background-color" || name == "background-image")
+        f |= kDeclBackground;
     if (name.starts_with("--")) f |= kDeclCustom;
     else if (value.find("var(") != std::string_view::npos) f |= kDeclHasVar;
     if (important) f |= kDeclImportant;
@@ -520,6 +523,58 @@ void expand_borders(Properties& computed,const DeclarationCollector& collector) 
             sides[i].width=="thin"?"1px":sides[i].width=="medium"?"3px":sides[i].width=="thick"?"5px":sides[i].width;
         computed[prefix+"-style"]=sides[i].style;computed[prefix+"-color"]=sides[i].color;
     }
+}
+void expand_background(Properties& computed, const DeclarationCollector& collector) {
+    struct Entry {
+        std::pair<uint32_t, size_t> rank;
+        std::string_view name;
+        std::string_view raw_value;
+    };
+    std::vector<Entry> ordered;
+    bool has_shorthand = false;
+    for (const auto& [name, decl] : collector.declarations) {
+        if (name == "background" || name == "background-color" || name == "background-image") {
+            ordered.push_back({{decl.specificity, decl.offset}, name, decl.value});
+            if (name == "background") has_shorthand = true;
+        }
+    }
+    if (!has_shorthand || ordered.size() < 2) return;
+    std::sort(ordered.begin(), ordered.end(), [](const Entry& a, const Entry& b) {
+        return a.rank < b.rank;
+    });
+    std::string color = "transparent";
+    std::string image = "none";
+    for (const auto& entry : ordered) {
+        const auto value = property(computed, entry.name);
+        if (value.empty()) {
+            if (entry.raw_value == "initial" || entry.raw_value == "unset") {
+                if (entry.name == "background-color") color = "transparent";
+                else if (entry.name == "background-image") image = "none";
+                else { color = "transparent"; image = "none"; }
+            }
+            continue;
+        }
+        if (entry.name == "background-color") {
+            color = value;
+        } else if (entry.name == "background-image") {
+            image = value;
+        } else {
+            // The background shorthand resets both color and image before applying specified components.
+            color = "transparent";
+            image = "none";
+            for (const auto& token : css_words(value)) {
+                if (token == "none" || token == "transparent") continue;
+                if (token.starts_with("radial-gradient(") || token.starts_with("linear-gradient(") ||
+                    token.starts_with("conic-gradient(") || token.starts_with("url(")) {
+                    image = token;
+                } else if (dictionary_core::css_color(token, 0x01000001u) != 0x01000001u) {
+                    color = token;
+                }
+            }
+        }
+    }
+    computed["background-color"] = color;
+    computed["background-image"] = image;
 }
 std::string resolve_vars(std::string_view input, const Properties& properties, unsigned depth, uint64_t& unresolved) {
     if (depth > 32) { ++unresolved; return std::string(input); }
@@ -2040,6 +2095,7 @@ struct SourceCompiler {
             }
             if (agg_flags & kDeclRadius) expand_radii(computed,collector);
             if (agg_flags & kDeclBorder) expand_borders(computed,collector);
+            if (agg_flags & kDeclBackground) expand_background(computed,collector);
             // Relative font sizes resolve only on the element that specifies them.
             float size = parent_size;
             if (collector.contains("font-size")) size = font_size(property(computed,"font-size"),parent_size,output.base_font_size_px,output.unresolved);

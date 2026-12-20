@@ -21,7 +21,7 @@ struct Document {
     dc_prepared_view view{};
 
     Document(std::string_view css, std::vector<std::string_view> texts, std::vector<float> widths = {},
-             std::vector<const char*> names = {}, bool dark = false) {
+             std::vector<const char*> names = {}, bool dark = false, bool e_ink = false) {
         dc_error error{};
         auto check = [&](int status) { if (status) throw std::runtime_error(error.message); };
         const dc_css_source source{css.data(), css.size()};
@@ -36,6 +36,7 @@ struct Document {
         dc_compile_options options{};
         options.font_size_px = 16;
         options.dark_mode = dark;
+        options.e_ink_mode = e_ink;
         options.dictionary_names = names.data();
         options.dictionary_names_count = names.size();
         dc_prepared_document* result;
@@ -175,6 +176,44 @@ void images() {
     expect(d.property(style("container-style"), "border-top-width"), "2px", "image border");
     expect(d.property(style("link-style"), "vertical-align"), "middle", "image alignment");
 }
+
+void background_shorthand_cascade() {
+    constexpr auto scoped_css = R"CSS(
+        .gloss-sc-span[data-sc-kind="tag"] { background-color: #8a8a91; color: #fff; }
+        .gloss-sc-span[data-sc-kind="freq"] { background-color: color-mix(in srgb, #000 10%, #fff); color: #000; }
+        .gloss-sc-span[data-sc-kind="hover"] { background-color: rgba(0, 0, 0, 0.04); }
+        .gloss-sc-span[data-sc-kind="grad"] { background: radial-gradient(circle, red, blue); background-color: white; }
+        .gloss-sc-span[data-sc-kind="init"] { background-color: #8a8a91; background: initial !important; }
+        html[data-chima-eink-mode="true"] .gloss-sc-span[data-sc-kind="tag"] { background: #fff !important; color: #000 !important; }
+        html[data-chima-eink-mode="true"] .gloss-sc-span[data-sc-kind="freq"] { background: #fff !important; color: #000 !important; }
+        html[data-chima-eink-mode="true"] .gloss-sc-span[data-sc-kind="hover"] { background: transparent !important; }
+        html[data-theme="dark"][data-chima-eink-mode="true"] .gloss-sc-span[data-sc-kind="freq"] { background: #000 !important; color: #fff !important; }
+    )CSS"sv;
+    const std::vector<std::string_view> nodes = {
+        R"({"tag":"span","data":{"kind":"tag"},"content":"tag"})",
+        R"({"tag":"span","data":{"kind":"freq"},"content":"freq"})",
+        R"({"tag":"span","data":{"kind":"hover"},"content":"hover"})",
+        R"({"tag":"span","data":{"kind":"grad"},"content":"grad"})",
+        R"({"tag":"span","data":{"kind":"init"},"content":"init"})",
+    };
+    Document normal(scoped_css, nodes, {}, {}, false, false);
+    normal.check("tag", "background-color", "#8a8a91");
+    normal.check("freq", "background-color", "color-mix(in srgb, #000 10%, #fff)");
+    normal.check("grad", "background-color", "white");
+    normal.check("grad", "background-image", "radial-gradient(circle, red, blue)");
+    normal.check("init", "background-color", "transparent");
+
+    Document eink_light(scoped_css, nodes, {}, {}, false, true);
+    eink_light.check("tag", "background-color", "#fff");
+    eink_light.check("tag", "background-image", "none");
+    eink_light.check("freq", "background-color", "#fff");
+    eink_light.check("freq", "color", "#000");
+    eink_light.check("hover", "background-color", "transparent");
+
+    Document eink_dark(scoped_css, nodes, {}, {}, true, true);
+    eink_dark.check("freq", "background-color", "#000");
+    eink_dark.check("freq", "color", "#fff");
+}
 }
 
 int main() try {
@@ -183,6 +222,7 @@ int main() try {
     inheritance();
     structure();
     images();
+    background_shorthand_cascade();
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
     return 1;
