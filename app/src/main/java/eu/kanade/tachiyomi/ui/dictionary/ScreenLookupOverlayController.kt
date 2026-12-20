@@ -13,6 +13,7 @@ import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -101,6 +102,8 @@ private class HistoryPage(
 )
 
 private sealed interface OverlayContent {
+    class Live(val match: LiveMatch) : OverlayContent
+
     class Lookup(
         val screenshot: Bitmap,
         val onOcrCompleted: ((List<OcrTextBlock>) -> Unit)?,
@@ -146,6 +149,8 @@ internal class ScreenLookupOverlayController(
         nextScreenshot: Bitmap,
         onOcrCompleted: ((List<OcrTextBlock>) -> Unit)? = null,
     ): Boolean = showContent(OverlayContent.Lookup(nextScreenshot, onOcrCompleted))
+
+    fun showLive(match: LiveMatch) = showContent(OverlayContent.Live(match))
 
     fun showHistory(
         entries: List<ScreenOcrHistoryEntry>,
@@ -339,6 +344,46 @@ private fun OverlayContentHost(
     gridState: LazyGridState,
 ) {
     when (val content = contentState.value) {
+        is OverlayContent.Live -> {
+            val match = content.match
+            val box = match.box
+            val screenshot = remember(match) {
+                val preset = chimahon.ocr.CropPresets.aspectByKey(activeProfile.ankiCropPreset)
+                when {
+                    activeProfile.ankiCropMode == "no_screenshot" -> null
+                    preset == null -> match.frame
+                    else -> cropAroundAnchor(
+                        bitmap = match.frame,
+                        anchorX = box.left.toFloat(),
+                        anchorY = box.top.toFloat(),
+                        anchorWidth = box.width().toFloat(),
+                        anchorHeight = box.height().toFloat(),
+                        aspectX = preset.x,
+                        aspectY = preset.y,
+                    )
+                }
+            }
+            Box(Modifier.fillMaxSize()) {
+                Box(Modifier.fillMaxSize().clickable(onClick = onClose))
+                OcrLookupPopup(
+                    lookupString = match.line.substring(match.offset),
+                    fullText = match.line,
+                    charOffset = match.offset,
+                    onDismiss = onClose,
+                    repository = remember { Injekt.get<DictionaryRepository>() },
+                    anchorX = box.left.toFloat(),
+                    anchorY = box.top.toFloat(),
+                    anchorWidth = box.width().toFloat(),
+                    anchorHeight = box.height().toFloat(),
+                    isVertical = box.height() > box.width() * 1.3f,
+                    activeProfile = activeProfile,
+                    type = "screen",
+                    screenshot = screenshot,
+                    onRequestScreenshot = screenshot?.let { { it } },
+                    usePopup = false,
+                )
+            }
+        }
         is OverlayContent.Lookup -> {
             DisposableEffect(content) {
                 onDispose { content.screenshot.recycleIfNeeded() }

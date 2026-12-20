@@ -85,6 +85,12 @@ data object MoreTab : Tab {
             incognitoMode = screenModel.incognitoMode,
             onIncognitoModeChange = { screenModel.incognitoMode = it },
             screenLookupActive = screenLookupActive,
+            onLiveReading = {
+                context.startActivity(
+                    Intent(context, ScreenLookupPermissionActivity::class.java)
+                        .putExtra(ScreenLookupPermissionActivity.LIVE, true),
+                )
+            },
             onScreenLookupChange = { enabled ->
                 if (enabled) {
                     context.startActivity(Intent(context, ScreenLookupPermissionActivity::class.java))

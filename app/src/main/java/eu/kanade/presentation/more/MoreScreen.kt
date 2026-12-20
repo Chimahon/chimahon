@@ -71,6 +71,7 @@ fun MoreScreen(
     onIncognitoModeChange: (Boolean) -> Unit,
     screenLookupActive: Boolean,
     onScreenLookupChange: (Boolean) -> Unit,
+    onLiveReading: () -> Unit,
     // SY -->
     moreTabKeys: List<String>,
     // SY <--
@@ -133,6 +134,16 @@ fun MoreScreen(
                     checked = screenLookupActive,
                     onCheckedChanged = onScreenLookupChange,
                 )
+            }
+            if (!screenLookupActive && eu.kanade.tachiyomi.BuildConfig.HAS_LOCAL_OCR) {
+                item {
+                    TextPreferenceWidget(
+                        title = androidx.compose.ui.res.stringResource(R.string.live_reading_title),
+                        subtitle = androidx.compose.ui.res.stringResource(R.string.live_reading_summary),
+                        icon = Icons.Outlined.Search,
+                        onPreferenceClick = onLiveReading,
+                    )
+                }
             }
 
             item { HorizontalDivider() }
