@@ -136,7 +136,13 @@ import kotlin.random.Random
      * Allow to download a big file with retry & resume capability because
      * normally it would get a Timeout exception.
      */
-    fun downloadFileWithResume(url: String, outputFile: File, progressListener: ProgressListener) {
+    fun downloadFileWithResume(
+        url: String,
+        outputFile: File,
+        progressListener: ProgressListener,
+        shouldCancel: () -> Boolean = { false },
+        onCallCreated: ((okhttp3.Call) -> Unit)? = null,
+    ) {
         val client = clientWithTimeOut(
             callTimeout = 120,
         )
@@ -146,6 +152,9 @@ import kotlin.random.Random
         var attempt = 0
 
         while (attempt < MAX_RETRY) {
+            if (shouldCancel()) {
+                throw java.util.concurrent.CancellationException("Download cancelled")
+            }
             try {
                 // Check how much has already been downloaded
                 downloadedBytes = outputFile.length()
@@ -158,14 +167,23 @@ import kotlin.random.Random
                 )
 
                 var failed = false
-                client.newCachelessCallWithProgress(request, progressListener).execute().use { response ->
+                val call = client.newCachelessCallWithProgress(request, progressListener)
+                onCallCreated?.invoke(call)
+                if (shouldCancel()) {
+                    call.cancel()
+                    throw java.util.concurrent.CancellationException("Download cancelled")
+                }
+                call.execute().use { response ->
                     if (response.isSuccessful || response.code == 206) { // 206 indicates partial content
                         if (response.code == 200 && downloadedBytes > 0) {
                             // Server ignored range request; delete partial file and start fresh
                             outputFile.delete()
                             downloadedBytes = 0
                         }
-                        saveResponseToFile(response, outputFile, downloadedBytes)
+                        saveResponseToFile(response, outputFile, downloadedBytes, shouldCancel)
+                        if (shouldCancel()) {
+                            throw java.util.concurrent.CancellationException("Download cancelled")
+                        }
                         if (response.isSuccessful) {
                             return
                         }
@@ -179,19 +197,32 @@ import kotlin.random.Random
                         failed = true
                     }
                 }
-                if (failed) exponentialBackoff(attempt - 1)
+                if (failed) {
+                    if (shouldCancel()) {
+                        throw java.util.concurrent.CancellationException("Download cancelled")
+                    }
+                    exponentialBackoff(attempt - 1, shouldCancel)
+                }
             } catch (e: IOException) {
+                if (shouldCancel()) {
+                    throw java.util.concurrent.CancellationException("Download cancelled").apply { initCause(e) }
+                }
                 logcat(LogPriority.ERROR) { "Download interrupted: ${e.message}. Retrying..." }
                 // Wait or handle as needed before retrying
                 attempt++
-                exponentialBackoff(attempt - 1)
+                exponentialBackoff(attempt - 1, shouldCancel)
             }
         }
         throw IOException("Max retry attempts reached.")
     }
 
     // Helper function to save data incrementally
-    private fun saveResponseToFile(response: Response, outputFile: File, startPosition: Long) {
+    private fun saveResponseToFile(
+        response: Response,
+        outputFile: File,
+        startPosition: Long,
+        shouldCancel: () -> Boolean,
+    ) {
         val body = response.body
 
         // Use RandomAccessFile to write from specific position
@@ -201,6 +232,9 @@ import kotlin.random.Random
                 val buffer = ByteArray(8 * 1024)
                 var bytesRead: Int
                 while (input.read(buffer).also { bytesRead = it } != -1) {
+                    if (shouldCancel()) {
+                        throw java.util.concurrent.CancellationException("Download cancelled")
+                    }
                     file.write(buffer, 0, bytesRead)
                 }
             }
@@ -208,9 +242,17 @@ import kotlin.random.Random
     }
 
     // Increment attempt and apply exponential backoff
-    private fun exponentialBackoff(attempt: Int) {
+    private fun exponentialBackoff(attempt: Int, shouldCancel: () -> Boolean) {
         val backoffDelay = calculateExponentialBackoff(attempt)
-        Thread.sleep(backoffDelay)
+        var remaining = backoffDelay
+        while (remaining > 0L) {
+            if (shouldCancel()) {
+                throw java.util.concurrent.CancellationException("Download cancelled")
+            }
+            val sleepMs = minOf(remaining, 100L)
+            Thread.sleep(sleepMs)
+            remaining -= sleepMs
+        }
     }
 
     // Helper function to calculate exponential backoff with jitter
