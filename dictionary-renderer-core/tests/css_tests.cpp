@@ -214,6 +214,28 @@ void background_shorthand_cascade() {
     eink_dark.check("freq", "background-color", "#000");
     eink_dark.check("freq", "color", "#fff");
 }
+
+void inline_box_whitespace() {
+    const auto css = R"CSS(
+        span[data-sc-class="badge"] { border: 1px solid red; padding: 0 2px; }
+    )CSS"sv;
+    const std::vector<std::string_view> nodes = {
+        R"(["label ",{"tag":"span","data":{"class":"badge"},"content":"TAG"}])",
+    };
+    Document doc(css, nodes);
+    const auto& v = doc.view;
+    if (v.inline_box_count != 1)
+        throw std::runtime_error("expected 1 inline box, got " + std::to_string(v.inline_box_count));
+    const auto& box = v.inline_boxes[0];
+    std::string inside;
+    for (uint32_t i = 0; i < box.run_count; ++i) {
+        inside.append(doc.text(v.runs[box.first_run + i]));
+    }
+    expect(inside, "TAG", "badge inline box");
+    std::string full;
+    for (size_t i = 0; i < v.run_count; ++i) full.append(doc.text(v.runs[i]));
+    expect(full, "label TAG", "full paragraph text");
+}
 }
 
 int main() try {
@@ -223,6 +245,7 @@ int main() try {
     structure();
     images();
     background_shorthand_cascade();
+    inline_box_whitespace();
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
     return 1;

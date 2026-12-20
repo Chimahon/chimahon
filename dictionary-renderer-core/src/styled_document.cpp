@@ -2953,6 +2953,13 @@ struct SourceCompiler {
                         merge_barrier=true;
                     }
                 }
+                // Flush inter-element whitespace before opening an inline box so
+                // the leading space stays outside the styled badge rectangle.
+                if (inline_box && pending_space && paragraph != none && output.paragraphs[paragraph].run_count) {
+                    const uint32_t space_style = node.parent != none ? elements[node.parent].style : block_style;
+                    add_text(" ", space_style, 0, true);
+                    pending_space = false;
+                }
                 owners.push_back({cell,row,table,ruby,block_style,marker_owner,checked_index(output.runs.size()),disclosure_owner,disclosure_open,href_offset,href_bytes,block,inline_box});
                 if(inline_box)merge_barrier=true;
                 if (node.tag == "summary" && node.disclosure != none) {
