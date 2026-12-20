@@ -1445,6 +1445,38 @@ fun OcrLookupPopup(
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                                 ) { Text("Lookup", style = MaterialTheme.typography.labelMedium) }
                             }
+                            if (selCtrl.onShare != null || selCtrl.processTextActions.isNotEmpty()) {
+                                var moreExpanded by remember(selCtrl.text) { mutableStateOf(false) }
+                                Box {
+                                    TextButton(
+                                        onClick = { moreExpanded = true },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    ) { Text("More", style = MaterialTheme.typography.labelMedium) }
+                                    androidx.compose.material3.DropdownMenu(
+                                        expanded = moreExpanded,
+                                        onDismissRequest = { moreExpanded = false },
+                                    ) {
+                                        selCtrl.onShare?.let { onShare ->
+                                            androidx.compose.material3.DropdownMenuItem(
+                                                text = { Text("Share") },
+                                                onClick = {
+                                                    moreExpanded = false
+                                                    onShare()
+                                                },
+                                            )
+                                        }
+                                        selCtrl.processTextActions.forEach { action ->
+                                            androidx.compose.material3.DropdownMenuItem(
+                                                text = { Text(action.label) },
+                                                onClick = {
+                                                    moreExpanded = false
+                                                    selCtrl.onProcessText?.invoke(action)
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                             TextButton(
                                 onClick = selCtrl.onClear,
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
