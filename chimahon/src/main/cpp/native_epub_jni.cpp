@@ -385,9 +385,11 @@ struct Document {
   std::map<std::string, epub::Image> images;
   std::vector<std::string> image_lru;
   std::size_t image_bytes = 0;
-  // Element ids and legacy <a name> anchors, mapped to source byte offsets so
-  // a TOC or footnote target can be resolved to a page after any relayout.
-  std::map<std::string, int> anchor_sources;
+  // Element ids and legacy <a name> anchors, mapped to source byte offsets
+  // (tag start, and first visible text inside when no leading <img>) plus
+  // layout-assigned pages for empty/image anchors.
+  std::map<std::string, std::pair<int, int>> anchor_sources;
+  std::map<std::string, int> anchor_pages;
   std::unique_ptr<epub::Canvas> canvas;
   epub::FontLookup lookup;
   epub::FamilyFontLookup family_lookup;
@@ -587,13 +589,31 @@ int page_for_source(const Document* doc, int source) {
   return last_at_or_before > 0 ? last_at_or_before : closest;
 }
 
-void collect_anchors(const epub::Node& node, std::map<std::string, int>& out) {
+int first_anchor_text_source(const epub::Node& node) {
+  if (node.kind == epub::Node::Kind::text) {
+    for (char ch : node.text) {
+      if (!std::isspace(static_cast<unsigned char>(ch))) return int(node.source_begin);
+    }
+    return -1;
+  }
+  if (node.tag == "rt" || node.tag == "rp") return -1;
+  for (const auto& child : node.children) {
+    if (child->kind == epub::Node::Kind::element && child->tag == "img") return -2;
+    const int found = first_anchor_text_source(*child);
+    if (found != -1) return found;
+  }
+  return -1;
+}
+
+void collect_anchors(const epub::Node& node, std::map<std::string, std::pair<int, int>>& out) {
   if (node.kind == epub::Node::Kind::element) {
     const auto id = node.attr("id");
-    if (!id.empty()) out.emplace(id, int(node.source_begin));
-    if (node.tag == "a") {
-      const auto name = node.attr("name");
-      if (!name.empty()) out.emplace(name, int(node.source_begin));
+    const auto name = node.tag == "a" ? node.attr("name") : std::string{};
+    if (!id.empty() || !name.empty()) {
+      const int text_src = first_anchor_text_source(node);
+      const std::pair<int, int> entry{int(node.source_begin), text_src >= 0 ? text_src : -1};
+      if (!id.empty()) out.emplace(id, entry);
+      if (!name.empty()) out.emplace(name, entry);
     }
   }
   for (const auto& child : node.children) collect_anchors(*child, out);
@@ -919,8 +939,12 @@ Java_chimahon_nativeepub_NativeEpub_openDocument(JNIEnv* env, jclass, jlong hand
     doc->page_first_anchor.assign(std::size_t(doc->pages), -1);
     doc->page_min_source.assign(std::size_t(doc->pages), std::numeric_limits<int>::max());
     doc->page_max_source.assign(std::size_t(doc->pages), -1);
+    doc->anchor_pages.clear();
     for (int p = 0; p < doc->pages; ++p) {
       const std::size_t pi = std::size_t(p);
+      for (const auto& a : doc->page_layouts[pi].anchors) {
+        if (!a.id.empty()) doc->anchor_pages.emplace(a.id, p);
+      }
       int first = -1;
       int lo = std::numeric_limits<int>::max();
       int hi = -1;
@@ -974,8 +998,32 @@ Java_chimahon_nativeepub_NativeEpub_pageForId(JNIEnv* env, jclass, jlong handle,
     auto* doc = from_doc(handle);
     const auto key = jstring_to_string(env, id);
     auto it = doc->anchor_sources.find(key);
+    if (it != doc->anchor_sources.end() && it->second.second >= 0) {
+      return page_for_source(doc, it->second.second);
+    }
+    auto pit = doc->anchor_pages.find(key);
+    if (pit != doc->anchor_pages.end()) return pit->second;
     if (it == doc->anchor_sources.end()) return -1;
-    return page_for_source(doc, it->second);
+    // Empty/unplaced anchor (e.g. <a id="p5"/> before a page break): land on
+    // the earliest fragment at or after the tag instead of the previous page.
+    const int source = it->second.first;
+    int first_page = -1;
+    int first_source = std::numeric_limits<int>::max();
+    for (int page = 0; page < doc->pages; ++page) {
+      const std::size_t idx = std::size_t(page);
+      if (doc->page_max_source[idx] < source) continue;
+      for (const auto& fragment : doc->page_layouts[idx].fragments) {
+        if (fragment.ruby || fragment.source_end <= fragment.source_begin) continue;
+        const int sb = int(fragment.source_begin);
+        const int se = int(fragment.source_end);
+        if (sb <= source && source < se) return page;
+        if (sb >= source && sb < first_source) {
+          first_source = sb;
+          first_page = page;
+        }
+      }
+    }
+    return first_page >= 0 ? first_page : page_for_source(doc, source);
   } catch (const std::exception&) {
     return -1;
   }

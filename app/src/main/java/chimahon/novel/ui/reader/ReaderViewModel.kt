@@ -949,11 +949,23 @@ class ReaderViewModel(
         return href.substringAfterLast("/").substringBefore(".")
     }
 
-    private fun normalizeHref(raw: String): String {
-        val stripped = raw.substringBefore('#').substringBefore('?')
-        val decoded = runCatching { java.net.URLDecoder.decode(stripped, "UTF-8") }.getOrDefault(stripped)
-        return decoded.replace('\\', '/').trimStart('/', '.')
+    private fun normalizeSpinePath(raw: String): String {
+        val withoutFragment = raw.substringBefore('#').substringBefore('?').removePrefix("file://")
+        val decoded = runCatching {
+            java.net.URLDecoder.decode(withoutFragment.replace("+", "%2B"), "UTF-8")
+        }.getOrDefault(withoutFragment).replace('\\', '/')
+        val stack = ArrayDeque<String>()
+        for (seg in decoded.split('/')) {
+            when {
+                seg.isEmpty() || seg == "." -> Unit
+                seg == ".." -> if (stack.isNotEmpty()) stack.removeLast()
+                else -> stack.addLast(seg)
+            }
+        }
+        return stack.joinToString("/")
     }
+
+    private fun normalizeHref(raw: String): String = normalizeSpinePath(raw)
 
     private fun findTocLabel(
         toc: List<chimahon.novel.data.epub.TocEntry>,
@@ -1017,18 +1029,26 @@ class ReaderViewModel(
     }
 
     fun getSpineIndexForHref(href: String): Int? {
-        val decodedHref = java.net.URLDecoder.decode(href.substringBefore('#').substringBefore('?'), "UTF-8")
-        val fileName = decodedHref.substringAfterLast("/")
+        val target = normalizeSpinePath(href)
+        if (target.isEmpty()) return null
+        val targetFile = target.substringAfterLast('/')
+        var suffixMatch: Int? = null
+        var basenameMatch: Int? = null
 
         for (i in 0 until document.linearSpineItems.size) {
-            val chapterHref = document.getChapterHref(i) ?: continue
-            val chapterFileName = chapterHref.substringAfterLast("/")
-
-            if (chapterHref.endsWith(decodedHref) || chapterFileName == fileName) {
-                return i
+            val rawChapter = document.getChapterHref(i) ?: continue
+            val chapterPath = normalizeSpinePath(rawChapter)
+            if (chapterPath == target) return i
+            if (suffixMatch == null &&
+                (chapterPath.endsWith("/$target") || target.endsWith("/$chapterPath"))
+            ) {
+                suffixMatch = i
+            }
+            if (basenameMatch == null && chapterPath.substringAfterLast('/') == targetFile) {
+                basenameMatch = i
             }
         }
-        return null
+        return suffixMatch ?: basenameMatch
     }
 
     fun saveBookmark(progress: Double, updateTracker: Boolean = true, force: Boolean = false) {
@@ -1337,17 +1357,30 @@ class ReaderViewModel(
         return true
     }
 
+    private var chapterJumpToken = 0
+
     fun jumpToChapter(spineIndex: Int, fragment: String? = null) {
         chapterTransition = null
+        val token = ++chapterJumpToken
         if (spineIndex == index) {
-            loadChapter(spineIndex, 0.0, fragment)
+            if (!fragment.isNullOrEmpty()) {
+                bridge.send(ReaderCommand.JumpToFragment(fragment))
+            } else {
+                bridge.send(ReaderCommand.SeekPage(0))
+            }
             return
         }
         // Jumping away (list, links) is not finishing: same rule as above.
         saveBookmark(currentProgress)
+        if (!fragment.isNullOrEmpty()) {
+            loadChapter(spineIndex, 0.0, fragment)
+            return
+        }
         // Manga `requestedPage` parity: land on the stored position, not zero.
         scope.launch {
-            loadChapter(spineIndex, storedProgressFor(spineIndex), fragment)
+            val stored = storedProgressFor(spineIndex)
+            if (token != chapterJumpToken) return@launch
+            loadChapter(spineIndex, stored, fragment)
         }
     }
 

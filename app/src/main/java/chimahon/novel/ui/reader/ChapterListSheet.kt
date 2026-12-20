@@ -39,9 +39,15 @@ fun ChapterListSheet(
     val useToc = toc.isNotEmpty()
     val initialIndex = remember(toc, chapters, viewModel.index) {
         if (useToc) {
-            toc.indexOfFirst { entry ->
-                entry.href?.let { viewModel.getSpineIndexForHref(it) } == viewModel.index
-            }.coerceAtLeast(0)
+            val spineIndices = toc.map { entry ->
+                entry.href?.takeIf { it.isNotBlank() }?.let { viewModel.getSpineIndexForHref(it) }
+            }
+            val exact = spineIndices.indexOfFirst { it == viewModel.index }
+            if (exact >= 0) {
+                exact
+            } else {
+                spineIndices.indexOfLast { it != null && it < viewModel.index }.coerceAtLeast(0)
+            }
         } else {
             viewModel.index.coerceIn(0, (chapters.size - 1).coerceAtLeast(0))
         }
@@ -78,17 +84,24 @@ fun ChapterListSheet(
             ) {
                 if (useToc) {
                     itemsIndexed(toc) { _, entry ->
-                        val spineIndex = entry.href?.let { viewModel.getSpineIndexForHref(it) } ?: 0
-                        val isCurrent = spineIndex == viewModel.index
-                        val fragment = entry.href?.substringAfter('#', "")?.takeIf { it.isNotEmpty() }
+                        val spineIndex = entry.href?.takeIf { it.isNotBlank() }?.let { viewModel.getSpineIndexForHref(it) }
+                        val isCurrent = spineIndex != null && spineIndex == viewModel.index
+                        val rawFragment = entry.href?.substringAfter('#', "")?.takeIf { it.isNotEmpty() }
+                        val fragment = rawFragment?.let {
+                            runCatching { java.net.URLDecoder.decode(it.replace("+", "%2B"), "UTF-8") }.getOrDefault(it)
+                        }
                         ChapterRow(
                             title = entry.label,
                             isCurrent = isCurrent,
-                            charCount = if (viewModel.isLocalBook) viewModel.accumulatedCharCounts[spineIndex] else null,
-                            showCharCount = viewModel.isLocalBook,
-                            onClick = {
-                                viewModel.jumpToChapter(spineIndex, fragment)
-                                onDismiss()
+                            charCount = if (viewModel.isLocalBook && spineIndex != null) viewModel.accumulatedCharCounts[spineIndex] else null,
+                            showCharCount = viewModel.isLocalBook && spineIndex != null,
+                            onClick = if (spineIndex != null) {
+                                {
+                                    viewModel.jumpToChapter(spineIndex, fragment)
+                                    onDismiss()
+                                }
+                            } else {
+                                null
                             },
                         )
                     }
@@ -121,7 +134,7 @@ private fun ChapterRow(
     isCurrent: Boolean,
     charCount: Int?,
     showCharCount: Boolean,
-    onClick: () -> Unit,
+    onClick: (() -> Unit)?,
 ) {
     Row(
         modifier = Modifier
@@ -133,7 +146,9 @@ private fun ChapterRow(
                     Modifier
                 },
             )
-            .clickable(onClick = onClick)
+            .then(
+                if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier,
+            )
             .padding(horizontal = 24.dp, vertical = 14.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
