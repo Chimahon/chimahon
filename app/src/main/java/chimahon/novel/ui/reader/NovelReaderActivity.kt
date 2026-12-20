@@ -224,35 +224,37 @@ open class NovelReaderActivity : ComponentActivity() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
 
         setContent {
-            Box(Modifier.fillMaxSize()) {
-                ReaderScreen(
-                    book = metadata,
-                    novelId = openNovelId,
-                    chapterIndex = openChapterIndex,
-                    showHud = showHud,
-                    onBack = { finish() },
-                    onShowHudChanged = { visible ->
-                        showHud = visible
-                        setSystemBarsVisibility(visible)
-                    },
-                    onThemeChanged = { bgColor -> updateSystemBarsTheme(bgColor) },
-                    onLookupRequested = { word, sentence, x, y, w, h -> onLookupRequested(word, sentence, x, y, w, h) },
-                    onSentenceReady = { sentence -> onSentenceReady(sentence) },
-                    onDismissPopupRequested = { onDismissPopupRequested() },
-                    isPopupActive = isPopupActive,
-                    onViewModelReady = { viewModel ->
-                        readerViewModel = viewModel
-                        viewModel?.let { onReaderViewModelReady(it) }
-                    },
-                    additionalSettings = { AdditionalAppearanceSettings() },
-                    settingsNamespace = getSettingsNamespace(),
-                    onSelectionRectsReceived = getSelectionRectsCallback(),
-                    recognizeImage = { bitmap, language -> recognizeImage(bitmap, language) },
-                    onImageOcrLookupRequested = { word, sentence, sentenceOffset, x, y, w, h, vertical, bitmap ->
-                        onImageOcrLookupRequested(word, sentence, sentenceOffset, x, y, w, h, vertical, bitmap)
-                    },
-                )
-                PopupOverlay()
+            eu.kanade.presentation.theme.TachiyomiTheme {
+                Box(Modifier.fillMaxSize()) {
+                    ReaderScreen(
+                        book = metadata,
+                        novelId = openNovelId,
+                        chapterIndex = openChapterIndex,
+                        showHud = showHud,
+                        onBack = { finish() },
+                        onShowHudChanged = { visible ->
+                            showHud = visible
+                            setSystemBarsVisibility(visible)
+                        },
+                        onThemeChanged = { bgColor -> updateSystemBarsTheme(bgColor) },
+                        onLookupRequested = { word, sentence, x, y, w, h -> onLookupRequested(word, sentence, x, y, w, h) },
+                        onSentenceReady = { sentence -> onSentenceReady(sentence) },
+                        onDismissPopupRequested = { onDismissPopupRequested() },
+                        isPopupActive = isPopupActive,
+                        onViewModelReady = { viewModel ->
+                            readerViewModel = viewModel
+                            viewModel?.let { onReaderViewModelReady(it) }
+                        },
+                        additionalSettings = { AdditionalAppearanceSettings() },
+                        settingsNamespace = getSettingsNamespace(),
+                        onSelectionRectsReceived = getSelectionRectsCallback(),
+                        recognizeImage = { bitmap, language -> recognizeImage(bitmap, language) },
+                        onImageOcrLookupRequested = { word, sentence, sentenceOffset, x, y, w, h, vertical, bitmap ->
+                            onImageOcrLookupRequested(word, sentence, sentenceOffset, x, y, w, h, vertical, bitmap)
+                        },
+                    )
+                    PopupOverlay()
+                }
             }
         }
     }

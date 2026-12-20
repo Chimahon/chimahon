@@ -70,6 +70,10 @@ import com.davemorrissey.labs.subscaleview.SubsamplingScaleImageView.SCALE_TYPE_
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import tachiyomi.core.common.i18n.stringResource as contextStringResource
+import tachiyomi.i18n.MR
+import tachiyomi.i18n.kmk.KMR
+import tachiyomi.presentation.core.i18n.stringResource
 import java.io.File
 import java.io.FileOutputStream
 import kotlin.math.roundToInt
@@ -205,7 +209,7 @@ fun NovelImageViewer(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = "Couldn't load image",
+                    text = stringResource(MR.strings.decode_image_error),
                     color = Color.White,
                 )
             }
@@ -229,7 +233,13 @@ fun NovelImageViewer(
                 onDismissRequest = { menuExpanded = false },
             ) {
                 DropdownMenuItem(
-                    text = { Text(if (ocrRunning) "Running OCR..." else "OCR") },
+                    text = {
+                        Text(
+                            stringResource(
+                                if (ocrRunning) MR.strings.ocr_running else KMR.strings.novel_image_ocr,
+                            ),
+                        )
+                    },
                     leadingIcon = {
                         Icon(Icons.Outlined.Search, contentDescription = null)
                     },
@@ -251,17 +261,23 @@ fun NovelImageViewer(
                                 view.setOcrBlocks(blocks)
                                 Toast.makeText(
                                     context,
-                                    if (blocks.isEmpty()) "No text found" else "OCR ready",
+                                    context.contextStringResource(
+                                        if (blocks.isEmpty()) KMR.strings.novel_image_ocr_no_text else MR.strings.ocr_ready,
+                                    ),
                                     Toast.LENGTH_SHORT,
                                 ).show()
                             }.onFailure {
-                                Toast.makeText(context, "OCR failed", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(
+                                    context,
+                                    context.contextStringResource(KMR.strings.novel_image_ocr_failed),
+                                    Toast.LENGTH_SHORT,
+                                ).show()
                             }
                         }
                     },
                 )
                 DropdownMenuItem(
-                    text = { Text("Copy image") },
+                    text = { Text(stringResource(KMR.strings.novel_image_copy)) },
                     leadingIcon = {
                         Icon(Icons.Outlined.ContentCopy, contentDescription = null)
                     },
@@ -274,14 +290,16 @@ fun NovelImageViewer(
                             }
                             Toast.makeText(
                                 context,
-                                if (copied) "Image copied" else "Couldn't copy image",
+                                context.contextStringResource(
+                                    if (copied) MR.strings.copied_to_clipboard_plain else KMR.strings.novel_image_copy_failed,
+                                ),
                                 Toast.LENGTH_SHORT,
                             ).show()
                         }
                     },
                 )
                 DropdownMenuItem(
-                    text = { Text("Save image") },
+                    text = { Text(stringResource(KMR.strings.novel_image_save)) },
                     leadingIcon = {
                         Icon(Icons.Outlined.Save, contentDescription = null)
                     },
@@ -294,7 +312,9 @@ fun NovelImageViewer(
                             }
                             Toast.makeText(
                                 context,
-                                if (saved) "Image saved" else "Couldn't save image",
+                                context.contextStringResource(
+                                    if (saved) MR.strings.picture_saved else KMR.strings.novel_image_save_failed,
+                                ),
                                 Toast.LENGTH_SHORT,
                             ).show()
                         }
@@ -441,8 +461,14 @@ private class NovelImageView(context: Context) : FrameLayout(context) {
         if (uri == lastLoadedUri) return
         lastLoadedUri = uri
 
+        val data: Any = if (uri.startsWith("file:") && !uri.startsWith("file:///android_asset/")) {
+            runCatching { java.io.File(java.net.URI(uri)).takeIf { it.isFile } }.getOrNull() ?: uri
+        } else {
+            uri
+        }
+
         val req = ImageRequest.Builder(context)
-            .data(uri)
+            .data(data)
             .size(Size.ORIGINAL)
             .memoryCachePolicy(CachePolicy.DISABLED)
             .diskCachePolicy(CachePolicy.DISABLED)

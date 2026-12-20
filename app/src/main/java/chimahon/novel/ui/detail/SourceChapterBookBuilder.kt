@@ -15,6 +15,9 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.Serializable
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.security.MessageDigest
 
@@ -254,7 +257,7 @@ $body
                 val fileName = "img_" + src.sha256().take(16) + src.guessImageExtension()
                 val target = File(contentDir, fileName)
                 targets += Triple(img, fileName, target)
-                if ((!target.isFile || target.length() <= 0L) && fileName !in missing) {
+                if ((!target.isFile || target.length() <= 0L || target.hasUnsupportedImageHeader()) && fileName !in missing) {
                     missing[fileName] = src to target
                 }
             }
@@ -276,7 +279,7 @@ $body
                                     if (contentType.startsWith("text/html")) return@use
                                     val bytes = response.body.bytes()
                                     if (bytes.isEmpty() || bytes.size > MAX_MIRRORED_IMAGE_BYTES) return@use
-                                    target.writeBytes(bytes)
+                                    target.writeBytes(transcodeForEngine(bytes))
                                 }
                             }
                         }
@@ -294,6 +297,51 @@ $body
         } catch (_: Exception) {
             xhtml
         }
+    }
+
+    /**
+     * The native engine decodes JPEG/PNG/GIF only (stb_image). Sources
+     * routinely serve WebP at .jpg URLs (and AVIF/HEIC elsewhere); mirrored
+     * verbatim they were silently skipped by the renderer. Transcode those
+     * to JPEG via BitmapFactory; anything already engine-readable (or
+     * undecodable here) passes through untouched.
+     */
+    private fun transcodeForEngine(bytes: ByteArray): ByteArray {
+        if (!isEngineUnsupportedHeader(bytes)) return bytes
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds) }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0 ||
+            bounds.outWidth.toLong() * bounds.outHeight.toLong() > 24_000_000L
+        ) {
+            return bytes
+        }
+        val bitmap = runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull() ?: return bytes
+        val stream = ByteArrayOutputStream()
+        val ok = runCatching { bitmap.compress(Bitmap.CompressFormat.JPEG, 88, stream) }.getOrDefault(false)
+        bitmap.recycle()
+        return if (ok && stream.size() > 0) stream.toByteArray() else bytes
+    }
+
+    private fun isEngineUnsupportedHeader(header: ByteArray): Boolean {
+        if (header.size < 12) return false
+        val riff = header.decodeToString(0, 4).equals("RIFF", ignoreCase = true)
+        val webp = header.decodeToString(8, 12).equals("WEBP", ignoreCase = true)
+        if (riff && webp) return true
+        val ftyp = header.decodeToString(4, 8).equals("ftyp", ignoreCase = true)
+        if (ftyp) {
+            val brand = header.decodeToString(8, 12).lowercase()
+            if (brand in setOf("avif", "avis", "mif1", "mif2", "heic", "heix", "hevc", "hevx", "heim", "heis", "hevm", "hevs", "msf1")) return true
+        }
+        return false
+    }
+
+    private fun File.hasUnsupportedImageHeader(): Boolean {
+        if (!isFile) return false
+        val header = ByteArray(16)
+        val read = runCatching {
+            java.io.FileInputStream(this).use { it.read(header) }
+        }.getOrDefault(0)
+        return read >= 12 && isEngineUnsupportedHeader(header.copyOf(read))
     }
 
     private fun String.guessImageExtension(): String {

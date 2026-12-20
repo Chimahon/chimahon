@@ -81,8 +81,8 @@ import uy.kohesive.injekt.injectLazy
 
 /**
  * App-side subclass of [NovelReaderActivity] that wires text-selection events
- * from the EPUB reader WebView into the [OcrLookupPopup] — no screenshot needed,
- * no OCR bitmap involved: just a plain text selection → dictionary lookup.
+ * from the EPUB reader WebView into the [OcrLookupPopup] â€” no screenshot needed,
+ * no OCR bitmap involved: just a plain text selection â†’ dictionary lookup.
  *
  * [NovelReaderActivity.activityClass] is pointed at this class from [AppModule]
  * so that `NovelReaderActivity.launch()` calls automatically land here.
@@ -322,33 +322,19 @@ class ChimaReaderActivity : NovelReaderActivity() {
         val volumeKeys by remember { readerPreferences.readWithVolumeKeys().changes() }.collectAsState(readerPreferences.readWithVolumeKeys().get())
         val volumeKeysInverted by remember { readerPreferences.readWithVolumeKeysInverted().changes() }.collectAsState(readerPreferences.readWithVolumeKeysInverted().get())
 
-        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Text("Navigation", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Use volume keys to navigate", style = MaterialTheme.typography.bodyMedium)
-                Switch(
-                    checked = volumeKeys,
-                    onCheckedChange = { readerPreferences.readWithVolumeKeys().set(it) }
-                )
-            }
-
+        Column {
+            tachiyomi.presentation.core.components.HeadingItem(tachiyomi.i18n.kmk.KMR.strings.novel_navigation)
+            tachiyomi.presentation.core.components.CheckboxItem(
+                label = tachiyomi.presentation.core.i18n.stringResource(tachiyomi.i18n.kmk.KMR.strings.novel_use_volume_keys),
+                checked = volumeKeys,
+                onClick = { readerPreferences.readWithVolumeKeys().set(!volumeKeys) },
+            )
             if (volumeKeys) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Invert volume keys", style = MaterialTheme.typography.bodyMedium)
-                    Switch(
-                        checked = volumeKeysInverted,
-                        onCheckedChange = { readerPreferences.readWithVolumeKeysInverted().set(it) }
-                    )
-                }
+                tachiyomi.presentation.core.components.CheckboxItem(
+                    label = tachiyomi.presentation.core.i18n.stringResource(tachiyomi.i18n.kmk.KMR.strings.novel_invert_volume_keys),
+                    checked = volumeKeysInverted,
+                    onClick = { readerPreferences.readWithVolumeKeysInverted().set(!volumeKeysInverted) },
+                )
             }
         }
     }
@@ -366,7 +352,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
     private data class SelectionRect(val x: Float, val y: Float, val width: Float, val height: Float)
     private val selectionRects = mutableStateListOf<SelectionRect>()
 
-    /** Pending rects — applied to [selectionRects] only when popup content is ready. */
+    /** Pending rects â€” applied to [selectionRects] only when popup content is ready. */
     private val pendingLookupRects = mutableStateListOf<SelectionRect>()
 
     private data class LookupState(
@@ -449,19 +435,40 @@ class ChimaReaderActivity : NovelReaderActivity() {
 
         lifecycleScope.launch(Dispatchers.Default) {
             val result = try { lookupDeferred?.await() } catch (_: Exception) { null }
-            val firstMatched = result?.results?.firstOrNull()?.matched
+            val firstResult = result?.results?.firstOrNull()
+            val firstMatched = firstResult?.matched
+            if (firstMatched != null) {
+                // Manga parity: the popup frame gets only the matched word, so
+                // its tab/close-chrome show that word instead of the phrase.
+                withContext(Dispatchers.Main) {
+                    lookupState = lookupState?.copy(word = firstMatched)
+                }
+            }
             if (firstMatched != null && resolveAnchorFromWebView) {
                 val matchOffset = word.indexOf(firstMatched).coerceAtLeast(0)
                 val charCount = firstMatched.codePointCount(0, firstMatched.length)
                 withContext(Dispatchers.Main) {
                     pendingShowByRects = true
-                    readerViewModel?.bridge?.send(chimahon.novel.ui.reader.WebViewCommand.GetSelectionRects(charCount, matchOffset))
+                    readerViewModel?.bridge?.send(chimahon.novel.ui.reader.ReaderCommand.GetSelectionRects(charCount, matchOffset))
                 }
             } else {
                 withContext(Dispatchers.Main) {
-                    lookupState = lookupState?.copy(anchorX = x, anchorY = y, anchorWidth = w, anchorHeight = h)
-                    popupVisible = true
-                    isPopupActive = true
+                    if (resolveAnchorFromWebView) {
+                        // No match: no popup, no highlight.
+                        lookupState = null
+                        popupVisible = false
+                        isPopupActive = false
+                        pendingShowByRects = false
+                        selectionRects.clear()
+                        pendingLookupRects.clear()
+                        readerViewModel?.bridge?.send(
+                            chimahon.novel.ui.reader.ReaderCommand.ClearSelection,
+                        )
+                    } else {
+                        lookupState = lookupState?.copy(anchorX = x, anchorY = y, anchorWidth = w, anchorHeight = h)
+                        popupVisible = true
+                        isPopupActive = true
+                    }
                 }
             }
         }
@@ -503,7 +510,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
     /**
      * Injected into the parent's `setContent {}` via the [PopupOverlay] hook.
      * Renders the lookup popup over the reader content when text is selected.
-     * No screenshot / crop — those are OCR-only features.
+     * No screenshot / crop â€” those are OCR-only features.
      */
     @Composable
     override fun PopupOverlay() {
