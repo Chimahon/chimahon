@@ -565,6 +565,7 @@ data object DictionaryTab : Tab {
                                     profileId = activeProfile.id,
                                     dictionaryOrder = activeProfile.dictionaryOrder,
                                     dictionaryCategories = activeProfile.dictionaryCategoryMap(),
+                                    fieldOverwriteModes = activeProfile.ankiFieldOverwriteModeMap(),
                                 )
                                 if (ankiResult is AnkiResult.Success || ankiResult is AnkiResult.CardExists || ankiResult is AnkiResult.OpenCard) {
                                     val frame = lookupStack.getOrNull(frameIndex)

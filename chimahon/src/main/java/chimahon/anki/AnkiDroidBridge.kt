@@ -25,6 +25,7 @@ interface AnkiCardBridge {
     suspend fun ensureLapisModelName(): String
     suspend fun getDeckId(deckName: String): Long
     suspend fun findNotes(expression: String, modelName: String? = null, deckId: Long? = null): List<Long>
+    suspend fun getNoteFields(noteId: Long): Map<String, String> = emptyMap()
     suspend fun addNote(deckName: String, modelName: String, fields: Map<String, String>, tags: List<String>): Long
     suspend fun updateNoteFields(noteId: Long, fields: Map<String, String>): Any?
     suspend fun storeMedia(filename: String, data: ByteArray): String
@@ -268,6 +269,36 @@ class AnkiDroidBridge(
         moveCardsToDeck(newNoteId, deckId)
         newNoteId
     }
+
+    override suspend fun getNoteFields(noteId: Long): Map<String, String> =
+        withContext(Dispatchers.IO) {
+            if (!hasPermission()) return@withContext emptyMap()
+            val uri = Uri.withAppendedPath(notesUri, noteId.toString())
+            try {
+                context.contentResolver.query(
+                    uri,
+                    arrayOf(NOTE_MID, NOTE_FLDS),
+                    null,
+                    null,
+                    null,
+                )?.use { c ->
+                    if (!c.moveToFirst()) return@withContext emptyMap()
+
+                    val modelId = c.getLong(0)
+                    val oldFields = splitFields(c.getString(1).orEmpty())
+                    val fieldNames = getModelFields(modelId)
+                    return@withContext fieldNames.mapIndexed { i, name ->
+                        name to oldFields.getOrElse(i) { "" }
+                    }.toMap()
+                } ?: emptyMap()
+            } catch (e: SecurityException) {
+                Log.w(TAG, "Permission lost during getNoteFields", e)
+                emptyMap()
+            } catch (e: Exception) {
+                Log.e(TAG, "getNoteFields", e)
+                emptyMap()
+            }
+        }
 
     override suspend fun updateNoteFields(noteId: Long, fields: Map<String, String>) =
         withContext(Dispatchers.IO) {

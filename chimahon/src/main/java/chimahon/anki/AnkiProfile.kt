@@ -24,6 +24,39 @@ enum class DictionaryCategory(
 }
 
 /**
+ * Per-field merge policy when updating an existing Anki note
+ * (matches Yomitan's AnkiNoteFieldOverwriteMode).
+ */
+enum class AnkiFieldOverwriteMode(
+    val storageValue: String,
+    val label: String,
+) {
+    SKIP("skip", "Skip"),
+    PREPEND("prepend", "Prepend"),
+    APPEND("append", "Append"),
+    COALESCE("coalesce", "Fill if empty"),
+    COALESCE_NEW("coalesce-new", "Overwrite if available"),
+    OVERWRITE("overwrite", "Overwrite"),
+    ;
+
+    fun merge(existingValue: String, newValue: String): String = when (this) {
+        OVERWRITE -> newValue
+        SKIP -> existingValue
+        APPEND -> existingValue + newValue
+        PREPEND -> newValue + existingValue
+        COALESCE -> existingValue.ifEmpty { newValue }
+        COALESCE_NEW -> newValue.ifEmpty { existingValue }
+    }
+
+    companion object {
+        val DEFAULT = OVERWRITE
+
+        fun fromStorageValue(value: String?): AnkiFieldOverwriteMode =
+            entries.firstOrNull { it.storageValue.equals(value, ignoreCase = true) } ?: DEFAULT
+    }
+}
+
+/**
  * A named mining configuration that bundles together:
  * - AnkiDroid deck/model/field-map/tag settings
  * - The ordered list of dictionaries to use
@@ -42,6 +75,7 @@ data class AnkiProfile(
     val ankiDeck: String = "",
     val ankiModel: String = LapisPreset.MODEL_NAME,
     val ankiFieldMap: String = LapisPreset.defaultFieldMapJson,
+    val ankiFieldOverwriteModes: Map<String, String> = emptyMap(),
     val ankiTags: String = "chimahon",
     val ankiDupCheck: Boolean = true,
     val ankiDupScope: String = "deck",
@@ -87,6 +121,12 @@ data class AnkiProfile(
     fun dictionaryCategoryMap(): Map<String, DictionaryCategory> =
         dictionaryCategories.mapValues { (_, value) -> DictionaryCategory.fromStorageValue(value) }
 
+    fun ankiFieldOverwriteMode(fieldName: String): AnkiFieldOverwriteMode =
+        AnkiFieldOverwriteMode.fromStorageValue(ankiFieldOverwriteModes[fieldName])
+
+    fun ankiFieldOverwriteModeMap(): Map<String, AnkiFieldOverwriteMode> =
+        ankiFieldOverwriteModes.mapValues { (_, value) -> AnkiFieldOverwriteMode.fromStorageValue(value) }
+
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
         put("name", name)
@@ -94,6 +134,9 @@ data class AnkiProfile(
         put("ankiDeck", ankiDeck)
         put("ankiModel", ankiModel)
         put("ankiFieldMap", ankiFieldMap)
+        if (ankiFieldOverwriteModes.isNotEmpty()) {
+            put("ankiFieldOverwriteModes", JSONObject(ankiFieldOverwriteModes))
+        }
         put("ankiTags", ankiTags)
         put("ankiDupCheck", ankiDupCheck)
         put("ankiDupScope", ankiDupScope)
@@ -144,6 +187,22 @@ data class AnkiProfile(
                     else -> fieldMap
                 }
             },
+            ankiFieldOverwriteModes = json.optJSONObject("ankiFieldOverwriteModes")
+                ?.let { obj ->
+                    buildMap {
+                        val keys = obj.keys()
+                        while (keys.hasNext()) {
+                            val key = keys.next()
+                            val mode = AnkiFieldOverwriteMode.fromStorageValue(
+                                obj.optString(key, AnkiFieldOverwriteMode.DEFAULT.storageValue),
+                            )
+                            if (mode != AnkiFieldOverwriteMode.DEFAULT) {
+                                put(key, mode.storageValue)
+                            }
+                        }
+                    }
+                }
+                ?: emptyMap(),
             ankiTags = json.optString("ankiTags", "chimahon"),
             ankiDupCheck = json.optBoolean("ankiDupCheck", true),
             ankiDupScope = json.optString("ankiDupScope", "deck"),

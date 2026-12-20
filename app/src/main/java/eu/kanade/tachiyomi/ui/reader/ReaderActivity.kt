@@ -2512,9 +2512,21 @@ class ReaderActivity : BaseActivity() {
             logcat(LogPriority.DEBUG) { "Fields to update: $fields" }
 
             if (fields.isNotEmpty()) {
-                logcat(LogPriority.DEBUG) { "Calling updateNoteFields for note $noteId" }
-                bridge.updateNoteFields(noteId, fields)
-                logcat(LogPriority.DEBUG) { "updateNoteFields completed" }
+                val overwriteModes = activeProfile.ankiFieldOverwriteModeMap()
+                val fieldsToUpdate = if (
+                    activeProfile.ankiDupAction == "overwrite" &&
+                    chimahon.anki.AnkiCardCreator.hasNonOverwriteMode(fields, overwriteModes)
+                ) {
+                    val existingFields = bridge.getNoteFields(noteId)
+                    chimahon.anki.AnkiCardCreator.mergeNoteFields(existingFields, fields, overwriteModes)
+                } else {
+                    fields
+                }
+                if (fieldsToUpdate.isNotEmpty()) {
+                    logcat(LogPriority.DEBUG) { "Calling updateNoteFields for note $noteId" }
+                    bridge.updateNoteFields(noteId, fieldsToUpdate)
+                    logcat(LogPriority.DEBUG) { "updateNoteFields completed" }
+                }
                 withUIContext {
                     toast(MR.strings.anki_card_added)
                 }

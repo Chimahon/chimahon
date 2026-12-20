@@ -308,6 +308,7 @@ object AnkiCardCreator {
         mediaRequest: AnkiMediaRequest? = null,
         dictionaryOrder: List<String> = emptyList(),
         dictionaryCategories: Map<String, DictionaryCategory> = emptyMap(),
+        fieldOverwriteModes: Map<String, AnkiFieldOverwriteMode> = emptyMap(),
     ): AnkiResult {
         android.util.Log.d(TAG, "addToAnki: deck=$deck, model=$model, forceOpen=$forceOpen, glossaryIndex=$glossaryIndex")
 
@@ -472,7 +473,15 @@ object AnkiCardCreator {
 
                 val noteId = when (finalDecision) {
                     is AnkiDuplicateDecision.Overwrite -> {
-                        bridge.updateNoteFields(finalDecision.noteId, fields)
+                        val mergedFields = if (hasNonOverwriteMode(fields, fieldOverwriteModes)) {
+                            val existingFields = bridge.getNoteFields(finalDecision.noteId)
+                            mergeNoteFields(existingFields, fields, fieldOverwriteModes)
+                        } else {
+                            fields
+                        }
+                        if (mergedFields.isNotEmpty()) {
+                            bridge.updateNoteFields(finalDecision.noteId, mergedFields)
+                        }
                         finalDecision.noteId
                     }
                     AnkiDuplicateDecision.Insert -> bridge.addNote(
@@ -576,6 +585,34 @@ object AnkiCardCreator {
         } catch (e: Exception) {
             android.util.Log.w(TAG, "findExistingCardIds failed for expr=$expression", e)
             emptyList()
+        }
+    }
+
+    fun hasNonOverwriteMode(
+        fields: Map<String, String>,
+        overwriteModes: Map<String, AnkiFieldOverwriteMode>,
+    ): Boolean = fields.keys.any { fieldName ->
+        overwriteModeFor(fieldName, overwriteModes) != AnkiFieldOverwriteMode.OVERWRITE
+    }
+
+    internal fun overwriteModeFor(
+        fieldName: String,
+        overwriteModes: Map<String, AnkiFieldOverwriteMode>,
+    ): AnkiFieldOverwriteMode = overwriteModes[fieldName] ?: AnkiFieldOverwriteMode.DEFAULT
+
+    fun mergeNoteFields(
+        existingFields: Map<String, String>,
+        newFields: Map<String, String>,
+        overwriteModes: Map<String, AnkiFieldOverwriteMode>,
+    ): Map<String, String> = buildMap {
+        for ((fieldName, newValue) in newFields) {
+            val mode = overwriteModeFor(fieldName, overwriteModes)
+            if (mode == AnkiFieldOverwriteMode.SKIP) continue
+            val existingValue = existingFields[fieldName].orEmpty()
+            val merged = mode.merge(existingValue, newValue)
+            if (mode == AnkiFieldOverwriteMode.OVERWRITE || merged != existingValue) {
+                put(fieldName, merged)
+            }
         }
     }
 
