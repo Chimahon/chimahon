@@ -12,6 +12,9 @@
 -keep,allowoptimization class eu.kanade.**
 -keep,allowoptimization class tachiyomi.**
 -keep,allowoptimization class mihon.**
+# ONNX Runtime constructs tensor wrappers and exceptions from JNI.
+-keep class ai.onnxruntime.** { *; }
+
 -keep class chimahon.** { *; }
 -keepclassmembers class chimahon.** { *; }
 

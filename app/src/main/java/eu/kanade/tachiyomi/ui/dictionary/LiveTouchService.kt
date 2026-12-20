@@ -6,10 +6,12 @@ import android.content.Intent
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.os.Build
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.view.WindowManager.LayoutParams
 import android.view.accessibility.AccessibilityEvent
@@ -104,7 +106,7 @@ internal class LiveTargets(private val service: LiveTouchService) {
                 gravity = Gravity.TOP or Gravity.LEFT
                 x = bounds.left
                 y = bounds.top
-                if (android.os.Build.VERSION.SDK_INT >= 30) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     layoutInDisplayCutoutMode = LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
                     setFitInsetsTypes(0)
                 }
@@ -142,7 +144,7 @@ internal class LiveTargets(private val service: LiveTouchService) {
                 true
             }
             // Drop OEM-adjusted windows instead of intercepting unrelated coordinates.
-            view.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+            view.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
                 override fun onPreDraw(): Boolean {
                     view.viewTreeObserver.removeOnPreDrawListener(this)
                     val origin = IntArray(2)

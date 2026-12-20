@@ -26,7 +26,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
-import kotlin.math.abs
 
 internal data class LiveMatch(val line: String, val offset: Int, val box: Rect, val frame: Bitmap)
 
@@ -48,8 +47,7 @@ internal class LiveReadingSession(
     private var engine: LiveOcr? = null
     private var reader: ImageReader? = null
     private var latest: Image? = null
-    private var samples: IntArray? = null
-    private var scratch = IntArray(48 * 80)
+    private val changes = FrameChanges()
     private var pending: Job? = null
     private var closed = false
     private var ready = false
@@ -88,7 +86,7 @@ internal class LiveReadingSession(
         reader?.setOnImageAvailableListener(null, null)
         latest?.close()
         latest = null
-        samples = null
+        changes.reset()
         page = null
         invalidate()
         reader = source
@@ -111,29 +109,14 @@ internal class LiveReadingSession(
 
     private fun changed(image: Image): Boolean {
         val plane = image.planes.first()
-        val buffer = plane.buffer
-        val last = samples
-        val next = scratch
-        var differences = 0
-        for (i in next.indices) {
-            val y = (2 * (i / 48) + 1) * image.height / 160
-            val x = (2 * (i % 48) + 1) * image.width / 96
-            val offset = y * plane.rowStride + x * plane.pixelStride
-            val value = buffer.get(offset + 1).toInt() and 255
-            next[i] = value
-            if (last != null && abs(last[i] - value) > 18) differences++
-        }
-        if (last != null && differences < 4) return false
-        scratch = last ?: IntArray(next.size)
-        samples = next
-        return true
+        return changes.update(plane.buffer, image.width, image.height, plane.rowStride, plane.pixelStride)
     }
 
     fun screenChanged() {
         if (closed || overlay.isShowing || replaying) return
         invalidate()
         page = null
-        samples = null
+        changes.reset()
         settle()
     }
 
@@ -149,6 +132,10 @@ internal class LiveReadingSession(
         pending = scope.launch {
             delay(275)
             val image = latest ?: return@launch
+            if (touch.getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked == true) {
+                stop()
+                return@launch
+            }
             if (page != null && changed(image)) page = null
             val current = page ?: run {
                 val frame = image.copyFrame()
@@ -214,7 +201,7 @@ internal class LiveReadingSession(
             replaying = false
         }
         page = null
-        samples = null
+        changes.reset()
         settle()
     }
 

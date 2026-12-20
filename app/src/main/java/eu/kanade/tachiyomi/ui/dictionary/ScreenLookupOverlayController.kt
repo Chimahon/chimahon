@@ -366,7 +366,7 @@ private fun OverlayContentHost(
             Box(Modifier.fillMaxSize()) {
                 Box(Modifier.fillMaxSize().clickable(onClick = onClose))
                 OcrLookupPopup(
-                    lookupString = match.line.substring(match.offset),
+                    lookupString = extractOcrLookupString(match.line, match.offset),
                     fullText = match.line,
                     charOffset = match.offset,
                     onDismiss = onClose,
