@@ -41,7 +41,7 @@ internal class LiveReadingSession(
     private val status: (Int, Int?) -> Unit,
     private val stopService: () -> Unit,
 ) {
-    private val targets = LiveTargets(touch)
+    private val targets = LiveTargets(touch, Injekt.get<DictionaryPreferences>().liveDrag().get())
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "Live OCR") }.asCoroutineDispatcher()
     private val scope = CoroutineScope(
@@ -280,7 +280,7 @@ internal class LiveReadingSession(
     fun stop() {
         if (closed) return
         state.close()
-        targets.clear()
+        targets.close()
         replayJob?.cancel()
         touch.session = null
         attach(null)

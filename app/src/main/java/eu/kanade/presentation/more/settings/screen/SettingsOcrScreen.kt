@@ -50,6 +50,7 @@ import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.player.settings.SubtitlePreferences
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import eu.kanade.tachiyomi.util.system.toast
+import kotlin.math.roundToInt
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toPersistentList
 import kotlinx.collections.immutable.toPersistentMap
@@ -62,7 +63,6 @@ import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.util.collectAsState
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
-import kotlin.math.roundToInt
 
 internal enum class OcrScaleAxis(val label: String) {
     X("X"),
@@ -181,6 +181,21 @@ object SettingsOcrScreen : SearchableSettings {
             ),
 
             getOcrModelsGroup(),
+
+            Preference.PreferenceGroup(
+                title = "Live Reading",
+                preferenceItems = buildList {
+                    if (android.os.Build.VERSION.SDK_INT >= 33) {
+                        add(
+                            Preference.PreferenceItem.SwitchPreference(
+                                preference = dictionaryPreferences.liveDrag(),
+                                title = "Live drag and pinch on text",
+                                subtitle = "Uses Android touch exploration while reading. This can change the Chrome and WebView interface.",
+                            ),
+                        )
+                    }
+                }.toPersistentList(),
+            ),
 
             // 2. OCR Boxes
             Preference.PreferenceGroup(
