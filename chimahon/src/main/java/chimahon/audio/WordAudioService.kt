@@ -101,7 +101,11 @@ class WordAudioService(
             }
             cachedSourcesRaw = raw
         }
-        val sources = cachedSources!!
+        val sources = if (preferences.wordAudioSources().isSet()) {
+            cachedSources!!
+        } else {
+            PronunciationSources.defaults(preferences.wordAudioLanguage())
+        }
 
         val localEnabled = preferences.wordAudioLocalEnabled().get()
         val finalSources = sources.toMutableList()
@@ -145,6 +149,12 @@ class WordAudioService(
     }
 
     private suspend fun fetchOnlineAudio(term: String, reading: String, source: WordAudioSource): List<WordAudioResult> {
+        if (PronunciationSources.isPreset(source)) {
+            return PronunciationSources.resolve(source, term, reading) { query ->
+                val request = query.newBuilder().header("User-Agent", "Chimahon/1.0 (https://github.com/Chimahon/chimahon)").build()
+                network.client.newCall(request).execute().use { if (it.isSuccessful) it.body.string() else null }
+            }.map { WordAudioResult(source.name, it, source) }
+        }
         val url = source.url
             .replace("{term}", term)
             .replace("{reading}", reading)
