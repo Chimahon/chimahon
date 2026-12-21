@@ -138,6 +138,10 @@ public final class ResourceTable {
         if (drawableIdsLoaded) return;
         drawableIdsLoaded = true;
         Set<String> classNames = new LinkedHashSet<>();
+        classNames.add("eu.kanade.tachiyomi.R$drawable");
+        classNames.add("eu.kanade.tachiyomi.R$mipmap");
+        classNames.add("tachiyomi.presentation.core.R$drawable");
+        classNames.add("tachiyomi.presentation.widget.R$drawable");
         String cp = System.getProperty("java.class.path", "");
         for (String item : cp.split(File.pathSeparator)) {
             if (item.isBlank()) continue;
@@ -185,7 +189,7 @@ public final class ResourceTable {
     private static boolean isAppModuleJar(String jarName) {
         return jarName.startsWith("domain") || jarName.startsWith("data")
             || jarName.startsWith("source-") || jarName.startsWith("core-")
-            || jarName.startsWith("common") || jarName.startsWith("apprun")
+            || jarName.startsWith("common") || jarName.startsWith("app")
             || jarName.startsWith("desktop");
     }
 

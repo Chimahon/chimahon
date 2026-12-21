@@ -66,6 +66,34 @@ std::vector<std::filesystem::path> font_dirs() {
     return dirs;
 }
 
+int preferred_rank(const std::filesystem::path &path) {
+    std::string name = path.filename().string();
+    for (char &c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    static const char *const kPreferred[] = {
+        // Clean system UI sans-serif + CJK fonts first (avoid alphabetical A* display fonts).
+        "segoeui.ttf",
+        "segoeuib.ttf",
+        "arial.ttf",
+        "arialbd.ttf",
+        "meiryo.ttc",
+        "yugothr.ttc",
+        "yugothm.ttc",
+        "msgothic.ttc",
+        "malgun.ttf",
+        "msyh.ttc",
+        "seguiemj.ttf",
+        "seguisym.ttf",
+        "notosans-regular.ttf",
+        "dejavusans.ttf",
+        "notosanscjk-regular.ttc",
+        "notosansjp-regular.otf",
+    };
+    for (int i = 0; i < static_cast<int>(sizeof(kPreferred) / sizeof(kPreferred[0])); ++i) {
+        if (name == kPreferred[i]) return i;
+    }
+    return 1000;
+}
+
 struct Catalog {
     std::vector<std::string> paths;
     std::vector<dc_font_file> view;
@@ -75,6 +103,9 @@ struct Catalog {
         for (const auto &dir : font_dirs()) scan_dir(dir, found);
         std::sort(found.begin(), found.end());
         found.erase(std::unique(found.begin(), found.end()), found.end());
+        std::stable_sort(found.begin(), found.end(), [](const auto &a, const auto &b) {
+            return preferred_rank(a) < preferred_rank(b);
+        });
         paths.reserve(found.size());
         for (const auto &path : found) paths.push_back(path.string());
         view.reserve(paths.size());

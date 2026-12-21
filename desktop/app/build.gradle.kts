@@ -205,6 +205,8 @@ kotlin {
                 desktopJarImpl(desktopLibs.androidxDatastoreDatastoreCoreAndroid, "aar")
                 desktopJarImpl(desktopLibs.androidxDatastoreDatastorePreferencesAndroid, "aar")
                 desktopJarImpl(desktopLibs.androidxDatastoreDatastorePreferencesCoreAndroid, "aar")
+                implementation(desktopLibs.androidxDatastoreDatastorePreferencesProto)
+                implementation(desktopLibs.androidxDatastoreDatastorePreferencesExternalProtobuf)
                 desktopJarImpl(desktopLibs.androidxDynamicanimationDynamicanimation, "aar")
                 desktopJarImpl(desktopLibs.comJakewhartonDisklrucache)
                 desktopJarImpl(desktopLibs.euDavideaFlexibleAdapter, "aar")

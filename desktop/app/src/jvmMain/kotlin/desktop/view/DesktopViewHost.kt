@@ -2,7 +2,9 @@ package desktop.view
 
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewParent
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import org.jetbrains.skia.Image
@@ -18,6 +20,18 @@ class DesktopViewHost(val root: View) {
     private var lastHeight = -1
     private var layoutDirty = true
     private var downTime = 0L
+
+    @Volatile
+    var disallowIntercept: Boolean = false
+        internal set
+
+    init {
+        root.setHostParent(
+            ViewParent { disallow ->
+                disallowIntercept = disallow
+            },
+        )
+    }
 
     fun markLayout() {
         layoutDirty = true
@@ -117,34 +131,65 @@ class DesktopViewHost(val root: View) {
 fun Modifier.desktopTouchInput(
     host: DesktopViewHost,
     onEvent: () -> Unit,
-    onScroll: (Float) -> Unit = {},
-): Modifier = pointerInput(host) {
+    onScroll: (Float) -> Boolean = { false },
+    consumeTouch: Boolean = true,
+): Modifier = pointerInput(host, consumeTouch) {
     awaitPointerEventScope {
+        var activeTouch = false
         while (true) {
-            val event = awaitPointerEvent()
+            val event = awaitPointerEvent(PointerEventPass.Main)
             val change = event.changes.firstOrNull() ?: continue
             when (event.type) {
                 PointerEventType.Press -> {
+                    host.disallowIntercept = false
+                    activeTouch = true
                     if (host.touch(change.position.x, change.position.y, MotionEvent.ACTION_DOWN)) {
                         onEvent()
+                        if (consumeTouch || host.disallowIntercept) {
+                            change.consume()
+                        }
                     }
-                    change.consume()
                 }
-                PointerEventType.Move -> if (event.changes.any { it.pressed } && change.position != change.previousPosition) {
-                    if (host.touch(change.position.x, change.position.y, MotionEvent.ACTION_MOVE)) {
+                PointerEventType.Move -> if (activeTouch && event.changes.any { it.pressed } && change.position != change.previousPosition) {
+                    if (!consumeTouch && change.isConsumed) {
+                        host.touch(change.position.x, change.position.y, MotionEvent.ACTION_CANCEL)
+                        activeTouch = false
                         onEvent()
+                    } else {
+                        if (host.touch(change.position.x, change.position.y, MotionEvent.ACTION_MOVE)) {
+                            onEvent()
+                            if (consumeTouch || host.disallowIntercept) {
+                                change.consume()
+                            }
+                        }
+                        if (!consumeTouch && !host.disallowIntercept) {
+                            val finalEvent = awaitPointerEvent(PointerEventPass.Final)
+                            val finalChange = finalEvent.changes.firstOrNull()
+                            if (finalChange != null && finalChange.isConsumed) {
+                                host.touch(finalChange.position.x, finalChange.position.y, MotionEvent.ACTION_CANCEL)
+                                activeTouch = false
+                                onEvent()
+                            }
+                        }
                     }
-                    change.consume()
                 }
                 PointerEventType.Release -> {
-                    if (host.touch(change.position.x, change.position.y, MotionEvent.ACTION_UP)) {
-                        onEvent()
+                    if (activeTouch) {
+                        val handled = host.touch(change.position.x, change.position.y, MotionEvent.ACTION_UP)
+                        activeTouch = false
+                        host.disallowIntercept = false
+                        if (handled) {
+                            onEvent()
+                            if (consumeTouch) {
+                                change.consume()
+                            }
+                        }
                     }
-                    change.consume()
                 }
                 PointerEventType.Scroll -> {
-                    onScroll(change.scrollDelta.y)
-                    change.consume()
+                    if (onScroll(change.scrollDelta.y)) {
+                        change.consume()
+                    }
                 }
             }
         }

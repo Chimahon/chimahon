@@ -375,10 +375,11 @@ public class Bitmap {
     public void copyPixelsToBuffer(java.nio.ByteBuffer dst) {
         int[] all = readPixelsArray();
         for (int p : all) {
-            dst.put((byte) (p >>> 24));
+            // Android ARGB_8888 buffer byte order is R, G, B, A.
             dst.put((byte) (p >>> 16));
             dst.put((byte) (p >>> 8));
             dst.put((byte) p);
+            dst.put((byte) (p >>> 24));
         }
     }
 
@@ -391,8 +392,12 @@ public class Bitmap {
     public void copyPixelsFromBuffer(java.nio.ByteBuffer src) {
         int[] all = new int[width * height];
         for (int i = 0; i < all.length; i++) {
-            all[i] = ((src.get() & 0xff) << 24) | ((src.get() & 0xff) << 16)
-                    | ((src.get() & 0xff) << 8) | (src.get() & 0xff);
+            // Android ARGB_8888 buffer byte order is R, G, B, A.
+            int r = src.get() & 0xff;
+            int g = src.get() & 0xff;
+            int b = src.get() & 0xff;
+            int a = src.get() & 0xff;
+            all[i] = (a << 24) | (r << 16) | (g << 8) | b;
         }
         writePixels(all);
     }

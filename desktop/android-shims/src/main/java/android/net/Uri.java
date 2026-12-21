@@ -21,7 +21,8 @@ public class Uri implements android.os.Parcelable {
     public static Uri parse(String s) { return new Uri(s == null ? "" : s); }
 
     public static Uri fromFile(File f) {
-        return new Uri("file://" + f.getAbsolutePath().replace('\\', '/'));
+        if (f == null) return EMPTY;
+        return new Uri(f.toPath().toUri().toString());
     }
 
     public static Uri fromParts(String scheme, String ssp, String fragment) {
@@ -70,7 +71,19 @@ public class Uri implements android.os.Parcelable {
     public String getPath() {
         String noFrag = stripFragment(raw);
         String noQuery = stripQuery(noFrag);
-        if (noQuery.startsWith("file://")) return noQuery.substring("file://".length());
+        if (noQuery.startsWith("file:")) {
+            try {
+                return new File(new java.net.URI(noQuery)).getPath();
+            } catch (Exception ignored) {
+                String rest = noQuery.substring("file:".length());
+                if (rest.startsWith("//")) rest = rest.substring(2);
+                String p = decode(rest);
+                if (p != null && p.length() >= 3 && p.charAt(0) == '/' && p.charAt(2) == ':') {
+                    return p.substring(1);
+                }
+                return p != null ? p : "";
+            }
+        }
         int i = noQuery.indexOf("://");
         if (i < 0) return noQuery;
         int slash = noQuery.indexOf('/', i + 3);

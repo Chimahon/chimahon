@@ -22,4 +22,5 @@ public class ActivityInfo {
     public String packageName;
     public String name;
     public String parentActivityName;
+    public boolean exported;
 }

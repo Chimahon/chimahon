@@ -494,8 +494,14 @@ public class View {
         return longClickListener != null && longClickListener.onLongClick(this);
     }
 
+    private ViewParent hostParent;
+
+    public void setHostParent(ViewParent parent) {
+        hostParent = parent;
+    }
+
     public ViewParent getParent() {
-        return parentGroup != null ? parentGroup : disallowParent;
+        return parentGroup != null ? parentGroup : (hostParent != null ? hostParent : disallowParent);
     }
 
     private static final ViewParent disallowParent = new ViewParent() {

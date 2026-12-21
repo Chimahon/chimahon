@@ -531,18 +531,14 @@ fun DesktopPlayerScreen(
 
     fun pickExternalSubtitle() {
         if (!mpvInitialized) return
-        SwingUtilities.invokeLater {
-            val chooser = JFileChooser().apply {
-                dialogTitle = "Load external subtitle"
-                fileFilter = FileNameExtensionFilter(
-                    "Subtitles (*.ass, *.ssa, *.srt, *.vtt, *.sub)",
-                    "ass", "ssa", "srt", "vtt", "sub",
-                )
-            }
-            if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
-                val path = chooser.selectedFile.absolutePath
-                MPVLib.command(arrayOf("sub-add", path, "select"))
-                context.toast("Loaded subtitle: ${chooser.selectedFile.name}")
+        kotlin.concurrent.thread(isDaemon = true, name = "desktop-sub-picker") {
+            val picked = desktop.util.NativeFileDialogs.pickFile(
+                title = "Load external subtitle",
+                extensions = listOf("ass", "ssa", "srt", "vtt", "sub"),
+            ) ?: return@thread
+            SwingUtilities.invokeLater {
+                MPVLib.command(arrayOf("sub-add", picked.absolutePath, "select"))
+                context.toast("Loaded subtitle: ${picked.name}")
             }
         }
     }

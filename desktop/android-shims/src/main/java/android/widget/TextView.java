@@ -116,6 +116,9 @@ public class TextView extends View {
 
     public int getHighlightColor() { return highlightColor; }
     public void setHighlightColor(int color) { this.highlightColor = color; }
+    public boolean hasSelection() { return false; }
+    public int getSelectionStart() { return -1; }
+    public int getSelectionEnd() { return -1; }
     public android.graphics.drawable.Drawable getTextSelectHandle() { return textSelectHandle; }
     public void setTextSelectHandle(android.graphics.drawable.Drawable d) { this.textSelectHandle = d; }
     public void setTextSelectHandle(int resId) { }

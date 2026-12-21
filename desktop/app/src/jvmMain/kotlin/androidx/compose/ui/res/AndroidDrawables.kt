@@ -70,7 +70,14 @@ object AndroidDrawables {
 
     private val idToName: Map<Int, String> by lazy {
         val out = HashMap<Int, String>()
-        val classNames = LinkedHashSet<String>()
+        val classNames = LinkedHashSet<String>().apply {
+            // Known app/presentation R classes (works even when Gradle JavaExec
+            // wraps a long Windows classpath into a manifest-only temp jar).
+            add("eu.kanade.tachiyomi.R\$drawable")
+            add("eu.kanade.tachiyomi.R\$mipmap")
+            add("tachiyomi.presentation.core.R\$drawable")
+            add("tachiyomi.presentation.widget.R\$drawable")
+        }
         fun scanEntry(entry: String) {
             if (entry.endsWith("/R\$drawable.class") || entry.endsWith("/R\$mipmap.class")) {
                 if (entry.startsWith("eu/kanade/") || entry.startsWith("tachiyomi/")) {

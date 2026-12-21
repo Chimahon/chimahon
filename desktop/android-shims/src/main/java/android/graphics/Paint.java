@@ -75,7 +75,7 @@ public class Paint {
 
     public float measureText(String text) {
         if (text == null || text.isEmpty()) return 0f;
-        return skiaFont().measureTextWidth(text);
+        return skiaFontForText(text).measureTextWidth(text);
     }
 
     public float measureText(CharSequence text) {
@@ -87,7 +87,12 @@ public class Paint {
     public void setTextAlign(Align align) { this.textAlign = align != null ? align : Align.LEFT; }
 
     private java.util.Locale textLocale;
-    public void setTextLocale(java.util.Locale locale) { this.textLocale = locale; }
+    public void setTextLocale(java.util.Locale locale) {
+        if (!java.util.Objects.equals(this.textLocale, locale)) {
+            this.textLocale = locale;
+            cachedFont = null;
+        }
+    }
     public java.util.Locale getTextLocale() { return textLocale; }
     public void setLetterSpacing(float letterSpacing) { }
     public float getLetterSpacing() { return 0f; }
@@ -166,12 +171,63 @@ public class Paint {
         return cachedSkiaPaint;
     }
 
+    private static final java.util.concurrent.ConcurrentHashMap<Integer, org.jetbrains.skia.Typeface> FALLBACK_TYPEFACES =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static org.jetbrains.skia.Typeface typefaceForCodePoint(int cp) {
+        int bucket = cp >>> 8;
+        return FALLBACK_TYPEFACES.computeIfAbsent(bucket, k -> {
+            try {
+                return org.jetbrains.skia.FontMgr.Companion.getDefault()
+                        .matchFamilyStyleCharacter(null, org.jetbrains.skia.FontStyle.Companion.getNORMAL(), null, cp);
+            } catch (Throwable ignored) {
+                return null;
+            }
+        });
+    }
+
     public org.jetbrains.skia.Font skiaFont() {
         if (cachedFont == null) {
-            cachedFont = new org.jetbrains.skia.Font();
+            org.jetbrains.skia.Typeface tf = null;
+            if (textLocale != null) {
+                String lang = textLocale.getLanguage();
+                if ("ja".equals(lang)) tf = typefaceForCodePoint(0x3042); // あ
+                else if ("zh".equals(lang)) tf = typefaceForCodePoint(0x6F22); // 漢
+                else if ("ko".equals(lang)) tf = typefaceForCodePoint(0xD55C); // 한
+            }
+            cachedFont = tf != null
+                    ? new org.jetbrains.skia.Font(tf, Math.max(1f, textSize))
+                    : new org.jetbrains.skia.Font();
             cachedFont.setSize(Math.max(1f, textSize));
         }
         return cachedFont;
+    }
+
+    /**
+     * Returns a Skia Font capable of rendering [text] (falling back to a host
+     * typeface via FontMgr when the current font lacks the glyph, e.g. CJK).
+     */
+    public org.jetbrains.skia.Font skiaFontForText(String text) {
+        org.jetbrains.skia.Font base = skiaFont();
+        if (text == null || text.isEmpty()) return base;
+        int cp = text.codePointAt(0);
+        if (cp < 0x80 || base.getUTF32Glyph(cp) != 0) {
+            return base;
+        }
+        org.jetbrains.skia.Typeface tf = typefaceForCodePoint(cp);
+        if (tf == null) return base;
+        org.jetbrains.skia.Font fallback = new org.jetbrains.skia.Font(tf, Math.max(1f, textSize));
+        if (fallback.getUTF32Glyph(cp) == 0) {
+            try {
+                org.jetbrains.skia.Typeface exact = org.jetbrains.skia.FontMgr.Companion.getDefault()
+                        .matchFamilyStyleCharacter(null, org.jetbrains.skia.FontStyle.Companion.getNORMAL(), null, cp);
+                if (exact != null) {
+                    return new org.jetbrains.skia.Font(exact, Math.max(1f, textSize));
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return fallback;
     }
 
     /** Sampling for bitmap scaling: linear when filtering is enabled, default (nearest) otherwise. */

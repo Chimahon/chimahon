@@ -53,6 +53,7 @@ public class Intent implements android.os.Parcelable {
     public static final String ACTION_UNINSTALL_PACKAGE = "android.intent.action.UNINSTALL_PACKAGE";
     public static final String ACTION_MY_PACKAGE_REPLACED = "android.intent.action.MY_PACKAGE_REPLACED";
     public static final String EXTRA_PROCESS_TEXT = "android.intent.extra.PROCESS_TEXT";
+    public static final String EXTRA_PROCESS_TEXT_READONLY = "android.intent.extra.PROCESS_TEXT_READONLY";
     public static final String EXTRA_RETURN_RESULT = "android.intent.extra.RETURN_RESULT";
 
     private String action;

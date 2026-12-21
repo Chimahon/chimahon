@@ -107,6 +107,7 @@ import exh.source.MERGED_SOURCE_ID
 import exh.source.isEhBasedManga
 import tachiyomi.domain.chapter.model.Chapter
 import tachiyomi.domain.manga.model.Manga
+import tachiyomi.domain.manga.model.asMangaCover
 import tachiyomi.domain.source.model.StubSource
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.kmk.KMR
@@ -357,6 +358,7 @@ fun DesktopMangaScreen(params: MangaScreenParams) {
                                 model = manga,
                                 contentDescription = manga.title,
                                 contentScale = ContentScale.Crop,
+                                onSuccess = { params.onCoverLoaded(manga.asMangaCover()) },
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }

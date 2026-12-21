@@ -245,34 +245,21 @@ public class Canvas {
     }
 
     public void drawText(String text, float x, float y, Paint paint) {
-        if (text == null) return;
+        if (text == null || text.isEmpty() || sk == null) return;
+        org.jetbrains.skia.Font font = paint != null ? paint.skiaFontForText(text) : defaultFont();
         float drawX = x;
         if (paint != null) {
-            float textWidth = paint.skiaFont().measureTextWidth(text);
+            float textWidth = font.measureTextWidth(text);
             if (paint.getTextAlign() == Paint.Align.CENTER) drawX = x - textWidth / 2f;
             else if (paint.getTextAlign() == Paint.Align.RIGHT) drawX = x - textWidth;
         }
-        org.jetbrains.skia.Font font = paint != null ? paint.skiaFont() : defaultFont();
-        org.jetbrains.skia.TextBlob blob = makeTextBlob(text, font);
-        sk.drawTextBlob(blob, drawX, y, skPaint(paint));
+        sk.drawString(text, drawX, y, font, skPaint(paint));
     }
 
     private static org.jetbrains.skia.Font defaultFont() {
         org.jetbrains.skia.Font font = new org.jetbrains.skia.Font();
         font.setSize(12f);
         return font;
-    }
-
-    private static org.jetbrains.skia.TextBlob makeTextBlob(String text, org.jetbrains.skia.Font font) {
-        short[] units = new short[text.length()];
-        float[] xs = new float[text.length()];
-        float x = 0f;
-        for (int i = 0; i < text.length(); i++) {
-            units[i] = (short) text.charAt(i);
-            xs[i] = x;
-            x += font.measureTextWidth(String.valueOf(text.charAt(i)));
-        }
-        return org.jetbrains.skia.TextBlob.Companion.makeFromPosH(units, xs, 0f, font);
     }
 
     public void drawLine(float x1, float y1, float x2, float y2, Paint paint) {

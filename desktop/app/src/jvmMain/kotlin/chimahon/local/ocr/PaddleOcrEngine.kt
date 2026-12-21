@@ -260,7 +260,7 @@ class PaddleOcrEngine(
                 val spans = payload.split(",").mapNotNull { it.toFloatOrNull() }
                 val last = lines.last()
                 if (spans.size == last.text.length * 2) {
-                    lines[lines.lastIndex] = last.copy(charSpans = spans)
+                    lines[lines.lastIndex] = last.copy(charSpans = closeSpanGaps(spans))
                 }
             }
         }
@@ -276,6 +276,24 @@ class PaddleOcrEngine(
             rawBoxCount = rawBoxCount,
             furiganaCount = furiganaCount,
         )
+    }
+
+    private fun closeSpanGaps(spans: List<Float>): List<Float> {
+        val count = spans.size / 2
+        if (count <= 0) return spans
+        val out = FloatArray(spans.size) { spans[it].coerceIn(0f, 1f) }
+        out[0] = 0f
+        for (i in 0 until count - 1) {
+            val endI = out[i * 2 + 1]
+            val startNext = out[(i + 1) * 2]
+            if (startNext > endI) {
+                val mid = (endI + startNext) * 0.5f
+                out[i * 2 + 1] = mid
+                out[(i + 1) * 2] = mid
+            }
+        }
+        out[(count - 1) * 2 + 1] = 1f
+        return out.toList()
     }
 
     private fun quadRotation(ptsCoords: List<String>, imgW: Int, imgH: Int): Double {

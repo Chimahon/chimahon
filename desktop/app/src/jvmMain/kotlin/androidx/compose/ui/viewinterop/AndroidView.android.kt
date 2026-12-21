@@ -76,8 +76,11 @@ fun <T : View> AndroidView(
             host = host,
             onEvent = { drawTick++ },
             onScroll = { deltaY ->
-                if (host.scrollWheel(deltaY)) drawTick++
+                val handled = host.scrollWheel(deltaY)
+                if (handled) drawTick++
+                handled
             },
+            consumeTouch = false,
         ),
         content = {
             Canvas(Modifier.fillMaxSize()) {
