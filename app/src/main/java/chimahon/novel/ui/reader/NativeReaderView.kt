@@ -749,8 +749,6 @@ private class NativeReaderSession(private val appContext: Context) {
                 }
                 else -> pageIndex
             }.coerceIn(0, pageCount - 1)
-            val publishedIndex = pageIndex
-            (container ?: page)?.post { bridge?.updatePageInfo(publishedIndex, publishedCount) }
             // Only consume pendingJump when this layout is for the target spine;
             // an unrelated relayout of the previous chapter must not drop it.
             pendingJump?.let { (jumpSpine, jumpOffset) ->
@@ -762,6 +760,9 @@ private class NativeReaderSession(private val appContext: Context) {
                     restoredIntra = intraFractionForOffset(doc, jumpOffset, pageIndex, lastAnchor)
                 }
             }
+            val publishedIndex = pageIndex
+            (container ?: page)?.post { bridge?.updatePageInfo(publishedIndex, publishedCount) }
+            lastReportedProgress = -1.0
             pendingIntraFraction = restoredIntra
             if (oldBitmap != null && oldBitmap !== currentBitmap) oldBitmap?.recycle()
             if (continuous) {
@@ -970,10 +971,11 @@ private class NativeReaderSession(private val appContext: Context) {
         val intraY = (pendingIntraFraction * contentHeight).toInt()
         pendingIntraFraction = 0f
         if (vertical) {
+            val signedIntraX = if (rtl) -intraX else intraX
             hsv.post {
                 if (!continuous || pageCount <= 0 || installToken != layoutToken.get() || scrollCurrentPage != target) return@post
                 suppressPageTurned = true
-                hsv.scrollTo(scrollXForPage(target) + intraX, 0)
+                hsv.scrollTo((scrollXForPage(target) + signedIntraX).coerceAtLeast(0), 0)
                 suppressPageTurned = false
                 updateScrollWindow(target)
                 lastReportedProgress = -1.0
@@ -1109,7 +1111,11 @@ private class NativeReaderSession(private val appContext: Context) {
             if (contentWidth <= 0) {
                 0f
             } else {
-                ((hsv.scrollX - scrollXForPage(center)).toFloat() / contentWidth).coerceIn(0f, 1f)
+                val rtl = synchronized(lock) {
+                    documentHandle != 0L && NativeEpub.isVerticalRtl(documentHandle)
+                }
+                val delta = if (rtl) scrollXForPage(center) - hsv.scrollX else hsv.scrollX - scrollXForPage(center)
+                (delta.toFloat() / contentWidth).coerceIn(0f, 1f)
             }
         } else {
             val sv = scrollView ?: return 0f
@@ -1425,11 +1431,16 @@ private class NativeReaderSession(private val appContext: Context) {
         val intraX = (intraFraction * contentWidth).toInt()
         val intraY = (intraFraction * contentHeight).toInt()
         if (vertical) {
-            hScrollView?.scrollTo(scrollXForPage(t) + intraX, 0)
+            val rtl = synchronized(lock) {
+                documentHandle != 0L && NativeEpub.isVerticalRtl(documentHandle)
+            }
+            val signedIntraX = if (rtl) -intraX else intraX
+            hScrollView?.scrollTo((scrollXForPage(t) + signedIntraX).coerceAtLeast(0), 0)
         } else {
             scrollView?.scrollTo(0, scrollYForPage(t) + intraY)
         }
         suppressPageTurned = false
+        lastReportedProgress = -1.0
         reportScrollProgress(force = true)
     }
 
