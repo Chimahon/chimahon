@@ -109,6 +109,7 @@ import tachiyomi.presentation.core.components.material.TextButton
 import tachiyomi.presentation.core.components.material.padding
 import tachiyomi.presentation.core.i18n.pluralStringResource
 import tachiyomi.presentation.core.i18n.stringResource
+import tachiyomi.presentation.core.util.LocalLayoutTokens
 import tachiyomi.presentation.core.util.clickableNoIndication
 import tachiyomi.presentation.core.util.collectAsState
 import tachiyomi.presentation.core.util.secondaryItemAlpha
@@ -927,6 +928,7 @@ private fun MangaSummary(
         targetValue = if (expanded) 1f else 0f,
         label = "summary",
     )
+    val inlineCaret = LocalLayoutTokens.current.inlineDescriptionCaret
     var infoHeight by remember { mutableIntStateOf(0) }
     Layout(
         modifier = modifier.clipToBounds(),
@@ -969,7 +971,11 @@ private fun MangaSummary(
                 // scrim
                 val colors = listOf(Color.Transparent, MaterialTheme.colorScheme.background)
                 Box(
-                    modifier = Modifier.background(Brush.verticalGradient(colors = colors)),
+                    modifier = if (inlineCaret) {
+                        Modifier
+                    } else {
+                        Modifier.background(Brush.verticalGradient(colors = colors))
+                    },
                     contentAlignment = Alignment.Center,
                 ) {
                     val image = AnimatedImageVector.animatedVectorResource(R.drawable.anim_caret_down)
@@ -981,7 +987,11 @@ private fun MangaSummary(
                         // KMK -->
                         tint = MaterialTheme.colorScheme.primary, // KMK: onBackground
                         // KMK <--
-                        modifier = Modifier.background(Brush.radialGradient(colors = colors.asReversed())),
+                        modifier = if (inlineCaret) {
+                            Modifier
+                        } else {
+                            Modifier.background(Brush.radialGradient(colors = colors.asReversed()))
+                        },
                     )
                 }
             },
@@ -998,12 +1008,18 @@ private fun MangaSummary(
         val scrimPlaceable = scrim.single()
             .measure(Constraints.fixed(width = constraints.maxWidth, height = scrimHeight))
 
-        val currentHeight = shrunkHeight + ((heightDelta + scrimHeight) * animProgress).roundToInt()
-        layout(constraints.maxWidth, currentHeight) {
-            actualPlaceable.place(0, 0)
-
-            val scrimY = currentHeight - scrimHeight
-            scrimPlaceable.place(0, scrimY)
+        if (inlineCaret) {
+            val contentHeight = shrunkHeight + (heightDelta * animProgress).roundToInt()
+            layout(constraints.maxWidth, contentHeight + scrimHeight) {
+                actualPlaceable.place(0, 0)
+                scrimPlaceable.place(0, contentHeight)
+            }
+        } else {
+            val currentHeight = shrunkHeight + ((heightDelta + scrimHeight) * animProgress).roundToInt()
+            layout(constraints.maxWidth, currentHeight) {
+                actualPlaceable.place(0, 0)
+                scrimPlaceable.place(0, currentHeight - scrimHeight)
+            }
         }
     }
 }
