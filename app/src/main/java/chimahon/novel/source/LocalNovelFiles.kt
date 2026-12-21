@@ -56,11 +56,7 @@ object LocalNovelFiles {
      */
     fun findSourceEpub(context: Context, stableId: String): UniFile? {
         if (stableId.isBlank()) return null
-        val bookUni = publicRootUni(context)?.findFile(stableId)
-            ?.takeIf { it.isDirectory } ?: return null
-        return bookUni.listFiles()
-            ?.filter { it.isFile && it.name?.endsWith(".epub", ignoreCase = true) == true }
-            ?.maxByOrNull { it.length() }
+        return seriesFile(context, stableId)
     }
 
     /** A public book folder exists (any scheme) — light check, never extracts. */
@@ -84,7 +80,8 @@ object LocalNovelFiles {
     fun pruneUniDirToEpubs(dir: UniFile): Boolean = runCatching {
         var pruned = false
         dir.listFiles()
-            ?.filterNot { it.isFile && it.name?.endsWith(".epub", ignoreCase = true) == true }
+            ?.filterNot { it.isFile && (it.name?.endsWith(".epub", ignoreCase = true) == true ||
+                it.name?.lowercase() in setOf("cover.jpg", "cover.jpeg", "cover.png", "cover.webp")) }
             ?.forEach {
                 if (runCatching { it.delete() }.getOrDefault(false)) pruned = true
             }

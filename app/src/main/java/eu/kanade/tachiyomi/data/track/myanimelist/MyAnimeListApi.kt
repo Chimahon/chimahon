@@ -83,6 +83,33 @@ class MyAnimeListApi(
         }
     }
 
+    internal suspend fun findNovels(title: String): List<Pair<Int, String>> {
+        val url = "$BASE_API_URL/manga".toUri().buildUpon()
+            .appendQueryParameter("q", title.take(64))
+            .appendQueryParameter("limit", "40")
+            .appendQueryParameter("fields", "media_type")
+            .build()
+        val results = authClient.newCall(GET(url.toString())).awaitSuccess().use {
+            org.json.JSONObject(it.body.string()).getJSONArray("data")
+        }
+        return buildList {
+            for (i in 0 until results.length()) {
+                val node = results.getJSONObject(i).getJSONObject("node")
+                if (node.optString("media_type") in setOf("novel", "light_novel")) {
+                    add(node.getInt("id") to node.getString("title"))
+                }
+            }
+        }
+    }
+
+    internal suspend fun setNovelVolumes(mediaId: Int, volumes: Int) {
+        val form = FormBody.Builder().add("num_volumes_read", volumes.toString()).build()
+        val request = Request.Builder().url(mangaUrl(mediaId.toLong()).toString()).put(form).build()
+        authClient.newCall(request).awaitSuccess().use {
+            check(org.json.JSONObject(it.body.string()).getInt("num_volumes_read") == volumes)
+        }
+    }
+
     suspend fun search(query: String): List<TrackSearch> {
         return withIOContext {
             val url = "$BASE_API_URL/manga".toUri().buildUpon()

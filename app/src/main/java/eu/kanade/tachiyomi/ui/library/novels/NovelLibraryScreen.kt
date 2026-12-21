@@ -238,6 +238,29 @@ fun Screen.NovelLibraryScreen(
         }
     }
 
+    var seriesDetails by remember { mutableStateOf<chimahon.novel.data.BookMetadata?>(null) }
+    seriesDetails?.let { book ->
+        LocalSeriesDetails(book, onDismiss = { seriesDetails = null }) { stableId ->
+            val (dir, row) = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                val dir = chimahon.novel.source.LocalNovelFiles.ensureReadableDir(context, stableId)
+                val existing = screenModel.getLocalNovelId(stableId)
+                val row = existing ?: dir?.let {
+                    Injekt.get<chimahon.novel.interactor.RegisterLocalNovelHome>().register(stableId)
+                }
+                dir to row
+            }
+            if (dir == null) {
+                seriesDetails = null
+                context.toast("Select the EPUB to restore this book's files")
+                epubPicker.launch("application/epub+zip")
+            } else if (row == null && stableId != book.id) {
+                context.toast("Could not register this volume. Check the EPUB and try again.")
+            } else {
+                chimahon.novel.ui.reader.NovelReaderActivity.launch(context, dir, row)
+            }
+        }
+    }
+
     // Mirror manga library: back exits selection or clears search
     BackHandler(enabled = state.selectionMode || state.searchQuery != null) {
         when {
@@ -435,28 +458,7 @@ fun Screen.NovelLibraryScreen(
                 onClickBook = { item ->
                     when (item) {
                         is NovelLibraryItem.LocalBook -> {
-                            // Local books open the reader directly. Extract
-                            // first; anything without content prompts
-                            // re-import (the row survives file deletes).
-                            val tapScope = MainScope()
-                            tapScope.launch(Dispatchers.IO) {
-                                val bookDir = chimahon.novel.source.LocalNovelFiles
-                                    .ensureReadableDir(context, item.metadata.id)
-                                    ?: chimahon.novel.data.BookStorage
-                                        .getBookDirectory(context, item.metadata.id)
-                                val novelId = screenModel.getLocalNovelId(item.metadata.id)
-                                kotlinx.coroutines.withContext(Dispatchers.Main) {
-                                    // Content gate, not isDirectory: raw-EPUB-only
-                                    // folders exist but don't parse.
-                                    if (chimahon.novel.data.BookStorage.hasImportedBookContent(bookDir)) {
-                                        chimahon.novel.ui.reader.NovelReaderActivity
-                                            .launch(context, bookDir, novelId)
-                                    } else {
-                                        context.toast("Select the EPUB to restore this book's files")
-                                        epubPicker.launch("application/epub+zip")
-                                    }
-                                }
-                            }
+                            seriesDetails = item.metadata
                         }
                         is NovelLibraryItem.SourceNovel -> {
                             navigator.push(

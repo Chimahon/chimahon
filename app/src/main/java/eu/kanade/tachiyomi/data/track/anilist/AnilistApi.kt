@@ -292,6 +292,39 @@ class AnilistApi(val client: OkHttpClient, interceptor: AnilistInterceptor) {
         }
     }
 
+    private suspend fun novelRequest(query: String, variables: org.json.JSONObject): org.json.JSONObject {
+        val payload = org.json.JSONObject().put("query", query).put("variables", variables)
+        return authClient.newCall(POST(API_URL, body = payload.toString().toRequestBody(jsonMime)))
+            .awaitALSuccess().use { org.json.JSONObject(it.body.string()).getJSONObject("data") }
+    }
+
+    internal suspend fun findNovels(title: String): List<Pair<Int, String>> {
+        val query = $$"""
+            query ($title: String) {
+              Page(page: 1, perPage: 12) {
+                media(search: $title, type: MANGA, format: NOVEL) { id title { userPreferred } }
+              }
+            }
+        """.trimIndent()
+        val media = novelRequest(query, org.json.JSONObject().put("title", title))
+            .getJSONObject("Page").getJSONArray("media")
+        return List(media.length()) { i ->
+            val item = media.getJSONObject(i)
+            item.getInt("id") to item.getJSONObject("title").getString("userPreferred")
+        }
+    }
+
+    internal suspend fun setNovelVolumes(mediaId: Int, volumes: Int) {
+        val query = $$"""
+            mutation ($id: Int!, $volumes: Int!) {
+              SaveMediaListEntry(mediaId: $id, progressVolumes: $volumes) { progressVolumes }
+            }
+        """.trimIndent()
+        val variables = org.json.JSONObject().put("id", mediaId).put("volumes", volumes)
+        val entry = novelRequest(query, variables).getJSONObject("SaveMediaListEntry")
+        check(entry.getInt("progressVolumes") == volumes)
+    }
+
     suspend fun search(search: String): List<TrackSearch> {
         return withIOContext {
             val query = $$"""

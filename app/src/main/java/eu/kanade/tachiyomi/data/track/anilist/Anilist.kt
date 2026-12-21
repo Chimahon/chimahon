@@ -50,6 +50,11 @@ class Anilist(id: Long) : BaseTracker(id, "AniList"), DeletableTracker, AnimeTra
 
     private val api by lazy { AnilistApi(client, interceptor) }
 
+    internal suspend fun findNovels(title: String) = api.findNovels(title)
+
+    internal suspend fun setNovelVolumes(mediaId: Int, volumes: Int) = api.setNovelVolumes(mediaId, volumes)
+
+
     override val supportsReadingDates: Boolean = true
 
     override val supportsPrivateTracking: Boolean = true

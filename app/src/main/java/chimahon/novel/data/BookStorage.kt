@@ -158,7 +158,9 @@ object BookStorage {
             loadStoredBookUniDirs(context, uniRoot, rowsByFolder, covered, epubFolders)
         }.orEmpty()
         return (fileStored + uniStored)
-            .groupBy { bookIdentityKey(it.metadata) }
+            .groupBy {
+                if (it.metadata.id in epubFolders) "local:${it.metadata.id}" else bookIdentityKey(it.metadata)
+            }
             .map { (_, dupes) ->
                 if (dupes.size == 1) {
                     dupes.first().metadata

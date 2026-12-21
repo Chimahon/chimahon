@@ -47,6 +47,11 @@ class MyAnimeList(id: Long) : BaseTracker(id, "MyAnimeList"), DeletableTracker, 
     private val interceptor by lazy { MyAnimeListInterceptor(this) }
     private val api by lazy { MyAnimeListApi(id, client, interceptor) }
 
+    internal suspend fun findNovels(title: String) = api.findNovels(title)
+
+    internal suspend fun setNovelVolumes(mediaId: Int, volumes: Int) = api.setNovelVolumes(mediaId, volumes)
+
+
     override val supportsReadingDates: Boolean = true
 
     override fun getLogo() = R.drawable.brand_myanimelist
