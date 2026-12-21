@@ -431,6 +431,23 @@
             android:foregroundServiceType="dataSync" />
 
         <service
+            android:name=".ui.dictionary.ScreenLookupAssistant"
+            android:exported="true"
+            android:permission="android.permission.BIND_VOICE_INTERACTION">
+            <intent-filter>
+                <action android:name="android.service.voice.VoiceInteractionService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.voice_interaction"
+                android:resource="@xml/screen_lookup_assistant" />
+        </service>
+
+        <service
+            android:name=".ui.dictionary.ScreenLookupSessionService"
+            android:exported="true"
+            android:permission="android.permission.BIND_VOICE_INTERACTION" />
+
+        <service
             android:name=".ui.dictionary.ScreenLookupService"
             android:exported="false"
             android:foregroundServiceType="mediaProjection" />

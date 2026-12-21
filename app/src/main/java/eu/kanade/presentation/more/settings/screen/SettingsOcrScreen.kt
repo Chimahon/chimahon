@@ -292,6 +292,17 @@ object SettingsOcrScreen : SearchableSettings {
             Preference.PreferenceGroup(
                 title = stringResource(MR.strings.pref_category_screen_overlay),
                 preferenceItems = persistentListOf(
+                    Preference.PreferenceItem.TextPreference(
+                        title = "Use screen OCR as digital assistant",
+                        subtitle = "Replaces your current assistant. Allow screenshots in Android settings, then use your assistant gesture for a one-time lookup.",
+                        onClick = {
+                            val intent = android.content.Intent(android.provider.Settings.ACTION_VOICE_INPUT_SETTINGS)
+                            if (intent.resolveActivity(context.packageManager) == null) {
+                                intent.action = android.provider.Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS
+                            }
+                            context.startActivity(intent)
+                        },
+                    ),
                     Preference.PreferenceItem.SliderPreference(
                         value = ocrButtonSize,
                         title = stringResource(MR.strings.pref_dict_ocr_button_size),
