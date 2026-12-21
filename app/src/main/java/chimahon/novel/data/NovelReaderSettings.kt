@@ -124,6 +124,17 @@ class NovelReaderSettings(private val context: Context, private val namespace: S
     }
 
 
+    val wallpaper = dataStore.data.map { it[keys.WALLPAPER].orEmpty() }
+    val wallpaperOpacity = dataStore.data.map { it[keys.WALLPAPER_OPACITY] ?: 30 }
+
+    suspend fun setWallpaper(uri: String) {
+        dataStore.edit { it[keys.WALLPAPER] = uri }
+    }
+
+    suspend fun setWallpaperOpacity(percent: Int) {
+        dataStore.edit { it[keys.WALLPAPER_OPACITY] = percent.coerceIn(0, 100) }
+    }
+
     val customBackgroundColor: Flow<Int> = dataStore.data.map { prefs ->
         prefs[keys.CUSTOM_BACKGROUND_COLOR] ?: 0xFFF2E2C9.toInt()
     }
@@ -603,6 +614,8 @@ class NovelReaderSettings(private val context: Context, private val namespace: S
     private inner class PreferencesKeys {
         val THEME = stringKey("theme")
         val SYSTEM_LIGHT_SEPIA = booleanKey("system_light_sepia")
+        val WALLPAPER = stringKey("reader_wallpaper")
+        val WALLPAPER_OPACITY = intKey("reader_wallpaper_opacity")
         val CUSTOM_BACKGROUND_COLOR = intKey("custom_background_color")
         val CUSTOM_TEXT_COLOR = intKey("custom_text_color")
         val customThemes = stringKey("custom_themes")
