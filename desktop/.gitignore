@@ -2,7 +2,6 @@ build/
 .gradle/
 .kotlin/
 native-build/out/
-!buildSrc/src/**/build/
+!build-logic/src/**/build/
 !docs/
 !docs/**
-!i18n/README.md

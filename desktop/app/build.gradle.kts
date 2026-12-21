@@ -1,0 +1,994 @@
+import chimahon.build.CheckAndroidLinkageTask
+import chimahon.build.PatchCoilJvmTask
+import chimahon.build.PatchMokoJvmTask
+import chimahon.build.PatchWorkJvmTask
+import chimahon.build.desktopJarCompileOnly
+import chimahon.build.desktopJarImpl
+import chimahon.build.mihonDir
+import java.util.Properties
+
+// Runnable Compose Desktop module: compiles upstream Chimahon sources directly
+// from mihonDir() against Compose Multiplatform desktop plus desktop leaves.
+plugins {
+    kotlin("multiplatform")
+    id("org.jetbrains.kotlin.plugin.compose")
+    id("org.jetbrains.kotlin.plugin.serialization")
+    id("chimahon.desktop.aar-bridge")
+}
+
+// Compiles the real app sources from appdesktop plus the desktop host
+// sources below; all Mihon modules are project dependencies.
+kotlin {
+    jvm()
+
+    compilerOptions {
+        freeCompilerArgs.addAll(
+            "-jvm-target=17",
+            "-opt-in=androidx.compose.animation.ExperimentalAnimationApi",
+            "-opt-in=androidx.compose.foundation.ExperimentalFoundationApi",
+            "-opt-in=androidx.compose.foundation.layout.ExperimentalLayoutApi",
+            "-opt-in=androidx.compose.material3.ExperimentalMaterial3Api",
+            "-opt-in=androidx.compose.material3.ExperimentalMaterial3ExpressiveApi",
+            "-opt-in=androidx.compose.ui.ExperimentalComposeUiApi",
+            "-opt-in=kotlinx.coroutines.ExperimentalCoroutinesApi",
+            "-opt-in=kotlinx.coroutines.InternalCoroutinesApi",
+            "-opt-in=kotlinx.coroutines.FlowPreview",
+            "-opt-in=kotlinx.serialization.ExperimentalSerializationApi",
+            "-Xannotation-default-target=param-property",
+        )
+    }
+
+    sourceSets {
+        val jvmMain by getting {
+            kotlin {
+                val mihon = mihonDir()
+                val appExcludes = arrayOf(
+                    "eu/kanade/tachiyomi/extension/util/ExtensionLoader.kt",
+                    "eu/kanade/tachiyomi/extension/util/ExtensionInstaller.kt",
+                    // Desktop-specific model URLs, platform binaries, and native
+                    // ScreenAI/Paddle loaders replace the Android ABI implementations.
+                    "eu/kanade/tachiyomi/data/ocr/ModelDownloader.kt",
+                    // Android activity shell replaced by the desktop host leaf
+                    // in src/jvmMain (same FQCN; viewers/VM unchanged).
+                    "eu/kanade/tachiyomi/ui/reader/ReaderActivity.kt",
+                    // Mobile APK installers are meaningless on desktop (extensions
+                    // install by direct JVM loading); their whole chain is out,
+                    // including the Shizuku shell service that needed the
+                    // IShellInterface AIDL stub.
+                    "eu/kanade/tachiyomi/extension/installer/ShizukuInstaller.kt",
+                    "eu/kanade/tachiyomi/extension/installer/PackageInstallerInstaller.kt",
+                    "eu/kanade/tachiyomi/extension/installer/Installer.kt",
+                    "eu/kanade/tachiyomi/extension/util/ExtensionInstallService.kt",
+                    "eu/kanade/tachiyomi/extension/util/ExtensionInstallActivity.kt",
+                    "eu/kanade/tachiyomi/animeextension/util/AnimeExtensionInstaller.kt",
+                    // Android PackageManager-based scanning replaced by the
+                    // desktop bundle loader leaf (same FQCN object).
+                    "eu/kanade/tachiyomi/animeextension/util/AnimeExtensionLoader.kt",
+                    // Desktop leaf resolves host font paths (Skia FontMgr) before
+                    // the JNI openDocument call; upstream /system/fonts paths do
+                    // not exist on desktop (same FQCN in src/jvmMain).
+                    "chimahon/nativeepub/NativeEpub.kt",
+                    // No embedded WebView engine on PC: leaf opens the default browser.
+                    "eu/kanade/tachiyomi/ui/webview/WebViewScreen.kt",
+                    "mihon/app/shizuku/ShellInterface.kt",
+                )
+                srcDir(mihon.resolve("app/src/main/java")).exclude(*appExcludes)
+                srcDir(mihon.resolve("presentation-core/src/main/java"))
+                srcDir(mihon.resolve("presentation-widget/src/main/java"))
+                srcDir(mihon.resolve("flagkit/src/main/java"))
+                srcDir(mihon.resolve("chimahon/src/main/java"))
+                srcDir("src/jvmMain/kotlin")
+                srcDir(layout.buildDirectory.dir("generated/desktop-stubs").get().asFile)
+            }
+            dependencies {
+                implementation(project(":desktop:bridges:core"))
+                implementation(project(":desktop:bridges:data"))
+                implementation(project(":desktop:bridges:i18n"))
+                implementation(project(":desktop:bridges:i18n-sy"))
+                implementation(project(":desktop:bridges:i18n-ank"))
+                implementation(project(":desktop:bridges:i18n-kmk"))
+                // Compile directly against :desktop:android-shims's android.*/org.json.*/desktopand.*
+                // API jar (excluding runtime-only androidx.*/tachiyomi.* overrides so they
+                // do not shadow full AndroidX/decoder AAR signatures at compile time).
+                compileOnly(project(":desktop:android-shims", configuration = "bridgeApiElements"))
+                runtimeOnly(project(":desktop:android-shims"))
+
+                val composeDesktopOs = run {
+                    val os = System.getProperty("os.name").lowercase()
+                    val arch = System.getProperty("os.arch").lowercase()
+                    val isArm = arch.contains("aarch64") || arch.contains("arm64")
+                    when {
+                        os.contains("win") -> if (isArm) "windows-arm64" else "windows-x64"
+                        os.contains("mac") -> if (isArm) "macos-arm64" else "macos-x64"
+                        else -> if (isArm) "linux-arm64" else "linux-x64"
+                    }
+                }
+                val composeDesktopVersion = "1.12.2"
+                implementation("org.jetbrains.compose.desktop:desktop-jvm-$composeDesktopOs:$composeDesktopVersion")
+                implementation("org.jetbrains.compose.material3:material3:1.9.0")
+                implementation("org.jetbrains.compose.material:material-icons-extended:1.7.3")
+                implementation("org.jetbrains.compose.foundation:foundation:$composeDesktopVersion")
+                implementation("org.jetbrains.compose.animation:animation:$composeDesktopVersion")
+                implementation(desktopLibs.composeRuntimeDesktop)
+
+                // Voyager (desktop variants resolved via the version catalog)
+                implementation(libs.voyager.navigator)
+                implementation(libs.voyager.screenmodel)
+                implementation(libs.voyager.tab.navigator)
+                implementation(libs.voyager.transitions)
+
+                // Coil: Android AAR jars provide the ImageLoader/AsyncImage surface
+                // Chimahon compiles against (Context-based). JVM module variants are
+                // intentionally NOT depended on: they shadow SingletonImageLoader
+                // with the PlatformContext signature and break at runtime.
+                desktopJarImpl(desktopLibs.ioCoilKtCoil3CoilAndroid, "aar")
+                desktopJarImpl(desktopLibs.ioCoilKtCoil3CoilComposeAndroid, "aar")
+                desktopJarImpl(desktopLibs.ioCoilKtCoil3CoilComposeCoreAndroid, "aar")
+                desktopJarCompileOnly(desktopLibs.devIcerockMokoResourcesAndroid, "aar")
+                desktopJarImpl(desktopLibs.ioCoilKtCoil3CoilCoreAndroid, "aar")
+                desktopJarImpl(desktopLibs.ioCoilKtCoil3CoilNetworkCoreAndroid, "aar")
+                desktopJarImpl(desktopLibs.ioCoilKtCoil3CoilNetworkOkhttpAndroid, "aar")
+                desktopJarImpl(desktopLibs.ioCoilKtCoil3CoilSvgAndroid, "aar")
+
+                implementation(kotlinx.coroutines.core)
+                implementation(desktopLibs.coroutinesSwing)
+                implementation(kotlinx.serialization.json)
+                implementation(kotlinx.serialization.protobuf)
+                implementation(kotlinx.serialization.xml)
+                implementation(libs.markdown.core)
+                val mc = libs.markdown.coil.get()
+                implementation("${mc.group}:${mc.name}:${mc.version}") {
+                    exclude(group = "io.coil-kt.coil3")
+                }
+                implementation(libs.compose.grid)
+                implementation(kotlinx.coroutines.guava)
+
+                implementation(libs.rxjava)
+                implementation(libs.jsoup)
+                desktopJarImpl(desktopLibs.comSquareupLogcatLogcatAndroid, "aar")
+                implementation(desktopLibs.jspecify)
+                desktopJarImpl(desktopLibs.comElvishewXlog, "aar")
+                desktopJarImpl(desktopLibs.androidxPreferencePreference, "aar")
+                desktopJarImpl(desktopLibs.androidxPreferencePreferenceKtx, "aar")
+                desktopJarImpl(desktopLibs.comGithubYomihonImageDecoder, "aar")
+                desktopJarImpl(desktopLibs.androidxExifinterfaceExifinterface, "aar")
+                desktopJarImpl(desktopLibs.comGithubDiegopyl1209TorrentserverAniyomi, "aar")
+                implementation(androidx.annotation)
+                // Real Injekt runtime: the TeaVM-patched API collapses all generic
+                // type keys to Object, which breaks JVM DI (infinite recursion).
+                implementation(desktopLibs.injektApi)
+                implementation(desktopLibs.injektCore)
+                implementation(desktopLibs.okhttpJvm)
+                // dex2jvm built from pinned source (:desktop:dex2jvm subproject, Apache-2.0)
+                // for APK-only extension repos; see desktop/extension/ApkConverter.kt.
+                implementation(project(":desktop:dex2jvm"))
+                // Keiyoushi extension sources reference okhttp3.zstd.Zstd directly.
+                implementation(libs.okhttp.zstd)
+                implementation(desktopLibs.kxml2)
+                desktopJarImpl(desktopLibs.comGithubTachiyomiorgDirectionalViewPager, "aar")
+                // SQLDelight desktop driver (real AppModule databases on JDBC SQLite).
+                implementation(desktopLibs.sqldelightJdbcDriver)
+                implementation(desktopLibs.sqldelightSqliteDriver)
+                implementation(desktopLibs.sqliteJdbc)
+                desktopJarImpl(desktopLibs.comGithubKomikkuAppUniFile, "aar")
+                desktopJarImpl(desktopLibs.androidxArchCoreCoreRuntime, "aar")
+                desktopJarImpl(desktopLibs.androidxArchCoreCoreCommon)
+                desktopJarImpl(desktopLibs.comSquareupOkhttp3LoggingInterceptor)
+                desktopJarImpl(desktopLibs.comGithubA914GowthamComposeRatingbar, "aar")
+                desktopJarImpl(desktopLibs.comMikepenzAboutlibrariesComposeCoreAndroid, "aar")
+                desktopJarImpl(desktopLibs.comMikepenzAboutlibrariesComposeM3Android, "aar")
+                desktopJarImpl(desktopLibs.comMikepenzAboutlibrariesCoreAndroid, "aar")
+                desktopJarCompileOnly(desktopLibs.androidxActivityActivity, "aar")
+                desktopJarImpl(desktopLibs.androidxActivityActivityCompose, "aar")
+                desktopJarCompileOnly(desktopLibs.androidxActivityActivityKtx, "aar")
+                desktopJarImpl(desktopLibs.comVanniktechAndroidImageCropper, "aar")
+                desktopJarImpl(desktopLibs.comGithubSohilsayedAniyomiMpvLib, "aar")
+                desktopJarImpl(desktopLibs.androidxAnnotationAnnotationExperimental, "aar")
+                desktopJarImpl(desktopLibs.devRikkaShizukuApi, "aar")
+                desktopJarImpl(desktopLibs.androidxAppcompatAppcompat, "aar")
+                desktopJarImpl(desktopLibs.androidxAppcompatAppcompatResources, "aar")
+                desktopJarImpl(desktopLibs.androidxBiometricBiometric, "aar")
+                desktopJarImpl(desktopLibs.androidxBiometricBiometricKtx, "aar")
+                desktopJarImpl(desktopLibs.androidxCardviewCardview, "aar")
+                desktopJarImpl(desktopLibs.comGithubSohilsayedChimahonFfmpeg, "aar")
+                desktopJarImpl(desktopLibs.ioCoilKtCoil3CoilGif, "aar")
+                desktopJarImpl(desktopLibs.androidxCollectionCollectionJvm)
+                desktopJarImpl(desktopLibs.comGithubSkydovesColorpickerComposeAndroid, "aar")
+                desktopJarImpl(desktopLibs.ioGithubKevinnzouComposeWebview, "aar")
+                desktopJarImpl(desktopLibs.orgConscryptConscryptAndroid, "aar")
+                desktopJarImpl(desktopLibs.androidxConstraintlayoutConstraintlayout, "aar")
+                desktopJarImpl(desktopLibs.androidxConstraintlayoutConstraintlayoutComposeAndroid, "aar")
+                desktopJarImpl(desktopLibs.androidxCoreCore, "aar")
+                desktopJarImpl(desktopLibs.androidxCoreCoreKtx, "aar")
+                desktopJarImpl(desktopLibs.androidxCoreCoreSplashscreen, "aar")
+                desktopJarImpl(desktopLibs.androidxDatastoreDatastoreAndroid, "aar")
+                desktopJarImpl(desktopLibs.androidxDatastoreDatastoreCoreAndroid, "aar")
+                desktopJarImpl(desktopLibs.androidxDatastoreDatastorePreferencesAndroid, "aar")
+                desktopJarImpl(desktopLibs.androidxDatastoreDatastorePreferencesCoreAndroid, "aar")
+                desktopJarImpl(desktopLibs.androidxDynamicanimationDynamicanimation, "aar")
+                desktopJarImpl(desktopLibs.comJakewhartonDisklrucache)
+                desktopJarImpl(desktopLibs.euDavideaFlexibleAdapter, "aar")
+                desktopJarImpl(desktopLibs.androidxFragmentFragment, "aar")
+                desktopJarImpl(desktopLibs.androidxFragmentFragmentKtx, "aar")
+                desktopJarImpl(desktopLibs.comGoogleApiClientGoogleApiClient)
+                desktopJarImpl(desktopLibs.androidxGlanceGlance, "aar")
+                desktopJarImpl(desktopLibs.androidxGlanceGlanceAppwidget, "aar")
+                desktopJarImpl(desktopLibs.comGoogleApisGoogleApiServicesDrive)
+                desktopJarImpl(desktopLibs.comGoogleHttpClientGoogleHttpClient)
+                desktopJarImpl(desktopLibs.comGoogleOauthClientGoogleOauthClient)
+                desktopJarImpl(desktopLibs.comGoogleCodeGsonGson)
+                desktopJarImpl(desktopLibs.comGoogleHttpClientGoogleHttpClientGson)
+                desktopJarImpl(desktopLibs.comGoogleGuavaGuava)
+                desktopJarImpl(desktopLibs.devChrisbanesHazeHazeAndroid, "aar")
+                desktopJarImpl(desktopLibs.orgApacheHttpcomponentsHttpclient)
+                desktopJarImpl(desktopLibs.orgApacheHttpcomponentsHttpcore)
+                desktopJarImpl(desktopLibs.comGithubMihonappInjekt)
+                desktopJarImpl(desktopLibs.orgJetbrainsMarkdownJvm)
+                desktopJarImpl(desktopLibs.androidxInterpolatorInterpolator, "aar")
+                desktopJarImpl(desktopLibs.comGoogleJ2objcJ2objcAnnotations)
+                implementation(kotlinx.immutables)
+                desktopJarImpl(desktopLibs.androidxLifecycleLifecycleCommonJvm)
+                desktopJarImpl(desktopLibs.androidxLifecycleLifecycleProcess, "aar")
+                desktopJarCompileOnly(desktopLibs.androidxLifecycleLifecycleRuntimeAndroid, "aar")
+                desktopJarCompileOnly(desktopLibs.androidxLifecycleLifecycleRuntimeComposeAndroid, "aar")
+                desktopJarCompileOnly(desktopLibs.androidxLifecycleLifecycleRuntimeKtxAndroid, "aar")
+                desktopJarCompileOnly(desktopLibs.androidxLifecycleLifecycleViewmodelAndroid, "aar")
+                desktopJarCompileOnly(desktopLibs.androidxLifecycleLifecycleViewmodelComposeAndroid, "aar")
+                desktopJarCompileOnly(desktopLibs.androidxLifecycleLifecycleViewmodelSavedstateAndroid, "aar")
+                desktopJarImpl(desktopLibs.comGoogleAiEdgeLitertLitertApi, "aar")
+                desktopJarImpl(desktopLibs.androidxLifecycleLifecycleLivedata, "aar")
+                desktopJarImpl(desktopLibs.androidxLifecycleLifecycleLivedataCore, "aar")
+                desktopJarImpl(desktopLibs.androidxLifecycleLifecycleLivedataCoreKtx, "aar")
+                desktopJarImpl(desktopLibs.androidxLifecycleLifecycleLivedataKtx, "aar")
+                desktopJarImpl(desktopLibs.androidxLocalbroadcastmanagerLocalbroadcastmanager, "aar")
+                desktopJarImpl(desktopLibs.comGoogleAndroidMaterialMaterial, "aar")
+                desktopJarImpl(desktopLibs.comMaterialkolorMaterialColorUtilitiesAndroid, "aar")
+                desktopJarImpl(desktopLibs.comMaterialkolorMaterialKolorAndroid, "aar")
+                desktopJarImpl(desktopLibs.ioGithubFornewidMaterialMotionComposeCoreAndroid, "aar")
+                desktopJarImpl(desktopLibs.meZhanghaiAndroidMaterialratingbarLibrary, "aar")
+                desktopJarCompileOnly(desktopLibs.androidxComposeMaterialMaterialRippleAndroid, "aar")
+                desktopJarImpl(desktopLibs.androidxMediaMedia, "aar")
+                desktopJarImpl(desktopLibs.androidxMediarouterMediarouter, "aar")
+                desktopJarImpl(desktopLibs.orgNanohttpdNanohttpd)
+                desktopJarCompileOnly(desktopLibs.androidxNavigationNavigationComposeAndroid, "aar")
+                desktopJarImpl(desktopLibs.androidxNavigationeventNavigationeventAndroid, "aar")
+                desktopJarImpl(desktopLibs.androidxNavigationeventNavigationeventComposeAndroid, "aar")
+                desktopJarImpl(desktopLibs.comGithubTeamNewPipeNewPipeExtractor)
+                // okhttp-android intentionally not used: the JVM variant
+                // (desktopLibs.okhttpJvm above) provides the desktop platform.
+                desktopJarImpl(desktopLibs.androidxPagingPagingCommonAndroid, "aar")
+                desktopJarImpl(desktopLibs.androidxPagingPagingComposeAndroid, "aar")
+                desktopJarImpl(desktopLibs.androidxPalettePalette, "aar")
+                desktopJarImpl(desktopLibs.comGithubChrisbanesPhotoView, "aar")
+                desktopJarImpl(desktopLibs.comGoogleAndroidGmsPlayServicesBase, "aar")
+                desktopJarImpl(desktopLibs.comGoogleAndroidGmsPlayServicesBasement, "aar")
+                desktopJarImpl(desktopLibs.comGoogleAndroidGmsPlayServicesCast, "aar")
+                desktopJarImpl(desktopLibs.comGoogleAndroidGmsPlayServicesCastFramework, "aar")
+                desktopJarImpl(desktopLibs.comGoogleAndroidGmsPlayServicesTasks, "aar")
+                desktopJarImpl(desktopLibs.androidxProfileinstallerProfileinstaller, "aar")
+                desktopJarImpl(desktopLibs.devRikkaShizukuProvider, "aar")
+                // Novel LNReader plugins run on QuickJS (upstream NovelPluginRuntime);
+                // KMP root resolves the JVM variant with desktop natives.
+                implementation(libs.quickjs.kt)
+                desktopJarImpl(desktopLibs.androidxRecyclerviewRecyclerview, "aar")
+                desktopJarImpl(desktopLibs.shCalvinReorderableReorderableAndroid, "aar")
+                desktopJarImpl(desktopLibs.comGithubRequerySqliteAndroid, "aar")
+                desktopJarImpl(desktopLibs.comMohamedrejebRicheditorRicheditorComposeAndroid, "aar")
+                desktopJarCompileOnly(desktopLibs.androidxSavedstateSavedstateAndroid, "aar")
+                desktopJarCompileOnly(desktopLibs.androidxSavedstateSavedstateComposeAndroid, "aar")
+                desktopJarCompileOnly(desktopLibs.androidxSavedstateSavedstateKtx, "aar")
+                desktopJarImpl(desktopLibs.ioGithub2307vivekSeeker, "aar")
+                desktopJarImpl(desktopLibs.appCashSqldelightCoroutinesExtensionsJvm)
+                desktopJarImpl(desktopLibs.androidxSqliteSqliteAndroid, "aar")
+                desktopJarImpl(desktopLibs.androidxSqliteSqliteFrameworkAndroid, "aar")
+                desktopJarImpl(desktopLibs.androidxSqliteSqliteKtx, "aar")
+                desktopJarImpl(desktopLibs.comGithubTachiyomiorgSubsamplingScaleImageView, "aar")
+                desktopJarImpl(desktopLibs.comAallamSimilarityStringSimilarityKotlinJvm)
+                desktopJarImpl(desktopLibs.meSaketSwipeSwipeJvm)
+                desktopJarImpl(desktopLibs.comJakewhartonTimberTimber, "aar")
+                desktopJarImpl(desktopLibs.ioGithubYubyfTruetypeparserLight, "aar")
+                desktopJarImpl(desktopLibs.androidxVersionedparcelableVersionedparcelable, "aar")
+                desktopJarImpl(desktopLibs.androidxViewpagerViewpager, "aar")
+                desktopJarImpl(desktopLibs.androidxWorkWorkRuntime, "aar")
+                desktopJarImpl(desktopLibs.androidxWorkWorkRuntimeKtx, "aar")
+                desktopJarImpl(desktopLibs.comJourneyappsZxingAndroidEmbedded, "aar")
+            }
+        }
+    }
+}
+
+configurations.configureEach {
+    resolutionStrategy {
+        force("com.squareup.okio:okio-jvm:3.17.0")
+        force("com.squareup.okio:okio:3.17.0")
+    }
+}
+configurations.named("jvmCompileClasspath") {
+    exclude(group = "dev.icerock.moko", module = "resources")
+    exclude(group = "dev.icerock.moko", module = "resources-jvm")
+}
+
+// JVM Coil jars first at runtime: JVM compose variants call
+// SingletonImageLoader.get(PlatformContext); Android Coil jars (compile
+// surface for Chimahon code) follow for the remaining classes. The two
+// patched jars are generated from the catalog-resolved JVM artifacts by
+// PatchCoilJvmTask (buildSrc) — no checked-in patched jars, no cache paths.
+// Desktop lifecycle/ViewModel runtime jars: the app compiles against the
+// Android compileOnly artifacts, while runtime uses the KMP JVM variants.
+val coilCoreRuntime = configurations.create("coilCoreRuntime") {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+    isTransitive = false
+}
+val coilJvmRuntime = configurations.create("coilJvmRuntime") {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+    isTransitive = false
+}
+val coilOtherRuntime = configurations.create("coilOtherRuntime") {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+}
+val lifecycleRuntime = configurations.create("lifecycleRuntime") {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+}
+val mokoJvmRuntime = configurations.create("mokoJvmRuntime") {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+    isTransitive = false
+}
+val workRuntimeClasspath = configurations.create("workRuntimeClasspath") {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+    isTransitive = false
+}
+val sqliteJdbcRuntime = configurations.create("sqliteJdbcRuntime") {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+    isTransitive = false
+}
+dependencies {
+    add("coilCoreRuntime", desktopLibs.coilCoreJvm)
+    add("coilJvmRuntime", desktopLibs.coilJvm)
+    add("coilOtherRuntime", desktopLibs.coilComposeJvm)
+    add("coilOtherRuntime", desktopLibs.coilComposeCoreJvm)
+    add("coilOtherRuntime", desktopLibs.coilNetworkCoreJvm)
+    add("coilOtherRuntime", desktopLibs.coilNetworkOkhttpJvm)
+    add("lifecycleRuntime", desktopLibs.savedstate)
+    add("lifecycleRuntime", desktopLibs.lifecycleViewmodelSavedstate)
+    add("lifecycleRuntime", desktopLibs.lifecycleRuntimeCompose)
+    add("lifecycleRuntime", desktopLibs.lifecycleViewmodel)
+    add("mokoJvmRuntime", libs.moko.core)
+    add("workRuntimeClasspath", desktopLibs.androidxWorkWorkRuntime.get().let { "${it.group}:${it.name}:${it.version}@aar" })
+    add("sqliteJdbcRuntime", desktopLibs.sqliteJdbc)
+}
+
+val patchCoilCore by tasks.registering(PatchCoilJvmTask::class) {
+    inputJar.fileProvider(coilCoreRuntime.elements.map { elems ->
+        elems.single { it.asFile.name.startsWith("coil-core-jvm-") }.asFile
+    })
+    outputJar.set(layout.buildDirectory.file("generated/coil/coil-core-jvm-patched.jar"))
+}
+val patchCoilJvm by tasks.registering(PatchCoilJvmTask::class) {
+    inputJar.fileProvider(coilJvmRuntime.elements.map { elems ->
+        elems.single { it.asFile.name == "coil-jvm-3.5.0.jar" }.asFile
+    })
+    outputJar.set(layout.buildDirectory.file("generated/coil/coil-jvm-patched.jar"))
+}
+val patchMokoJvm by tasks.registering(PatchMokoJvmTask::class) {
+    inputJar.fileProvider(mokoJvmRuntime.elements.map { elems ->
+        elems.single { it.asFile.name.startsWith("resources-jvm-") }.asFile
+    })
+    outputJar.set(layout.buildDirectory.file("generated/moko/resources-jvm-patched.jar"))
+}
+val patchWorkJvm by tasks.registering(PatchWorkJvmTask::class) {
+    inputJar.fileProvider(workRuntimeClasspath.elements.map { elems ->
+        elems.single { it.asFile.name.startsWith("work-runtime-") }.asFile
+    })
+    outputJar.set(layout.buildDirectory.file("generated/work/work-runtime-patched.jar"))
+}
+
+val checkAndroidLinkage by tasks.registering(CheckAndroidLinkageTask::class) {
+    group = "verification"
+    description = "Verifies via ASM bytecode scan that all android.*/dalvik.*/javax.microedition.* APIs referenced by app and desktop project modules exist in :desktop:android-shims."
+    dependsOn(
+        "compileKotlinJvm",
+        ":desktop:android-shims:compileJava",
+        ":desktop:bridges:core:desktopJar",
+        ":desktop:bridges:data:desktopJar",
+    )
+    val main = kotlin.targets.getByName("jvm").compilations.getByName("main")
+    scanTargets.from(
+        main.output.classesDirs,
+        project(":desktop:bridges:core").tasks.named("desktopJar"),
+        project(":desktop:bridges:data").tasks.named("desktopJar"),
+    )
+    desktopandClasses.from(project(":desktop:android-shims").layout.buildDirectory.dir("classes/java/main"))
+    supportJars.from(main.compileDependencyFiles)
+    reportFile.set(layout.buildDirectory.file("reports/android-linkage.txt"))
+}
+
+tasks.named("check") {
+    dependsOn(checkAndroidLinkage)
+}
+
+// Only the direct artifact jars are prepended. Transitives must not shadow
+// the app's declared deps (older coroutines from lifecycle breaks
+// runBlockingK$default linkage; Coil transitives would load a second Skia
+// native and crash the JVM).
+val lifecycleRuntimeFiles = lifecycleRuntime.elements.map { elems ->
+    elems.map { it.asFile }.filter { file ->
+        listOf(
+            "savedstate-desktop",
+            "lifecycle-common-jvm",
+            "lifecycle-runtime-desktop",
+            "lifecycle-runtime-compose-desktop",
+            "lifecycle-viewmodel-desktop",
+            "lifecycle-viewmodel-savedstate-desktop",
+        ).any { file.name.startsWith(it) }
+    }
+}
+val coilOtherFiles = coilOtherRuntime.elements.map { elems ->
+    elems.map { it.asFile }.filter {
+        it.name.startsWith("coil-") &&
+            !it.name.startsWith("coil-core-jvm-") &&
+            !it.name.startsWith("coil-jvm-")
+    }
+}
+
+// Patched libmpv + libplayer for this desktop OS, resolved at build time from
+// the aniyomi-mpv-lib fork's release (same tag as the Android AAR; built by the
+// fork's CI from its own buildscripts). Bundled into native/ by prepareRelease.
+val desktopOsName = System.getProperty("os.name").lowercase()
+val mpvDesktopClassifier = when {
+    desktopOsName.contains("win") -> "windows-x86_64"
+    desktopOsName.contains("mac") -> null
+    else -> "linux-x86_64"
+}
+val mpvDesktopNative by configurations.creating {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+    isTransitive = false
+    description = "Desktop MPV natives (libmpv + libplayer) from the fork release."
+}
+if (mpvDesktopClassifier != null) {
+    dependencies.add(
+        mpvDesktopNative.name,
+        "io.github.chimahon:mpv-desktop:${desktopLibs.versions.vmpvDesktop.get()}:$mpvDesktopClassifier@zip",
+    )
+}
+val mpvDesktopDir = layout.buildDirectory.dir("mpv-desktop")
+val hasMpvDesktop = mpvDesktopClassifier != null
+val extractMpvDesktop = tasks.register<Sync>("extractMpvDesktop") {
+    group = "build setup"
+    description = "Unpacks the resolved mpv-desktop release asset into build/mpv-desktop."
+    enabled = hasMpvDesktop
+    if (hasMpvDesktop) {
+        from(mpvDesktopNative.files.map { zipTree(it) })
+    }
+    into(mpvDesktopDir)
+}
+val mpvAssetsAar by configurations.creating {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+    isTransitive = false
+    description = "aniyomi-mpv-lib AAR for extracting cacert.pem and subfont.ttf."
+}
+dependencies.add(
+    mpvAssetsAar.name,
+    desktopLibs.comGithubSohilsayedAniyomiMpvLib.get().let { "${it.group}:${it.name}:${it.version}@aar" },
+)
+val mpvAssetsDir = layout.buildDirectory.dir("mpv-assets")
+val extractMpvAssets = tasks.register<Sync>("extractMpvAssets") {
+    group = "build setup"
+    description = "Extracts cacert.pem and subfont.ttf from aniyomi-mpv-lib AAR."
+    val aarFile = mpvAssetsAar.files.single()
+    from(zipTree(aarFile)) {
+        include("assets/cacert.pem", "assets/subfont.ttf")
+        eachFile { path = name }
+        includeEmptyDirs = false
+    }
+    into(mpvAssetsDir)
+}
+val awtOpensArgs: List<String> = when {
+    desktopOsName.contains("win") -> listOf(
+        "--add-opens", "java.desktop/sun.awt=ALL-UNNAMED",
+        "--add-opens", "java.desktop/sun.awt.windows=ALL-UNNAMED",
+    )
+    desktopOsName.contains("mac") -> listOf(
+        "--add-opens", "java.desktop/sun.awt=ALL-UNNAMED",
+    )
+    else -> listOf(
+        "--add-opens", "java.desktop/sun.awt=ALL-UNNAMED",
+        "--add-opens", "java.desktop/sun.awt.X11=ALL-UNNAMED",
+    )
+}
+fun desktopNativePath(): String = listOf(nativeBuildOutDir.get().asFile, mpvDesktopDir.get().asFile)
+    .joinToString(File.pathSeparator) { it.absolutePath }
+
+fun JavaExec.configureDesktopExec(screenArg: String? = null) {
+    group = "application"
+    mainClass.set("desktop.MainKt")
+    dependsOn("buildNativeLibs", "extractMpvDesktop", "extractMpvAssets", patchCoilCore, patchCoilJvm, patchMokoJvm, patchWorkJvm)
+    systemProperty("java.library.path", desktopNativePath())
+    systemProperty("chimahon.mpvAssetsDir", mpvAssetsDir.get().asFile.absolutePath)
+    jvmArgs(awtOpensArgs)
+    if (desktopOsName.contains("win")) {
+        environment("PATH", "${desktopNativePath()}${File.pathSeparator}${System.getenv("PATH") ?: ""}")
+    }
+    val main = kotlin.targets.getByName("jvm").compilations.getByName("main")
+    classpath = files(
+        main.output.allOutputs,
+        project(":desktop:android-shims").layout.buildDirectory.dir("classes/java/main"),
+        lifecycleRuntimeFiles,
+        patchCoilCore.map { it.outputJar.get().asFile },
+        patchCoilJvm.map { it.outputJar.get().asFile },
+        patchMokoJvm.map { it.outputJar.get().asFile },
+        patchWorkJvm.map { it.outputJar.get().asFile },
+        coilOtherFiles,
+        main.runtimeDependencyFiles,
+    )
+    if (screenArg != null) {
+        args(screenArg)
+    }
+}
+
+tasks.register<JavaExec>("desktopRun") {
+    configureDesktopExec()
+}
+
+// Hot-run task: launches the already-built app classes with a freshly compiled
+// desktopand leaf directory first. No Kotlin compilation is triggered.
+tasks.register<JavaExec>("desktopHot") {
+    group = "application"
+    mainClass.set("desktop.MainKt")
+    dependsOn(patchCoilCore, patchCoilJvm, patchMokoJvm)
+    val main = kotlin.targets.getByName("jvm").compilations.getByName("main")
+    classpath = files(
+        project(":desktop:android-shims").layout.buildDirectory.dir("classes-hot"),
+        lifecycleRuntimeFiles,
+        patchCoilCore.map { it.outputJar.get().asFile },
+        patchCoilJvm.map { it.outputJar.get().asFile },
+        patchMokoJvm.map { it.outputJar.get().asFile },
+        coilOtherFiles,
+        file("build/classes/kotlin/jvm/main"),
+        main.runtimeDependencyFiles,
+    )
+    args((project.findProperty("screen") as String?) ?: "")
+}
+
+// Opens a specific real screen: -Pscreen=extensions (default: home).
+tasks.register<JavaExec>("desktopShow") {
+    configureDesktopExec((project.findProperty("screen") as String?) ?: "")
+}
+
+// Release packaging: assembles a Gradle-free distribution (app classes +
+// desktopand leaves + runtime jars + launch scripts) and zips it. The
+// launcher prefers the bundled trimmed jlink runtime in jre/ and only falls
+// back to JAVA_HOME or `java` on PATH; no helper processes are spawned.
+tasks.withType<JavaCompile>().configureEach {
+    sourceCompatibility = "17"
+    targetCompatibility = "17"
+}
+
+// Generated R/BuildConfig/ViewBinding stub sources from mihon resources.
+val generateDesktopStubs by tasks.registering(chimahon.build.GenDesktopStubsTask::class) {
+    group = "build"
+    description = "Generates R/BuildConfig/ViewBinding stub sources from mihon resources/layouts."
+    val mihonRoot = mihonDir()
+    mihonDir.set(mihonRoot)
+    resourceFiles.from(fileTree(mihonRoot) {
+        include("**/src/main/res/**")
+        exclude("desktop/**", "ref/**", "tools/**", "**/build/**", "**/.gradle/**", "**/.git/**")
+    })
+    outputDir.set(layout.buildDirectory.dir("generated/desktop-stubs"))
+}
+tasks.named("compileKotlinJvm") {
+    dependsOn(generateDesktopStubs)
+}
+
+// Slim packaging: app classes ship as one compressed app.jar instead of
+// ~15.8k loose .class files (90 MB -> ~37 MB on disk).
+val jarApp by tasks.registering(Jar::class) {
+    group = "application"
+    description = "Packages app + android-shims classes into one compressed app.jar."
+    dependsOn("compileKotlinJvm", ":desktop:android-shims:compileJava")
+    val main = kotlin.targets.getByName("jvm").compilations.getByName("main")
+    archiveFileName.set("app.jar")
+    destinationDirectory.set(layout.buildDirectory.dir("generated-app-jar"))
+    from(main.output.allOutputs)
+    from(project(":desktop:android-shims").layout.buildDirectory.dir("classes/java/main"))
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+}
+
+// Strip sqlite-jdbc natives for unsupported OS/arch combos (keeps Windows
+// x86_64/aarch64, Linux glibc/Musl x86_64/aarch64 only).
+val stripSqliteJdbc by tasks.registering(Jar::class) {
+    group = "application"
+    description = "Repacks sqlite-jdbc without FreeBSD/Mac/Android/32-bit/rare-arch natives."
+    val sqliteJar = sqliteJdbcRuntime.files.single { it.name.startsWith("sqlite-jdbc-") }
+    archiveFileName.set(sqliteJar.name)
+    destinationDirectory.set(layout.buildDirectory.dir("generated-sqlite-jdbc"))
+    from(zipTree(sqliteJar)) {
+        exclude(
+            "org/sqlite/native/FreeBSD/**",
+            "org/sqlite/native/Mac/**",
+            "org/sqlite/native/Linux-Android/**",
+            "org/sqlite/native/Linux/arm/**",
+            "org/sqlite/native/Linux/armv6/**",
+            "org/sqlite/native/Linux/armv7/**",
+            "org/sqlite/native/Linux/ppc64/**",
+            "org/sqlite/native/Linux/riscv64/**",
+            "org/sqlite/native/Linux/x86/**",
+            "org/sqlite/native/Linux-Musl/x86/**",
+            "org/sqlite/native/Windows/armv7/**",
+            "org/sqlite/native/Windows/x86/**",
+        )
+    }
+}
+
+// Closure-trim allowlisted lib jars (icons far beyond app usage, compose
+// desktop leaf jars, guava-jre, paging desktop): keep only classes reachable
+// from app.jar + patched lib-first jars + META-INF/services providers.
+val trimLibJars by tasks.registering(chimahon.build.ClosureTrimJarsTask::class) {
+    group = "application"
+    description = "Repacks allowlisted lib jars with only app-reachable classes (closure trim)."
+    dependsOn(jarApp, patchCoilCore, patchCoilJvm, patchMokoJvm, patchWorkJvm)
+    val main = kotlin.targets.getByName("jvm").compilations.getByName("main")
+    rootJars.from(
+        jarApp.map { it.archiveFile.get() },
+        patchCoilCore.map { it.outputJar.get() },
+        patchCoilJvm.map { it.outputJar.get() },
+        patchMokoJvm.map { it.outputJar.get() },
+        patchWorkJvm.map { it.outputJar.get() },
+    )
+    allJars.from(main.runtimeDependencyFiles!!)
+    trimPatterns.set(
+        listOf(
+            "material-icons-extended-desktop-*.jar",
+            "foundation-desktop-*.jar",
+            "material3-desktop-*.jar",
+            "ui-desktop-*.jar",
+            "material-desktop-*.jar",
+            "guava-*-jre.jar",
+            "runtime-desktop-*.jar",
+            "animation-desktop-*.jar",
+            "paging-common-desktop-*.jar",
+            // Batik (MOKO ImageResource SVG rasterization) + XMLGraphics:
+            // closure-trimmed to the readSvg-reachable subset (their
+            // META-INF/services providers stay as roots).
+            "batik-*.jar",
+            "xmlgraphics-commons-*.jar",
+            "xml-apis-*.jar",
+        )
+    )
+    outputDir.set(layout.buildDirectory.dir("generated-trimmed-lib"))
+}
+
+// Native libraries (dictionary_core, word_audio_jni, chimahon_screenai_jni):
+// built via Gradle/CMake directly from the repository C++ sources and pinned
+// submodules. Uses PATH / ANDROID_HOME / local.properties cmake + current Gradle JDK.
+val nativeBuildOutDir = layout.buildDirectory.dir("native-libs")
+val buildNativeLibs by tasks.registering {
+    group = "application"
+    description = "Builds desktop native libraries (dictionary_core, word_audio_jni, chimahon_screenai_jni)."
+    val outDirProvider = nativeBuildOutDir
+    val nativeBuildDir = projectDir.parentFile.resolve("native-build")
+    val mihon = mihonDir()
+    val submodulesReady = mihon.resolve("chimahon/src/main/cpp/hoshidicts/CMakeLists.txt").isFile &&
+        mihon.resolve("dictionary-renderer-core/third_party/plutovg/CMakeLists.txt").isFile
+    val cmakeBuildDir = layout.buildDirectory.dir("native-cmake")
+    val localPropsFiles = listOf(mihon.resolve("local.properties"))
+    val cmakeOverrideProp = providers.gradleProperty("chimahon.cmake")
+    val gradleJavaHome = org.gradle.internal.jvm.Jvm.current().javaHome.absolutePath
+    inputs.files(fileTree(nativeBuildDir) {
+        exclude("build/**", "out/**", "screenai-colab/**")
+    })
+    inputs.dir(mihon.resolve("chimahon/src/main/cpp"))
+    inputs.dir(mihon.resolve("dictionary-renderer-core"))
+    outputs.dir(nativeBuildOutDir)
+
+    doLast {
+        val osName = System.getProperty("os.name").lowercase()
+        val isWin = osName.contains("win")
+        val isMac = osName.contains("mac")
+        val exeSuffix = if (isWin) ".exe" else ""
+        val libExt = when {
+            isWin -> ".dll"
+            isMac -> ".dylib"
+            else -> ".so"
+        }
+
+        if (!submodulesReady) {
+            val p = ProcessBuilder("git", "submodule", "update", "--init", "--recursive")
+                .directory(mihon)
+                .inheritIO()
+                .start()
+            if (p.waitFor() != 0) {
+                throw GradleException("Failed to initialize git submodules under ${mihon.absolutePath}")
+            }
+        }
+
+        fun findExecutable(name: String, extraDirs: List<File> = emptyList()): File? {
+            for (d in extraDirs) {
+                val f = d.resolve("$name$exeSuffix")
+                if (f.isFile && (!isWin || f.name.endsWith(".exe"))) return f
+            }
+            val pathEnv = System.getenv("PATH") ?: ""
+            for (entry in pathEnv.split(File.pathSeparatorChar)) {
+                if (entry.isBlank()) continue
+                val f = File(entry).resolve("$name$exeSuffix")
+                if (f.isFile) return f
+            }
+            return null
+        }
+
+        val localProps = Properties().apply {
+            localPropsFiles.firstOrNull { it.isFile }?.inputStream()?.use(::load)
+        }
+        val sdkDir = (
+            localProps.getProperty("sdk.dir")
+                ?: System.getenv("ANDROID_HOME")
+                ?: System.getenv("ANDROID_SDK_ROOT")
+        )?.let(::File)
+        val sdkCmakeBins = sdkDir?.resolve("cmake")?.listFiles()
+            ?.filter { it.isDirectory }
+            ?.sortedByDescending { it.name }
+            ?.map { it.resolve("bin") }
+            ?: emptyList()
+        val extraCmakeDirs = buildList {
+            (cmakeOverrideProp.orNull ?: localProps.getProperty("cmake.dir"))
+                ?.takeIf { it.isNotBlank() }
+                ?.let { add(File(it)); add(File(it, "bin")) }
+            addAll(sdkCmakeBins)
+        }
+        val cmakeExe = findExecutable("cmake", extraCmakeDirs)
+            ?: throw GradleException("cmake not found on PATH, ANDROID_HOME/cmake, or cmake.dir")
+
+        val javaHome = gradleJavaHome
+        val ninjaExe = findExecutable("ninja", extraCmakeDirs)
+        val mingwGpp = if (isWin) findExecutable("g++") else null
+        val generatorArgs = when {
+            ninjaExe != null -> listOf(
+                "-G", "Ninja",
+                "-DCMAKE_MAKE_PROGRAM=${ninjaExe.absolutePath.replace('\\', '/')}",
+            )
+            isWin && mingwGpp != null -> listOf("-G", "MinGW Makefiles")
+            else -> emptyList()
+        }
+        val compilerArgs = buildList {
+            if (isWin && mingwGpp != null) {
+                val gcc = File(mingwGpp.parentFile, "gcc.exe")
+                add("-DCMAKE_CXX_COMPILER=${mingwGpp.absolutePath.replace('\\', '/')}")
+                if (gcc.isFile) add("-DCMAKE_C_COMPILER=${gcc.absolutePath.replace('\\', '/')}")
+            }
+        }
+
+        val buildDir = cmakeBuildDir.get().asFile
+        buildDir.mkdirs()
+
+        fun runCmd(vararg args: String) {
+            val pb = ProcessBuilder(*args).directory(buildDir)
+            pb.environment()["JAVA_HOME"] = javaHome
+            val proc = pb.redirectErrorStream(true).start()
+            val out = proc.inputStream.bufferedReader().readText()
+            if (proc.waitFor() != 0) {
+                throw GradleException("Native build command failed (${args.joinToString(" ")}):\n$out")
+            }
+        }
+
+        val configureCmd = buildList {
+            add(cmakeExe.absolutePath)
+            add("-S"); add(nativeBuildDir.absolutePath)
+            add("-B"); add(buildDir.absolutePath)
+            addAll(generatorArgs)
+            addAll(compilerArgs)
+            add("-DCMAKE_BUILD_TYPE=Release")
+            add("-DMIHON_DIR=${mihon.absolutePath}")
+            add("-DJAVA_HOME=$javaHome")
+        }
+        runCmd(*configureCmd.toTypedArray())
+
+        val jobs = Runtime.getRuntime().availableProcessors().coerceAtLeast(2).toString()
+        runCmd(cmakeExe.absolutePath, "--build", buildDir.absolutePath, "--parallel", jobs)
+
+        val outDir = outDirProvider.get().asFile
+        outDir.deleteRecursively()
+        outDir.mkdirs()
+
+        val libPrefix = if (isWin) "" else "lib"
+        val builtLibs = listOf(
+            buildDir.resolve("dictionary-renderer-core/${libPrefix}dictionary_core$libExt"),
+            buildDir.resolve("${libPrefix}word_audio_jni$libExt"),
+            buildDir.resolve("${libPrefix}chimahon_screenai_jni$libExt"),
+        )
+        val stripExe = findExecutable("strip")
+        for (lib in builtLibs) {
+            if (!lib.isFile) {
+                throw GradleException("Expected native library missing: ${lib.absolutePath}")
+            }
+            val dest = outDir.resolve(lib.name)
+            lib.copyTo(dest, overwrite = true)
+            if (stripExe != null) {
+                ProcessBuilder(stripExe.absolutePath, "--strip-unneeded", dest.absolutePath)
+                    .redirectErrorStream(true)
+                    .start()
+                    .waitFor()
+            }
+        }
+        if (isWin && mingwGpp != null) {
+            val winpthread = File(mingwGpp.parentFile, "libwinpthread-1.dll")
+            if (winpthread.isFile) winpthread.copyTo(outDir.resolve(winpthread.name), overwrite = true)
+        }
+    }
+}
+
+// Small trimmed runtime built with jlink from the build JDK (the app targets
+// JVM 17 bytecode, so any newer runtime works). Only the modules the desktop
+// app actually loads are included; output is ~48 MB raw.
+val jlinkRuntimeDir = layout.buildDirectory.dir("jlink-runtime")
+val jlinkModules = "java.base,java.desktop,java.sql,java.xml,java.net.http,java.naming,java.management,java.prefs,jdk.crypto.ec,jdk.unsupported,java.logging,jdk.charsets,jdk.zipfs"
+tasks.register<Exec>("generateJlinkRuntime") {
+    group = "application"
+    description = "Builds the trimmed bundled JRE (jlink) for the release."
+    val jlinkOutProvider = jlinkRuntimeDir
+    val isWindows = System.getProperty("os.name").lowercase().contains("win")
+    val jlinkCandidates = listOf(
+        file(System.getProperty("java.home")).resolve(if (isWindows) "bin/jlink.exe" else "bin/jlink"),
+        file(System.getenv("JAVA_HOME") ?: "").resolve(if (isWindows) "bin/jlink.exe" else "bin/jlink"),
+    )
+    val jlinkExe = jlinkCandidates.firstOrNull { it.isFile }
+        ?: throw GradleException("jlink not found (looked in java.home and JAVA_HOME); a JDK is required to build the bundled runtime")
+    commandLine(
+        jlinkExe.absolutePath,
+        "--add-modules", jlinkModules,
+        "--strip-debug",
+        "--compress=zip-6",
+        "--no-header-files",
+        "--no-man-pages",
+        "--output", jlinkOutProvider.get().asFile.absolutePath,
+    )
+    inputs.property("modules", jlinkModules)
+    outputs.dir(jlinkOutProvider)
+    doFirst {
+        jlinkOutProvider.get().asFile.deleteRecursively()
+    }
+}
+
+val launchersDir = layout.buildDirectory.dir("generated-launchers")
+val generateLaunchScripts by tasks.registering {
+    group = "application"
+    description = "Generates chimahon.bat, chimahon.sh, and README.txt for the desktop release."
+    val outDir = launchersDir
+    outputs.dir(outDir)
+    val batContent = """
+        @echo off
+        setlocal
+        set "DIR=%~dp0"
+        set "PATH=%DIR%native;%PATH%"
+        if exist "%DIR%jre\bin\java.exe" (set "JAVA=%DIR%jre\bin\java.exe") else if defined JAVA_HOME (set "JAVA=%JAVA_HOME%\bin\java.exe") else (set "JAVA=java")
+        "%JAVA%" -Xmx2g --add-opens java.desktop/sun.awt=ALL-UNNAMED --add-opens java.desktop/sun.awt.windows=ALL-UNNAMED -Dchimahon.resDir="%DIR%res" -Djava.library.path="%DIR%native" -cp "%DIR%app\app.jar;%DIR%lib-first\*;%DIR%lib\*" desktop.MainKt %*
+    """.trimIndent() + "\n"
+    val shContent = listOf(
+        "#!/bin/sh",
+        "DIR=\"\$(cd \"\$(dirname \"\$0\")\" && pwd)\"",
+        "if [ -x \"\$DIR/jre/bin/java\" ]; then JAVA=\"\$DIR/jre/bin/java\"; elif [ -n \"\$JAVA_HOME\" ]; then JAVA=\"\$JAVA_HOME/bin/java\"; else JAVA=\"java\"; fi",
+        "exec \"\$JAVA\" -Xmx2g --add-opens java.desktop/sun.awt=ALL-UNNAMED --add-opens java.desktop/sun.awt.X11=ALL-UNNAMED -Dchimahon.resDir=\"\$DIR/res\" -Djava.library.path=\"\$DIR/native\" -cp \"\$DIR/app/app.jar:\$DIR/lib-first/*:\$DIR/lib/*\" desktop.MainKt \"\$@\"",
+        "",
+    ).joinToString("\n")
+    val readmeContent = "Chimahon Desktop\n" +
+        "Bundled trimmed JRE in jre/ is used when present; otherwise Java 17+ via JAVA_HOME or java on PATH.\n" +
+        "Run chimahon.bat (Windows) or ./chimahon.sh (macOS/Linux).\n" +
+        "Optional screen routes: extensions | source:<id> | manga:<id> | reader:<mangaId>:<chapterId>\n"
+    inputs.property("bat", batContent)
+    inputs.property("sh", shContent)
+    inputs.property("readme", readmeContent)
+    doLast {
+        val dir = outDir.get().asFile
+        dir.mkdirs()
+        File(dir, "chimahon.bat").writeText(batContent)
+        File(dir, "chimahon.sh").apply {
+            writeText(shContent)
+            setExecutable(true)
+        }
+        File(dir, "README.txt").writeText(readmeContent)
+    }
+}
+
+val releaseDir = project.parent!!.layout.buildDirectory.dir("chimahon-desktop")
+tasks.register<Delete>("cleanRelease") {
+    group = "application"
+    description = "Deletes the assembled release directory."
+    delete(releaseDir)
+}
+tasks.register<Sync>("prepareRelease") {
+    group = "application"
+    description = "Incrementally syncs the chimahon-desktop release directory (app, lib, launch scripts)."
+    dependsOn("generateJlinkRuntime", generateLaunchScripts, jarApp, stripSqliteJdbc, trimLibJars, buildNativeLibs, "extractMpvDesktop", "extractMpvAssets", patchCoilCore, patchCoilJvm, patchMokoJvm, patchWorkJvm, ":desktop:android-shims:compileJava", "compileKotlinJvm", checkAndroidLinkage)
+    val main = kotlin.targets.getByName("jvm").compilations.getByName("main")
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    into(releaseDir)
+    from(launchersDir)
+    from(jarApp.map { it.archiveFile }) { into("app") }
+    from(lifecycleRuntimeFiles) { into("lib-first") }
+    from(patchCoilCore.map { it.outputJar.get().asFile }) { into("lib-first") }
+    from(patchCoilJvm.map { it.outputJar.get().asFile }) { into("lib-first") }
+    from(patchMokoJvm.map { it.outputJar.get().asFile }) { into("lib-first") }
+    from(patchWorkJvm.map { it.outputJar.get().asFile }) { into("lib-first") }
+    from(coilOtherFiles) { into("lib-first") }
+    from(main.runtimeDependencyFiles!!) {
+        into("lib")
+        exclude("**/classes.jar")
+        // Patched jar (lib-first) must be the only work-runtime copy, or the
+        // unpatched AndroidX classes shadow it and WorkManager.getInstance
+        // throws "WorkManager is not initialized" on desktop.
+        exclude("work-runtime-*.jar", "coil-core-jvm-*.jar", "coil-jvm-*.jar", "resources-jvm-*.jar", "sqlite-jdbc-*.jar")
+        // ICU4J (13.89 MB): its only use in the shipped app was MOKO's
+        // PluralsResource plural-keyword selection, now routed to
+        // desktopand.PluralKeyword by PatchMokoJvm (docs/test-results.md
+        // §46/§49 scans + keyword-equivalence proof). If plurals ever crash
+        // with NoClassDefFoundError: com/ibm/icu/text/PluralRules, check
+        // PatchMokoJvm.patchPluralsResource FIRST (an upstream MOKO rename
+        // of getPluralMessage silently restores the ICU calls), then re-run
+        // the §49 jar-wide ICU-reference scans before blaming this exclude.
+        exclude("icu4j-*.jar")
+        // Android-variant duplicates of desktop jars (desktop variant ships instead)
+        // and the cropper jar (only used by the excluded Android ReaderActivity).
+        exclude("guava-*-android.jar", "runtime.jar", "paging-common.jar", "navigationevent.jar", "navigationevent-compose.jar", "android-image-cropper-*.jar")
+        // Closure-trimmed originals (trimLibJars output added below).
+        exclude("material-icons-extended-desktop-*.jar", "foundation-desktop-*.jar", "material3-desktop-*.jar", "ui-desktop-*.jar", "material-desktop-*.jar", "guava-*-jre.jar", "runtime-desktop-*.jar", "animation-desktop-*.jar", "paging-common-desktop-*.jar", "batik-*.jar", "xmlgraphics-commons-*.jar", "xml-apis-*.jar")
+    }
+    from(stripSqliteJdbc.map { it.archiveFile }) { into("lib") }
+    from(layout.buildDirectory.dir("generated-trimmed-lib").get().asFile) { into("lib") }
+    from(nativeBuildOutDir) {
+        into("native")
+        include("*.dll", "*.so", "*.dylib")
+    }
+    from(mpvDesktopDir) {
+        into("native")
+        include("*.dll", "*.so", "*.so.*", "*.dylib")
+    }
+    from(mpvAssetsDir) {
+        into("res/mpv")
+    }
+    // Bundled assets (e.g. Drive OAuth client_secrets.json). The secret file
+    // is gitignored upstream and only packaged when the builder drops it at
+    // app/src/main/assets/client_secrets.json; never commit it. Users can
+    // place it at <root>/assets/client_secrets.json (see AssetManager).
+    from(mihonDir().resolve("app/src/main/assets")) {
+        into("res/assets")
+        include("client_secrets.json")
+    }
+    // Dictionary rendering assets (base.css etc.) live in the chimahon module.
+    from(mihonDir().resolve("chimahon/src/main/assets")) {
+        into("res/assets")
+        include("dictionary/**")
+    }
+    val mihonRoot = mihonDir()
+    val resDirs = listOf(
+        "app/src/main/res",
+        "flagkit/src/main/res",
+        "presentation-core/src/main/res",
+        "presentation-widget/src/main/res",
+    ).map { mihonRoot.resolve(it) }.filter { it.isDirectory }
+    for (dir in resDirs) {
+        from(dir) {
+            into("res")
+            include("drawable*/**", "mipmap*/**", "values/colors.xml", "values/strings.xml")
+        }
+    }
+    from(jlinkRuntimeDir.get().asFile) {
+        into("jre")
+    }
+}
+
+tasks.register<Zip>("packageRelease") {
+    group = "application"
+    description = "Zips the prepareRelease output into desktop/build/chimahon-desktop.zip."
+    dependsOn("prepareRelease")
+    archiveFileName.set("chimahon-desktop.zip")
+    destinationDirectory.set(project.parent!!.layout.buildDirectory)
+    from(releaseDir) { into("chimahon-desktop") }
+}
+
