@@ -102,6 +102,11 @@ fun NativeReaderView(
         bookReady = true
     }
 
+    val rankLimit = frequencyLimit()
+    LaunchedEffect(session.highlightPage, rankLimit, isPopupActive) {
+        if (!isPopupActive) session.updateFrequencyHighlights(rankLimit)
+    }
+
     // Keep highlights synced across image-chapter mounts (disposing NativeReaderView
     // resets the session, so re-seed from ViewModel whenever highlights or session mount).
     LaunchedEffect(viewModel.highlights) {
@@ -214,7 +219,14 @@ private class NativeReaderSession(private val appContext: Context) {
     private var bookHandle = 0L
     private var documentHandle = 0L
     private var pageCount = 0
+    var highlightPage by mutableStateOf(0L to 0)
+        private set
+    private var frequencyRanges: Map<Int, List<Long>> = emptyMap()
     @Volatile private var pageIndex = 0
+        set(value) {
+            field = value
+            highlightPage = layoutToken.get() to value
+        }
     private var vertical = false
     private var currentBitmap: Bitmap? = null
     private var page: NativePageView? = null
@@ -431,6 +443,7 @@ private class NativeReaderSession(private val appContext: Context) {
 
     // Caller holds lock. Bitmap not recycled here.
     private fun closeDocumentOnlyLocked(clearUrl: Boolean = true) {
+        frequencyRanges = emptyMap()
         if (documentHandle != 0L) {
             NativeEpub.closeDocument(documentHandle)
             documentHandle = 0L
@@ -2379,6 +2392,42 @@ private class NativeReaderSession(private val appContext: Context) {
         }
     }
 
+    suspend fun updateFrequencyHighlights(limit: Int) {
+        frequencyRanges = emptyMap()
+        if (limit <= 0 || documentHandle == 0L) {
+            refreshHighlightVisuals()
+            return
+        }
+        kotlinx.coroutines.delay(300)
+        val (generation, first) = highlightPage
+        val last = if (continuous) minOf(first + 1, pageCount - 1) else first
+        for (page in first..last) {
+            val ranges = withContext(Dispatchers.IO) {
+                val json = synchronized(lock) {
+                    if (generation != layoutToken.get() || documentHandle == 0L) return@withContext emptyList<Long>()
+                    NativeEpub.selectionLookup(documentHandle, page, 0, Int.MAX_VALUE)
+                }
+                val words = try {
+                    unminedWords(appContext, org.json.JSONObject(json).optString("word"), limit)
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    return@withContext emptyList<Long>()
+                }
+                words.mapNotNull { span ->
+                    synchronized(lock) {
+                        if (generation != layoutToken.get() || documentHandle == 0L) return@withContext emptyList<Long>()
+                        NativeEpub.selectionTrim(documentHandle, page, 0, Int.MAX_VALUE, span.offset, span.codePoints)
+                            .takeUnless { it == -1L }
+                    }
+                }
+            }
+            if (generation != layoutToken.get() || first != pageIndex) return
+            frequencyRanges = frequencyRanges + (page to ranges)
+            refreshHighlightVisuals()
+        }
+    }
+
     private fun refreshHighlightVisuals() {
         if (documentHandle == 0L) return
         if (continuous) {
@@ -2398,6 +2447,14 @@ private class NativeReaderSession(private val appContext: Context) {
         synchronized(lock) {
             val doc = documentHandle
             if (doc == 0L || page !in 0 until pageCount) return emptyList()
+            for (span in frequencyRanges[page].orEmpty()) {
+                val flat = NativeEpub.selectionRects(doc, page, (span shr 32).toInt(), span.toInt())
+                for (i in 0 until flat.size - 3 step 4) {
+                    val left = flat[i] + mx
+                    val top = flat[i + 1] + my
+                    out += HighlightRect(RectF(left, top, left + flat[i + 2], top + flat[i + 3]), 0x5545B49B)
+                }
+            }
             for (h in storedHighlights) {
                 if (h.spine != loadedSpine || h.end <= h.begin) continue
                 val stored = when (h.color) {

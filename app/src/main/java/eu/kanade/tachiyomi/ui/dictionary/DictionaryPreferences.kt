@@ -14,6 +14,8 @@ class DictionaryPreferences(
     private val preferenceStore: PreferenceStore,
 ) : WordAudioPreferences {
 
+    fun novelFrequencyLimit() = preferenceStore.getInt("pref_novel_frequency_limit", 0)
+
     fun popupWidth() = preferenceStore.getInt("pref_dictionary_popup_width", 300)
 
     fun popupHeight() = preferenceStore.getInt("pref_dictionary_popup_height", 360)

@@ -334,6 +334,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
                 checked = volumeKeys,
                 onClick = { readerPreferences.readWithVolumeKeys().set(!volumeKeys) },
             )
+            chimahon.novel.ui.reader.FrequencyControls()
             if (volumeKeys) {
                 tachiyomi.presentation.core.components.CheckboxItem(
                     label = tachiyomi.presentation.core.i18n.stringResource(tachiyomi.i18n.kmk.KMR.strings.novel_invert_volume_keys),
