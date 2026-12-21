@@ -72,6 +72,8 @@ class DictionaryPreferences(
     fun frequencyDisplayModes() = preferenceStore.getStringSet("pref_dict_frequency_display_modes", emptySet())
 
     fun groupTerms() = preferenceStore.getBoolean("pref_dict_group_terms", true)
+    fun pageDefinitions() = preferenceStore.getBoolean("pref_dict_page_definitions", false)
+
     fun compactGlossary() = preferenceStore.getBoolean("pref_dict_compact_glossary", false)
     fun compactTags() = preferenceStore.getBoolean("pref_dict_compact_tags", false)
     fun showPitchDiagram() = preferenceStore.getBoolean("pref_dict_show_pitch_diagram", true)
