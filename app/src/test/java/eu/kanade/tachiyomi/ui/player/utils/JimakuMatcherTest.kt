@@ -36,7 +36,8 @@ class JimakuMatcherTest {
                     file("resynced", "花より男子１st ＃01 (resynced).srt"),
                     file("other-season", "花より男子２nd ＃01.srt"),
                     file("other-episode", "花より男子１st ＃02.srt"),
-                    file("other-format", "S01E01.ass"),
+                    file("styled", "S01E01.ass"),
+                    file("archive", "S01E01.ass.zip"),
                     file("anime", "S01E01 copy.srt"),
                 )
             }
@@ -46,11 +47,42 @@ class JimakuMatcherTest {
             mapOf(
                 "anime" to "[Anime] S01E01.srt",
                 "drama" to "[Live action] S01E01.srt",
+                "styled" to "[Live action] S01E01.ass",
                 "resynced" to "[Live action] 花より男子１st ＃01 (resynced).srt",
             ),
             files.associate { it.url to it.name },
         )
-        assertEquals(3, files.size)
+        assertEquals(4, files.size)
+    }
+
+    @Test
+    fun matchesTextSubtitlesCaseInsensitivelyAndSkipsOtherEpisodes() {
+        val files = listOf(
+            "S01E01.srt",
+            "S01E01.ASS",
+            "S01E01.sSa",
+            "S01E01.vtt",
+            "S01E01.ass.zip",
+            "S01E01.mkv",
+            "S01E01.ass.bak",
+            "S01E02.ass",
+            "S02E01.ssa",
+        ).map { file(it, it) }
+
+        val matches = files.matchedSubtitleFiles(guess, episodeFiltered = true)
+        assertEquals(
+            setOf("S01E01.srt", "S01E01.ASS", "S01E01.sSa", "S01E01.vtt"),
+            matches.map { it.name }.toSet(),
+        )
+    }
+
+    @Test
+    fun duplicateAssNamesKeepTheirExtensionWithoutRetryingTheEpisode() = runBlocking {
+        val files = findMatchingJimakuFiles(listOf(anime), guess) { _, episode ->
+            assertEquals(1, episode)
+            listOf(file("a", "S01E01.ASS"), file("b", "S01E01.ASS"))
+        }
+        assertEquals(listOf("S01E01.ASS", "S01E01 (2).ASS"), files.map { it.name })
     }
 
     @Test

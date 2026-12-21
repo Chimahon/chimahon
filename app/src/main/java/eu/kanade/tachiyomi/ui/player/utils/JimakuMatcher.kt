@@ -257,9 +257,9 @@ internal suspend fun findMatchingJimakuFiles(
     for (entry in selected) {
         val matches = try {
             val filtered = getFiles(entry, guess.episode)
-                .matchedSrtFiles(guess, episodeFiltered = guess.episode != null, movie = entry.flags.movie)
+                .matchedSubtitleFiles(guess, episodeFiltered = guess.episode != null, movie = entry.flags.movie)
             if (filtered.isEmpty() && guess.episode != null) {
-                getFiles(entry, null).matchedSrtFiles(guess, episodeFiltered = false)
+                getFiles(entry, null).matchedSubtitleFiles(guess, episodeFiltered = false)
             } else {
                 filtered
             }
@@ -280,7 +280,7 @@ internal suspend fun findMatchingJimakuFiles(
             var name = base
             var index = 2
             while (!names.add(name.lowercase())) {
-                name = "${base.substringBeforeLast('.')} (${index++}).srt"
+                name = "${base.substringBeforeLast('.')} (${index++}).${base.substringAfterLast('.')}"
             }
             files += file.copy(name = name)
         }
@@ -289,12 +289,14 @@ internal suspend fun findMatchingJimakuFiles(
     return files
 }
 
-fun List<JimakuFile>.matchedSrtFiles(
+private val jimakuSubtitleExtensions = setOf("srt", "ass", "ssa", "vtt")
+
+fun List<JimakuFile>.matchedSubtitleFiles(
     guess: JimakuMediaGuess,
     episodeFiltered: Boolean,
     movie: Boolean = false,
 ): List<JimakuFile> {
-    return filter { file -> file.name.lowercase().endsWith(".srt") }
+    return filter { file -> file.name.substringAfterLast('.', "").lowercase() in jimakuSubtitleExtensions }
         .filter { file ->
             val parsed = guessJimakuMedia(file.name)
             val parsedSeason = parsed?.season

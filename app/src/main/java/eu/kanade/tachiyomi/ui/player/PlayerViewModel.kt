@@ -112,7 +112,7 @@ import eu.kanade.tachiyomi.ui.player.utils.subtitleRegexFilterOptions
 import eu.kanade.tachiyomi.ui.player.utils.displayName
 import eu.kanade.tachiyomi.ui.player.utils.guessJimakuMedia
 import eu.kanade.tachiyomi.ui.player.utils.inPlaybackOrder
-import eu.kanade.tachiyomi.ui.player.utils.matchedSrtFiles
+import eu.kanade.tachiyomi.ui.player.utils.matchedSubtitleFiles
 import eu.kanade.tachiyomi.ui.reader.SaveImageNotifier
 import eu.kanade.tachiyomi.ui.youtube.YouTubeSource
 import eu.kanade.tachiyomi.ui.youtube.YouTubeVideoMetadata
@@ -818,7 +818,7 @@ class PlayerViewModel @JvmOverloads constructor(
                 }
 
                 if (files.isEmpty()) {
-                    updateJimakuFailure("No matching SRT Jimaku subtitles found for ${guess.displayName()}", showFeedback)
+                    updateJimakuFailure("No matching Jimaku subtitles found for ${guess.displayName()}", showFeedback)
                     return@launchIO
                 }
 
@@ -843,10 +843,10 @@ class PlayerViewModel @JvmOverloads constructor(
         viewModelScope.launchIO {
             try {
                 val files = jimakuApi.getFiles(apiKey, entry.id, episode)
-                    .matchedSrtFiles(guess, episodeFiltered = episode != null, movie = entry.flags.movie)
+                    .matchedSubtitleFiles(guess, episodeFiltered = episode != null, movie = entry.flags.movie)
                 _jimakuState.update {
                     if (files.isEmpty()) {
-                        JimakuState.Error("No matching SRT Jimaku subtitles found for ${entry.name}")
+                        JimakuState.Error("No matching Jimaku subtitles found for ${entry.name}")
                     } else {
                         JimakuState.FileResults(entry, files)
                     }
