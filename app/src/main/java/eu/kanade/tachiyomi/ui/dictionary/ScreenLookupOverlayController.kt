@@ -348,22 +348,6 @@ private fun OverlayContentHost(
         is OverlayContent.Live -> {
             val match = content.match
             val box = match.box
-            val screenshot = remember(match) {
-                val preset = chimahon.ocr.CropPresets.aspectByKey(activeProfile.ankiCropPreset)
-                when {
-                    activeProfile.ankiCropMode == "no_screenshot" -> null
-                    preset == null -> match.frame
-                    else -> cropAroundAnchor(
-                        bitmap = match.frame,
-                        anchorX = box.left.toFloat(),
-                        anchorY = box.top.toFloat(),
-                        anchorWidth = box.width().toFloat(),
-                        anchorHeight = box.height().toFloat(),
-                        aspectX = preset.x,
-                        aspectY = preset.y,
-                    )
-                }
-            }
             Box(Modifier.fillMaxSize()) {
                 Box(
                     Modifier.fillMaxSize().clickable(
@@ -382,11 +366,12 @@ private fun OverlayContentHost(
                     anchorY = box.top.toFloat(),
                     anchorWidth = box.width().toFloat(),
                     anchorHeight = box.height().toFloat(),
-                    isVertical = box.height() > box.width() * 1.3f,
+                    isVertical = match.crop.vertical,
                     activeProfile = activeProfile,
                     type = "screen",
-                    screenshot = screenshot,
-                    onRequestScreenshot = screenshot?.let { { it } },
+                    onRequestScreenshot = if (activeProfile.ankiCropMode == "no_screenshot") null else {
+                        { match.screenshot(activeProfile.ankiCropPreset) }
+                    },
                     usePopup = false,
                 )
             }
@@ -760,5 +745,34 @@ internal fun ScreenLookupOverlay(
                 )
             }
         }
+    }
+}
+
+/** Only mining materializes pixels. Never export a later application's frame. */
+private fun LiveMatch.screenshot(presetKey: String): Bitmap? = synchronized(frame) {
+    if (frame.generation != generation) return null
+    val preset = chimahon.ocr.CropPresets.aspectByKey(presetKey)
+    val source = frame.pixels.duplicate()
+    val bounds = if (preset != null) {
+        anchorBounds(
+            frame.width, frame.height, crop.left.toFloat(), crop.top.toFloat(),
+            crop.width.toFloat(), crop.height.toFloat(), preset.x, preset.y,
+        )
+    } else {
+        android.graphics.Rect(0, 0, frame.width, frame.height)
+    }
+    val pixels = if (preset == null) source else {
+        val packed = java.nio.ByteBuffer.allocateDirect(bounds.width() * bounds.height() * 4)
+        for (row in bounds.top until bounds.bottom) {
+            val offset = (row * frame.width + bounds.left) * 4
+            source.limit(offset + bounds.width() * 4)
+            source.position(offset)
+            packed.put(source)
+        }
+        packed.flip()
+        packed
+    }
+    Bitmap.createBitmap(bounds.width(), bounds.height(), Bitmap.Config.ARGB_8888).apply {
+        copyPixelsFromBuffer(pixels)
     }
 }

@@ -1,14 +1,22 @@
 package chimahon.ocr
 
-import android.graphics.Bitmap
-import android.graphics.Rect
 import java.io.Closeable
+import java.nio.ByteBuffer
 
-/** Session owned by one worker. Coordinates are pixels of the unscaled capture. */
+class LiveFrame(val width: Int, val height: Int) {
+    var generation = 0L
+    val pixels: ByteBuffer = ByteBuffer.allocateDirect(Math.multiplyExact(Math.multiplyExact(width, height), 4))
+}
+
+/** Frame sampling is main-thread confined. Model calls run on one worker. */
 interface LiveOcr : Closeable {
     suspend fun prepare(progress: (Int) -> Unit)
-    fun detect(frame: Bitmap): List<Rect>
-    fun recognize(frame: Bitmap, box: Rect): LiveLine
+    fun processPlane(
+        source: ByteBuffer, width: Int, height: Int, rowStride: Int, pixelStride: Int,
+        reset: Boolean, destination: LiveFrame? = null,
+    ): Long
+    fun detect(frame: LiveFrame, region: LiveBox): List<LiveBox>
+    fun recognize(frame: LiveFrame, box: LiveBox): LiveLine
 }
 
 data class LiveLine(val text: String, val centers: List<Float>) {

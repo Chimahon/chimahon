@@ -39,6 +39,7 @@ import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.getSystemService
+import chimahon.ocr.LiveViewport
 import chimahon.ocr.ScreenLookupButtonLayout
 import chimahon.ocr.history.SCREEN_OCR_HISTORY_DEFAULT_LIMIT
 import chimahon.ocr.history.SCREEN_OCR_HISTORY_MAX_LIMIT
@@ -221,12 +222,12 @@ class ScreenLookupService : Service() {
                 if (liveMode) {
                     val touch = LiveTouchService.connected
                     if (touch == null) {
-                        Toast.makeText(this, R.string.live_failed, Toast.LENGTH_LONG).show()
+                        updateLiveStatus(R.string.live_failed)
                         stopSelf()
                         return START_NOT_STICKY
                     }
                     live = LiveReadingSession(touch, ensureOverlayController(), ::updateLiveStatus) { stopSelf() }
-                    live?.start(checkNotNull(imageReader))
+                    live?.start(checkNotNull(imageReader), checkNotNull(virtualDisplaySize).viewport())
                 } else {
                     showFloatingButton()
                 }
@@ -366,13 +367,14 @@ class ScreenLookupService : Service() {
         // Allocate reader before createVirtualDisplay so its surface is ready.
         // Only assign imageReader/virtualDisplay after both succeed — mirrors
         // PlayTranslate's pattern of not storing state until the VD is live.
-        val reader = ImageReader.newInstance(size.width, size.height, PixelFormat.RGBA_8888, if (liveMode) 3 else 2)
+        val buffer = size.bufferSize()
+        val reader = ImageReader.newInstance(buffer.width, buffer.height, PixelFormat.RGBA_8888, if (liveMode) 3 else 2)
         virtualDisplaySize = size
         val vd = runCatching {
             mediaProjection.createVirtualDisplay(
                 "ChimahonScreenLookup",
-                size.width,
-                size.height,
+                buffer.width,
+                buffer.height,
                 resources.configuration.densityDpi,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                 reader.surface,
@@ -391,10 +393,11 @@ class ScreenLookupService : Service() {
     private fun resizeVirtualDisplay(size: CaptureSize) {
         val display = virtualDisplay ?: return
         val oldReader = imageReader
-        val newReader = ImageReader.newInstance(size.width, size.height, PixelFormat.RGBA_8888, if (liveMode) 3 else 2)
+        val buffer = size.bufferSize()
+        val newReader = ImageReader.newInstance(buffer.width, buffer.height, PixelFormat.RGBA_8888, if (liveMode) 3 else 2)
 
         try {
-            display.resize(size.width, size.height, resources.configuration.densityDpi)
+            display.resize(buffer.width, buffer.height, resources.configuration.densityDpi)
             display.setSurface(newReader.surface)
         } catch (e: Exception) {
             newReader.close()
@@ -406,7 +409,7 @@ class ScreenLookupService : Service() {
 
         imageReader = newReader
         virtualDisplaySize = size
-        live?.attach(newReader)
+        live?.attach(newReader, size.viewport())
         if (oldReader != null) mainHandler.postDelayed({ oldReader.close() }, 500)
     }
 
@@ -873,6 +876,14 @@ class ScreenLookupService : Service() {
         projectionCallback = null
         runCatching { projection?.stop() }
         projection = null
+    }
+
+    private fun CaptureSize.viewport() = LiveViewport(width, height)
+
+    private fun CaptureSize.bufferSize(): CaptureSize {
+        if (!liveMode) return this
+        val view = viewport()
+        return CaptureSize(view.width, view.height)
     }
 
     private fun captureSize(): CaptureSize {

@@ -27,4 +27,17 @@ class LiveGeometryTest {
         assertEquals(50L, replayDuration(points, 2000f, 50))
         assertTrue(replayDuration(points, 100000f, 50) >= 16)
     }
+
+    @Test
+    fun captureScaleAndTileBudget() {
+        val v = LiveViewport(1440, 3200)
+        assertEquals(LiveBox(0, 0, 1080, 2400), v.full)
+        assertEquals(LiveBox(0, 0, 1440, 3200), v.screen(v.full))
+        assertEquals(0.5f, v.position(v.full, 0f, 1600f))
+        assertEquals(1f, v.position(v.full, 0f, 4000f))
+        assertEquals(LiveBox(0, 0, 1080, 645), v.dirtyRegion(255))
+        assertEquals(v.full, v.dirtyRegion(511))
+        assertEquals(LiveBox(765, 2055, 1080, 2400), v.dirtyRegion(Int.MIN_VALUE))
+        assertEquals(1f, LiveViewport(1280, 720).scaleY)
+    }
 }

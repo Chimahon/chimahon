@@ -1,7 +1,6 @@
 package eu.kanade.tachiyomi.ui.dictionary
 
 import android.app.KeyguardManager
-import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
 import android.media.Image
@@ -10,8 +9,11 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import chimahon.DictionaryRepository
+import chimahon.ocr.LiveBox
+import chimahon.ocr.LiveFrame
 import chimahon.ocr.LiveLine
 import chimahon.ocr.LiveOcr
+import chimahon.ocr.LiveViewport
 import chimahon.ocr.ReadingBounds
 import chimahon.ocr.liveLookupStart
 import eu.kanade.tachiyomi.R
@@ -32,7 +34,9 @@ import kotlinx.coroutines.withContext
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 
-internal data class LiveMatch(val line: String, val offset: Int, val box: Rect, val frame: Bitmap)
+internal data class LiveMatch(val line: String, val offset: Int, val box: Rect, val crop: LiveBox, val frame: LiveFrame) {
+    val generation = frame.generation
+}
 
 /** All input and reader ownership transitions run on main. Native calls are serialized. */
 internal class LiveReadingSession(
@@ -63,13 +67,17 @@ internal class LiveReadingSession(
     private var failures = 0
     private var page: Page? = null
 
-    private class Page(val frame: Bitmap, val boxes: List<Rect>) {
-        val lines = mutableMapOf<Rect, LiveLine>()
+    private lateinit var viewport: LiveViewport
+    private var snapshot: LiveFrame? = null
+    private var afterPopup = Long.MIN_VALUE
+
+    private class Page(val frame: LiveFrame, val boxes: List<LiveBox>) {
+        val lines = mutableMapOf<LiveBox, LiveLine>()
     }
 
-    fun start(source: ImageReader) {
+    fun start(source: ImageReader, size: LiveViewport) {
         touch.session = this
-        attach(source)
+        attach(source, size)
         scope.launch {
             status(R.string.live_loading, 0)
             paths = withContext(worker) { getDictionaryPaths(touch, profile) }
@@ -97,12 +105,16 @@ internal class LiveReadingSession(
                 }
             }
             ready = true
+            latest?.let { changed(it) }
             status(R.string.live_reading_summary, null)
             settle()
         }
     }
 
-    fun attach(source: ImageReader?) {
+    fun attach(source: ImageReader?, size: LiveViewport = viewport) {
+        viewport = size
+        snapshot = null
+        afterPopup = Long.MIN_VALUE
         reader?.setOnImageAvailableListener(null, null)
         latest?.close()
         latest = null
@@ -124,9 +136,12 @@ internal class LiveReadingSession(
                 latest = next
                 if (locked) {
                     stop()
-                } else if (!overlay.isShowing && changed(next)) {
-                    page = null
-                    if (invalidate()) settle()
+                } else if (ready && !overlay.isShowing && state.phase != LivePhase.POPUP_OPEN &&
+                    next.timestamp > afterPopup
+                ) {
+                    val resume = afterPopup != Long.MIN_VALUE
+                    afterPopup = Long.MIN_VALUE
+                    if ((changed(next) || resume) && invalidate()) settle()
                 }
             } catch (e: Exception) {
                 fail(e)
@@ -136,7 +151,11 @@ internal class LiveReadingSession(
 
     private fun changed(image: Image): Boolean {
         val plane = image.planes.first()
-        return changes.update(plane.buffer, image.width, image.height, plane.rowStride, plane.pixelStride)
+        return changes.record(
+            engine!!.processPlane(
+                plane.buffer, image.width, image.height, plane.rowStride, plane.pixelStride, changes.resetBaseline,
+            ),
+        )
     }
 
     private fun signature() = TapFrame(
@@ -160,48 +179,61 @@ internal class LiveReadingSession(
     }
 
     private fun settle() {
-        if (!ready || state.phase != LivePhase.IDLE || latest == null) return
+        if (!ready || state.phase != LivePhase.IDLE || latest == null || afterPopup != Long.MIN_VALUE) return
         state.settle()
         work = scope.launch {
             delay(275)
+            // Barrier: cancelled native calls must finish before reusing the direct snapshot.
+            withContext(worker) { ensureActive() }
             val image = latest ?: return@launch
             if (locked) return@launch stop()
-            val width = image.width
-            val height = image.height
-            val current = page ?: run {
-                val frame = image.copyFrame()
-                val boxes = withContext(worker) {
-                    engine!!.detect(frame).filter {
-                        it.width() >= 5 && it.height() >= 5 &&
-                            it.width().toLong() * it.height() < frame.width.toLong() * frame.height / 8
-                    }.sortedByDescending { it.width() * it.height() }
+            val view = viewport
+            if (image.width != view.width || image.height != view.height) return@launch stop()
+            val previous = page
+            val current = if (previous != null && changes.dirty == 0) previous else {
+                val frame = snapshot ?: LiveFrame(view.width, view.height).also { snapshot = it }
+                val plane = image.planes.first()
+                synchronized(frame) {
+                    frame.generation++
+                    engine!!.processPlane(
+                        plane.buffer, image.width, image.height, plane.rowStride, plane.pixelStride, false, frame,
+                    )
                 }
-                Page(frame, boxes).also { page = it }
+                val region = if (previous == null) view.full else view.dirtyRegion(changes.dirty)
+                val retained = previous?.boxes.orEmpty().filter { it.intersect(region) == null }
+                val detected = withContext(worker) {
+                    engine!!.detect(frame, region).filter {
+                        it.thickness >= 6 && it.area < frame.width.toLong() * frame.height / 8
+                    }
+                }
+                Page(frame, retained + detected).also { next ->
+                    previous?.lines?.filterKeys { it in retained }?.let { next.lines.putAll(it) }
+                    changes.settled()
+                    page = next
+                }
             }
             state.ready()
             val epoch = state.revision
-            targets.install(current.boxes, width, height) { box, x, y, path, duration ->
+            val physical = current.boxes.associateBy { view.screen(it).rect() }
+            targets.install(physical.keys.toList(), view.screenWidth, view.screenHeight) { target, x, y, path, duration ->
                 if (epoch != state.revision || state.phase != LivePhase.READY) return@install
                 if (locked) return@install stop()
                 if (path != null) {
                     replay(path, duration, miss = false)
                 } else {
+                    val box = physical[target] ?: return@install
                     state.recognize(signature())
                     targets.clear()
-                    work = scope.launch { recognize(current, box, x, y) }
+                    work = scope.launch { recognize(current, view, box, x, y) }
                 }
             }
         }
     }
 
-    private suspend fun recognize(current: Page, box: Rect, x: Float, y: Float) {
+    private suspend fun recognize(current: Page, view: LiveViewport, box: LiveBox, x: Float, y: Float) {
         val result = withContext(worker) {
             val line = current.lines.getOrPut(box) { engine!!.recognize(current.frame, box) }
-            val position = if (box.height() > box.width() * 1.3f) {
-                (y - box.top) / box.height()
-            } else {
-                (x - box.left) / box.width()
-            }
+            val position = view.position(box, x, y)
             val hit = line.hit(position) ?: return@withContext null
             val text = if (hit >= line.centers.size - 3 && line.text.last() !in sentenceEnds) {
                 val next = current.nextLine(box)
@@ -214,11 +246,14 @@ internal class LiveReadingSession(
             val offset = liveLookupStart(text, hit) {
                 repository.matchLength(it, paths, profile.languageCode.ifBlank { "ja" })
             } ?: return@withContext null
-            LiveMatch(text, offset, box, current.frame)
+            LiveMatch(text, offset, view.screen(box).rect(), box, current.frame)
         }
         if (locked) return stop()
         if (result != null) {
             state.popup()
+            // The modal overlay covers the display. Ignore its entire region
+            // until the first frame strictly newer than the last covered one.
+            afterPopup = latest?.timestamp ?: 0L
             overlay.showLive(result)
         } else if (state.canForwardMiss(signature(), locked)) {
             replay(Path().apply { moveTo(x, y) }, 60, miss = true)
@@ -249,16 +284,16 @@ internal class LiveReadingSession(
 
     private val sentenceEnds = setOf('。', '！', '？', '!', '?', '.', '」')
 
-    private fun Page.nextLine(box: Rect): Rect? {
-        val vertical = box.height() > box.width() * 1.3f
-        fun Rect.project() = if (vertical) {
+    private fun Page.nextLine(box: LiveBox): LiveBox? {
+        val vertical = box.vertical
+        fun LiveBox.project() = if (vertical) {
             ReadingBounds(top, bottom, -right, -left)
         } else {
             ReadingBounds(left, right, top, bottom)
         }
         val bounds = box.project()
         return boxes.mapNotNull { candidate ->
-            if ((candidate.height() > candidate.width() * 1.3f) != vertical) return@mapNotNull null
+            if (candidate.vertical != vertical) return@mapNotNull null
             bounds.nextDistance(candidate.project())?.let { candidate to it }
         }.minByOrNull { it.second }?.first
     }
@@ -266,8 +301,7 @@ internal class LiveReadingSession(
     fun resumeAfterPopup() {
         if (state.phase != LivePhase.POPUP_OPEN) return
         state.resume()
-        if (latest?.let(::changed) == true) page = null
-        settle()
+        afterPopup = maxOf(afterPopup, latest?.timestamp ?: 0L)
     }
 
     private fun fail(error: Throwable) {
@@ -294,26 +328,4 @@ internal class LiveReadingSession(
         }
         stopService()
     }
-}
-
-private fun Image.copyFrame(): Bitmap {
-    val plane = planes.first()
-    val buffer = plane.buffer.duplicate()
-    check(plane.pixelStride == 4)
-    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-    if (plane.rowStride == width * 4) {
-        bitmap.copyPixelsFromBuffer(buffer)
-    } else {
-        // Some producers omit trailing padding on the last row.
-        val packed = java.nio.ByteBuffer.allocateDirect(width * height * 4)
-        val base = buffer.position()
-        for (y in 0 until height) {
-            buffer.limit(base + y * plane.rowStride + width * 4)
-            buffer.position(base + y * plane.rowStride)
-            packed.put(buffer)
-        }
-        packed.rewind()
-        bitmap.copyPixelsFromBuffer(packed)
-    }
-    return bitmap
 }

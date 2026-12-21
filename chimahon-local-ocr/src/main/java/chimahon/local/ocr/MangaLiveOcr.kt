@@ -1,9 +1,8 @@
 package chimahon.local.ocr
 
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.Matrix
-import android.graphics.Rect
+import chimahon.ocr.LiveBox
+import chimahon.ocr.LiveFrame
 import chimahon.ocr.LiveLine
 import chimahon.ocr.LiveOcr
 import chimahon.ocr.decodeLiveLine
@@ -53,24 +52,35 @@ class MangaLiveOcr(context: Context) : LiveOcr {
     private external fun create(): Long
     private external fun destroy(handle: Long)
     private external fun load(handle: Long, rec: Boolean, param: String, bin: String, threads: Int, job: Job): Boolean
-    private external fun predict(handle: Long, rec: Boolean, rgba: ByteBuffer, w: Int, h: Int, vocab: Int): FloatArray?
+    private external fun nativePlane(
+        handle: Long, source: ByteBuffer, position: Int, limit: Int, w: Int, h: Int,
+        rowStride: Int, pixelStride: Int, reset: Boolean, destination: ByteBuffer?,
+    ): Long
+    private external fun predict(
+        handle: Long, frame: ByteBuffer, fw: Int, fh: Int, l: Int, t: Int, r: Int, b: Int,
+        rec: Boolean, w: Int, h: Int, vocab: Int,
+    ): FloatArray?
 
-    private fun run(rec: Boolean, image: Bitmap, w: Int, h: Int): FloatArray {
-        val resized = Bitmap.createScaledBitmap(image, w, h, true)
-        val rgba = ByteBuffer.allocateDirect(resized.byteCount)
-        resized.copyPixelsToBuffer(rgba)
-        if (resized !== image) resized.recycle()
-        return checkNotNull(predict(handle, rec, rgba, w, h, vocabulary.size)) { "Invalid Paddle output" }
-    }
+    override fun processPlane(
+        source: ByteBuffer, width: Int, height: Int, rowStride: Int, pixelStride: Int,
+        reset: Boolean, destination: LiveFrame?,
+    ) = nativePlane(
+        handle, source, source.position(), source.limit(), width, height,
+        rowStride, pixelStride, reset, destination?.pixels,
+    )
 
-    override fun detect(frame: Bitmap): List<Rect> {
-        val scale = 960f / max(frame.width, frame.height)
-        fun aligned(n: Int) = max(1, (n * scale / 32).roundToInt()) * 32
-        val w = aligned(frame.width)
-        val h = aligned(frame.height)
-        val scores = run(false, frame, w, h)
+    override fun detect(frame: LiveFrame, region: LiveBox): List<LiveBox> {
+        val longest = max(region.width, region.height)
+        val scale = longest.coerceIn(480, 960).toFloat() / longest
+        fun aligned(n: Int) = max(2, (n * scale / 32).roundToInt()) * 32
+        val w = aligned(region.width)
+        val h = aligned(region.height)
+        val scores = checkNotNull(
+            predict(handle, frame.pixels, frame.width, frame.height, region.left, region.top,
+                region.right, region.bottom, false, w, h, vocabulary.size),
+        )
         val queue = IntArray(scores.size)
-        val boxes = mutableListOf<Rect>()
+        val boxes = mutableListOf<LiveBox>()
         // Flood-fill DB kernels. Use component area/perimeter for axis-aligned expansion.
         for (start in scores.indices) {
             if (scores[start] < 0.15f) continue
@@ -103,23 +113,19 @@ class MangaLiveOcr(context: Context) : LiveOcr {
             }
             if (tail < 9 || sum / tail < 0.25f || min(x1 - x0, y1 - y0) < 2) continue
             val pad = 1.4f * tail / (2 * (x1 - x0 + y1 - y0))
-            fun sx(x: Float) = (x * frame.width / w).roundToInt().coerceIn(0, frame.width)
-            fun sy(y: Float) = (y * frame.height / h).roundToInt().coerceIn(0, frame.height)
-            boxes += Rect(sx(x0 - pad), sy(y0 - pad), sx(x1 + pad), sy(y1 + pad))
+            fun sx(x: Float) = region.left + (x * region.width / w).roundToInt().coerceIn(0, region.width)
+            fun sy(y: Float) = region.top + (y * region.height / h).roundToInt().coerceIn(0, region.height)
+            boxes += LiveBox(sx(x0 - pad), sy(y0 - pad), sx(x1 + pad), sy(y1 + pad))
         }
         return boxes
     }
 
-    override fun recognize(frame: Bitmap, box: Rect): LiveLine {
-        val matrix = Matrix()
-        if (box.height() > box.width() * 1.3f) matrix.setRotate(-90f)
-        val crop = Bitmap.createBitmap(frame, box.left, box.top, box.width(), box.height(), matrix, false)
-        val width = (48f * crop.width / crop.height).roundToInt().coerceIn(16, 1536)
-        val output = try {
-            run(true, crop, width, 48)
-        } finally {
-            if (crop !== frame) crop.recycle()
-        }
+    override fun recognize(frame: LiveFrame, box: LiveBox): LiveLine {
+        val width = (48f * (box.length + 10) / (box.thickness + 10)).roundToInt().coerceIn(16, 1536)
+        val output = checkNotNull(
+            predict(handle, frame.pixels, frame.width, frame.height, box.left, box.top,
+                box.right, box.bottom, true, width, 48, vocabulary.size),
+        )
         check(output.size % vocabulary.size == 0)
         val ids = IntArray(output.size / vocabulary.size)
         val scores = FloatArray(ids.size) { Float.NEGATIVE_INFINITY }
