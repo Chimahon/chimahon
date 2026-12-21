@@ -133,7 +133,7 @@ object SettingsOcrScreen : SearchableSettings {
 
         val parallelOcrSubtitle = when {
             parallelOcrLimit == 1 -> "1 chapter (Recommended - safe and stable)"
-            ocrEngine == "local" || ocrEngine == "paddle" -> "$parallelOcrLimit chapters (Running multiple OCR tasks on-device simultaneously will increase battery drain and cause the device to heat up)"
+            ocrEngine == "local" || ocrEngine == "paddle" || ocrEngine == "charspot" -> "$parallelOcrLimit chapters (Running multiple OCR tasks on-device simultaneously will increase battery drain and cause the device to heat up)"
             else -> "$parallelOcrLimit chapters (Running multiple OCR tasks online simultaneously may cause temporary rate limits or IP blocks)"
         }
 
@@ -153,6 +153,7 @@ object SettingsOcrScreen : SearchableSettings {
                                 arrayOf(
                                     "local" to "Chrome AI (On-Device)",
                                     "paddle" to "Paddle OCR (On-Device)",
+                                    "charspot" to "CharSpot Nano + Paddle (muscgab, CC BY-NC-SA 4.0)",
                                 )
                             } else {
                                 emptyArray()
@@ -162,6 +163,9 @@ object SettingsOcrScreen : SearchableSettings {
                         onValueChanged = { value ->
                             if (value == "local") {
                                 Injekt.get<ModelDownloader>().triggerDownload()
+                            }
+                            if (value == "charspot") {
+                                Injekt.get<ModelDownloader>().triggerCharspotDownload()
                             }
                             if (value == "paddle") {
                                 Injekt.get<ModelDownloader>().triggerPaddleDownload()
