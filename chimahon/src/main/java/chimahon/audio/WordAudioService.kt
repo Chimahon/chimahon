@@ -42,11 +42,11 @@ class WordAudioService(
     /**
      * Scans all enabled sources in priority order to find audio for a term.
      */
-    suspend fun findWordAudio(term: String, reading: String): List<WordAudioResult> = withContext(Dispatchers.IO) {
+    suspend fun findWordAudio(term: String, reading: String, sourceId: String? = null): List<WordAudioResult> = withContext(Dispatchers.IO) {
         if (!preferences.wordAudioEnabled().get()) return@withContext emptyList()
 
         val results = mutableListOf<WordAudioResult>()
-        val sources = getEnabledSources()
+        val sources = getEnabledSources().forPlayback(sourceId)
 
         for (source in sources) {
             try {
@@ -91,7 +91,8 @@ class WordAudioService(
         ParcelFileDescriptor.open(tempAudioFile, ParcelFileDescriptor.MODE_READ_ONLY)
     }
 
-    private fun getEnabledSources(): List<WordAudioSource> {
+    @Synchronized
+    fun getEnabledSources(): List<WordAudioSource> {
         val raw = preferences.wordAudioSources().get()
         if (raw != cachedSourcesRaw || cachedSources == null) {
             cachedSources = try {
@@ -223,3 +224,6 @@ class WordAudioService(
         }
     }
 }
+
+internal fun List<WordAudioSource>.forPlayback(sourceId: String?): List<WordAudioSource> =
+    if (sourceId == null) this else filter { it.id == sourceId }

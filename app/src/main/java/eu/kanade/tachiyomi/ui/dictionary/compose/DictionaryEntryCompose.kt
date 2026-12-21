@@ -33,6 +33,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
@@ -1122,8 +1125,10 @@ private val LocalPendingAnkiExpressions = compositionLocalOf { emptySet<String>(
 private val LocalPopupActionHoverBg = compositionLocalOf { Color.Unspecified }
 
 @Composable
+@OptIn(ExperimentalFoundationApi::class)
 private fun PopupActionButton(
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     active: Boolean = false,
@@ -1155,7 +1160,9 @@ private fun PopupActionButton(
             .size(28.dp)
             .clip(CircleShape)
             .background(containerColor)
-            .clickable(
+            .combinedClickable(
+                onLongClick = onLongClick,
+                onLongClickLabel = if (onLongClick != null) "Choose audio source" else null,
                 interactionSource = interactionSource,
                 indication = ripple(bounded = true, color = onBg),
                 enabled = enabled,
@@ -1390,46 +1397,57 @@ internal fun WordAudioButton(
     }
 
     val restingTint = buttonColor ?: onBg.copy(alpha = 0.6f)
-    PopupActionButton(
-        onClick = {
-            playbackRequest?.cancel()
-            playbackRequest = scope.launch {
-                playing = true
-                error = false
-                try {
-                    val url = WordAudioPlayer.findAudio(expression, reading)
-                    if (url != null) {
-                        if (!WordAudioPlayer.playUrlAndAwait(url)) {
-                            error = true
-                        }
-                    } else {
-                        error = true
-                    }
-                } finally {
-                    playing = false
+    var chooseSource by remember(expression, reading) { mutableStateOf(false) }
+    fun play(sourceId: String?) {
+        chooseSource = false
+        playbackRequest?.cancel()
+        playbackRequest = scope.launch {
+            playing = true
+            error = false
+            try {
+                val url = WordAudioPlayer.findAudio(expression, reading, sourceId)
+                error = url == null || !WordAudioPlayer.playUrlAndAwait(url)
+            } finally {
+                playing = false
+            }
+        }
+    }
+    Box {
+        if (chooseSource) {
+            val sources = remember { WordAudioPlayer.availableSources() }
+            DropdownMenu(expanded = true, onDismissRequest = { chooseSource = false }) {
+                if (sources.isEmpty()) {
+                    DropdownMenuItem(text = { Text("No audio sources enabled") }, enabled = false, onClick = {})
+                }
+                sources.forEach { source ->
+                    DropdownMenuItem(text = { Text(source.name) }, onClick = { play(source.id) })
                 }
             }
-        },
-        active = playing,
-        onBg = onBg,
-        modifier = modifier,
-    ) { highlighted ->
-        val iconTint by animateColorAsState(
-            targetValue = when {
-                error -> Color(0xFFE57373)
-                playing -> accent
-                highlighted -> onBg
-                else -> restingTint
-            },
-            animationSpec = tween(durationMillis = 180),
-            label = "wordAudioTint",
-        )
-        Icon(
-            imageVector = Icons.Outlined.VolumeUp,
-            contentDescription = null,
-            tint = iconTint,
-            modifier = Modifier.size(iconSize),
-        )
+        }
+        PopupActionButton(
+            onClick = { play(null) },
+            onLongClick = { chooseSource = true },
+            active = playing,
+            onBg = onBg,
+            modifier = modifier,
+        ) { highlighted ->
+            val iconTint by animateColorAsState(
+                targetValue = when {
+                    error -> Color(0xFFE57373)
+                    playing -> accent
+                    highlighted -> onBg
+                    else -> restingTint
+                },
+                animationSpec = tween(durationMillis = 180),
+                label = "wordAudioTint",
+            )
+            Icon(
+                imageVector = Icons.Outlined.VolumeUp,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(iconSize),
+            )
+        }
     }
 }
 
