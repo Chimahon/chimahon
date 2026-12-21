@@ -4,33 +4,37 @@ import android.graphics.Bitmap
 import android.os.Build
 import android.util.Log
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import eu.kanade.tachiyomi.ui.dictionary.compose.NativeSelectionController
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -43,27 +47,25 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
-import androidx.compose.foundation.background
-import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.text.style.TextOverflow
-import eu.kanade.domain.ui.UiPreferences
 import chimahon.DictionaryRepository
-import chimahon.anki.Marker
-import org.json.JSONObject
 import chimahon.KanjiEntry
 import chimahon.KanjiResult
 import chimahon.LookupResult
@@ -72,34 +74,33 @@ import chimahon.anki.AnkiCardCreator
 import chimahon.anki.AnkiMediaRequest
 import chimahon.anki.AnkiMediaWarning
 import chimahon.anki.AnkiResult
+import chimahon.anki.Marker
 import chimahon.util.ImageEncoder
+import eu.kanade.domain.ui.UiPreferences
+import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
+import eu.kanade.tachiyomi.ui.dictionary.TabInfo
 import eu.kanade.tachiyomi.ui.dictionary.buildKanjiEntryJson
-import eu.kanade.tachiyomi.ui.dictionary.compose.DictionaryEntryCompose
-import eu.kanade.tachiyomi.ui.dictionary.compose.NativeCardUiState
 import eu.kanade.tachiyomi.ui.dictionary.compose.DictionaryCardPreparation
-import eu.kanade.tachiyomi.ui.dictionary.compose.prepareDictionaryCards
+import eu.kanade.tachiyomi.ui.dictionary.compose.DictionaryEntryCompose
+import eu.kanade.tachiyomi.ui.dictionary.compose.DictionaryPlanBuilder
 import eu.kanade.tachiyomi.ui.dictionary.compose.DictionaryPlanPreparation
 import eu.kanade.tachiyomi.ui.dictionary.compose.DictionaryPlanSlot
-import eu.kanade.tachiyomi.ui.dictionary.compose.DictionaryPlanBuilder
-import eu.kanade.tachiyomi.ui.dictionary.compose.rememberDictionaryPlanBuilder
 import eu.kanade.tachiyomi.ui.dictionary.compose.GlossTab
 import eu.kanade.tachiyomi.ui.dictionary.compose.LocalNativeRecursiveSelection
+import eu.kanade.tachiyomi.ui.dictionary.compose.NativeCardUiState
 import eu.kanade.tachiyomi.ui.dictionary.compose.NativeRecursiveSelection
-import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
+import eu.kanade.tachiyomi.ui.dictionary.compose.NativeSelectionController
+import eu.kanade.tachiyomi.ui.dictionary.compose.prepareDictionaryCards
+import eu.kanade.tachiyomi.ui.dictionary.compose.rememberDictionaryPlanBuilder
 import eu.kanade.tachiyomi.ui.dictionary.getDictionaryColorScheme
-import eu.kanade.tachiyomi.ui.dictionary.resolveDictionaryTheme
-import eu.kanade.tachiyomi.ui.dictionary.TabInfo
 import eu.kanade.tachiyomi.ui.dictionary.getDictionaryPaths
 import eu.kanade.tachiyomi.ui.dictionary.getDictionarySourceTitle
 import eu.kanade.tachiyomi.ui.dictionary.getDictionaryTitle
 import eu.kanade.tachiyomi.ui.dictionary.orderLookupResultsForDisplay
+import eu.kanade.tachiyomi.ui.dictionary.resolveDictionaryTheme
 import eu.kanade.tachiyomi.util.system.toast
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.drag
-import androidx.compose.ui.input.pointer.positionChange
-import androidx.compose.ui.layout.onGloballyPositioned
+import java.util.UUID
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -108,13 +109,12 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.util.collectAsState
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
-import java.util.UUID
-import kotlin.math.roundToInt
 
 /** Fire-and-forget scope for Anki mining jobs — survives popup dismissals */
 private val miningScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -186,6 +186,7 @@ fun OcrLookupPopup(
     onNativeNavigateReady: (((Int) -> Unit)?) -> Unit = {},
     modifier: Modifier = Modifier,
     titleId: String? = null,
+    miningContext: (() -> Pair<String, Int>?)? = null,
 ) {
     chimahon.diagnostics.LookupProfiler.mark(chimahon.diagnostics.LookupProfiler.latestRequestId, "popup.compose.begin")
     val context = LocalContext.current
@@ -675,8 +676,9 @@ fun OcrLookupPopup(
         val expression = result.term.expression
         if (expression in pendingAnkiExpressions) return
         val miningFrame = currentFrame
-        val miningSentence = miningFrame?.sentence ?: fullText
-        val miningOffset = result.matched
+        val expanded = if (lookupStackState.activeIndex == 0) miningContext?.invoke() else null
+        val miningSentence = expanded?.first ?: miningFrame?.sentence ?: fullText
+        val miningOffset = expanded?.second ?: result.matched
             .takeIf { it.isNotBlank() }
             ?.let { miningSentence.indexOf(it) }
             ?.takeIf { it >= 0 }

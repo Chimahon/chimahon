@@ -73,4 +73,13 @@ class LiveGeometryTest {
             listOf(main, far, column, dialogue), listOf(main, ruby, far, column, side, dialogue).withoutFurigana(),
         )
     }
+
+    @Test
+    fun anchorUsesOnlyMatchedCodePointsOnTappedLine() {
+        val line = LiveLine("𠮷と日本語", listOf(.1f, .3f, .5f, .7f, .9f))
+        val word = checkNotNull(liveLookupMatch(line.text, 3) { if (it == "日本語") 2 else 0 })
+        assertEquals(LiveWord(3, 2, 4), word)
+        assertEquals(LiveBox(38, 0, 82, 16), line.anchor(LiveBox(0, 0, 100, 16), word))
+        assertEquals(LiveBox(0, 38, 16, 100), line.anchor(LiveBox(0, 0, 16, 100), word.copy(end = 6)))
+    }
 }

@@ -79,6 +79,7 @@ import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 
 object ScreenLookupServiceState {
+    var live = false
     val isRunning = MutableStateFlow(false)
     var isEntryInProgress = false
 }
@@ -231,12 +232,13 @@ class ScreenLookupService : Service() {
                 } else {
                     showFloatingButton()
                 }
+                ScreenLookupServiceState.live = liveMode
                 ScreenLookupServiceState.isRunning.value = true
                 ScreenLookupTileService.requestUpdate(this)
             }
             ACTION_CAPTURE -> if (!liveMode) captureFromButton()
             ACTION_SHOW_BUTTON -> if (!liveMode) setFloatingButtonVisible(true)
-            ACTION_STOP -> stopSelf()
+            ACTION_STOP -> live?.stop() ?: stopSelf()
         }
         return START_NOT_STICKY
     }
@@ -261,6 +263,7 @@ class ScreenLookupService : Service() {
         scope.cancel()
         removeFloatingButton()
         releaseProjection()
+        ScreenLookupServiceState.live = false
         ScreenLookupServiceState.isRunning.value = false
         ScreenLookupTileService.requestUpdate(this)
         super.onDestroy()
@@ -295,7 +298,10 @@ class ScreenLookupService : Service() {
 
         return notificationBuilder(Notifications.CHANNEL_COMMON) {
             setSmallIcon(R.drawable.ic_chimahon)
-            setContentTitle(this@ScreenLookupService.stringResource(MR.strings.screen_lookup_notification_title))
+            setContentTitle(
+                if (liveMode) this@ScreenLookupService.getString(R.string.live_reading_title)
+                else this@ScreenLookupService.stringResource(MR.strings.screen_lookup_notification_title),
+            )
             setContentText(
                 if (liveMode) liveMessage ?: this@ScreenLookupService.getString(R.string.live_loading)
                 else this@ScreenLookupService.stringResource(MR.strings.screen_lookup_notification_text),

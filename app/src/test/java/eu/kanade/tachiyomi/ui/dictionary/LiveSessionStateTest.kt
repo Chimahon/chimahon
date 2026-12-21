@@ -46,4 +46,10 @@ class LiveSessionStateTest {
         assertTrue(captureMatchesDisplay(2340, 1080, 1080, 2340))
         assertFalse(captureMatchesDisplay(1080, 1400, 1080, 2340))
     }
+
+    @Test
+    fun expandedMiningContextTrimsAtPunctuationAndKeepsUtf16Offset() {
+        assertEquals("𠮷と日本！" to 3, liveSentence("前。𠮷と日本！次", 5))
+        assertEquals("日本" to 0, liveSentence("日本", 0))
+    }
 }

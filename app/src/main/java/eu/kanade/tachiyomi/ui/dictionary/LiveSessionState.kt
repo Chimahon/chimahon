@@ -71,3 +71,11 @@ internal class LiveSessionState {
 
 internal fun captureMatchesDisplay(w: Int, h: Int, displayW: Int, displayH: Int) =
     (w == displayW && h == displayH) || (w == displayH && h == displayW)
+
+internal val sentenceEnds = setOf('。', '！', '？', '!', '?', '.', '」')
+
+internal fun liveSentence(text: String, offset: Int): Pair<String, Int> {
+    val start = text.lastIndexOfAny(sentenceEnds.toCharArray(), offset - 1) + 1
+    val end = text.indexOfAny(sentenceEnds.toCharArray(), offset)
+    return text.substring(start, if (end < 0) text.length else end + 1) to (offset - start)
+}

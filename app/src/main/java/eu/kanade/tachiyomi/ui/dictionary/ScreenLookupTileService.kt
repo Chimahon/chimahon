@@ -10,7 +10,12 @@ import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import eu.kanade.tachiyomi.R
 
-class ScreenLookupTileService : TileService() {
+class LiveReadingTileService : ScreenLookupTileService() {
+    override val live = true
+}
+
+open class ScreenLookupTileService : TileService() {
+    protected open val live = false
 
     override fun onStartListening() {
         super.onStartListening()
@@ -19,6 +24,7 @@ class ScreenLookupTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
+        if (live && ScreenLookupServiceState.isRunning.value && !ScreenLookupServiceState.live) return
         if (isScreenLookupRunning()) {
             ScreenLookupService.stop(this)
             updateTile(active = false)
@@ -29,6 +35,7 @@ class ScreenLookupTileService : TileService() {
     }
 
     private fun isScreenLookupRunning(): Boolean {
+        if (live) return ScreenLookupServiceState.live
         val manager = getSystemService(ACTIVITY_SERVICE) as? ActivityManager ?: return false
         val targetClass = ScreenLookupService::class.java.name
         return runCatching {
@@ -41,12 +48,13 @@ class ScreenLookupTileService : TileService() {
 
     private fun startPermissionActivity() {
         val intent = Intent(this, ScreenLookupPermissionActivity::class.java)
+            .putExtra(ScreenLookupPermissionActivity.LIVE, live)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             val pendingIntent = PendingIntent.getActivity(
                 this,
-                0,
+                if (live) 2 else 0,
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
@@ -59,19 +67,20 @@ class ScreenLookupTileService : TileService() {
 
     private fun updateTile(active: Boolean = isScreenLookupRunning()) {
         qsTile?.apply {
-            label = getString(R.string.screen_lookup_title)
-            state = if (active) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
+            label = getString(if (live) R.string.live_reading_title else R.string.screen_lookup_title)
+            state = when {
+                active -> Tile.STATE_ACTIVE
+                live && ScreenLookupServiceState.isRunning.value -> Tile.STATE_UNAVAILABLE
+                else -> Tile.STATE_INACTIVE
+            }
             updateTile()
         }
     }
 
     companion object {
         fun requestUpdate(context: Context) {
-            runCatching {
-                requestListeningState(
-                    context,
-                    ComponentName(context, ScreenLookupTileService::class.java),
-                )
+            for (type in listOf(ScreenLookupTileService::class.java, LiveReadingTileService::class.java)) {
+                runCatching { requestListeningState(context, ComponentName(context, type)) }
             }
         }
     }

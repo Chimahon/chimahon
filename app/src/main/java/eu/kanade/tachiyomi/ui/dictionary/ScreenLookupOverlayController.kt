@@ -367,6 +367,7 @@ private fun OverlayContentHost(
                     anchorWidth = box.width().toFloat(),
                     anchorHeight = box.height().toFloat(),
                     isVertical = match.crop.vertical,
+                    miningContext = { match.miningContext },
                     activeProfile = activeProfile,
                     type = "screen",
                     onRequestScreenshot = if (activeProfile.ankiCropMode == "no_screenshot") null else {

@@ -155,3 +155,21 @@ fun List<LiveBox>.withoutFurigana() = filterNot { small ->
         gap in -small.thickness / 2..base.thickness && overlap * 2 >= small.length
     }
 }
+
+/** CTC positions count code points. A wrapped word anchors on the tapped line. */
+fun LiveLine.anchor(box: LiveBox, word: LiveWord): LiveBox {
+    if (word.start !in centers.indices || word.end <= word.start) return box
+    val first = word.start
+    val last = min(word.end, centers.size) - 1
+    val half = box.thickness / (2f * box.length)
+    val left = centers.getOrNull(first - 1)?.let { (it + centers[first]) * .5f } ?: (centers[first] - half)
+    val right = centers.getOrNull(last + 1)?.let { (it + centers[last]) * .5f } ?: (centers[last] + half)
+    val pad = max(2, box.thickness / 8)
+    val start = ((left * box.length).roundToInt() - pad).coerceIn(0, box.length - 1)
+    val end = ((right * box.length).roundToInt() + pad).coerceIn(start + 1, box.length)
+    return if (box.vertical) {
+        box.copy(top = box.top + start, bottom = box.top + end)
+    } else {
+        box.copy(left = box.left + start, right = box.left + end)
+    }
+}

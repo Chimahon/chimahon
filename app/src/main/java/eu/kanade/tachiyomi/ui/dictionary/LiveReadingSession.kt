@@ -16,7 +16,8 @@ import chimahon.ocr.LiveOcr
 import chimahon.ocr.LiveViewport
 import chimahon.ocr.LiveWindow
 import chimahon.ocr.ReadingBounds
-import chimahon.ocr.liveLookupStart
+import chimahon.ocr.anchor
+import chimahon.ocr.liveLookupMatch
 import chimahon.ocr.window
 import chimahon.ocr.withoutFurigana
 import eu.kanade.tachiyomi.R
@@ -39,6 +40,7 @@ import uy.kohesive.injekt.api.get
 
 internal data class LiveMatch(val line: String, val offset: Int, val box: Rect, val crop: LiveBox, val frame: LiveFrame) {
     val generation = frame.generation
+    var miningContext: Pair<String, Int>? = null
 }
 
 /** All input and reader ownership transitions run on main. Native calls are serialized. */
@@ -260,10 +262,10 @@ internal class LiveReadingSession(
             } else {
                 line.text
             }
-            val offset = liveLookupStart(text, hit) {
+            val word = liveLookupMatch(text, hit) {
                 repository.matchLength(it, paths, profile.languageCode.ifBlank { "ja" })
             } ?: return@withContext null
-            LiveMatch(text, offset, view.screen(box).rect(), box, current.frame)
+            LiveMatch(text, word.offset, view.screen(line.anchor(box, word)).rect(), box, current.frame)
         }
         if (locked) return stop()
         if (result != null) {
@@ -272,6 +274,28 @@ internal class LiveReadingSession(
             // until the first frame strictly newer than the last covered one.
             afterPopup = latest?.timestamp ?: 0L
             overlay.showLive(result)
+            work = scope.launch {
+                result.miningContext = withContext(worker) {
+                    var before = ""
+                    var after = ""
+                    val tapped = current.read(box, view.position(box, x, y)).text
+                    var cursor = box
+                    for (i in 1..3) {
+                        ensureActive()
+                        if ((before + tapped.take(result.offset)).any { it in sentenceEnds }) break
+                        cursor = current.nextLine(cursor, reverse = true) ?: break
+                        before = current.read(cursor, 1f).text + before
+                    }
+                    cursor = box
+                    for (i in 1..3) {
+                        ensureActive()
+                        if ((tapped.drop(result.offset) + after).any { it in sentenceEnds }) break
+                        cursor = current.nextLine(cursor) ?: break
+                        after += current.read(cursor, 0f).text
+                    }
+                    liveSentence(before + tapped + after, before.length + result.offset)
+                }
+            }
         } else if (state.canForwardMiss(signature(), locked)) {
             replay(Path().apply { moveTo(x, y) }, 60, miss = true)
         } else {
@@ -299,9 +323,7 @@ internal class LiveReadingSession(
         }
     }
 
-    private val sentenceEnds = setOf('。', '！', '？', '!', '?', '.', '」')
-
-    private fun Page.nextLine(box: LiveBox): LiveBox? {
+    private fun Page.nextLine(box: LiveBox, reverse: Boolean = false): LiveBox? {
         val vertical = box.vertical
         fun LiveBox.project() = if (vertical) {
             ReadingBounds(top, bottom, -right, -left)
@@ -311,12 +333,15 @@ internal class LiveReadingSession(
         val bounds = box.project()
         return boxes.mapNotNull { candidate ->
             if (candidate.vertical != vertical) return@mapNotNull null
-            bounds.nextDistance(candidate.project())?.let { candidate to it }
+            val other = candidate.project()
+            val distance = if (reverse) other.nextDistance(bounds) else bounds.nextDistance(other)
+            distance?.let { candidate to it }
         }.minByOrNull { it.second }?.first
     }
 
     fun resumeAfterPopup() {
         if (state.phase != LivePhase.POPUP_OPEN) return
+        work?.cancel()
         state.resume()
         afterPopup = maxOf(afterPopup, latest?.timestamp ?: 0L)
     }

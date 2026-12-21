@@ -47,9 +47,14 @@ fun decodeLiveLine(
 }
 
 /** Dictionary lengths and hit indices count Unicode code points. The popup uses UTF-16. */
-fun liveLookupStart(text: String, hit: Int, match: (String) -> Int): Int? {
+fun liveLookupStart(text: String, hit: Int, match: (String) -> Int): Int? =
+    liveLookupMatch(text, hit, match)?.offset
+
+data class LiveWord(val offset: Int, val start: Int, val end: Int)
+
+fun liveLookupMatch(text: String, hit: Int, match: (String) -> Int): LiveWord? {
     if (hit !in 0 until text.codePointCount(0, text.length)) return null
-    var best: Int? = null
+    var best: LiveWord? = null
     var longest = 0
     for (start in hit downTo maxOf(0, hit - 3)) {
         val offset = text.offsetByCodePoints(0, start)
@@ -58,7 +63,7 @@ fun liveLookupStart(text: String, hit: Int, match: (String) -> Int): Int? {
         val length = match(text.substring(offset))
         if (length > longest && start + length > hit) {
             longest = length
-            best = offset
+            best = LiveWord(offset, start, start + length)
         }
     }
     return best

@@ -140,6 +140,7 @@ object SettingsOcrScreen : SearchableSettings {
         var cacheSizeText by remember { mutableStateOf<String?>(null) }
         var isClearingCache by remember { mutableStateOf(false) }
 
+        val models = getOcrModelsGroup()
         return listOf(
             // 1. Engine
             Preference.PreferenceGroup(
@@ -180,11 +181,12 @@ object SettingsOcrScreen : SearchableSettings {
                 ),
             ),
 
-            getOcrModelsGroup(),
+            models.group,
 
             Preference.PreferenceGroup(
                 title = "Live Reading",
                 preferenceItems = buildList {
+                    add(models.paddle.copy(title = "Manage Paddle OCR models"))
                     add(
                         Preference.PreferenceItem.ListPreference(
                             preference = dictionaryPreferences.liveDetail(),
