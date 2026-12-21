@@ -654,6 +654,7 @@ class LibraryScreenModel(
             }
         }
 
+        val counts by lazy { MediaCharacterCounts.totals("manga") }
         fun LibrarySort.comparator(): Comparator<LibraryItem> = Comparator { manga1, manga2 ->
             // SY -->
             val sort = groupSort ?: this
@@ -675,6 +676,8 @@ class LibraryScreenModel(
                     manga2.libraryManga.unreadCount == 0L -> if (sort.isAscending) -1 else 1
                     else -> manga1.libraryManga.unreadCount.compareTo(manga2.libraryManga.unreadCount)
                 }
+                LibrarySort.Type.CharacterCount -> counts[manga1.id.toString()].sortCount(sort.isAscending)
+                    .compareTo(counts[manga2.id.toString()].sortCount(sort.isAscending))
                 LibrarySort.Type.TotalChapters -> {
                     manga1.libraryManga.totalChapters.compareTo(manga2.libraryManga.totalChapters)
                 }

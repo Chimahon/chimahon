@@ -27,6 +27,7 @@ data class LibrarySort(
         data object LastRead : Type(0b00000100)
         data object LastUpdate : Type(0b00001000)
         data object UnreadCount : Type(0b00001100)
+        data object CharacterCount : Type(0b00101000)
         data object TotalChapters : Type(0b00010000)
         data object LatestChapter : Type(0b00010100)
         data object ChapterFetchDate : Type(0b00011000)
@@ -79,6 +80,7 @@ data class LibrarySort(
                 Type.LastUpdate,
                 Type.UnreadCount,
                 Type.TotalChapters,
+                Type.CharacterCount,
                 Type.LatestChapter,
                 Type.ChapterFetchDate,
                 Type.DateAdded,
@@ -107,6 +109,7 @@ data class LibrarySort(
                     "LAST_READ" -> Type.LastRead
                     "LAST_MANGA_UPDATE" -> Type.LastUpdate
                     "UNREAD_COUNT" -> Type.UnreadCount
+                    "CHARACTER_COUNT" -> Type.CharacterCount
                     "TOTAL_CHAPTERS" -> Type.TotalChapters
                     "LATEST_CHAPTER" -> Type.LatestChapter
                     "CHAPTER_FETCH_DATE" -> Type.ChapterFetchDate
@@ -132,6 +135,7 @@ data class LibrarySort(
             Type.LastRead -> "LAST_READ"
             Type.LastUpdate -> "LAST_MANGA_UPDATE"
             Type.UnreadCount -> "UNREAD_COUNT"
+            Type.CharacterCount -> "CHARACTER_COUNT"
             Type.TotalChapters -> "TOTAL_CHAPTERS"
             Type.LatestChapter -> "LATEST_CHAPTER"
             Type.ChapterFetchDate -> "CHAPTER_FETCH_DATE"

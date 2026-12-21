@@ -1,5 +1,7 @@
 package chimahon.ocr
 
+import eu.kanade.tachiyomi.ui.library.MediaCharacterCounts
+import eu.kanade.tachiyomi.ui.library.readingCharacters
 import android.content.Context
 import android.text.format.Formatter
 import chimahon.ocr.OcrBlockData
@@ -44,6 +46,11 @@ class OcrCacheManager(
     private val storageManager: StorageManager = Injekt.get(),
 ) {
     private val mutex = Mutex()
+
+    private fun indexPage(manga: Manga, chapter: Chapter, page: Int, blocks: List<OcrTextBlock>) {
+        val count = blocks.sumOf { block -> block.lines.sumOf { it.readingCharacters() } }
+        MediaCharacterCounts.record("manga", manga.id.toString(), "${chapter.id}/$page", count)
+    }
 
     companion object {
         private const val OCR_CACHE_FILE = "ocr_cache.json"
@@ -121,6 +128,7 @@ class OcrCacheManager(
                     saveToInternal(manga, chapter, source, pageIndex, blocks, language, cacheVariant)
                 }
             }
+            indexPage(manga, chapter, pageIndex, blocks)
         }
     }
 
@@ -147,11 +155,9 @@ class OcrCacheManager(
                 null
             }
 
-            if (downloadBlocks != null) {
-                return@withLock downloadBlocks
+            (downloadBlocks ?: loadFromInternal(manga, chapter, source, pageIndex, cacheVariant))?.also {
+                indexPage(manga, chapter, pageIndex, it)
             }
-
-            loadFromInternal(manga, chapter, source, pageIndex, cacheVariant)
         }
     }
 

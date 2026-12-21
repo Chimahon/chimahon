@@ -716,6 +716,7 @@ fun Screen.NovelLibraryScreen(
                             val options = listOf(
                                 MR.strings.action_sort_alpha to NovelLibraryScreenModel.SortMode.Alphabetical,
                                 MR.strings.action_sort_date_added to NovelLibraryScreenModel.SortMode.DateAdded,
+                                MR.strings.action_sort_characters to NovelLibraryScreenModel.SortMode.CharacterCount,
                                 MR.strings.action_sort_last_read to NovelLibraryScreenModel.SortMode.LastRead,
                             )
 

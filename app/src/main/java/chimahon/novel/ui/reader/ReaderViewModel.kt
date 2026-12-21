@@ -1,5 +1,6 @@
 package chimahon.novel.ui.reader
 
+import eu.kanade.tachiyomi.ui.library.MediaCharacterCounts
 import android.content.Context
 import android.util.Log
 import androidx.compose.runtime.getValue
@@ -324,6 +325,8 @@ class ReaderViewModel(
     // Tracks statistics for current reading session
     var totalExploredCharCount by mutableIntStateOf(0)
 
+    private var countChapterIds = emptyList<Long>()
+    private val indexedLengths = java.util.concurrent.ConcurrentHashMap<Long, Int>()
     val accumulatedCharCounts = androidx.compose.runtime.mutableStateMapOf<Int, Int>()
 
     val totalCharacters: Int
@@ -595,6 +598,7 @@ class ReaderViewModel(
             val dbChapters = openNovel?.let { novel ->
                 runCatching { novelRepos?.second?.getChaptersByNovelId(novel.id)?.sortedBy { it.chapterNumber } }.getOrNull()
             }.orEmpty()
+            countChapterIds = dbChapters.map { it.id }
             if (openChapterIndex != null && dbChapters.isNotEmpty()) {
                 // Explicit open target (detail/history tap): DB position,
                 // manga `last_page_read` parity â€” never a sidecar round-trip.
@@ -706,6 +710,10 @@ class ReaderViewModel(
                     runningTotal += document.getChapterCharacters(i)
                 }
                 accumulatedCharCounts[document.linearSpineItems.size] = runningTotal
+                if (!incognitoMode) {
+                    val key = openNovelId?.toString() ?: "file:${rootUrl.name}"
+                    MediaCharacterCounts.record("novel", key, "book", runningTotal)
+                }
             }
         }
 
@@ -1530,7 +1538,14 @@ class ReaderViewModel(
         var runningTotal = 0
         for (i in 0 until document.linearSpineItems.size) {
             accumulatedCharCounts[i] = runningTotal
-            runningTotal += document.getChapterCharacters(i)
+            val length = document.getChapterCharacters(i)
+            runningTotal += length
+            if (length > 0 && !incognitoMode && openNovelId != null && document.zipPath.isBlank() && document.extractedDir == null) {
+                val chapter = countChapterIds.getOrNull(i) ?: continue
+                if (indexedLengths.put(chapter, length) != length) {
+                    MediaCharacterCounts.record("novel", openNovelId.toString(), chapter.toString(), length)
+                }
+            }
         }
         accumulatedCharCounts[document.linearSpineItems.size] = runningTotal
     }

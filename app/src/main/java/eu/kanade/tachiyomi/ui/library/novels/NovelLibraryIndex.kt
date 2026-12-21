@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.ui.library.novels
 
+import eu.kanade.tachiyomi.ui.library.sortCount
 import androidx.compose.runtime.Immutable
 import chimahon.novel.data.BookMetadata
 import chimahon.novel.data.NovelCategory
@@ -42,6 +43,7 @@ internal data class NovelLibraryIndexInput(
     val novelCategoryIds: Map<Long, List<Long>>,
     val localNovelIds: Map<String, Long>,
     val linkedSourceNovelIds: Map<String, Long>,
+    val characterCounts: Map<String, Long> = emptyMap(),
 )
 
 internal fun buildNovelLibraryIndex(input: NovelLibraryIndexInput): NovelLibraryIndex {
@@ -84,6 +86,14 @@ internal fun buildNovelLibraryIndex(input: NovelLibraryIndexInput): NovelLibrary
 
     val itemsByCategoryId = input.categories.associate { category ->
         val comparator: Comparator<NovelLibraryItem> = when (input.sortMode) {
+            NovelLibraryScreenModel.SortMode.CharacterCount -> compareBy { item ->
+                val row = when (item) {
+                    is NovelLibraryItem.LocalBook -> input.linkedSourceNovelIds[item.id] ?: input.localNovelIds[item.id]
+                    is NovelLibraryItem.SourceNovel -> item.novel.id
+                }
+                (input.characterCounts[row?.toString()] ?: input.characterCounts["file:${item.id}"])
+                    .sortCount(!input.sortDescending)
+            }
             NovelLibraryScreenModel.SortMode.Alphabetical -> compareBy({ it.title.lowercase() }, { it.id })
             NovelLibraryScreenModel.SortMode.DateAdded -> compareBy<NovelLibraryItem> { item ->
                 when (item) {

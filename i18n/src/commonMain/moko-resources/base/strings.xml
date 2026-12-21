@@ -95,6 +95,7 @@
     <string name="action_filter_empty">Remove filter</string>
     <string name="action_sort_alpha">Alphabetically</string>
     <string name="action_sort_count">Total entries</string>
+    <string name="action_sort_characters">Character count (indexed text)</string>
     <string name="action_sort_total">Total chapters</string>
     <string name="action_sort_total_episodes">Total episodes</string>
     <string name="action_sort_last_read">Last read</string>

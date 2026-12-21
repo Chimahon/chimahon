@@ -22,6 +22,8 @@
 
 package eu.kanade.tachiyomi.ui.player
 
+import eu.kanade.tachiyomi.ui.library.MediaCharacterCounts
+import eu.kanade.tachiyomi.ui.library.readingCharacters
 import android.app.Application
 import android.content.Context
 import android.content.pm.ActivityInfo
@@ -1107,6 +1109,9 @@ class PlayerViewModel @JvmOverloads constructor(
         }
 
         subtitleCuesJob?.cancel()
+        val titleId = currentAnime.value?.id
+        val partId = currentEpisode.value?.id
+        val indexPrimary = !incognitoMode && activeTrack == SubtitleListTrack.Primary
         subtitleCuesJob = viewModelScope.launch(Dispatchers.Default) {
             val rawCues = if (!rawJson.isNullOrBlank()) {
                 decodeSubtitleCues(rawJson, subtitleJson)
@@ -1114,6 +1119,12 @@ class PlayerViewModel @JvmOverloads constructor(
                 liveSnapshot
             }
             val prepared = prepareSubtitleCues(rawCues, options)
+            if (indexPrimary && titleId != null && partId != null && prepared.isNotEmpty()) {
+                withContext(Dispatchers.IO) {
+                    MediaCharacterCounts.record("anime", titleId.toString(), partId.toString(),
+                        prepared.sumOf { it.text.readingCharacters() })
+                }
+            }
             val maxDuration = maxSubtitleCueDuration(prepared)
             val immutableCues = prepared.toImmutableList()
 

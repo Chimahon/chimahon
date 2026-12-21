@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.ui.library.novels
 
+import eu.kanade.tachiyomi.ui.library.MediaCharacterCounts
 import android.app.Application
 import android.content.Context
 import android.net.Uri
@@ -563,7 +564,7 @@ class NovelLibraryScreenModel(
     }
 
     enum class SortMode {
-        Alphabetical, DateAdded, LastRead
+        Alphabetical, DateAdded, LastRead, CharacterCount
     }
 
     sealed interface Dialog {
@@ -654,6 +655,7 @@ class NovelLibraryScreenModel(
     ): NovelLibraryIndex {
         return buildNovelLibraryIndex(
             NovelLibraryIndexInput(
+                characterCounts = if (sortMode == SortMode.CharacterCount) MediaCharacterCounts.totals("novel") else emptyMap(),
                 categories = categories,
                 books = books,
                 sourceNovels = sourceNovels,

@@ -180,6 +180,7 @@ private fun ColumnScope.SortPage(
         listOfNotNull(
             MR.strings.action_sort_alpha to LibrarySort.Type.Alphabetical,
             MR.strings.action_sort_total_episodes to LibrarySort.Type.TotalChapters,
+            MR.strings.action_sort_characters to LibrarySort.Type.CharacterCount,
             MR.strings.action_sort_last_seen to LibrarySort.Type.LastRead,
             MR.strings.action_sort_last_anime_update to LibrarySort.Type.LastUpdate,
             MR.strings.action_sort_unseen_count to LibrarySort.Type.UnreadCount,

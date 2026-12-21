@@ -1,5 +1,7 @@
 package eu.kanade.tachiyomi.ui.entries.anime.library
 
+import eu.kanade.tachiyomi.ui.library.MediaCharacterCounts
+import eu.kanade.tachiyomi.ui.library.sortCount
 import androidx.compose.runtime.Immutable
 import cafe.adriel.voyager.core.model.StateScreenModel
 import cafe.adriel.voyager.core.model.screenModelScope
@@ -647,6 +649,10 @@ class AnimeLibraryScreenModel(
                     bCount == 0L -> if (sort.isAscending) -1 else 1
                     else -> aCount.compareTo(bCount)
                 }
+            }
+            LibrarySort.Type.CharacterCount -> {
+                val counts = MediaCharacterCounts.totals("anime")
+                compareBy { counts[it.libraryAnime.id.toString()].sortCount(sort.isAscending) }
             }
             LibrarySort.Type.TotalChapters -> compareBy { it.libraryAnime.totalEpisodes }
             LibrarySort.Type.LatestChapter -> compareBy { it.libraryAnime.latestUpload }
