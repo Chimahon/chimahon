@@ -20,6 +20,7 @@ import androidx.compose.ui.platform.LocalDensity
 import chimahon.DictionaryRepository
 import chimahon.MediaInfo
 import chimahon.ocr.OcrLanguage
+import eu.kanade.tachiyomi.data.ocr.OcrMedia
 import eu.kanade.tachiyomi.data.ocr.recognizePage
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.dictionary.OcrBlockCanvas
@@ -113,7 +114,7 @@ internal fun PlayerVideoOcrOverlay(
 
             runCatching {
                 withContext(Dispatchers.Default) {
-                    recognizePage(screenshot, language)
+                    recognizePage(screenshot, language, media = OcrMedia.VIDEO)
                         .toScreenLookupBlocks(language.bcp47)
                 }
             }.onSuccess { ocrBlocks ->

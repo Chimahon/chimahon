@@ -1961,7 +1961,7 @@ class ReaderViewModel @JvmOverloads constructor(
         val ocrSource = state.value.ocrSource
         val source = sourceManager.getOrStub(manga.source)
         val profile = resolveOcrProfile()
-        val engine = ocrSource.recognitionEngine ?: OcrEngineType.fromPreference(dictionaryPreferences.ocrEngine().get())
+        val engine = dictionaryPreferences.resolvedOcrEngine(eu.kanade.tachiyomi.data.ocr.OcrMedia.MANGA, ocrSource.recognitionEngine)
         // Missing models normally yield an empty result. A rescan must keep the old blocks in that case.
         when (engine) {
             OcrEngineType.LOCAL -> {

@@ -43,6 +43,7 @@ import chimahon.DictionaryRepository
 import eu.kanade.presentation.components.AppBar
 import eu.kanade.presentation.components.AppBarActions
 import eu.kanade.presentation.util.Screen
+import eu.kanade.tachiyomi.data.ocr.OcrMedia
 import eu.kanade.tachiyomi.data.ocr.recognizePage
 import eu.kanade.tachiyomi.ui.reader.viewer.OcrLookupPopup
 import eu.kanade.tachiyomi.ui.reader.viewer.OcrTextBlock
@@ -206,7 +207,7 @@ class CameraOcrScreen : Screen() {
             val language = resolveOcrLanguage(activeProfile.languageCode)
             runCatching {
                 withContext(Dispatchers.Default) {
-                    recognizePage(decoded, language).toScreenLookupBlocks(language.bcp47)
+                    recognizePage(decoded, language, media = OcrMedia.CAMERA).toScreenLookupBlocks(language.bcp47)
                 }
             }.onSuccess { recognized ->
                 blocks = recognized
