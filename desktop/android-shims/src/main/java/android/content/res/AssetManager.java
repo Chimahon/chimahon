@@ -51,8 +51,11 @@ public class AssetManager {
         // Dev fallback: upstream assets next to the checkout (gradle runs).
         String[] devRoots = {
             "app/src/main/assets",
-            "desktop/apprun/build/release/chimahon-desktop/res/assets",
-            "apprun/build/release/chimahon-desktop/res/assets",
+            "chimahon/src/main/assets",
+            "../../app/src/main/assets",
+            "../../chimahon/src/main/assets",
+            "desktop/build/chimahon-desktop/res/assets",
+            "../build/chimahon-desktop/res/assets",
         };
         for (String root : devRoots) {
             File f = new File(root, rel);

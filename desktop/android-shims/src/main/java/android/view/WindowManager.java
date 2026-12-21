@@ -84,7 +84,10 @@ public interface WindowManager {
 
         @Override
         public WindowMetrics getCurrentWindowMetrics() {
-            return new WindowMetrics(new Rect(0, 0, defaultDisplay.getWidth(), defaultDisplay.getHeight()), new WindowInsets());
+            android.util.DisplayMetrics dm = android.content.res.Resources.getSystem().getDisplayMetrics();
+            int w = (dm != null && dm.widthPixels > 0) ? dm.widthPixels : defaultDisplay.getWidth();
+            int h = (dm != null && dm.heightPixels > 0) ? dm.heightPixels : defaultDisplay.getHeight();
+            return new WindowMetrics(new Rect(0, 0, w, h), new WindowInsets());
         }
 
         @Override

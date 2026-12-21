@@ -73,11 +73,12 @@ object HostFontProvider {
      */
     private fun classify(requestedPath: String): Choice {
         val name = requestedPath.replace('\\', '/').substringAfterLast('/').lowercase()
-        if (name == "roboto-regular.ttf") return Choice(Style.SERIF, cjk = false)
+        // Default system serif/sans fallbacks must cover CJK + Latin so
+        // Japanese/Chinese/Korean EPUBs do not render as tofu boxes.
+        if (name == "roboto-regular.ttf") return Choice(Style.SERIF, cjk = true)
         if (name == "notoserifcjk-regular.ttc") return Choice(Style.SANS, cjk = true)
-        val cjk = name.contains("cjk")
         val serif = name.contains("serif") && !name.contains("sans")
-        return Choice(if (serif) Style.SERIF else Style.SANS, cjk)
+        return Choice(if (serif) Style.SERIF else Style.SANS, cjk = true)
     }
 
     private fun cacheBaseDir(): File {
