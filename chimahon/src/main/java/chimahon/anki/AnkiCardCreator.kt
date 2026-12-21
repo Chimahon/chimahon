@@ -1,5 +1,7 @@
 package chimahon.anki
 
+import kotlin.math.roundToInt
+
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -97,6 +99,9 @@ object Marker {
     const val SEARCH_QUERY = "search-query"
     const val URL = "url"
     const val CHAPTER = "chapter"
+    const val PAGE = "page"
+    const val PAGE_COUNT = "page-count"
+    const val PROGRESS = "progress"
     const val MEDIA = "media"
     const val SINGLE_GLOSSARY = "single-glossary"
     const val MORAE = "morae"
@@ -144,7 +149,7 @@ object Marker {
         TAGS, PART_OF_SPEECH, CONJUGATION, DICTIONARY, DICTIONARY_ALIAS,
 
         // Source/Context
-        URL, CHAPTER, MEDIA, MEDIA_NAME,
+        URL, CHAPTER, MEDIA, MEDIA_NAME, PAGE, PAGE_COUNT, PROGRESS,
 
         // Other
         SENTENCE_AUDIO, POPUP_SELECTION_TEXT,
@@ -186,6 +191,9 @@ object Marker {
         PART_OF_SPEECH to listOf("part-of-speech", "pos", "part"),
         CONJUGATION to listOf("conjugation", "inflection"),
         CHAPTER to listOf("chapter", "episode"),
+        PAGE to listOf("page", "page-number"),
+        PAGE_COUNT to listOf("page-count", "pagecount"),
+        PROGRESS to listOf("progress", "reading-progress"),
         MEDIA to listOf("media", "source", "context"),
         SENTENCE_AUDIO to listOf("sentence-audio", "sentenceaudio", "sentence-sound", "sentence_sound"),
     )
@@ -1220,6 +1228,7 @@ object AnkiCardCreator {
         Marker.SEARCH_QUERY -> escapeHtml(result.term.expression)
         Marker.URL -> ""
         Marker.MEDIA_NAME -> media?.mangaTitle?.let { escapeHtml(it) } ?: ""
+        Marker.PAGE, Marker.PAGE_COUNT, Marker.PROGRESS -> media.positionMarker(marker)
         Marker.CHAPTER -> media?.chapterName?.let { escapeHtml(it) } ?: ""
         Marker.MEDIA -> {
             if (media != null && media.mangaTitle.isNotBlank()) {
@@ -3058,3 +3067,12 @@ object AnkiCardCreator {
 
     private data class Point(val x: Int, val y: Int)
 }
+
+internal fun chimahon.MediaInfo?.positionMarker(marker: String): String = when (marker) {
+    Marker.PAGE -> this?.page?.takeIf { it > 0 }?.toString()
+    Marker.PAGE_COUNT -> this?.pageCount?.takeIf { it > 0 }?.toString()
+    Marker.PROGRESS -> this?.progress?.takeIf { it.isFinite() }?.let {
+        (it.coerceIn(0.0, 1.0) * 100).roundToInt().toString() + "%"
+    }
+    else -> null
+}.orEmpty()
