@@ -1,11 +1,8 @@
 package eu.kanade.tachiyomi.data.backup.restore
 
 import android.content.Context
-import eu.kanade.domain.sync.SyncPreferences
-import eu.kanade.tachiyomi.data.sync.forSyncDevice
-import eu.kanade.tachiyomi.data.sync.restoreOptions
-import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import android.net.Uri
+import eu.kanade.domain.sync.SyncPreferences
 import eu.kanade.tachiyomi.data.backup.BackupDecoder
 import eu.kanade.tachiyomi.data.backup.BackupNotifier
 import eu.kanade.tachiyomi.data.backup.models.BackupAnime
@@ -18,27 +15,35 @@ import eu.kanade.tachiyomi.data.backup.models.BackupPreference
 import eu.kanade.tachiyomi.data.backup.models.BackupSavedSearch
 import eu.kanade.tachiyomi.data.backup.models.BackupSourceNovel
 import eu.kanade.tachiyomi.data.backup.models.BackupSourcePreferences
-import eu.kanade.tachiyomi.data.backup.restore.restorers.CategoriesRestorer
-import eu.kanade.tachiyomi.data.backup.restore.restorers.ExtensionStoreRestorer
+import eu.kanade.tachiyomi.data.backup.models.categoryKey
+import eu.kanade.tachiyomi.data.backup.models.remapNovelDefault
 import eu.kanade.tachiyomi.data.backup.restore.restorers.AnimeCategoriesRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.AnimeExtensionRepoRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.AnimeRestorer
+import eu.kanade.tachiyomi.data.backup.restore.restorers.CategoriesRestorer
+import eu.kanade.tachiyomi.data.backup.restore.restorers.ExtensionStoreRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.FeedRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.MangaRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.NovelExtensionRepoRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.PreferenceRestorer
+import eu.kanade.tachiyomi.data.backup.restore.restorers.RestoredNovelCategories
 import eu.kanade.tachiyomi.data.backup.restore.restorers.SavedSearchRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.SourceNovelRestorer
+import eu.kanade.tachiyomi.data.backup.restore.restorers.restoreNamedNovelCategories
 import eu.kanade.tachiyomi.data.notification.Notifications
+import eu.kanade.tachiyomi.data.sync.forSyncDevice
+import eu.kanade.tachiyomi.data.sync.restoreOptions
+import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.util.system.createFileInCacheDir
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import tachiyomi.core.common.i18n.stringResource
+import tachiyomi.domain.history.interactor.UpsertSearchHistory
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.kmk.KMR
-import tachiyomi.domain.history.interactor.UpsertSearchHistory
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.File
@@ -147,9 +152,6 @@ class BackupRestorer(
         // Chimahon -->
         if (options.novels) {
             restoreAmount += backup.backupNovels.size
-            if (backup.backupNovelCategories.isNotEmpty()) {
-                restoreAmount += 1
-            }
         }
         if (options.sourceNovelLibrary) {
             restoreAmount += backup.backupSourceNovels.size
@@ -162,6 +164,25 @@ class BackupRestorer(
             restoreAmount += 1
         }
         // Chimahon <--
+
+        // Resolve once, before preferences and the two library restore jobs run concurrently.
+        val novelCategories = if (options.categories && (options.novels || options.sourceNovelLibrary)) {
+            val names = if (options.sourceNovelLibrary) {
+                backup.backupSourceNovels.flatMap { it.categoryNames }
+            } else {
+                emptyList()
+            }
+            try {
+                restoreNamedNovelCategories(backup.backupNovelCategories, Injekt.get(), names)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                errors.add(Date() to "Error Restoring Novel Categories: ${e.message}")
+                RestoredNovelCategories()
+            }
+        } else {
+            RestoredNovelCategories()
+        }
 
         coroutineScope {
             if (options.categories) {
@@ -180,7 +201,7 @@ class BackupRestorer(
             // SY <--
             if (options.appSettings) {
                 restoreAppPreferences(
-                    backup.backupPreferences,
+                    backup.backupPreferences.mapNotNull { it.remapNovelDefault(novelCategories.byId::get) },
                     backup.backupCategories.takeIf { options.categories },
                     backup.backupAnimeCategories.takeIf { options.categories },
                 )
@@ -202,10 +223,10 @@ class BackupRestorer(
             }
             // Chimahon -->
             if (options.novels) {
-                restoreNovels(backup.backupNovels, backup.backupNovelCategories)
+                restoreNovels(backup.backupNovels, novelCategories.byId)
             }
             if (options.sourceNovelLibrary) {
-                restoreSourceNovels(backup.backupSourceNovels)
+                restoreSourceNovels(backup.backupSourceNovels, novelCategories.byName)
             }
             if (options.history && backup.backupSearchHistory.isNotEmpty()) {
                 restoreSearchHistory(backup.backupSearchHistory)
@@ -463,20 +484,9 @@ class BackupRestorer(
     // Chimahon -->
     private fun CoroutineScope.restoreNovels(
         backupNovels: List<eu.kanade.tachiyomi.data.backup.models.BackupNovel>,
-        backupNovelCategories: List<eu.kanade.tachiyomi.data.backup.models.BackupNovelCategory>
+        categoryIdMap: Map<String, String>,
     ) = launch {
         ensureActive()
-
-        val categoryIdMap = try {
-            novelRestorer.restoreCategories(backupNovelCategories)
-        } catch (e: Exception) {
-            errors.add(Date() to "Error Restoring Novel Categories: ${e.message}")
-            emptyMap()
-        }
-
-        if (backupNovelCategories.isNotEmpty()) {
-            restoreProgress += 1
-        }
 
         backupNovels.forEach { backupNovel ->
             ensureActive()
@@ -501,13 +511,15 @@ class BackupRestorer(
 
     private fun CoroutineScope.restoreSourceNovels(
         backupNovels: List<BackupSourceNovel>,
+        categoryIdsByName: Map<String, Long>,
     ) = launch {
         sourceNovelRestorer.sortByNew(backupNovels)
             .forEach {
                 ensureActive()
 
                 try {
-                    sourceNovelRestorer.restore(it)
+                    val ids = it.categoryNames.mapNotNull { name -> categoryIdsByName[categoryKey(name)] }.distinct()
+                    sourceNovelRestorer.restore(it, ids)
                 } catch (e: Exception) {
                     errors.add(Date() to "${it.title} [${it.source}]: ${e.message}")
                 }

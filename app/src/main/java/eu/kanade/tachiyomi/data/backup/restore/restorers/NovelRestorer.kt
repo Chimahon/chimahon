@@ -1,8 +1,8 @@
 package eu.kanade.tachiyomi.data.backup.restore.restorers
 
 import android.content.Context
-import chimahon.novel.interactor.RegisterLocalNovelHome
 import chimahon.novel.data.BookStorage
+import chimahon.novel.interactor.RegisterLocalNovelHome
 import eu.kanade.tachiyomi.data.backup.models.BackupNovel
 import eu.kanade.tachiyomi.data.backup.models.BackupNovelCategory
 import eu.kanade.tachiyomi.data.backup.models.categoryKey
@@ -10,15 +10,15 @@ import eu.kanade.tachiyomi.data.backup.models.isNamedCategory
 import eu.kanade.tachiyomi.data.backup.models.normalizeNovelCategoryIds
 import eu.kanade.tachiyomi.data.backup.models.toNovelChapter
 import eu.kanade.tachiyomi.data.backup.models.toNovelHighlight
-import tachiyomi.domain.novel.repository.NovelHighlightRepository
 import logcat.LogPriority
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.novel.model.Novel
 import tachiyomi.domain.novel.model.NovelUpdate
+import tachiyomi.domain.novel.repository.NovelCategoryRepository
 import tachiyomi.domain.novel.repository.NovelChapterRepository
+import tachiyomi.domain.novel.repository.NovelHighlightRepository
 import tachiyomi.domain.novel.repository.NovelHistoryRepository
 import tachiyomi.domain.novel.repository.NovelReadingStatsRepository
-import tachiyomi.domain.novel.repository.NovelCategoryRepository
 import tachiyomi.domain.novel.repository.NovelRepository
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
@@ -225,39 +225,41 @@ class NovelRestorer(
             }
         }
     }
-
-    suspend fun restoreCategories(backupCategories: List<BackupNovelCategory>): Map<String, String> {
-        val novelCategoryRepository: NovelCategoryRepository = Injekt.get()
-        return restoreNamedNovelCategories(backupCategories, novelCategoryRepository)
-    }
 }
+
+internal data class RestoredNovelCategories(
+    val byId: Map<String, String> = emptyMap(),
+    val byName: Map<String, Long> = emptyMap(),
+)
 
 internal suspend fun restoreNamedNovelCategories(
     categories: List<BackupNovelCategory>,
     repository: NovelCategoryRepository,
-): Map<String, String> {
+    sourceNames: List<String> = emptyList(),
+): RestoredNovelCategories {
     val named = categories.filter { it.isNamedCategory() }
-    if (named.isEmpty()) return emptyMap()
+    if (named.isEmpty() && sourceNames.isEmpty()) return RestoredNovelCategories()
 
-    // Match by name as manga does. Two installations routinely assign the same
-    // integer to unrelated categories. Remember inserted rows within this restore.
-    val existing = repository.getAll().filterNot { it.isSystemCategory }
+    // Two installations can assign the same integer to unrelated categories.
+    // Share newly created rows across both local books and source novels.
+    val existing = repository.getAll().filterNot { it.isSystemCategory || it.order < 0 }
     val idsByName = existing.associate { categoryKey(it.name) to it.id }.toMutableMap()
     var nextOrder = (existing.maxOfOrNull { it.order } ?: -1) + 1
-    val mapping = mutableMapOf<String, String>()
-    for (item in named.sortedBy { it.order }) {
-        val key = categoryKey(item.name)
-        val id = idsByName.getOrPut(key) {
+    suspend fun resolve(name: String, flags: Long): Long {
+        return idsByName.getOrPut(categoryKey(name)) {
             val order = nextOrder++
-            val created = repository.create(item.name, order, false)
-            if (item.flags != 0L) {
+            val created = repository.create(name, order, false)
+            if (flags != 0L) {
                 repository.update(
-                    tachiyomi.domain.novel.model.NovelCategory(created, item.name, order, item.flags, false),
+                    tachiyomi.domain.novel.model.NovelCategory(created, name, order, flags, false),
                 )
             }
             created
         }
-        mapping[item.id] = id.toString()
     }
-    return mapping
+    val mapping = named.sortedBy { it.order }.associate { it.id to resolve(it.name, it.flags).toString() }
+    for (name in sourceNames) {
+        if (name.isNotBlank()) resolve(name, 0)
+    }
+    return RestoredNovelCategories(mapping, idsByName)
 }

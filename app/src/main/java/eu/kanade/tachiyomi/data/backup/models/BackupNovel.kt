@@ -91,6 +91,7 @@ data class BackupSourceNovel(
     @ProtoNumber(108) var version: Long = 0,
     @ProtoNumber(109) var notes: String = "",
     @ProtoNumber(110) var initialized: Boolean = false,
+    @ProtoNumber(113) val categoryNames: List<String> = emptyList(),
 ) {
     fun getNovelImpl(): Novel {
         return Novel.create().copy(

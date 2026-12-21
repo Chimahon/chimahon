@@ -2,7 +2,6 @@ package eu.kanade.tachiyomi.data.sync.service
 
 import android.content.Context
 import eu.kanade.domain.sync.SyncPreferences
-import eu.kanade.tachiyomi.util.lang.Hash
 import eu.kanade.tachiyomi.data.backup.models.Backup
 import eu.kanade.tachiyomi.data.backup.models.BackupAnime
 import eu.kanade.tachiyomi.data.backup.models.BackupAnimeSource
@@ -22,7 +21,9 @@ import eu.kanade.tachiyomi.data.backup.models.BackupSourcePreferences
 import eu.kanade.tachiyomi.data.backup.models.categoryKey
 import eu.kanade.tachiyomi.data.backup.models.isNamedCategory
 import eu.kanade.tachiyomi.data.backup.models.normalizeNovelCategoryIds
+import eu.kanade.tachiyomi.data.backup.models.remapNovelDefault
 import eu.kanade.tachiyomi.data.sync.syncAppPreferences
+import eu.kanade.tachiyomi.util.lang.Hash
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 import kotlinx.serialization.json.Json
@@ -133,7 +134,18 @@ abstract class SyncService(
             backupAnimeCategories = mergedAnimeCategoriesList,
             backupAnimeSources = mergedAnimeSourcesList,
             backupAnimeExtensionRepo = mergedAnimeExtensionRepoList,
-            backupPreferences = mergedPreferencesList,
+            backupPreferences = mergedPreferencesList.mapNotNull { pref ->
+                pref.remapNovelDefault { oldId ->
+                    val from = if (localSyncData.backup?.backupPreferences?.any { it.key == pref.key } == true) {
+                        localSyncData.backup
+                    } else {
+                        remoteSyncData.backup
+                    }
+                    val original = from?.backupNovelCategories?.find { it.id == oldId && it.isNamedCategory() }
+                        ?: return@remapNovelDefault null
+                    mergedNovelCategoriesList.find { categoryKey(it.name) == categoryKey(original.name) }?.id
+                }
+            },
             backupSourcePreferences = mergedSourcePreferencesList,
 
             // SY -->
@@ -814,6 +826,9 @@ abstract class SyncService(
         }
         return latest.copy(
             favorite = first.favorite || second.favorite,
+            categoryNames = (first.categoryNames + second.categoryNames)
+                .filter { it.isNotBlank() }
+                .distinctBy(::categoryKey),
             dateAdded = minNonZero(first.dateAdded, second.dateAdded),
             lastUpdate = max(first.lastUpdate, second.lastUpdate),
             nextUpdate = max(first.nextUpdate, second.nextUpdate),

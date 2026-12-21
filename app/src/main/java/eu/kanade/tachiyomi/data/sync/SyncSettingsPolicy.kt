@@ -12,6 +12,9 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import tachiyomi.core.common.preference.Preference
+import tachiyomi.domain.library.service.LibraryPreferences
+import tachiyomi.domain.library.service.NovelLibraryPreferences
+import tachiyomi.domain.novel.model.Novel
 
 private const val PROFILES = "pref_anki_profiles"
 private const val ACTIVE_PROFILE = "pref_active_profile_id"
@@ -19,9 +22,10 @@ private const val DICTIONARIES = "enabledDictionaries"
 
 // Keep the original preference keys so existing opt-outs survive an update.
 // These keys can also be present in snapshots created by older clients.
-private fun String.isSyncConfiguration() =
+private fun String.isDeviceLocal() =
     startsWith("sync_") || this == "anime_entries" || startsWith("connection_webdav_") ||
-        startsWith("connection_sync_client_") || startsWith("connection_google_drive_")
+        startsWith("connection_sync_client_") || startsWith("connection_google_drive_") ||
+        startsWith("novel_downloaded_book_folder_") || this == "novel_json_migrated" || this == "novel_sidecars_folded"
 
 private fun BackupPreference.allowed(includePrivate: Boolean) =
     !Preference.isAppState(key) && (includePrivate || (!Preference.isPrivate(key) && key != "pref_jimaku_api_key"))
@@ -44,7 +48,7 @@ internal fun List<BackupPreference>.syncAppPreferences(
     includePrivate: Boolean,
     localProfiles: String? = null,
 ): List<BackupPreference> {
-    val allowed = filter { !it.key.isSyncConfiguration() && it.allowed(includePrivate) }
+    val allowed = filter { !it.key.isDeviceLocal() && it.allowed(includePrivate) }
     val raw = allowed.firstOrNull { it.key == PROFILES }?.value as? StringPreferenceValue
     val profiles = raw?.value?.parseProfiles().orEmpty()
     val local = localProfiles?.parseProfiles().orEmpty()
@@ -82,7 +86,16 @@ internal fun SyncSettings.restoreOptions(queued: RestoreOptions = RestoreOptions
 /** Only apply this projection at the device boundary. Other clients still need their disabled sections. */
 internal fun Backup.forSyncDevice(scope: SyncSettings, localProfiles: String? = null): Backup = with(scope) {
     this@forSyncDevice.copy(
-        backupPreferences = if (appSettings) backupPreferences.syncAppPreferences(privateSettings, localProfiles) else emptyList(),
+        backupPreferences = backupPreferences.takeIf { appSettings }.orEmpty()
+            .syncAppPreferences(privateSettings, localProfiles)
+            .filter { pref ->
+                when (pref.key) {
+                    NovelLibraryPreferences.NOVEL_DEFAULT_CATEGORY_PREF_KEY -> categories && (novels || sourceNovelLibrary)
+                    LibraryPreferences.DEFAULT_CATEGORY_PREF_KEY -> categories && libraryEntries
+                    LibraryPreferences.DEFAULT_ANIME_CATEGORY_PREF_KEY -> categories && animeEntries
+                    else -> true
+                }
+            },
         backupSourcePreferences = backupSourcePreferences.takeIf { sourceSettings }.orEmpty().mapNotNull { source ->
             val allowed = source.prefs.filter { it.allowed(privateSettings) }
             if (allowed.isEmpty()) null else source.copy(prefs = allowed)
@@ -91,11 +104,13 @@ internal fun Backup.forSyncDevice(scope: SyncSettings, localProfiles: String? = 
         backupAnime = backupAnime.takeIf { animeEntries }.orEmpty(),
         backupCategories = backupCategories.takeIf { categories && libraryEntries }.orEmpty(),
         backupAnimeCategories = backupAnimeCategories.takeIf { categories && animeEntries }.orEmpty(),
-        backupNovelCategories = backupNovelCategories.takeIf { categories && novels }.orEmpty(),
+        backupNovelCategories = backupNovelCategories.takeIf { categories && (novels || sourceNovelLibrary) }.orEmpty(),
         backupNovels = backupNovels.takeIf { novels }.orEmpty().let { books ->
             if (categories) books else books.map { it.copy(categoryIds = emptyList()) }
         },
-        backupSourceNovels = backupSourceNovels.takeIf { sourceNovelLibrary }.orEmpty(),
+        backupSourceNovels = backupSourceNovels.takeIf { sourceNovelLibrary }.orEmpty()
+            .filterNot { it.source == Novel.LOCAL_SOURCE_ID }
+            .map { if (categories) it else it.copy(categoryNames = emptyList()) },
         backupExtensionStores = backupExtensionStores.takeIf { extensionStores }.orEmpty(),
         backupAnimeExtensionRepo = backupAnimeExtensionRepo.takeIf { extensionStores }.orEmpty(),
         backupNovelExtensionRepo = backupNovelExtensionRepo.takeIf { extensionStores }.orEmpty(),

@@ -13,6 +13,7 @@ import eu.kanade.tachiyomi.data.backup.models.BackupNovel
 import eu.kanade.tachiyomi.data.backup.models.BackupNovelCategory
 import eu.kanade.tachiyomi.data.backup.models.BackupPreference
 import eu.kanade.tachiyomi.data.backup.models.BackupSourcePreferences
+import eu.kanade.tachiyomi.data.backup.models.IntPreferenceValue
 import eu.kanade.tachiyomi.data.backup.models.StringPreferenceValue
 import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
 import io.kotest.matchers.shouldBe
@@ -143,6 +144,7 @@ class SyncServiceTest {
             backupNovels = listOf(book("First", "1"), book("Uncategorized", "0")),
         )
         val remote = Backup(
+            backupPreferences = listOf(BackupPreference("novel_default_category", IntPreferenceValue(1))),
             backupNovelCategories = listOf(
                 BackupNovelCategory("default", "По умолчанию", -1),
                 BackupNovelCategory("1", "Remote"),
@@ -156,6 +158,8 @@ class SyncServiceTest {
         val repeated = service.merge(SyncData(backup = local), merged).backup!!
         val names = repeated.backupNovelCategories.associate { it.id to it.name }
         names.values.toList() shouldBe listOf("Local", "Remote", "Default")
+        val defaultId = (repeated.backupPreferences.single().value as IntPreferenceValue).value
+        names[defaultId.toString()] shouldBe "Remote"
         repeated.backupNovels.associate { it.title to it.categoryIds.map(names::getValue) } shouldBe mapOf(
             "First" to listOf("Local"), "Uncategorized" to emptyList(), "Second" to listOf("Remote"),
             "Third" to listOf("Local"),

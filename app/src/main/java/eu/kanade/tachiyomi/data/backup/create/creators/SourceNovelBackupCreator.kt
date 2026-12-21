@@ -5,6 +5,7 @@ import eu.kanade.tachiyomi.data.backup.models.BackupSourceNovel
 import eu.kanade.tachiyomi.data.backup.models.toBackupChapter
 import eu.kanade.tachiyomi.data.backup.models.toBackupHighlight
 import tachiyomi.domain.novel.model.Novel
+import tachiyomi.domain.novel.repository.NovelCategoryRepository
 import tachiyomi.domain.novel.repository.NovelChapterRepository
 import tachiyomi.domain.novel.repository.NovelHighlightRepository
 import tachiyomi.domain.novel.repository.NovelRepository
@@ -15,13 +16,30 @@ class SourceNovelBackupCreator(
     private val novelRepository: NovelRepository = Injekt.get(),
     private val novelChapterRepository: NovelChapterRepository = Injekt.get(),
     private val novelHighlightRepository: NovelHighlightRepository = Injekt.get(),
+    private val categories: NovelCategoryRepository = Injekt.get(),
 ) {
 
     suspend operator fun invoke(options: BackupOptions): List<BackupSourceNovel> {
         if (!options.sourceNovelLibrary) return emptyList()
 
-        return novelRepository.getFavorites()
-            .map { backupNovel(it, options) }
+        val favorites = novelRepository.getFavorites().filterNot { it.source == Novel.LOCAL_SOURCE_ID }
+        if (favorites.isEmpty()) return emptyList()
+        val names = if (options.categories) {
+            categories.getAll().filterNot { it.isSystemCategory || it.order < 0 }.associate { it.id to it.name }
+        } else {
+            emptyMap()
+        }
+        val assignments = if (names.isEmpty()) {
+            emptyMap()
+        } else {
+            favorites.map { it.id }.chunked(900).fold(mutableMapOf<Long, List<Long>>()) { result, ids ->
+                result.apply { putAll(categories.getCategoryIdsByNovelIds(ids)) }
+            }
+        }
+        return favorites.map { novel ->
+            val categoryNames = assignments[novel.id].orEmpty().mapNotNull(names::get).distinct()
+            backupNovel(novel, options).copy(categoryNames = categoryNames)
+        }
     }
 
     private suspend fun backupNovel(novel: Novel, options: BackupOptions): BackupSourceNovel {

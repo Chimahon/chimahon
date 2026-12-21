@@ -1,14 +1,15 @@
 package eu.kanade.tachiyomi.data.backup.restore.restorers
 
+import chimahon.novel.interactor.SetNovelCategories
 import eu.kanade.tachiyomi.data.backup.models.BackupSourceNovel
 import eu.kanade.tachiyomi.data.backup.models.toNovelChapter
 import eu.kanade.tachiyomi.data.backup.models.toNovelHighlight
-import tachiyomi.domain.novel.repository.NovelHighlightRepository
 import tachiyomi.domain.novel.model.Novel
 import tachiyomi.domain.novel.model.NovelChapter
 import tachiyomi.domain.novel.model.NovelChapterUpdate
 import tachiyomi.domain.novel.model.NovelUpdate
 import tachiyomi.domain.novel.repository.NovelChapterRepository
+import tachiyomi.domain.novel.repository.NovelHighlightRepository
 import tachiyomi.domain.novel.repository.NovelRepository
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
@@ -34,12 +35,15 @@ class SourceNovelRestorer(
             )
     }
 
-    suspend fun restore(backupNovel: BackupSourceNovel) {
+    suspend fun restore(backupNovel: BackupSourceNovel, categoryIds: List<Long> = emptyList()) {
         val dbNovel = novelRepository.getNovelByUrlAndSourceId(backupNovel.url, backupNovel.source)
         val restoredNovel = if (dbNovel == null) {
             restoreNewNovel(backupNovel.getNovelImpl())
         } else {
             restoreExistingNovel(backupNovel.getNovelImpl(), dbNovel)
+        }
+        if (categoryIds.isNotEmpty()) {
+            Injekt.get<SetNovelCategories>().await(restoredNovel.id, categoryIds)
         }
         restoreChapters(restoredNovel, backupNovel.chapters)
         restoreHighlights(restoredNovel, backupNovel.highlights)

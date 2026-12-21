@@ -31,9 +31,12 @@ FROM novel_categories
 WHERE _id = :categoryId
 LIMIT 1;
 
+-- Older restores could insert a localized copy of the system row with a new id.
+-- Ignore reserved negative sort slots without deleting or matching names.
 getNovelCategories:
 SELECT _id, name, sort AS `order`, flags, hidden
 FROM novel_categories
+WHERE _id = 0 OR sort >= 0
 ORDER BY sort;
 
 getNovelCategoriesByNovelId:
@@ -46,7 +49,7 @@ C.hidden
 FROM novel_categories C
 JOIN novels_categories NC
 ON C._id = NC.category_id
-WHERE NC.novel_id = :novelId;
+WHERE NC.novel_id = :novelId AND C._id > 0 AND C.sort >= 0;
 
 insertNovelCategory:
 INSERT INTO novel_categories(name, sort, flags, hidden)
@@ -57,9 +60,10 @@ INSERT OR REPLACE INTO novel_categories(_id, name, sort, flags, hidden)
 VALUES (:id, :name, :sort, :flags, :hidden);
 
 getNovelCategoryPairs:
-SELECT novel_id, category_id
-FROM novels_categories
-WHERE novel_id IN :novelIds;
+SELECT NC.novel_id, NC.category_id
+FROM novels_categories NC
+JOIN novel_categories C ON C._id = NC.category_id
+WHERE NC.novel_id IN :novelIds AND C._id > 0 AND C.sort >= 0;
 
 deleteNovelCategory:
 DELETE FROM novel_categories

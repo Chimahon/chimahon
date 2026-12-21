@@ -281,11 +281,12 @@ class BackupCreator(
     suspend fun backupNovels(options: BackupOptions): List<eu.kanade.tachiyomi.data.backup.models.BackupNovel> {
         if (!options.novels) return emptyList()
 
-        return novelBackupCreator.backupNovels()
+        val novels = novelBackupCreator.backupNovels()
+        return if (options.categories) novels else novels.map { it.copy(categoryIds = emptyList()) }
     }
 
     suspend fun backupNovelCategories(options: BackupOptions): List<eu.kanade.tachiyomi.data.backup.models.BackupNovelCategory> {
-        if (!options.novels) return emptyList()
+        if (!options.categories || (!options.novels && !options.sourceNovelLibrary)) return emptyList()
 
         return novelBackupCreator.backupCategories()
     }

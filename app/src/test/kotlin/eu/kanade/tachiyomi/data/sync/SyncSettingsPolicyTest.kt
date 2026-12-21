@@ -6,8 +6,11 @@ import eu.kanade.tachiyomi.data.backup.models.Backup
 import eu.kanade.tachiyomi.data.backup.models.BackupNovel
 import eu.kanade.tachiyomi.data.backup.models.BackupNovelCategory
 import eu.kanade.tachiyomi.data.backup.models.BackupPreference
+import eu.kanade.tachiyomi.data.backup.models.BackupSourceNovel
 import eu.kanade.tachiyomi.data.backup.models.BackupSourcePreferences
+import eu.kanade.tachiyomi.data.backup.models.IntPreferenceValue
 import eu.kanade.tachiyomi.data.backup.models.StringPreferenceValue
+import eu.kanade.tachiyomi.data.backup.models.remapNovelDefault
 import eu.kanade.tachiyomi.data.backup.restore.RestoreOptions
 import eu.kanade.tachiyomi.data.backup.restore.restorers.restoreNamedNovelCategories
 import io.kotest.matchers.shouldBe
@@ -16,8 +19,10 @@ import io.mockk.coVerify
 import io.mockk.mockk
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.protobuf.ProtoBuf
 import org.junit.jupiter.api.Test
 import tachiyomi.core.common.preference.Preference
+import tachiyomi.domain.novel.model.Novel
 import tachiyomi.domain.novel.model.NovelCategory
 import tachiyomi.domain.novel.repository.NovelCategoryRepository
 
@@ -102,6 +107,36 @@ class SyncSettingsPolicyTest {
     }
 
     @Test
+    fun `source novel names round trip without duplicating local books or leaking disabled categories`() {
+        val categories = listOf(BackupNovelCategory("42", "Books"))
+        val source = BackupSourceNovel(23L, "/book", categoryNames = listOf("Books"))
+        val local = source.copy(source = Novel.LOCAL_SOURCE_ID)
+        val snapshot = Backup(backupSourceNovels = listOf(source, local), backupNovelCategories = categories)
+        val onlySource = SyncSettings(novels = false, sourceNovelLibrary = true)
+        val payload = snapshot.forSyncDevice(onlySource)
+        val bytes = ProtoBuf.encodeToByteArray(Backup.serializer(), payload)
+        val restored = ProtoBuf.decodeFromByteArray(Backup.serializer(), bytes)
+        restored.backupSourceNovels shouldBe listOf(source)
+        restored.backupNovelCategories shouldBe categories
+        val disabled = restored.forSyncDevice(onlySource.copy(categories = false))
+        disabled.backupSourceNovels.single().categoryNames shouldBe emptyList()
+        disabled.backupNovelCategories shouldBe emptyList()
+    }
+
+    @Test
+    fun `default assignment maps to the receiving row while preserving ask and system Default`() {
+        val setting = BackupPreference("novel_default_category", IntPreferenceValue(7))
+        setting.remapNovelDefault { if (it == "7") "15" else null }?.value shouldBe IntPreferenceValue(15)
+        setting.remapNovelDefault { null } shouldBe null
+        for (id in listOf(-1, 0)) {
+            val sentinel = setting.copy(value = IntPreferenceValue(id))
+            sentinel.remapNovelDefault { null } shouldBe sentinel
+        }
+        val backup = Backup(backupPreferences = listOf(setting))
+        backup.forSyncDevice(SyncSettings(categories = false)).backupPreferences shouldBe emptyList()
+    }
+
+    @Test
     fun `novel restore never renames Default or matches a device-local row by number`() = runBlocking {
         val repository = mockk<NovelCategoryRepository>()
         coEvery { repository.getAll() } returns listOf(
@@ -119,8 +154,10 @@ class SyncSettingsPolicyTest {
                 BackupNovelCategory("3", "local"),
             ),
             repository,
+            sourceNames = listOf("Remote", " LOCAL "),
         )
-        result shouldBe mapOf("1" to "4", "2" to "4", "3" to "1")
+        result.byName shouldBe mapOf("local" to 1L, "remote" to 4L)
+        result.byId shouldBe mapOf("1" to "4", "2" to "4", "3" to "1")
         coVerify(exactly = 1) { repository.create(any(), any(), any()) }
         coVerify(exactly = 0) { repository.update(any()) }
     }
