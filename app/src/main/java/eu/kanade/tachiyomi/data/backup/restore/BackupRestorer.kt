@@ -16,7 +16,6 @@ import eu.kanade.tachiyomi.data.backup.models.BackupSavedSearch
 import eu.kanade.tachiyomi.data.backup.models.BackupSourceNovel
 import eu.kanade.tachiyomi.data.backup.models.BackupSourcePreferences
 import eu.kanade.tachiyomi.data.backup.models.categoryKey
-import eu.kanade.tachiyomi.data.backup.models.remapNovelDefault
 import eu.kanade.tachiyomi.data.backup.restore.restorers.AnimeCategoriesRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.AnimeExtensionRepoRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.AnimeRestorer
@@ -201,9 +200,10 @@ class BackupRestorer(
             // SY <--
             if (options.appSettings) {
                 restoreAppPreferences(
-                    backup.backupPreferences.mapNotNull { it.remapNovelDefault(novelCategories.byId::get) },
+                    backup.backupPreferences,
                     backup.backupCategories.takeIf { options.categories },
                     backup.backupAnimeCategories.takeIf { options.categories },
+                    novelCategories.byId,
                 )
                 restoreGlobalStats(backup.backupMangaStats, backup.backupAnkiStats)
             }
@@ -359,12 +359,14 @@ class BackupRestorer(
         preferences: List<BackupPreference>,
         categories: List<BackupCategory>?,
         animeCategories: List<BackupCategory>?,
+        novelCategoryIds: Map<String, String>,
     ) = launch {
         ensureActive()
         preferenceRestorer.restoreApp(
             preferences,
             categories,
             animeCategories,
+            novelCategoryIds,
         )
 
         restoreProgress += 1

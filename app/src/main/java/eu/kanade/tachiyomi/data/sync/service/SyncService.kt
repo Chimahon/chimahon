@@ -18,10 +18,12 @@ import eu.kanade.tachiyomi.data.backup.models.BackupSavedSearch
 import eu.kanade.tachiyomi.data.backup.models.BackupSource
 import eu.kanade.tachiyomi.data.backup.models.BackupSourceNovel
 import eu.kanade.tachiyomi.data.backup.models.BackupSourcePreferences
+import eu.kanade.tachiyomi.data.backup.models.CategoryLibrary
 import eu.kanade.tachiyomi.data.backup.models.categoryKey
 import eu.kanade.tachiyomi.data.backup.models.isNamedCategory
+import eu.kanade.tachiyomi.data.backup.models.mapIdTo
 import eu.kanade.tachiyomi.data.backup.models.normalizeNovelCategoryIds
-import eu.kanade.tachiyomi.data.backup.models.remapNovelDefault
+import eu.kanade.tachiyomi.data.backup.models.remapCategoryIds
 import eu.kanade.tachiyomi.data.sync.syncAppPreferences
 import eu.kanade.tachiyomi.util.lang.Hash
 import kotlinx.serialization.Serializable
@@ -92,8 +94,6 @@ abstract class SyncService(
             localSyncData.backup?.backupAnimeExtensionRepo,
             remoteSyncData.backup?.backupAnimeExtensionRepo,
         )
-        val mergedPreferencesList =
-            mergePreferencesLists(localSyncData.backup?.backupPreferences, remoteSyncData.backup?.backupPreferences)
         val mergedSourcePreferencesList = mergeSourcePreferencesLists(
             localSyncData.backup?.backupSourcePreferences,
             remoteSyncData.backup?.backupSourcePreferences,
@@ -134,18 +134,6 @@ abstract class SyncService(
             backupAnimeCategories = mergedAnimeCategoriesList,
             backupAnimeSources = mergedAnimeSourcesList,
             backupAnimeExtensionRepo = mergedAnimeExtensionRepoList,
-            backupPreferences = mergedPreferencesList.mapNotNull { pref ->
-                pref.remapNovelDefault { oldId ->
-                    val from = if (localSyncData.backup?.backupPreferences?.any { it.key == pref.key } == true) {
-                        localSyncData.backup
-                    } else {
-                        remoteSyncData.backup
-                    }
-                    val original = from?.backupNovelCategories?.find { it.id == oldId && it.isNamedCategory() }
-                        ?: return@remapNovelDefault null
-                    mergedNovelCategoriesList.find { categoryKey(it.name) == categoryKey(original.name) }?.id
-                }
-            },
             backupSourcePreferences = mergedSourcePreferencesList,
 
             // SY -->
@@ -166,7 +154,9 @@ abstract class SyncService(
         // Create the merged SData object
         return SyncData(
             deviceId = syncPreferences.uniqueDeviceID(),
-            backup = mergedBackup,
+            backup = mergedBackup.copy(
+                backupPreferences = mergePreferencesLists(localSyncData.backup, remoteSyncData.backup, mergedBackup),
+            ),
         )
     }
 
@@ -461,11 +451,15 @@ abstract class SyncService(
         val named = (localCategoriesList.orEmpty() + remoteCategoriesList.orEmpty())
             .filter { it.order >= 0 && it.name.isNotBlank() }
             .distinctBy { it.name }
-        val used = mutableSetOf<Long>()
-        var next = (named.maxOfOrNull { it.order } ?: -1L) + 1
+        val ids = mutableSetOf<Long>()
+        val orders = mutableSetOf<Long>()
+        var nextId = (named.maxOfOrNull { it.id } ?: 0L) + 1
+        var nextOrder = (named.maxOfOrNull { it.order } ?: -1L) + 1
         return named.map { category ->
-            if (used.add(category.order)) category else {
-                BackupCategory(category.name, next++, category.id, category.flags, category.hidden)
+            val id = if (ids.add(category.id)) category.id else nextId++
+            val order = if (orders.add(category.order)) category.order else nextOrder++
+            if (id == category.id && order == category.order) category else {
+                BackupCategory(category.name, order, id, category.flags, category.hidden)
             }
         }
     }
@@ -551,15 +545,28 @@ abstract class SyncService(
             .distinctBy { it.baseUrl }
     }
 
-    private fun mergePreferencesLists(
-        localPreferences: List<BackupPreference>?,
-        remotePreferences: List<BackupPreference>?,
-    ): List<BackupPreference> {
-        // There is no per-key timestamp. Keep the sender's values on conflict and
-        // retain remote-only keys, including settings omitted by partial syncs.
-        return (localPreferences.orEmpty() + remotePreferences.orEmpty())
-            .distinctBy { it.key }
-            .syncAppPreferences(includePrivate = true)
+    private fun mergePreferencesLists(local: Backup?, remote: Backup?, merged: Backup): List<BackupPreference> {
+        // Preferences have no timestamps. The sender wins conflicts, and a partial upload
+        // keeps remote-only keys. Category ids are meaningful only in their original table.
+        val preferences = linkedMapOf<String, BackupPreference>()
+        for (origin in listOfNotNull(local, remote)) {
+            for (pref in origin.backupPreferences) {
+                if (pref.key in preferences) continue
+                val mapped = pref.remapCategoryIds { library, id ->
+                    when (library) {
+                        CategoryLibrary.MANGA -> origin.backupCategories.mapIdTo(id, merged.backupCategories)
+                        CategoryLibrary.ANIME -> origin.backupAnimeCategories.mapIdTo(id, merged.backupAnimeCategories)
+                        CategoryLibrary.NOVEL -> {
+                            val original = origin.backupNovelCategories.find { it.id == id && it.isNamedCategory() }
+                                ?: return@remapCategoryIds null
+                            merged.backupNovelCategories.find { categoryKey(it.name) == categoryKey(original.name) }?.id
+                        }
+                    }
+                }
+                if (mapped != null) preferences[pref.key] = mapped
+            }
+        }
+        return preferences.values.toList().syncAppPreferences(includePrivate = true)
     }
 
     private fun mergeSourcePreferencesLists(

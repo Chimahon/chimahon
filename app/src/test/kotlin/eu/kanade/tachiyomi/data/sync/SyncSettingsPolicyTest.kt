@@ -8,9 +8,11 @@ import eu.kanade.tachiyomi.data.backup.models.BackupNovelCategory
 import eu.kanade.tachiyomi.data.backup.models.BackupPreference
 import eu.kanade.tachiyomi.data.backup.models.BackupSourceNovel
 import eu.kanade.tachiyomi.data.backup.models.BackupSourcePreferences
+import eu.kanade.tachiyomi.data.backup.models.CategoryLibrary
 import eu.kanade.tachiyomi.data.backup.models.IntPreferenceValue
 import eu.kanade.tachiyomi.data.backup.models.StringPreferenceValue
-import eu.kanade.tachiyomi.data.backup.models.remapNovelDefault
+import eu.kanade.tachiyomi.data.backup.models.StringSetPreferenceValue
+import eu.kanade.tachiyomi.data.backup.models.remapCategoryIds
 import eu.kanade.tachiyomi.data.backup.restore.RestoreOptions
 import eu.kanade.tachiyomi.data.backup.restore.restorers.restoreNamedNovelCategories
 import io.kotest.matchers.shouldBe
@@ -126,14 +128,29 @@ class SyncSettingsPolicyTest {
     @Test
     fun `default assignment maps to the receiving row while preserving ask and system Default`() {
         val setting = BackupPreference("novel_default_category", IntPreferenceValue(7))
-        setting.remapNovelDefault { if (it == "7") "15" else null }?.value shouldBe IntPreferenceValue(15)
-        setting.remapNovelDefault { null } shouldBe null
+        setting.remapCategoryIds { _, id -> if (id == "7") "15" else null }?.value shouldBe IntPreferenceValue(15)
+        setting.remapCategoryIds { _, _ -> null } shouldBe null
         for (id in listOf(-1, 0)) {
             val sentinel = setting.copy(value = IntPreferenceValue(id))
-            sentinel.remapNovelDefault { null } shouldBe sentinel
+            sentinel.remapCategoryIds { _, _ -> null } shouldBe sentinel
         }
         val backup = Backup(backupPreferences = listOf(setting))
         backup.forSyncDevice(SyncSettings(categories = false)).backupPreferences shouldBe emptyList()
+    }
+
+    @Test
+    fun `category settings use the correct library and respect category opt-out`() {
+        val categories = listOf(
+            BackupPreference("default_category", IntPreferenceValue(7)),
+            BackupPreference("default_anime_category", IntPreferenceValue(7)),
+            BackupPreference("novel_update_categories", StringSetPreferenceValue(setOf("7", "0"))),
+        )
+        val target = mapOf(CategoryLibrary.MANGA to "1", CategoryLibrary.ANIME to "2", CategoryLibrary.NOVEL to "3")
+        categories.map { pref ->
+            pref.remapCategoryIds { library, _ -> target[library] }?.value
+        } shouldBe listOf(IntPreferenceValue(1), IntPreferenceValue(2), StringSetPreferenceValue(setOf("3", "0")))
+        val backup = Backup(backupPreferences = categories + theme)
+        backup.forSyncDevice(SyncSettings(categories = false)).backupPreferences shouldBe listOf(theme)
     }
 
     @Test

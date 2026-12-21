@@ -7,11 +7,14 @@ import eu.kanade.tachiyomi.data.backup.models.BackupCategory
 import eu.kanade.tachiyomi.data.backup.models.BackupPreference
 import eu.kanade.tachiyomi.data.backup.models.BackupSourcePreferences
 import eu.kanade.tachiyomi.data.backup.models.BooleanPreferenceValue
+import eu.kanade.tachiyomi.data.backup.models.CategoryLibrary
 import eu.kanade.tachiyomi.data.backup.models.FloatPreferenceValue
 import eu.kanade.tachiyomi.data.backup.models.IntPreferenceValue
 import eu.kanade.tachiyomi.data.backup.models.LongPreferenceValue
 import eu.kanade.tachiyomi.data.backup.models.StringPreferenceValue
 import eu.kanade.tachiyomi.data.backup.models.StringSetPreferenceValue
+import eu.kanade.tachiyomi.data.backup.models.categoryLibrary
+import eu.kanade.tachiyomi.data.backup.models.remapCategoryIds
 import eu.kanade.tachiyomi.data.library.LibraryUpdateJob
 import eu.kanade.tachiyomi.data.library.anime.AnimeLibraryUpdateJob
 import eu.kanade.tachiyomi.data.updater.AppUpdateJob
@@ -24,9 +27,6 @@ import tachiyomi.core.common.preference.PreferenceStore
 import tachiyomi.core.common.preference.plusAssign
 import tachiyomi.domain.category.interactor.GetAnimeCategories
 import tachiyomi.domain.category.interactor.GetCategories
-import tachiyomi.domain.category.model.Category
-import tachiyomi.domain.download.service.DownloadPreferences
-import tachiyomi.domain.library.service.LibraryPreferences
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 
@@ -40,13 +40,26 @@ class PreferenceRestorer(
         preferences: List<BackupPreference>,
         backupCategories: List<BackupCategory>?,
         backupAnimeCategories: List<BackupCategory>? = null,
+        novelCategoryIds: Map<String, String> = emptyMap(),
     ) {
-        restorePreferences(
-            preferences,
-            preferenceStore,
-            backupCategories,
-            backupAnimeCategories,
-        )
+        fun mapIds(backup: List<BackupCategory>, local: Map<String, Long>) =
+            backup.mapNotNull { category ->
+                local[category.name]?.let { category.id.toString() to it.toString() }
+            }.toMap()
+
+        val mangaIds = backupCategories?.let { mapIds(it, getCategories.await().associate { it.name to it.id }) }
+        val animeIds = backupAnimeCategories?.let { mapIds(it, getAnimeCategories.await().associate { it.name to it.id }) }
+        val mapped = preferences.mapNotNull { preference ->
+            if (backupCategories == null && preference.key.categoryLibrary() != null) return@mapNotNull null
+            preference.remapCategoryIds { library, id ->
+                when (library) {
+                    CategoryLibrary.MANGA -> mangaIds?.get(id)
+                    CategoryLibrary.ANIME -> animeIds?.get(id)
+                    CategoryLibrary.NOVEL -> novelCategoryIds[id]
+                }
+            }
+        }
+        restorePreferences(mapped, preferenceStore, appSettings = true)
 
         LibraryUpdateJob.setupTask(context)
         AnimeLibraryUpdateJob.setupTask(context)
@@ -63,37 +76,18 @@ class PreferenceRestorer(
         }
     }
 
-    private suspend fun restorePreferences(
+    private fun restorePreferences(
         toRestore: List<BackupPreference>,
         preferenceStore: PreferenceStore,
-        backupCategories: List<BackupCategory>? = null,
-        backupAnimeCategories: List<BackupCategory>? = null,
+        appSettings: Boolean = false,
     ) {
-        val allCategories = if (backupCategories != null) getCategories.await() else emptyList()
-        val categoriesByName = allCategories.associateBy { it.name }
-        val backupCategoriesById = backupCategories?.associateBy { it.id.toString() }.orEmpty()
-        val allAnimeCategories = if (backupAnimeCategories != null) getAnimeCategories.await() else emptyList()
-        val animeCategoriesByName = allAnimeCategories.associateBy { it.name }
-        val backupAnimeCategoriesById = backupAnimeCategories?.associateBy { it.id.toString() }.orEmpty()
         val prefs = preferenceStore.getAll()
         toRestore.forEach { (key, value) ->
             try {
                 when (value) {
                     is IntPreferenceValue -> {
                         if (prefs[key] is Int?) {
-                            val newValue = when (key) {
-                                LibraryPreferences.DEFAULT_CATEGORY_PREF_KEY -> {
-                                    backupCategoriesById[value.value.toString()]
-                                        ?.let { categoriesByName[it.name]?.id?.toInt() }
-                                }
-                                LibraryPreferences.DEFAULT_ANIME_CATEGORY_PREF_KEY -> {
-                                    backupAnimeCategoriesById[value.value.toString()]
-                                        ?.let { animeCategoriesByName[it.name]?.id?.toInt() }
-                                }
-                                else -> value.value
-                            }
-
-                            newValue?.let { preferenceStore.getInt(key).set(it) }
+                            preferenceStore.getInt(key).set(value.value)
                         }
                     }
                     is LongPreferenceValue -> {
@@ -121,26 +115,12 @@ class PreferenceRestorer(
                     }
                     is StringSetPreferenceValue -> {
                         if (prefs[key] is Set<*>?) {
-                            val restored = restoreCategoriesPreference(
-                                key,
-                                value.value,
-                                preferenceStore,
-                                backupCategoriesById,
-                                categoriesByName,
-                            )
-                            if (!restored) {
-                                // KMK -->
-                                when (key) {
-                                    SourcePreferences.PINNED_SOURCES_PREF_KEY ->
-                                        restorePinnedSourcesPreference(
-                                            key,
-                                            value.value,
-                                            preferenceStore,
-                                        )
-                                    else ->
-                                        // KMK <--
-                                        preferenceStore.getStringSet(key).set(value.value)
-                                }
+                            when {
+                                appSettings && key.categoryLibrary() != null ->
+                                    preferenceStore.getStringSet(key) += value.value
+                                key == SourcePreferences.PINNED_SOURCES_PREF_KEY ->
+                                    restorePinnedSourcesPreference(key, value.value, preferenceStore)
+                                else -> preferenceStore.getStringSet(key).set(value.value)
                             }
                         }
                     }
@@ -151,28 +131,6 @@ class PreferenceRestorer(
                 // KMK <--
             }
         }
-    }
-
-    private fun restoreCategoriesPreference(
-        key: String,
-        value: Set<String>,
-        preferenceStore: PreferenceStore,
-        backupCategoriesById: Map<String, BackupCategory>,
-        categoriesByName: Map<String, Category>,
-    ): Boolean {
-        val categoryPreferences = LibraryPreferences.categoryPreferenceKeys + DownloadPreferences.categoryPreferenceKeys
-        if (key !in categoryPreferences) return false
-
-        val ids = value.mapNotNull {
-            backupCategoriesById[it]?.name?.let { name ->
-                categoriesByName[name]?.id?.toString()
-            }
-        }
-
-        if (ids.isNotEmpty()) {
-            preferenceStore.getStringSet(key) += ids
-        }
-        return true
     }
 
     private fun restorePinnedSourcesPreference(

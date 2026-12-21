@@ -4,6 +4,8 @@ import eu.kanade.domain.sync.models.SyncSettings
 import eu.kanade.tachiyomi.data.backup.models.Backup
 import eu.kanade.tachiyomi.data.backup.models.BackupPreference
 import eu.kanade.tachiyomi.data.backup.models.StringPreferenceValue
+import eu.kanade.tachiyomi.data.backup.models.CategoryLibrary
+import eu.kanade.tachiyomi.data.backup.models.categoryLibrary
 import eu.kanade.tachiyomi.data.backup.restore.RestoreOptions
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -12,8 +14,6 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import tachiyomi.core.common.preference.Preference
-import tachiyomi.domain.library.service.LibraryPreferences
-import tachiyomi.domain.library.service.NovelLibraryPreferences
 import tachiyomi.domain.novel.model.Novel
 
 private const val PROFILES = "pref_anki_profiles"
@@ -89,11 +89,11 @@ internal fun Backup.forSyncDevice(scope: SyncSettings, localProfiles: String? = 
         backupPreferences = backupPreferences.takeIf { appSettings }.orEmpty()
             .syncAppPreferences(privateSettings, localProfiles)
             .filter { pref ->
-                when (pref.key) {
-                    NovelLibraryPreferences.NOVEL_DEFAULT_CATEGORY_PREF_KEY -> categories && (novels || sourceNovelLibrary)
-                    LibraryPreferences.DEFAULT_CATEGORY_PREF_KEY -> categories && libraryEntries
-                    LibraryPreferences.DEFAULT_ANIME_CATEGORY_PREF_KEY -> categories && animeEntries
-                    else -> true
+                when (pref.key.categoryLibrary()) {
+                    CategoryLibrary.NOVEL -> categories && (novels || sourceNovelLibrary)
+                    CategoryLibrary.MANGA -> categories && libraryEntries
+                    CategoryLibrary.ANIME -> categories && animeEntries
+                    null -> true
                 }
             },
         backupSourcePreferences = backupSourcePreferences.takeIf { sourceSettings }.orEmpty().mapNotNull { source ->

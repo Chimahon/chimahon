@@ -173,16 +173,19 @@ class SyncServiceTest {
             BackupManga(1, name, name, categories = listOf(0L), version = version)
         val local = Backup(
             backupManga = listOf(manga("A", 2)),
-            backupCategories = listOf(BackupCategory("Local", 0)),
+            backupCategories = listOf(BackupCategory("Local", 0, id = 1)),
         )
         fun remote() = SyncData(
             backup = Backup(
                 backupManga = listOf(manga("B", 1)),
-                backupCategories = listOf(BackupCategory("Default", -1), BackupCategory("Remote", 0)),
+                backupCategories = listOf(BackupCategory("Default", -1), BackupCategory("Remote", 0, id = 1)),
+                backupPreferences = listOf(BackupPreference("default_category", IntPreferenceValue(1))),
             ),
         )
         val merged = service.merge(SyncData(backup = local), remote()).backup!!
         merged.backupCategories.map { it.name } shouldBe listOf("Local", "Remote")
+        merged.backupCategories.map { it.id } shouldBe listOf(1L, 2L)
+        merged.backupPreferences.single().value shouldBe IntPreferenceValue(2)
         merged.backupManga.associate { it.title to it.categories } shouldBe mapOf("A" to listOf(0L), "B" to listOf(1L))
         val partial = Backup(backupManga = listOf(manga("B", 2).apply { categories = emptyList() }))
         val result = service.merge(SyncData(backup = partial, syncCategories = false), remote()).backup!!
