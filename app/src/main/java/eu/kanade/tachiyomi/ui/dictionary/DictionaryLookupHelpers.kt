@@ -117,7 +117,7 @@ internal fun buildKanjiEntryJson(character: String, entry: KanjiEntry): JsonObje
         put("tags", entry.tags)
         putJsonArray("definitions") {
             for (def in entry.definitions) {
-                add(JsonPrimitive(def))
+                add(JsonPrimitive(decodeKanjiDefinition(def)))
             }
         }
         put("stats", buildJsonObject {
