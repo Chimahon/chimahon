@@ -4,4 +4,4 @@
     android:sessionService="eu.kanade.tachiyomi.ui.dictionary.ScreenLookupSessionService"
     android:recognitionService=""
     android:supportsAssist="true"
-    android:supportsLaunchFromKeyguard="false" />
+    android:supportsLaunchVoiceAssistFromKeyguard="false" />
