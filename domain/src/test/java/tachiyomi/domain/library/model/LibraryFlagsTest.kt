@@ -12,8 +12,20 @@ class LibraryFlagsTest {
     @Test
     fun `Check the amount of flags`() {
         LibraryDisplayMode.values.size shouldBe 5
-        LibrarySort.types.size shouldBe 11
+        LibrarySort.types.size shouldBe 12
         LibrarySort.directions.size shouldBe 2
+    }
+
+    @Test
+    fun `every library sort has unique flags and survives both storage formats`() {
+        val sorts = LibrarySort.types.flatMap { type ->
+            LibrarySort.directions.map { direction -> LibrarySort(type, direction) }
+        }
+        sorts.map { it.flag }.distinct().size shouldBe sorts.size
+        sorts.forEach { sort ->
+            LibrarySort.valueOf(sort.flag) shouldBe sort
+            LibrarySort.deserialize(sort.serialize()) shouldBe sort
+        }
     }
 
     @Test
