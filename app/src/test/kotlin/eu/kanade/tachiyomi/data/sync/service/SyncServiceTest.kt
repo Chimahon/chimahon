@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.data.sync.service
 
 import android.content.Context
 import eu.kanade.domain.sync.SyncPreferences
+import eu.kanade.domain.sync.models.SyncSettings
 import eu.kanade.tachiyomi.data.backup.models.Backup
 import eu.kanade.tachiyomi.data.backup.models.BackupAnime
 import eu.kanade.tachiyomi.data.backup.models.BackupAnimeSource
@@ -15,6 +16,7 @@ import eu.kanade.tachiyomi.data.backup.models.BackupPreference
 import eu.kanade.tachiyomi.data.backup.models.BackupSourcePreferences
 import eu.kanade.tachiyomi.data.backup.models.IntPreferenceValue
 import eu.kanade.tachiyomi.data.backup.models.StringPreferenceValue
+import eu.kanade.tachiyomi.data.sync.forSyncDevice
 import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
 import io.kotest.matchers.shouldBe
 import io.mockk.every
@@ -113,6 +115,45 @@ class SyncServiceTest {
         merged.backupAnime.single().version shouldBe 2L
         merged.backupAnime.single().episodes.map { it.name }
             .shouldContainExactlyInAnyOrder("Episode 1", "Episode 2")
+    }
+
+    @Test
+    fun `two e-reader uploads leave phone settings available without applying them to the reader`() {
+        fun pref(key: String, value: String) = BackupPreference(key, StringPreferenceValue(value))
+        val shared = listOf(
+            pref("pref_theme_mode_key", "DARK"),
+            pref("pref_active_profile_id", "phone"),
+            pref("pref_dict_profile_source_42", "phone"),
+            pref("pref_anki_profiles", """[{"id":"phone","enabledDictionaries":["Japanese"]}]"""),
+        )
+        val phone = Backup(
+            backupPreferences = shared + listOf(
+                pref("pref_dict_profile_manga_7", "phone"),
+                pref("pref_dict_profile_anime_7", "phone"),
+                pref("pref_dict_profile_novel_7", "phone"),
+                pref("pref_dict_profile_source_10", "missing"),
+                pref("sync_appSettings", "true"),
+            ),
+        )
+        val book = BackupNovel("book", "Shared novel")
+        val settings = SyncSettings(appSettings = false)
+        val reader = Backup(
+            backupPreferences = listOf(pref("pref_theme_mode_key", "LIGHT")),
+            backupNovels = listOf(book),
+        ).forSyncDevice(settings)
+        val service = TestSyncService()
+        var cloud = SyncData(backup = phone)
+        repeat(2) {
+            cloud = service.merge(SyncData(backup = reader), cloud)
+            val incoming = cloud.backup!!.forSyncDevice(settings)
+            incoming.backupPreferences shouldBe emptyList()
+            incoming.backupNovels.single().title shouldBe book.title
+        }
+        val returned = cloud.backup!!.forSyncDevice(
+            SyncSettings(),
+            localProfiles = """[{"id":"phone","enabledDictionaries":["Japanese"]}]""",
+        )
+        returned.backupPreferences shouldBe shared
     }
 
     @Test

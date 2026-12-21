@@ -25,6 +25,9 @@ private const val DICTIONARIES = "enabledDictionaries"
 private fun String.isDeviceLocal() =
     startsWith("sync_") || this == "anime_entries" || startsWith("connection_webdav_") ||
         startsWith("connection_sync_client_") || startsWith("connection_google_drive_") ||
+        // Per-entry overrides refer to local library rows or book folders.
+        startsWith("pref_dict_profile_manga_") || startsWith("pref_dict_profile_anime_") ||
+        startsWith("pref_dict_profile_novel_") ||
         startsWith("novel_downloaded_book_folder_") || this == "novel_json_migrated" || this == "novel_sidecars_folded"
 
 private fun BackupPreference.allowed(includePrivate: Boolean) =
@@ -53,8 +56,8 @@ internal fun List<BackupPreference>.syncAppPreferences(
     val profiles = raw?.value?.parseProfiles().orEmpty()
     val local = localProfiles?.parseProfiles().orEmpty()
     return allowed.mapNotNull { pref ->
-        when (pref.key) {
-            PROFILES -> {
+        when {
+            pref.key == PROFILES -> {
                 if (profiles.isEmpty()) return@mapNotNull null
                 val portable = profiles.map { (id, profile) ->
                     val selection = local[id]?.get(DICTIONARIES) as? JsonArray
@@ -63,7 +66,9 @@ internal fun List<BackupPreference>.syncAppPreferences(
                 }
                 pref.copy(value = StringPreferenceValue(JsonArray(portable).toString()))
             }
-            ACTIVE_PROFILE -> pref.takeIf { (it.value as? StringPreferenceValue)?.value in profiles }
+            pref.key == ACTIVE_PROFILE || pref.key.startsWith("pref_dict_profile_source_") -> {
+                pref.takeIf { (it.value as? StringPreferenceValue)?.value in profiles }
+            }
             else -> pref
         }
     }
