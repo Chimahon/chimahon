@@ -179,7 +179,7 @@ class ModelDownloader(
                 progressText = "Downloading Chrome AI OCR models...",
                 successText = "Chrome AI OCR models downloaded successfully",
             ) {
-                downloadAndExtract()
+                downloadAndExtract(it)
             }
         }
     }
@@ -194,7 +194,7 @@ class ModelDownloader(
                     progressText = "Downloading Paddle OCR models...",
                     successText = "Paddle OCR models downloaded successfully",
                 ) {
-                    downloadPaddleAndExtract()
+                    downloadPaddleAndExtract(it)
                 }
             }
         }
@@ -209,20 +209,21 @@ class ModelDownloader(
     private suspend fun downloadWithNotifications(
         progressText: String,
         successText: String,
-        download: suspend () -> Result<Unit>,
+        download: suspend ((Int) -> Unit) -> Result<Unit>,
     ): Result<Unit> {
-        context.notify(
-            Notifications.ID_OCR_PROGRESS,
-            Notifications.CHANNEL_OCR_MODEL_DOWNLOAD,
-        ) {
-            setSmallIcon(android.R.drawable.stat_sys_download)
-            setContentTitle("Downloading OCR models")
-            setContentText(progressText)
-            setOngoing(true)
-            setOnlyAlertOnce(true)
+        fun progress(percent: Int) {
+            context.notify(Notifications.ID_OCR_PROGRESS, Notifications.CHANNEL_OCR_MODEL_DOWNLOAD) {
+                setSmallIcon(android.R.drawable.stat_sys_download)
+                setContentTitle("Downloading OCR models")
+                setContentText(progressText)
+                setProgress(100, percent.coerceAtLeast(0), percent < 0)
+                setOngoing(true)
+                setOnlyAlertOnce(true)
+            }
         }
+        progress(-1)
         val result = try {
-            download()
+            download(::progress)
         } finally {
             context.cancelNotification(Notifications.ID_OCR_PROGRESS)
         }
@@ -256,25 +257,25 @@ class ModelDownloader(
         if (hasLensUpdate) {
             val result = downloadWithNotifications(
                 "Updating Chrome AI OCR models...", "Chrome AI OCR models updated",
-            ) { downloadAndExtract() }
+            ) { downloadAndExtract(it) }
             if (result.isFailure) return result
         }
         if (hasPaddleUpdate) {
             val result = downloadWithNotifications(
                 "Updating Paddle OCR models...", "Paddle OCR models updated",
-            ) { downloadPaddleAndExtract() }
+            ) { downloadPaddleAndExtract(it) }
             if (result.isFailure) return result
         }
         return Result.success(Unit)
     }
 
-    suspend fun downloadAndExtract(): Result<Unit> =
-        downloadZip(LENS_ZIP)
+    suspend fun downloadAndExtract(progress: (Int) -> Unit = {}): Result<Unit> =
+        downloadZip(LENS_ZIP, progress)
 
-    suspend fun downloadPaddleAndExtract(): Result<Unit> =
-        downloadZip(PADDLE_ZIP)
+    suspend fun downloadPaddleAndExtract(progress: (Int) -> Unit = {}): Result<Unit> =
+        downloadZip(PADDLE_ZIP, progress)
 
-    private suspend fun downloadZip(zipName: String): Result<Unit> = withContext(Dispatchers.IO) {
+    private suspend fun downloadZip(zipName: String, progress: (Int) -> Unit): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             val version = versionDownloadedFrom()
             val bundle = if (zipName == LENS_ZIP) LENS_DIR else PADDLE_DIR
@@ -290,9 +291,22 @@ class ModelDownloader(
                         check(response.isSuccessful) { "Download failed: HTTP ${response.code}" }
                         val body = checkNotNull(response.body)
                         val stream = object : FilterInputStream(body.byteStream()) {
+                            private val total = body.contentLength()
+                            private var received = 0L
+                            private var last = -5
+
                             override fun read(b: ByteArray, off: Int, len: Int): Int {
                                 continuation.context.ensureActive()
-                                return super.read(b, off, len)
+                                val count = super.read(b, off, len)
+                                if (count > 0 && total > 0) {
+                                    received += count
+                                    val percent = (received * 100 / total).toInt().coerceAtMost(100)
+                                    if (percent >= last + 5 || percent == 100 && last < 100) {
+                                        last = percent
+                                        progress(percent)
+                                    }
+                                }
+                                return count
                             }
 
                             override fun read(): Int {

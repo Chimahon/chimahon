@@ -31,11 +31,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.core.content.getSystemService
+import androidx.lifecycle.lifecycleScope
 import eu.kanade.presentation.theme.TachiyomiTheme
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.data.ocr.ModelDownloader
 import eu.kanade.tachiyomi.ui.base.activity.BaseActivity
 import eu.kanade.tachiyomi.util.view.setComposeContent
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.i18n.stringResource
 import uy.kohesive.injekt.Injekt
@@ -114,34 +118,40 @@ class ScreenLookupPermissionActivity : BaseActivity() {
 
     private fun requestProjection() {
         if (projectionRequested) return
-        if (live) {
-            if (!Injekt.get<ModelDownloader>().isPaddleDownloaded) {
-                android.app.AlertDialog.Builder(this)
-                    .setTitle(R.string.live_reading_title)
-                    .setMessage(R.string.live_models_required)
-                    .setPositiveButton(android.R.string.ok) { _, _ -> finish() }
-                    .setOnCancelListener { finish() }
-                    .show()
-                return
-            }
-            val connected = LiveTouchService.connected != null
+        if (!live) return launchProjection()
+        projectionRequested = true
+        // Recovery can wait behind a running model install. Never block the UI.
+        lifecycleScope.launch {
+            val installed = withContext(Dispatchers.IO) { Injekt.get<ModelDownloader>().isPaddleDownloaded }
+            if (!isFinishing && !isDestroyed) confirmLiveCapture(installed)
+        }
+    }
+
+    private fun confirmLiveCapture(installed: Boolean) {
+        if (!installed) {
             android.app.AlertDialog.Builder(this)
                 .setTitle(R.string.live_reading_title)
-                .setMessage(R.string.live_reading_disclosure)
-                .setPositiveButton(if (connected) R.string.live_start else R.string.live_enable) { _, _ ->
-                    if (connected) {
-                        launchProjection()
-                    } else {
-                        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                        finish()
-                    }
-                }
-                .setNegativeButton(android.R.string.cancel) { _, _ -> finish() }
+                .setMessage(R.string.live_models_required)
+                .setPositiveButton(android.R.string.ok) { _, _ -> finish() }
                 .setOnCancelListener { finish() }
                 .show()
             return
         }
-        launchProjection()
+        val connected = LiveTouchService.connected != null
+        android.app.AlertDialog.Builder(this)
+            .setTitle(R.string.live_reading_title)
+            .setMessage(R.string.live_reading_disclosure)
+            .setPositiveButton(if (connected) R.string.live_start else R.string.live_enable) { _, _ ->
+                if (connected) {
+                    launchProjection()
+                } else {
+                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    finish()
+                }
+            }
+            .setNegativeButton(android.R.string.cancel) { _, _ -> finish() }
+            .setOnCancelListener { finish() }
+            .show()
     }
 
     private fun launchProjection() {

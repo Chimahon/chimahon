@@ -1,16 +1,16 @@
 package eu.kanade.tachiyomi.data.model
 
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
-import java.io.File
-import java.util.zip.ZipEntry
-import java.util.zip.ZipOutputStream
 
 class ModelBundleInstallerTest {
     @TempDir
@@ -36,6 +36,21 @@ class ModelBundleInstallerTest {
         }
         assertEquals("working", File(installed, "model.bin").readText())
         assertFalse(File(installed, "other.bin").exists())
+    }
+
+    @Test
+    fun cancellationCleansStagingAndRetainsInstalledPaddle() {
+        val installed = File(directory, "paddle_ocr").apply { mkdirs() }
+        File(installed, "model.bin").writeText("working")
+        val stream = object : java.io.FilterInputStream(archive("paddle_ocr/model.bin" to "new")) {
+            override fun read(b: ByteArray, off: Int, len: Int): Int =
+                throw java.util.concurrent.CancellationException()
+        }
+        assertThrows(java.util.concurrent.CancellationException::class.java) {
+            ModelBundleInstaller.install(stream, directory, "paddle_ocr", listOf("model.bin"))
+        }
+        assertEquals("working", File(installed, "model.bin").readText())
+        assertEquals(listOf("paddle_ocr"), directory.list()?.toList())
     }
 
     @Test
