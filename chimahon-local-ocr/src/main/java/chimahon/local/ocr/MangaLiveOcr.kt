@@ -22,7 +22,7 @@ import kotlinx.coroutines.job
 class MangaLiveOcr(context: Context) : LiveOcr {
     override val executionCoverage = "NCNN CPU (all operators, no external delegate)"
     private val directory = File(context.filesDir, "paddle_ocr")
-    private val vocabulary = mutableListOf("")
+    private lateinit var vocabulary: List<String>
     private var handle = 0L
 
     private var limit = 736
@@ -40,13 +40,7 @@ class MangaLiveOcr(context: Context) : LiveOcr {
         check(handle == 0L)
         System.loadLibrary("chimahon_live")
         job.ensureActive()
-        File(directory, "ppocrv6_dict.txt").useLines { lines ->
-            for (token in lines) {
-                job.ensureActive()
-                vocabulary += token
-            }
-        }
-        vocabulary += " "
+        vocabulary = readLiveVocabulary(File(directory, "ppocrv6_dict.txt"), job)
         progress(20)
         val threads = detectPerformanceCores().coerceIn(2, 4)
         handle = create()
@@ -135,5 +129,20 @@ class MangaLiveOcr(context: Context) : LiveOcr {
     override fun close() {
         if (handle != 0L) destroy(handle)
         handle = 0L
+    }
+}
+
+/** Match the installed NCNN recognizer's CTC indices, including empty dictionary rows. */
+internal fun readLiveVocabulary(file: File, job: Job): List<String> {
+    job.ensureActive()
+    return buildList {
+        add("")
+        file.useLines { lines ->
+            for (token in lines) {
+                job.ensureActive()
+                add(token)
+            }
+        }
+        add(" ")
     }
 }
