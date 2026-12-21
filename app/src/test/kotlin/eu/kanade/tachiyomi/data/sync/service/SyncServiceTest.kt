@@ -8,6 +8,12 @@ import eu.kanade.tachiyomi.data.backup.models.BackupAnimeSource
 import eu.kanade.tachiyomi.data.backup.models.BackupCategory
 import eu.kanade.tachiyomi.data.backup.models.BackupEpisode
 import eu.kanade.tachiyomi.data.backup.models.BackupExtensionRepos
+import eu.kanade.tachiyomi.data.backup.models.BackupManga
+import eu.kanade.tachiyomi.data.backup.models.BackupNovel
+import eu.kanade.tachiyomi.data.backup.models.BackupNovelCategory
+import eu.kanade.tachiyomi.data.backup.models.BackupPreference
+import eu.kanade.tachiyomi.data.backup.models.BackupSourcePreferences
+import eu.kanade.tachiyomi.data.backup.models.StringPreferenceValue
 import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
 import io.kotest.matchers.shouldBe
 import io.mockk.every
@@ -106,6 +112,77 @@ class SyncServiceTest {
         merged.backupAnime.single().version shouldBe 2L
         merged.backupAnime.single().episodes.map { it.name }
             .shouldContainExactlyInAnyOrder("Episode 1", "Episode 2")
+    }
+
+    @Test
+    fun `merge retains conflicting preferences once and preserves remote-only values on a partial upload`() {
+        val theme = BackupPreference("pref_theme_mode_key", StringPreferenceValue("LIGHT"))
+        val remoteTheme = theme.copy(value = StringPreferenceValue("DARK"))
+        val other = theme.copy(key = "other")
+        val local = Backup(
+            backupPreferences = listOf(theme),
+            backupSourcePreferences = listOf(BackupSourcePreferences("reader", listOf(theme))),
+        )
+        val remote = Backup(
+            backupPreferences = listOf(remoteTheme, other, other.copy(key = "sync_appSettings")),
+            backupSourcePreferences = listOf(BackupSourcePreferences("reader", listOf(remoteTheme, other))),
+        )
+        val service = TestSyncService()
+        val result = service.merge(SyncData(backup = local), SyncData(backup = remote)).backup!!
+        result.backupPreferences shouldBe listOf(theme, other)
+        result.backupSourcePreferences.single().prefs shouldBe listOf(theme, other)
+        val partial = service.merge(SyncData(backup = Backup()), SyncData(backup = remote)).backup!!
+        partial.backupPreferences shouldBe listOf(remoteTheme, other)
+    }
+
+    @Test
+    fun `repeated cross-language sync keeps Default implicit and remaps colliding category ids`() {
+        fun book(name: String, vararg ids: String) = BackupNovel(name, name, categoryIds = ids.toList())
+        val local = Backup(
+            backupNovelCategories = listOf(BackupNovelCategory("0", "Default"), BackupNovelCategory("1", "Local")),
+            backupNovels = listOf(book("First", "1"), book("Uncategorized", "0")),
+        )
+        val remote = Backup(
+            backupNovelCategories = listOf(
+                BackupNovelCategory("default", "По умолчанию", -1),
+                BackupNovelCategory("1", "Remote"),
+                BackupNovelCategory("4", " local "),
+                BackupNovelCategory("5", "Default", 2),
+            ),
+            backupNovels = listOf(book("Second", "default", "1"), book("Third", "4"), book("Uncategorized", "default")),
+        )
+        val service = TestSyncService()
+        val merged = service.merge(SyncData(backup = local), SyncData(backup = remote))
+        val repeated = service.merge(SyncData(backup = local), merged).backup!!
+        val names = repeated.backupNovelCategories.associate { it.id to it.name }
+        names.values.toList() shouldBe listOf("Local", "Remote", "Default")
+        repeated.backupNovels.associate { it.title to it.categoryIds.map(names::getValue) } shouldBe mapOf(
+            "First" to listOf("Local"), "Uncategorized" to emptyList(), "Second" to listOf("Remote"),
+            "Third" to listOf("Local"),
+        )
+    }
+
+    @Test
+    fun `manga order collisions and disabled category sync preserve the remote assignment`() {
+        val service = TestSyncService()
+        fun manga(name: String, version: Long) =
+            BackupManga(1, name, name, categories = listOf(0L), version = version)
+        val local = Backup(
+            backupManga = listOf(manga("A", 2)),
+            backupCategories = listOf(BackupCategory("Local", 0)),
+        )
+        fun remote() = SyncData(
+            backup = Backup(
+                backupManga = listOf(manga("B", 1)),
+                backupCategories = listOf(BackupCategory("Default", -1), BackupCategory("Remote", 0)),
+            ),
+        )
+        val merged = service.merge(SyncData(backup = local), remote()).backup!!
+        merged.backupCategories.map { it.name } shouldBe listOf("Local", "Remote")
+        merged.backupManga.associate { it.title to it.categories } shouldBe mapOf("A" to listOf(0L), "B" to listOf(1L))
+        val partial = Backup(backupManga = listOf(manga("B", 2).apply { categories = emptyList() }))
+        val result = service.merge(SyncData(backup = partial, syncCategories = false), remote()).backup!!
+        result.backupManga.single().categories shouldBe listOf(0L)
     }
 
     private fun extensionRepo(baseUrl: String) = BackupExtensionRepos(

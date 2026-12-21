@@ -72,25 +72,10 @@ class GoogleDriveSyncService(context: Context, json: Json, syncPreferences: Sync
             val remoteSData = pullSyncData()
 
             if (remoteSData != null) {
-                // Get local unique device ID
-                val localDeviceId = syncPreferences.uniqueDeviceID()
-                val lastSyncDeviceId = remoteSData.deviceId
-
-                // Log the device IDs
-                logcat(LogPriority.DEBUG, "SyncService") {
-                    "Local device ID: $localDeviceId, Last sync device ID: $lastSyncDeviceId"
-                }
-
-                // check if the last sync was done by the same device if so overwrite the remote data with the local data
-                return if (lastSyncDeviceId == localDeviceId) {
-                    pushSyncData(syncData)
-                    syncData.backup
-                } else {
-                    // Merge the local and remote sync data
-                    val mergedSyncData = mergeSyncData(syncData, remoteSData)
-                    pushSyncData(mergedSyncData)
-                    mergedSyncData.backup
-                }
+                // Even this device's last upload may contain sections it now excludes.
+                val merged = mergeSyncData(syncData, remoteSData)
+                pushSyncData(merged)
+                return merged.backup
             }
 
             pushSyncData(syncData)

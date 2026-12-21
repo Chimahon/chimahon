@@ -1,6 +1,10 @@
 package eu.kanade.tachiyomi.data.backup.restore
 
 import android.content.Context
+import eu.kanade.domain.sync.SyncPreferences
+import eu.kanade.tachiyomi.data.sync.forSyncDevice
+import eu.kanade.tachiyomi.data.sync.restoreOptions
+import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import android.net.Uri
 import eu.kanade.tachiyomi.data.backup.BackupDecoder
 import eu.kanade.tachiyomi.data.backup.BackupNotifier
@@ -96,8 +100,16 @@ class BackupRestorer(
         )
     }
 
-    private suspend fun restoreFromFile(uri: Uri, options: RestoreOptions) {
-        val backup = BackupDecoder(context).decode(uri)
+    private suspend fun restoreFromFile(uri: Uri, queued: RestoreOptions) {
+        val decoded = BackupDecoder(context).decode(uri)
+        val scope = if (isSync) Injekt.get<SyncPreferences>().getSyncSettings() else null
+        val options = scope?.restoreOptions(queued) ?: queued
+        val backup = if (scope != null) {
+            val profiles = if (options.appSettings) Injekt.get<DictionaryPreferences>().rawProfiles().get() else null
+            decoded.forSyncDevice(scope, profiles)
+        } else {
+            decoded
+        }
 
         // Store source mapping for error messages
         val backupMaps = backup.backupSources

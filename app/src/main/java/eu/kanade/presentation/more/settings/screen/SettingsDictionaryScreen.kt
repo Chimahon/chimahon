@@ -2194,7 +2194,7 @@ object SettingsDictionaryScreen : SearchableSettings {
                             eu.kanade.tachiyomi.ui.dictionary.invalidateDictionaryTitle(dictName)
                             Injekt.get<chimahon.DictionaryRepository>().invalidateSession()
                             val newOrder = orderedDicts.filter { d -> d != dictName }
-                            val newEnabled = enabledDicts - dictName
+                            val newEnabled = (enabledDicts - dictName).asDictionarySelection(dictionaries - dictName)
                             val newDisplayModes = dictionaryDisplayModes - dictName
                             val newCategories = dictionaryCategories - dictName
                             profileStore.updateProfile(
@@ -2453,7 +2453,8 @@ object SettingsDictionaryScreen : SearchableSettings {
                                                             } else {
                                                                 currentProfile.enabledDictionaries + dictName
                                                             }
-                                                            profileStore.updateProfile(currentProfile.copy(enabledDictionaries = newEnabled))
+                                                            val selection = newEnabled.asDictionarySelection(dictionaries)
+                                                            profileStore.updateProfile(currentProfile.copy(enabledDictionaries = selection))
                                                         },
                                                         modifier = Modifier.size(32.dp),
                                                     ) {
@@ -3897,3 +3898,7 @@ private fun AnkiAppPickerDialog(
         },
     )
 }
+
+// Empty means all dictionaries, including any installed later.
+internal fun Set<String>.asDictionarySelection(installed: Collection<String>): Set<String> =
+    if (containsAll(installed)) emptySet() else this

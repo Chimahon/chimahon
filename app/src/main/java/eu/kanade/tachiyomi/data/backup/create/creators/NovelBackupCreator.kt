@@ -4,7 +4,7 @@ import android.content.Context
 import android.util.Log
 import chimahon.novel.data.BookMetadata
 import chimahon.novel.data.BookStorage
-import chimahon.novel.data.NovelCategory
+import eu.kanade.tachiyomi.data.backup.models.normalizeNovelCategoryIds
 import chimahon.novel.manager.NovelSourceManager
 import chimahon.novel.ui.detail.SourceChapterBookBuilder
 import eu.kanade.tachiyomi.data.backup.models.BackupChapter
@@ -78,25 +78,13 @@ class NovelBackupCreator(
 
     suspend fun backupCategories(): List<BackupNovelCategory> {
         val categories = runCatching { novelCategoryRepository.getAll() }.getOrNull().orEmpty()
-        return categories.map {
+        return categories.filterNot { it.isSystemCategory || it.order < 0 }.map {
             BackupNovelCategory(
                 id = it.id.toString(),
                 name = it.name,
                 order = it.order.toLong(),
                 flags = it.flags
             )
-        }
-    }
-
-    private fun normalizeCategoryIds(categoryIds: List<String>): List<String> {
-        val distinctIds = categoryIds
-            .filter { it.isNotBlank() }
-            .distinct()
-
-        return if (distinctIds.any { it != NovelCategory.UNCATEGORIZED_ID }) {
-            distinctIds.filterNot { it == NovelCategory.UNCATEGORIZED_ID }
-        } else {
-            distinctIds
         }
     }
 
@@ -137,7 +125,7 @@ class NovelBackupCreator(
                     )
                 }
                 val categoryIds = novelCategoryRepository.getByNovelId(novel.id).map {
-                    if (it.id == 0L) NovelCategory.UNCATEGORIZED_ID else it.id.toString()
+                    it.id.toString()
                 }
                 DbBackupContent(
                     chapterIndex = resumeIndex,
@@ -176,7 +164,7 @@ class NovelBackupCreator(
             characterCount = dbContent?.characterCount ?: bookmark?.characterCount ?: 0,
             lastModified = dbContent?.lastModified ?: bookmark?.lastModified ?: 0L,
             stats = mergeBackupStats(backupStats),
-            categoryIds = normalizeCategoryIds(
+            categoryIds = normalizeNovelCategoryIds(
                 dbContent?.categoryIds ?: metadata.categoryIds
             ),
             lang = metadata.lang,
@@ -258,7 +246,7 @@ class NovelBackupCreator(
             author = latest.author ?: fallback.author,
             cover = latest.cover ?: fallback.cover,
             stats = mergeBackupStats(first.stats + second.stats),
-            categoryIds = normalizeCategoryIds(first.categoryIds + second.categoryIds),
+            categoryIds = normalizeNovelCategoryIds(first.categoryIds + second.categoryIds),
             lang = latest.lang ?: fallback.lang,
             highlights = mergeBackupHighlights(first.highlights, second.highlights),
         )

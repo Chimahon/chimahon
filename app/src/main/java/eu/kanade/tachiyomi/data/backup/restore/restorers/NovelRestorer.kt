@@ -3,9 +3,11 @@ package eu.kanade.tachiyomi.data.backup.restore.restorers
 import android.content.Context
 import chimahon.novel.interactor.RegisterLocalNovelHome
 import chimahon.novel.data.BookStorage
-import chimahon.novel.data.NovelCategory
 import eu.kanade.tachiyomi.data.backup.models.BackupNovel
 import eu.kanade.tachiyomi.data.backup.models.BackupNovelCategory
+import eu.kanade.tachiyomi.data.backup.models.categoryKey
+import eu.kanade.tachiyomi.data.backup.models.isNamedCategory
+import eu.kanade.tachiyomi.data.backup.models.normalizeNovelCategoryIds
 import eu.kanade.tachiyomi.data.backup.models.toNovelChapter
 import eu.kanade.tachiyomi.data.backup.models.toNovelHighlight
 import tachiyomi.domain.novel.repository.NovelHighlightRepository
@@ -38,13 +40,10 @@ class NovelRestorer(
         backupNovel: BackupNovel,
         categoryIdMap: Map<String, String> = emptyMap(),
     ) {
-        // DB category longs for the payload string ids ("default" and legacy
-        // uuids that never mapped simply drop to the default bucket).
-        val dbCategoryIds = normalizeCategoryIds(
-            backupNovel.categoryIds.map { categoryIdMap[it] ?: it },
-        ).mapNotNull {
-            if (it == NovelCategory.UNCATEGORIZED_ID) null else it.toLongOrNull()
-        }
+        // A numeric id in a snapshot is only meaningful in its own category table.
+        val dbCategoryIds = normalizeNovelCategoryIds(backupNovel.categoryIds)
+            .mapNotNull { categoryIdMap[it]?.toLongOrNull() }
+            .distinct()
 
         // Rows first, always: files present or not, the payload wins into
         // the DB. EPUB content itself is never in backups.
@@ -229,55 +228,36 @@ class NovelRestorer(
 
     suspend fun restoreCategories(backupCategories: List<BackupNovelCategory>): Map<String, String> {
         val novelCategoryRepository: NovelCategoryRepository = Injekt.get()
-        val categoryIdMap = mutableMapOf(
-            NovelCategory.UNCATEGORIZED_ID to NovelCategory.UNCATEGORIZED_ID,
-        )
-        if (backupCategories.isEmpty()) return categoryIdMap
+        return restoreNamedNovelCategories(backupCategories, novelCategoryRepository)
+    }
+}
 
-        val currentCategories = runCatching { novelCategoryRepository.getAll() }.getOrNull().orEmpty()
-        backupCategories.forEach { backupCategory ->
-            val existing = currentCategories.firstOrNull {
-                it.id.toString() == backupCategory.id || categoryKey(it.name) == categoryKey(backupCategory.name)
+internal suspend fun restoreNamedNovelCategories(
+    categories: List<BackupNovelCategory>,
+    repository: NovelCategoryRepository,
+): Map<String, String> {
+    val named = categories.filter { it.isNamedCategory() }
+    if (named.isEmpty()) return emptyMap()
+
+    // Match by name as manga does. Two installations routinely assign the same
+    // integer to unrelated categories. Remember inserted rows within this restore.
+    val existing = repository.getAll().filterNot { it.isSystemCategory }
+    val idsByName = existing.associate { categoryKey(it.name) to it.id }.toMutableMap()
+    var nextOrder = (existing.maxOfOrNull { it.order } ?: -1) + 1
+    val mapping = mutableMapOf<String, String>()
+    for (item in named.sortedBy { it.order }) {
+        val key = categoryKey(item.name)
+        val id = idsByName.getOrPut(key) {
+            val order = nextOrder++
+            val created = repository.create(item.name, order, false)
+            if (item.flags != 0L) {
+                repository.update(
+                    tachiyomi.domain.novel.model.NovelCategory(created, item.name, order, item.flags, false),
+                )
             }
-            if (existing == null) {
-                val id = runCatching {
-                    novelCategoryRepository.create(
-                        backupCategory.name,
-                        backupCategory.order.toInt(),
-                        false,
-                    )
-                }.getOrNull() ?: return@forEach
-                categoryIdMap[backupCategory.id] = id.toString()
-            } else {
-                categoryIdMap[backupCategory.id] = existing.id.toString()
-                runCatching {
-                    novelCategoryRepository.update(
-                        existing.copy(
-                            name = backupCategory.name,
-                            order = backupCategory.order.toInt(),
-                            flags = backupCategory.flags,
-                        )
-                    )
-                }
-            }
+            created
         }
-
-        return categoryIdMap
+        mapping[item.id] = id.toString()
     }
-
-    private fun normalizeCategoryIds(categoryIds: List<String>): List<String> {
-        val distinctIds = categoryIds
-            .filter { it.isNotBlank() }
-            .distinct()
-
-        return if (distinctIds.any { it != NovelCategory.UNCATEGORIZED_ID }) {
-            distinctIds.filterNot { it == NovelCategory.UNCATEGORIZED_ID }
-        } else {
-            distinctIds
-        }
-    }
-
-    private fun categoryKey(name: String): String {
-        return name.trim().lowercase()
-    }
+    return mapping
 }

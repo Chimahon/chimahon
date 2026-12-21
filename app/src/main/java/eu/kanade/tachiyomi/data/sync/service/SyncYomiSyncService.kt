@@ -13,7 +13,6 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.protobuf.ProtoBuf
 import logcat.LogPriority
@@ -112,10 +111,7 @@ class SyncYomiSyncService(
         val downloadUrl = "$host/api/sync/content"
 
         val headersBuilder = Headers.Builder().add("X-API-Token", apiKey)
-        val lastETag = syncPreferences.lastSyncEtag().get()
-        if (lastETag != "") {
-            headersBuilder.add("If-None-Match", lastETag)
-        }
+        // A 304 has no body to merge with a partial upload. Keep If-Match on PUT.
         val headers = headersBuilder.build()
 
         val downloadRequest = GET(
@@ -123,44 +119,16 @@ class SyncYomiSyncService(
             headers = headers,
         )
 
-        val response = client.newCall(downloadRequest).await()
-
-        if (response.code == HttpStatus.SC_NOT_MODIFIED) {
-            // not modified
-            assert(lastETag.isNotEmpty())
-            logcat(LogPriority.INFO) {
-                "Remote server not modified"
+        client.newCall(downloadRequest).await().use { response ->
+            if (response.code == HttpStatus.SC_NOT_FOUND) return Pair(null, "")
+            if (!response.isSuccessful) {
+                val message = "Failed to download sync data: ${response.code}"
+                notifier.showSyncError(message)
+                throw SyncYomiException(message)
             }
-            return Pair(null, lastETag)
-        } else if (response.code == HttpStatus.SC_NOT_FOUND) {
-            // maybe got deleted from remote
-            return Pair(null, "")
-        }
-
-        if (response.isSuccessful) {
-            val newETag = response.headers["ETag"]
-                .takeIf { it?.isNotEmpty() == true } ?: throw SyncYomiException("Missing ETag")
-
-            val byteArray = response.body.byteStream().use {
-                return@use it.readBytes()
-            }
-
-            return try {
-                val backup = protoBuf.decodeFromByteArray(Backup.serializer(), byteArray)
-                return Pair(SyncData(backup = backup), newETag)
-            } catch (_: SerializationException) {
-                logcat(LogPriority.INFO) {
-                    "Bad content responsed from server"
-                }
-                // the body is invalid
-                // return default value so we can overwrite it
-                Pair(null, "")
-            }
-        } else {
-            val responseBody = response.body.string()
-            notifier.showSyncError("Failed to download sync data: $responseBody")
-            logcat(LogPriority.ERROR) { "SyncError: $responseBody" }
-            throw SyncYomiException("Failed to download sync data: $responseBody")
+            val etag = response.headers["ETag"]?.takeIf { it.isNotEmpty() } ?: throw SyncYomiException("Missing ETag")
+            val backup = protoBuf.decodeFromByteArray(Backup.serializer(), response.body.bytes())
+            return Pair(SyncData(backup = backup), etag)
         }
     }
 

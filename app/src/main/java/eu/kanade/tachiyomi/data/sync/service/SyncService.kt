@@ -1,7 +1,6 @@
 package eu.kanade.tachiyomi.data.sync.service
 
 import android.content.Context
-import chimahon.novel.data.NovelCategory
 import eu.kanade.domain.sync.SyncPreferences
 import eu.kanade.tachiyomi.util.lang.Hash
 import eu.kanade.tachiyomi.data.backup.models.Backup
@@ -20,7 +19,12 @@ import eu.kanade.tachiyomi.data.backup.models.BackupSavedSearch
 import eu.kanade.tachiyomi.data.backup.models.BackupSource
 import eu.kanade.tachiyomi.data.backup.models.BackupSourceNovel
 import eu.kanade.tachiyomi.data.backup.models.BackupSourcePreferences
+import eu.kanade.tachiyomi.data.backup.models.categoryKey
+import eu.kanade.tachiyomi.data.backup.models.isNamedCategory
+import eu.kanade.tachiyomi.data.backup.models.normalizeNovelCategoryIds
+import eu.kanade.tachiyomi.data.sync.syncAppPreferences
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.json.Json
 import logcat.LogPriority
 import logcat.logcat
@@ -31,6 +35,7 @@ import kotlin.math.min
 data class SyncData(
     val deviceId: String = "",
     val backup: Backup? = null,
+    @Transient val syncCategories: Boolean = true,
 )
 
 abstract class SyncService(
@@ -61,6 +66,7 @@ abstract class SyncService(
             localSyncData.backup?.backupCategories ?: emptyList(),
             remoteSyncData.backup?.backupCategories ?: emptyList(),
             mergedCategoriesList,
+            localSyncData.syncCategories,
         )
         val mergedAnimeList = mergeAnimeLists(
             localSyncData.backup?.backupAnime,
@@ -68,6 +74,7 @@ abstract class SyncService(
             localSyncData.backup?.backupAnimeCategories ?: emptyList(),
             remoteSyncData.backup?.backupAnimeCategories ?: emptyList(),
             mergedAnimeCategoriesList,
+            localSyncData.syncCategories,
         )
 
         val mergedSourcesList =
@@ -137,6 +144,10 @@ abstract class SyncService(
             backupNovels = mergedNovelsList,
             backupNovelCategories = mergedNovelCategoriesList,
             backupSourceNovels = mergedSourceNovelsList,
+            backupNovelExtensionRepo = mergeExtensionRepoLists(
+                localSyncData.backup?.backupNovelExtensionRepo,
+                remoteSyncData.backup?.backupNovelExtensionRepo,
+            ),
             // Chimahon <--
         )
 
@@ -162,6 +173,7 @@ abstract class SyncService(
         localCategories: List<BackupCategory>,
         remoteCategories: List<BackupCategory>,
         mergedCategories: List<BackupCategory>,
+        syncCategories: Boolean,
     ): List<BackupManga> {
         val logTag = "MergeMangaLists"
 
@@ -217,7 +229,12 @@ abstract class SyncService(
                             "Keeping local version of ${local.title} with merged chapters."
                         }
                         local.chapters = mergeChapters(local.chapters, remote.chapters)
-                        updateCategories(local, localCategoriesMapByOrder)
+                        if (syncCategories) {
+                            updateCategories(local, localCategoriesMapByOrder)
+                        } else {
+                            local.categories = remote.categories
+                            updateCategories(local, remoteCategoriesMapByOrder)
+                        }
                         local
                     } else {
                         logcat(LogPriority.DEBUG, logTag) {
@@ -334,6 +351,7 @@ abstract class SyncService(
         localCategories: List<BackupCategory>,
         remoteCategories: List<BackupCategory>,
         mergedCategories: List<BackupCategory>,
+        syncCategories: Boolean,
     ): List<BackupAnime> {
         val localAnimeListSafe = localAnimeList.orEmpty()
         val remoteAnimeListSafe = remoteAnimeList.orEmpty()
@@ -369,6 +387,12 @@ abstract class SyncService(
                 local != null && remote != null -> {
                     val mergedEpisodes = mergeEpisodes(local.episodes, remote.episodes)
                     val latest = if (local.version >= remote.version) local else remote
+                    if (!syncCategories) {
+                        return@mapNotNull updateCategories(
+                            latest.copy(episodes = mergedEpisodes, categories = remote.categories),
+                            remoteCategoriesMapByOrder,
+                        )
+                    }
                     val sourceCategories = if (local.version >= remote.version) {
                         localCategoriesMapByOrder
                     } else {
@@ -416,48 +440,22 @@ abstract class SyncService(
         }
     }
 
-    /**
-     * Merges two lists of SyncCategory objects, prioritizing the category with the most recent order value.
-     *
-     * @param localCategoriesList The list of local SyncCategory objects.
-     * @param remoteCategoriesList The list of remote SyncCategory objects.
-     * @return The merged list of SyncCategory objects.
-     */
     private fun mergeCategoriesLists(
         localCategoriesList: List<BackupCategory>?,
         remoteCategoriesList: List<BackupCategory>?,
     ): List<BackupCategory> {
-        if (localCategoriesList == null) return remoteCategoriesList ?: emptyList()
-        if (remoteCategoriesList == null) return localCategoriesList
-        val localCategoriesMap = localCategoriesList.associateBy { it.name }
-        val remoteCategoriesMap = remoteCategoriesList.associateBy { it.name }
-
-        val mergedCategoriesMap = mutableMapOf<String, BackupCategory>()
-
-        localCategoriesMap.forEach { (name, localCategory) ->
-            val remoteCategory = remoteCategoriesMap[name]
-            if (remoteCategory != null) {
-                // Compare and merge local and remote categories
-                val mergedCategory = if (localCategory.order > remoteCategory.order) {
-                    localCategory
-                } else {
-                    remoteCategory
-                }
-                mergedCategoriesMap[name] = mergedCategory
-            } else {
-                // If the category is only in the local list, add it to the merged list
-                mergedCategoriesMap[name] = localCategory
+        // Old backups omit id (zero), so use the reserved order for the system row.
+        // Entries reference orders, which must be unique across both devices.
+        val named = (localCategoriesList.orEmpty() + remoteCategoriesList.orEmpty())
+            .filter { it.order >= 0 && it.name.isNotBlank() }
+            .distinctBy { it.name }
+        val used = mutableSetOf<Long>()
+        var next = (named.maxOfOrNull { it.order } ?: -1L) + 1
+        return named.map { category ->
+            if (used.add(category.order)) category else {
+                BackupCategory(category.name, next++, category.id, category.flags, category.hidden)
             }
         }
-
-        // Add any categories from the remote list that are not in the local list
-        remoteCategoriesMap.forEach { (name, remoteCategory) ->
-            if (!mergedCategoriesMap.containsKey(name)) {
-                mergedCategoriesMap[name] = remoteCategory
-            }
-        }
-
-        return mergedCategoriesMap.values.toList()
     }
 
     private fun mergeSourcesLists(
@@ -545,113 +543,22 @@ abstract class SyncService(
         localPreferences: List<BackupPreference>?,
         remotePreferences: List<BackupPreference>?,
     ): List<BackupPreference> {
-        val logTag = "MergePreferences"
-
-        // Create maps using key as the unique identifier
-        val localPreferencesMap = localPreferences?.associateBy { it.key } ?: emptyMap()
-        val remotePreferencesMap = remotePreferences?.associateBy { it.key } ?: emptyMap()
-
-        logcat(LogPriority.DEBUG, logTag) {
-            "Starting preferences merge. Local preferences: ${localPreferences?.size}, " +
-                "Remote preferences: ${remotePreferences?.size}"
-        }
-
-        // Merge both preferences maps
-        val mergedPreferences = (localPreferencesMap.keys + remotePreferencesMap.keys).distinct().mapNotNull { key ->
-            val localPreference = localPreferencesMap[key]
-            val remotePreference = remotePreferencesMap[key]
-
-            logcat(LogPriority.DEBUG, logTag) {
-                "Processing preference key: $key. Local preference: ${localPreference != null}, " +
-                    "Remote preference: ${remotePreference != null}"
-            }
-
-            when {
-                localPreference != null && remotePreference == null -> {
-                    logcat(LogPriority.DEBUG, logTag) { "Using local preference: ${localPreference.key}." }
-                    localPreference
-                }
-                remotePreference != null && localPreference == null -> {
-                    logcat(LogPriority.DEBUG, logTag) { "Using remote preference: ${remotePreference.key}." }
-                    remotePreference
-                }
-                else -> {
-                    logcat(LogPriority.DEBUG, logTag) { "Both remote and local have keys. Skipping: $key" }
-                    null
-                }
-            }
-        }
-
-        logcat(LogPriority.DEBUG, logTag) {
-            "Preferences merge completed. Total merged preferences: ${mergedPreferences.size}"
-        }
-
-        return mergedPreferences
+        // There is no per-key timestamp. Keep the sender's values on conflict and
+        // retain remote-only keys, including settings omitted by partial syncs.
+        return (localPreferences.orEmpty() + remotePreferences.orEmpty())
+            .distinctBy { it.key }
+            .syncAppPreferences(includePrivate = true)
     }
 
     private fun mergeSourcePreferencesLists(
         localPreferences: List<BackupSourcePreferences>?,
         remotePreferences: List<BackupSourcePreferences>?,
     ): List<BackupSourcePreferences> {
-        val logTag = "MergeSourcePreferences"
-
-        // Create maps using sourceKey as the unique identifier
-        val localPreferencesMap = localPreferences?.associateBy { it.sourceKey } ?: emptyMap()
-        val remotePreferencesMap = remotePreferences?.associateBy { it.sourceKey } ?: emptyMap()
-
-        logcat(LogPriority.DEBUG, logTag) {
-            "Starting source preferences merge. Local source preferences: ${localPreferences?.size}, " +
-                "Remote source preferences: ${remotePreferences?.size}"
-        }
-
-        // Merge both source preferences maps
-        val mergedSourcePreferences = (localPreferencesMap.keys + remotePreferencesMap.keys).distinct()
-            .mapNotNull { sourceKey ->
-                val localSourcePreference = localPreferencesMap[sourceKey]
-                val remoteSourcePreference = remotePreferencesMap[sourceKey]
-
-                logcat(LogPriority.DEBUG, logTag) {
-                    "Processing source preference key: $sourceKey. " +
-                        "Local source preference: ${localSourcePreference != null}, " +
-                        "Remote source preference: ${remoteSourcePreference != null}"
-                }
-
-                when {
-                    localSourcePreference != null && remoteSourcePreference == null -> {
-                        logcat(LogPriority.DEBUG, logTag) {
-                            "Using local source preference: ${localSourcePreference.sourceKey}."
-                        }
-                        localSourcePreference
-                    }
-                    remoteSourcePreference != null && localSourcePreference == null -> {
-                        logcat(LogPriority.DEBUG, logTag) {
-                            "Using remote source preference: ${remoteSourcePreference.sourceKey}."
-                        }
-                        remoteSourcePreference
-                    }
-                    localSourcePreference != null && remoteSourcePreference != null -> {
-                        // Merge the individual preferences within the source preferences
-                        val mergedPrefs =
-                            mergeIndividualPreferences(localSourcePreference.prefs, remoteSourcePreference.prefs)
-                        BackupSourcePreferences(sourceKey, mergedPrefs)
-                    }
-                    else -> null
-                }
+        return (localPreferences.orEmpty() + remotePreferences.orEmpty())
+            .groupBy { it.sourceKey }
+            .map { (source, entries) ->
+                BackupSourcePreferences(source, entries.flatMap { it.prefs }.distinctBy { it.key })
             }
-
-        logcat(LogPriority.DEBUG, logTag) {
-            "Source preferences merge completed. Total merged source preferences: ${mergedSourcePreferences.size}"
-        }
-
-        return mergedSourcePreferences
-    }
-
-    private fun mergeIndividualPreferences(
-        localPrefs: List<BackupPreference>,
-        remotePrefs: List<BackupPreference>,
-    ): List<BackupPreference> {
-        val mergedPrefsMap = (localPrefs + remotePrefs).associateBy { it.key }
-        return mergedPrefsMap.values.toList()
     }
 
     // SY -->
@@ -725,27 +632,17 @@ abstract class SyncService(
 
         val localCategoriesById = localCategories.associateBy { it.id }
         val remoteCategoriesById = remoteCategories.associateBy { it.id }
-        val mergedCategoriesById = mergedCategories.associateBy { it.id }
         val mergedCategoriesByName = mergedCategories.associateBy { categoryKey(it.name) }
 
         fun updateCategories(novel: BackupNovel, sourceCategoriesById: Map<String, BackupNovelCategory>): BackupNovel {
-            val categoryIds = novel.categoryIds.mapNotNull { categoryId ->
-                when (categoryId) {
-                    NovelCategory.UNCATEGORIZED_ID -> NovelCategory.UNCATEGORIZED_ID
-                    else -> {
-                        val sourceCategory = sourceCategoriesById[categoryId]
-                        val mergedCategoryByName = sourceCategory?.let {
-                            mergedCategoriesByName[categoryKey(it.name)]
-                        }
-
-                        mergedCategoryByName?.id ?: mergedCategoriesById[categoryId]?.id
-                    }
-                }
+            val categoryIds = normalizeNovelCategoryIds(novel.categoryIds).mapNotNull { id ->
+                val source = sourceCategoriesById[id]?.takeIf { it.isNamedCategory() }
+                source?.let { mergedCategoriesByName[categoryKey(it.name)]?.id }
             }
 
             return novel.copy(
                 id = stableNovelId(novel),
-                categoryIds = normalizeNovelCategoryIds(categoryIds),
+                categoryIds = categoryIds.distinct(),
             )
         }
 
@@ -862,24 +759,19 @@ abstract class SyncService(
         localCategories: List<BackupNovelCategory>?,
         remoteCategories: List<BackupNovelCategory>?,
     ): List<BackupNovelCategory> {
-        val categories = localCategories.orEmpty() + remoteCategories.orEmpty()
-        if (categories.isEmpty()) return emptyList()
-
-        val merged = mutableListOf<BackupNovelCategory>()
-
-        categories.forEach { cat ->
-            val existingIndex = merged.indexOfFirst {
-                it.id == cat.id || categoryKey(it.name) == categoryKey(cat.name)
-            }
-
-            if (existingIndex == -1) {
-                merged.add(cat)
-            } else if (cat.order > merged[existingIndex].order) {
-                merged[existingIndex] = cat
-            }
+        val named = (localCategories.orEmpty() + remoteCategories.orEmpty())
+            .filter { it.isNamedCategory() }
+            .distinctBy { categoryKey(it.name) }
+        val ids = mutableSetOf<String>()
+        val orders = mutableSetOf<Long>()
+        var nextId = (named.maxOfOrNull { it.id.toLongOrNull() ?: 0L } ?: 0L) + 1
+        var nextOrder = (named.maxOfOrNull { it.order } ?: -1L) + 1
+        return named.map { category ->
+            category.copy(
+                id = if (ids.add(category.id)) category.id else (nextId++).toString(),
+                order = if (orders.add(category.order)) category.order else nextOrder++,
+            )
         }
-
-        return merged
     }
 
     private fun stableNovelId(novel: BackupNovel): String {
@@ -890,22 +782,6 @@ abstract class SyncService(
         } else {
             novel.id
         }
-    }
-
-    private fun normalizeNovelCategoryIds(categoryIds: List<String>): List<String> {
-        val distinctIds = categoryIds
-            .filter { it.isNotBlank() }
-            .distinct()
-
-        return if (distinctIds.any { it != NovelCategory.UNCATEGORIZED_ID }) {
-            distinctIds.filterNot { it == NovelCategory.UNCATEGORIZED_ID }
-        } else {
-            distinctIds
-        }
-    }
-
-    private fun categoryKey(name: String): String {
-        return name.trim().lowercase()
     }
 
     private fun mergeSourceNovelLists(
