@@ -10,6 +10,7 @@ class LiveFrame(val width: Int, val height: Int) {
 
 /** Frame sampling is main-thread confined. Model calls run on one worker. */
 interface LiveOcr : Closeable {
+    val executionCoverage: String
     suspend fun prepare(view: LiveViewport, detail: Int, progress: (Int) -> Unit)
     fun processPlane(
         source: ByteBuffer, width: Int, height: Int, rowStride: Int, pixelStride: Int,

@@ -20,6 +20,7 @@ import kotlinx.coroutines.job
 
 /** Same local Paddle bundle as PaddleOcrEngine. No network or conversion. */
 class MangaLiveOcr(context: Context) : LiveOcr {
+    override val executionCoverage = "NCNN CPU (all operators, no external delegate)"
     private val directory = File(context.filesDir, "paddle_ocr")
     private val vocabulary = mutableListOf("")
     private var handle = 0L
