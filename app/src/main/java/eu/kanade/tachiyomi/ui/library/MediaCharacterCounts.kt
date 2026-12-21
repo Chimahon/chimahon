@@ -28,7 +28,7 @@ internal object MediaCharacterCounts {
         try {
             database.writableDatabase.execSQL(
                 "INSERT OR REPLACE INTO counts(kind, title, part, characters) VALUES (?, ?, ?, ?)",
-                arrayOf(kind, title, part, count),
+                arrayOf<Any>(kind, title, part, count),
             )
         } catch (_: SQLiteException) {
             // The auxiliary index must never interrupt reading or cache writes.
