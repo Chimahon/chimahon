@@ -114,7 +114,22 @@ private fun Color.cssHex(): String = "#" + Integer.toUnsignedString(toArgb() and
 private val cardTagWhitespace = Regex("\\s+")
 private fun NativeCardBuilder.tagChip(value: String) {
     element("span", "tag") {
+        attribute("data-category", DictionaryTagColors.resolveCategory(value))
         element("span", "tag-label") { text(value) }
+    }
+}
+
+private fun NativeCardBuilder.chevronImage(expanded: Boolean, color: String) {
+    val path = if (expanded) {
+        "M16.59 8.59L12 13.17 7.41 8.59 6 10l6 6 6-6z"
+    } else {
+        "M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"
+    }
+    val svg = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path fill='$color' transform='translate(0,4)' d='$path'/></svg>"
+    element("img") {
+        property("path", "data:image/svg+xml;base64," + Base64.encodeToString(svg.toByteArray(), Base64.NO_WRAP))
+        property("width", "1.15"); property("height", "1.15"); property("sizeUnits", "em")
+        text("")
     }
 }
 
@@ -130,6 +145,7 @@ internal fun nativeCardPieces(card: TermCard, presentation: TermCardPresentation
     val width = (layout.viewportWidth - padLeft - padRight).coerceAtLeast(1)
     val css = cardCss
     val pitchColor = chromeStyle.pitchGraphColor.cssHex()
+    val chevronColor = layout.secondary.cssHex()
     fun add(group: Int = -1, expanded: Boolean? = null, left: Int = 0,
         before: Int = 0, after: Int = 0, action: String? = null, assignedWidth: Int = width,
         content: NativeCardBuilder.() -> Unit) {
@@ -149,13 +165,13 @@ internal fun nativeCardPieces(card: TermCard, presentation: TermCardPresentation
     }
     val iconReserveDp = if (chromeStyle.iconGroupHidden || (chromeStyle.audioBtnHidden && chromeStyle.ankiAddHidden && chromeStyle.ankiOpenHidden)) 0 else 84
     addSource(headwordCardSource(card.expression, card.reading, headClass),
-        before = 0, after = 2, assignedWidth = (width - px(iconReserveDp)).coerceAtLeast(1))
-    if (tags.isNotEmpty()) add(before = 2) {
+        before = 0, after = 4, assignedWidth = (width - px(iconReserveDp)).coerceAtLeast(1))
+    if (tags.isNotEmpty()) add(before = 2, after = 2) {
         element("div", "headword-tag-list") { tags.take(8).forEach { tagChip(it) } }
     }
     if (card.process.isNotEmpty() && card.process.map { it.name } != listOf(card.expression)) {
         if (card.process.all { it.description.isBlank() }) {
-            add(before = 2) {
+            add(before = 2, after = 4) {
                 element("div", "entry-deinflection-row") {
                     card.process.forEach { step ->
                         element("div", "deinflection-label") { text(step.name) }
@@ -164,9 +180,12 @@ internal fun nativeCardPieces(card: TermCard, presentation: TermCardPresentation
             }
         } else {
             val summary = card.process.asReversed().joinToString(" \u00bb ") { it.name }
-            for (expanded in listOf(false, true)) add(before = 2, action = "process", expanded = expanded) {
+            for (expanded in listOf(false, true)) add(before = 2, after = 4, action = "process", expanded = expanded) {
                 element("div", "entry-deinflection-row") {
-                    element("span", "deinflection-label") { text(summary + if (expanded) " \u25be" else " \u25b8") }
+                    element("span", "deinflection-label") {
+                        text("$summary ")
+                        chevronImage(expanded, chevronColor)
+                    }
                 }
             }
             val rules = card.rules.split(cardTagWhitespace).filter { it.isNotBlank() }.distinct()
@@ -195,14 +214,14 @@ internal fun nativeCardPieces(card: TermCard, presentation: TermCardPresentation
         }
     }
     val frequencies = buildFrequencyChips(card.frequencies, options.harmonic, options.average, resolveTitle)
-    if (frequencies.isNotEmpty()) add(before = 4) {
+    if (frequencies.isNotEmpty()) add(before = 4, after = 2) {
         element("div", "entry-body-section frequency-top-section") {
             attribute("data-section-type", "frequencies")
             frequencies.forEach { chip ->
                 element("span", "tag frequency-group-item") {
                     attribute("data-category", "frequency")
                     val hasBody = !chip.body.isNullOrBlank()
-                    element("span", "tag-label") {
+                    element("span", if (hasBody) "tag-label tag-label-paired" else "tag-label") {
                         element("span", "tag-label-content") { text(chip.label) }
                     }
                     if (hasBody) {
@@ -305,12 +324,15 @@ internal fun nativeCardPieces(card: TermCard, presentation: TermCardPresentation
     val multiDefIndentDp = (chromeStyle.defListPadLeftDp ?: 16f).roundToInt().coerceAtLeast(0)
     card.dictGroups.forEachIndexed { groupIndex, group ->
         for (expanded in listOf(true, false)) add(group = groupIndex, expanded = expanded,
-            before = if (groupIndex == 0) 2 else 4, action = "group:$groupIndex") {
+            before = if (groupIndex == 0) 4 else 6, after = 2, action = "group:$groupIndex") {
             element("div", "dictionary-group") {
                 attribute("data-dictionary", group.dictName)
                 attribute("data-collapsed", if (expanded) "false" else "true")
                 element("div", "dictionary-header") {
-                    element("span", "dict-arrow") { text(if (expanded) "\u25be " else "\u25b8 ") }
+                    element("span", "dict-arrow") {
+                        chevronImage(expanded, chevronColor)
+                        text(" ")
+                    }
                     element("span", "dict-name-label") { text(group.title) }
                 }
             }
@@ -319,7 +341,7 @@ internal fun nativeCardPieces(card: TermCard, presentation: TermCardPresentation
             val combined = compactGlossarySource(group.glosses, layout.compactTags)
             if (combined != null) {
                 parts.add(NativeCardPiece(nativeCoreSource(combined), presentation.groups[groupIndex].css,
-                    width, group.dictName, groupIndex, true, 0, px(3), px(3), definitionIndex = 1))
+                    width, group.dictName, groupIndex, true, 0, px(4), px(4), definitionIndex = 1))
                 return@forEachIndexed
             }
         }
@@ -327,13 +349,13 @@ internal fun nativeCardPieces(card: TermCard, presentation: TermCardPresentation
             val defTags = presentation.groups[groupIndex].definitionTags[glossIndex]
             val left = if (group.glosses.size == 1) 0 else multiDefIndentDp
             val glossWidth = (width - px(left)).coerceAtLeast(1)
-            if (defTags.isNotEmpty()) add(group = groupIndex, expanded = true, left = left, before = 3, after = 2,
+            if (defTags.isNotEmpty()) add(group = groupIndex, expanded = true, left = left, before = 4, after = 2,
                 assignedWidth = glossWidth) {
                 element("div", "definition-tag-list") { defTags.forEach { tagChip(it) } }
             }
             parts.add(NativeCardPiece(group.parsedGlosses[glossIndex], presentation.groups[groupIndex].css,
                 glossWidth, group.dictName, groupIndex, true, px(left),
-                if (defTags.isEmpty()) px(3) else 0, px(3), definitionIndex = glossIndex + 1))
+                if (defTags.isEmpty()) px(4) else 0, px(4), definitionIndex = glossIndex + 1))
         }
     }
     return parts

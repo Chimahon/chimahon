@@ -206,6 +206,10 @@ body {
   white-space: nowrap;
 }
 
+.tag-label-paired {
+  border-radius: 3px 0 0 3px;
+}
+
 .tag-body {
   background-color: color-mix(in srgb, var(--tag-color) 80%, black);
   border-radius: 0 3px 3px 0;
@@ -215,19 +219,34 @@ body {
   margin-left: 1px;
 }
 
-.tag[data-category="name"]       { --tag-color: var(--tag-name-background-color); }
-.tag[data-category="popular"]    { --tag-color: var(--tag-popular-background-color); }
-.tag[data-category="dictionary"] { --tag-color: var(--tag-dictionary-background-color); }
-.tag[data-category="frequency"]  { --tag-color: var(--secondary); }
+.tag[data-category="name"]                     { --tag-color: var(--tag-name-background-color); }
+.tag[data-category="expression"]               { --tag-color: var(--tag-expression-background-color); }
+.tag[data-category="popular"]                  { --tag-color: var(--tag-popular-background-color); }
+.tag[data-category="frequent"]                 { --tag-color: var(--tag-frequent-background-color); }
+.tag[data-category="archaism"]                 { --tag-color: var(--tag-archaism-background-color); }
+.tag[data-category="dictionary"]               { --tag-color: var(--tag-dictionary-background-color); }
+.tag[data-category="partOfSpeech"]             { --tag-color: var(--tag-part-of-speech-background-color); }
+.tag[data-category="search"]                   { --tag-color: var(--tag-search-background-color); }
+.tag[data-category="pronunciation_dictionary"] { --tag-color: var(--tag-pronunciation-dictionary-background-color); }
+.tag[data-category="dialect"]                  { --tag-color: var(--tag-dialect-background-color); }
+.tag[data-category="style"]                    { --tag-color: var(--tag-style-background-color); }
+.tag[data-category="frequency"]                { --tag-color: var(--secondary); }
 
 .tag[data-category="frequency"] .tag-label {
   background-color: color-mix(in srgb, var(--secondary) 10%, var(--bg));
   color: var(--secondary);
+  border: 1px solid var(--border);
+}
+
+.tag[data-category="frequency"] .tag-label-paired {
+  border-right: none;
 }
 
 .tag[data-category="frequency"] .tag-body {
   background-color: color-mix(in srgb, var(--secondary) 15%, var(--bg));
   color: var(--secondary);
+  border: 1px solid var(--border);
+  margin-left: 0;
 }
 
 .tag[data-category="frequency"] .tag-label-content,
