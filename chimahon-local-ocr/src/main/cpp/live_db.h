@@ -2,6 +2,9 @@
 #include <algorithm>
 #include <cmath>
 #include <vector>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 namespace live {
 struct Moments {
@@ -30,8 +33,28 @@ struct Outputs {
     bool peaks(const float* rows, int vocab, int steps) {
         result.resize(steps*2);
         for (int i=0; i<steps; ++i, rows+=vocab) {
-            int best = 0;
-            for (int j=0; j<vocab; ++j) {
+            int best = 0, j = 0;
+#if defined(__aarch64__)
+            // Keep the first maximum (including blank) across four lanes.
+            // Test magnitudes as integers so a NaN cannot disappear in a max.
+            if (vocab >= 4) {
+                uint32x4_t index = {0, 1, 2, 3};
+                uint32x4_t winner = index;
+                float32x4_t scores = vld1q_f32(rows);
+                uint32x4_t magnitude = vreinterpretq_u32_f32(vabsq_f32(scores));
+                for (j=4; j+4<=vocab; j+=4) {
+                    const auto v = vld1q_f32(rows+j);
+                    index = vaddq_u32(index,vdupq_n_u32(4));
+                    winner = vbslq_u32(vcgtq_f32(v,scores),index,winner);
+                    scores = vmaxq_f32(v,scores);
+                    magnitude = vmaxq_u32(magnitude,vreinterpretq_u32_f32(vabsq_f32(v)));
+                }
+                if (vmaxvq_u32(magnitude) >= 0x7f800000u) return false;
+                const auto top = vceqq_f32(scores,vdupq_n_f32(vmaxvq_f32(scores)));
+                best = int(vminvq_u32(vbslq_u32(top,winner,vdupq_n_u32(UINT32_MAX))));
+            }
+#endif
+            for (; j<vocab; ++j) {
                 if (!std::isfinite(rows[j])) return false;
                 if (rows[j] > rows[best]) best = j;
             }

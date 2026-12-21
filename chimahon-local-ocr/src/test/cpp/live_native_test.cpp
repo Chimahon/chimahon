@@ -39,6 +39,18 @@ int main() {
         std::fill(native,native+6,0);
     }
     assert(out.result == std::vector<float>({1,.7f,0,.9f}));
+    for (int width : {1,3,4,7,8,9,16,19055}) {
+        std::vector<float> logits(3*width, -1.0f);
+        logits[width-1] = 1;
+        logits[width+width/2] = .7f;
+        logits[2*width-1] = .7f;
+        assert(out.peaks(logits.data(),width,3));
+        assert(out.result[0] == width-1 && out.result[2] == width/2 && out.result[4] == 0);
+        logits[2*width] = -INFINITY;
+        assert(!out.peaks(logits.data(),width,3));
+        logits[2*width] = NAN;
+        assert(!out.peaks(logits.data(),width,3));
+    }
     float bad[] = {NAN,INFINITY};
     assert(!out.peaks(bad,2,1));
     float scores[32*32]{};
