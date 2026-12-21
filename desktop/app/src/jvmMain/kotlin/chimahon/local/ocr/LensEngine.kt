@@ -299,6 +299,22 @@ class LensEngine(private val context: Context) : chimahon.ocr.OcrEngine, Closeab
         if (filledUntil < cleanedLineText.length) {
             subdivideSpan(cleanedLineText, filledUntil, cleanedLineText.length, prevEnd, 1f, out)
         }
+        // Close inter-glyph gaps at midpoints so matched-word highlights form
+        // one continuous solid strip instead of detached per-character bars.
+        val count = cleanedLineText.length
+        if (count > 0) {
+            out[0] = 0f
+            for (i in 0 until count - 1) {
+                val endI = out[i * 2 + 1]
+                val startNext = out[(i + 1) * 2]
+                if (startNext > endI) {
+                    val mid = (endI + startNext) * 0.5f
+                    out[i * 2 + 1] = mid
+                    out[(i + 1) * 2] = mid
+                }
+            }
+            out[(count - 1) * 2 + 1] = 1f
+        }
         return out.toList()
     }
 

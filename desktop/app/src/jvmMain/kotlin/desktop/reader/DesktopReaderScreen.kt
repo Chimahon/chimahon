@@ -241,12 +241,13 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
                 return@launch
             }
             val (fileName, content) = exported
-            val chooser = JFileChooser().apply {
-                dialogTitle = context.stringResource(MR.strings.action_export_mokuro)
-                selectedFile = File(fileName)
-            }
-            if (chooser.showSaveDialog(null) != JFileChooser.APPROVE_OPTION) return@launch
-            val target = chooser.selectedFile
+            val target = withContext(Dispatchers.IO) {
+                desktop.util.NativeFileDialogs.pickSaveFile(
+                    title = context.stringResource(MR.strings.action_export_mokuro),
+                    suggestedName = fileName,
+                    extensions = listOf("mokuro", "json"),
+                )
+            } ?: return@launch
             val ok = runCatching {
                 target.absoluteFile.parentFile?.mkdirs()
                 target.writeText(content, Charsets.UTF_8)
@@ -402,7 +403,7 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
                 val firstMatched = result?.results?.firstOrNull()?.matched
                 val charCount = firstMatched?.codePointCount(0, firstMatched.length) ?: return@launch
                 val rect = withContext(Dispatchers.Main) {
-                    when (viewer) {
+                    val matched = when (viewer) {
                         is PagerViewer -> {
                             var matchedRect: android.graphics.RectF? = null
                             for (i in 0 until viewer.pager.childCount) {
@@ -417,6 +418,8 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
                         is WebtoonViewer -> viewer.refineActiveOcrBlock(charCount)
                         else -> null
                     }
+                    frameTick++
+                    matched
                 }
                 if (rect != null) {
                     withContext(Dispatchers.Main) {
@@ -635,9 +638,45 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
         .collectAsState(initial = prefs.cropBordersContinuousVertical().get())
     val dualPageSplit by prefs.dualPageSplitPaged().changes()
         .collectAsState(initial = prefs.dualPageSplitPaged().get())
-    val ocrOverlayEnabled by prefs.ocrOverlayEnabled().changes()
-        .collectAsState(initial = prefs.ocrOverlayEnabled().get())
+    val ocrOverlayEnabled by prefs.ocrOverlayEnabled().collectAsState()
     val ocrEnabled = (ocrOverlayEnabled || state.regionOcrEnabled) && vm.isOcrAllowedForCurrentManga()
+
+    val dictionaryPreferences = remember { Injekt.get<DictionaryPreferences>() }
+    val ocrOutlineVisible by prefs.ocrOutlineVisible().collectAsState()
+    val ocrBoxScaleX by dictionaryPreferences.ocrBoxScaleX().collectAsState()
+    val ocrBoxScaleY by dictionaryPreferences.ocrBoxScaleY().collectAsState()
+    val ocrBoxOpacity by dictionaryPreferences.ocrBoxOpacity().collectAsState()
+    val activeOcrTextOpacity by dictionaryPreferences.activeOcrTextOpacity().collectAsState()
+    val activeOcrBgOpacity by dictionaryPreferences.activeOcrBgOpacity().collectAsState()
+
+    LaunchedEffect(
+        currentViewer,
+        ocrOutlineVisible,
+        ocrBoxScaleX,
+        ocrBoxScaleY,
+        ocrBoxOpacity,
+        activeOcrTextOpacity,
+        activeOcrBgOpacity,
+    ) {
+        when (val viewer = currentViewer) {
+            is PagerViewer -> {
+                viewer.setOcrOutlineVisible(ocrOutlineVisible)
+                viewer.setOcrBoxScale(ocrBoxScaleX, ocrBoxScaleY)
+                viewer.setOcrBoxOpacity(ocrBoxOpacity)
+                viewer.setActiveOcrTextOpacity(activeOcrTextOpacity)
+                viewer.setActiveOcrBgOpacity(activeOcrBgOpacity)
+                frameTick++
+            }
+            is WebtoonViewer -> {
+                viewer.setOcrOutlineVisible(ocrOutlineVisible)
+                viewer.setOcrBoxScale(ocrBoxScaleX, ocrBoxScaleY)
+                viewer.setOcrBoxOpacity(ocrBoxOpacity)
+                viewer.setActiveOcrTextOpacity(activeOcrTextOpacity)
+                viewer.setActiveOcrBgOpacity(activeOcrBgOpacity)
+                frameTick++
+            }
+        }
+    }
 
     val isPager = readingMode.type is ReadingMode.ViewerType.Pager
     val cropEnabled = when {
@@ -684,7 +723,14 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
                 modifier = Modifier
                     .fillMaxSize()
                     .onSizeChanged { host.layout(it.width, it.height) }
-                    .desktopTouchInput(host.viewHost, onEvent = { frameTick++ }, onScroll = host::wheel),
+                    .desktopTouchInput(
+                        host.viewHost,
+                        onEvent = { frameTick++ },
+                        onScroll = { delta ->
+                            host.wheel(delta)
+                            true
+                        },
+                    ),
             ) {
                 // Reading frameTick in the draw phase makes viewer invalidates
                 // redraw without recomposing the Compose tree.
@@ -703,7 +749,7 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
         }
 
         if (state.menuVisible) {
-            ReaderAppBars(
+            DesktopReaderAppBars(
                 visible = true,
                 mangaTitle = state.manga?.title,
                 chapterTitle = state.currentChapter?.chapter?.name,
@@ -956,7 +1002,11 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
 
         BackHandler(enabled = ocrRegionSelecting) { cancelOcrRegion() }
         BackHandler(enabled = ocrSelectionPanelState != null) { dismissOcrSelectionPanel() }
-        BackHandler(enabled = ocrPopupVisible) { ocrPopupVisible = false }
+        BackHandler(enabled = ocrPopupVisible) {
+            ocrPopupVisible = false
+            clearActiveOcrBlock()
+            frameTick++
+        }
 
         val popupState = ocrPopupState
         if (popupState != null || ocrPopupVisible) {
@@ -966,7 +1016,11 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
                 lookupString = if (ocrPopupVisible && popupState != null) popupState.lookupString else "",
                 fullText = popupState?.fullText ?: "",
                 charOffset = popupState?.charOffset ?: 0,
-                onDismiss = { ocrPopupVisible = false },
+                onDismiss = {
+                    ocrPopupVisible = false
+                    clearActiveOcrBlock()
+                    frameTick++
+                },
                 repository = popupState?.repository ?: dictionaryRepository,
                 anchorX = popupState?.anchorX ?: 0f,
                 anchorY = popupState?.anchorY ?: 0f,
@@ -1031,6 +1085,7 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
                         }
                         else -> null
                     }
+                    frameTick++
                     if (anchorRect != null) {
                         ocrPopupState = ocrPopupState?.copy(
                             anchorX = anchorRect.left,
@@ -1136,6 +1191,8 @@ private class ReaderHost(
         val viewer = getViewer()
         if (viewer is WebtoonViewer) {
             viewer.recycler.scrollBy(0, (delta * 120f).toInt().let { if (it == 0) rotation * 120 else it })
+        } else if (viewer is PagerViewer) {
+            if (rotation > 0) viewer.moveToNext() else viewer.moveToPrevious()
         } else {
             val vm = getVm()
             val total = vm.state.value.totalPages

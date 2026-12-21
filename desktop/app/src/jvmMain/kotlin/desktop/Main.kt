@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -17,11 +18,16 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.InternalComposeUiApi
+import androidx.compose.ui.LocalSystemTheme
+import androidx.compose.ui.SystemTheme
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalView
@@ -50,6 +56,8 @@ import tachiyomi.presentation.core.util.LayoutTokens
 import tachiyomi.presentation.core.util.LocalIsDesktop
 import tachiyomi.presentation.core.util.LocalLayoutTokens
 import eu.kanade.domain.base.BasePreferences
+import eu.kanade.domain.ui.UiPreferences
+import eu.kanade.domain.ui.model.ThemeMode
 import eu.kanade.tachiyomi.ui.browse.extension.ExtensionsScreen
 import eu.kanade.tachiyomi.ui.browse.source.browse.BrowseSourceScreen
 import eu.kanade.tachiyomi.ui.home.HomeScreen
@@ -88,6 +96,9 @@ fun main(args: Array<String>) {
         chooseChimahonRoot()
     }
     val app = bootDesktop()
+    val dictPrefs = Injekt.get<eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences>()
+    if (!dictPrefs.popupWidth().isSet()) dictPrefs.popupWidth().set(400)
+    if (!dictPrefs.popupHeight().isSet()) dictPrefs.popupHeight().set(420)
     if (favoriteMangaId != null) {
         // Same interactor the Add-to-library button calls.
         runBlocking {
@@ -109,10 +120,24 @@ fun main(args: Array<String>) {
             title = "Chimahon Desktop",
             state = windowState,
         ) {
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+            val liveConfig = remember(maxWidth, maxHeight) {
+                android.content.res.Configuration().apply {
+                    screenWidthDp = maxWidth.value.toInt().coerceAtLeast(1)
+                    screenHeightDp = maxHeight.value.toInt().coerceAtLeast(1)
+                    smallestScreenWidthDp = minOf(screenWidthDp, screenHeightDp)
+                    orientation = if (maxWidth > maxHeight) {
+                        android.content.res.Configuration.ORIENTATION_LANDSCAPE
+                    } else {
+                        android.content.res.Configuration.ORIENTATION_PORTRAIT
+                    }
+                }
+            }
             CompositionLocalProvider(
                 LocalContext provides app,
                 LocalView provides View(app),
                 LocalResources provides app.resources,
+                LocalConfiguration provides liveConfig,
             ) {
                 val navigationEventOwner = rememberNavigationEventDispatcherOwner(parent = null)
                 CompositionLocalProvider(
@@ -132,7 +157,22 @@ fun main(args: Array<String>) {
                         mangaScreen = { params -> DesktopMangaScreen(params) },
                     ),
                 ) {
-                    TachiyomiTheme {
+                    val uiPreferences = remember { Injekt.get<UiPreferences>() }
+                    val themeMode by uiPreferences.themeMode().collectAsState()
+                    val appTheme by uiPreferences.appTheme().collectAsState()
+                    val isAmoled by uiPreferences.themeDarkAmoled().collectAsState()
+                    val customColor by uiPreferences.colorTheme().collectAsState()
+                    val customStyle by uiPreferences.customThemeStyle().collectAsState()
+                    @OptIn(InternalComposeUiApi::class)
+                    val resolvedSystemTheme = when (themeMode) {
+                        ThemeMode.LIGHT -> SystemTheme.Light
+                        ThemeMode.DARK -> SystemTheme.Dark
+                        ThemeMode.SYSTEM -> LocalSystemTheme.current
+                    }
+                    @OptIn(InternalComposeUiApi::class)
+                    CompositionLocalProvider(LocalSystemTheme provides resolvedSystemTheme) {
+                    key(themeMode, appTheme, isAmoled, customColor, customStyle) {
+                        TachiyomiTheme(appTheme = appTheme, amoled = isAmoled) {
                         DisposableEffect(Unit) {
                             desktop.input.DesktopKeyRouting.install()
                             onDispose {
@@ -258,8 +298,11 @@ fun main(args: Array<String>) {
                                 DesktopToastOverlay(modifier = Modifier.align(Alignment.BottomCenter))
                             }
                         }
+                        }
+                    }
                     }
                 }
+            }
             }
         }
     }
@@ -298,19 +341,12 @@ private fun chooseChimahonRoot() {
     }
     var chosen = java.io.File(home, "Chimahon")
     if (!java.awt.GraphicsEnvironment.isHeadless()) {
-        var picked: java.io.File? = null
-        javax.swing.SwingUtilities.invokeAndWait {
-            val chooser = javax.swing.JFileChooser(chosen).apply {
-                dialogTitle = "Choose Chimahon folder"
-                fileSelectionMode = javax.swing.JFileChooser.DIRECTORIES_ONLY
-                isAcceptAllFileFilterUsed = false
-            }
-            if (chooser.showOpenDialog(null) == javax.swing.JFileChooser.APPROVE_OPTION) {
-                picked = chooser.selectedFile
-            }
-        }
+        val picked = desktop.util.NativeFileDialogs.pickFolder(
+            title = "Choose Chimahon folder",
+            initialDir = chosen.takeIf { it.isDirectory } ?: home,
+        )
         if (picked != null) {
-            chosen = picked!!
+            chosen = picked
         }
     }
     chosen.mkdirs()

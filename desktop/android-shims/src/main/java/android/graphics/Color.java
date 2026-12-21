@@ -48,4 +48,28 @@ public class Color {
         if (s.length() == 6) v |= 0xFF000000L;
         return (int) v;
     }
+
+    public static void colorToHSV(int color, float[] hsv) {
+        RGBToHSV(red(color), green(color), blue(color), hsv);
+    }
+
+    public static void RGBToHSV(int red, int green, int blue, float[] hsv) {
+        if (hsv == null || hsv.length < 3) return;
+        float r = red / 255f;
+        float g = green / 255f;
+        float b = blue / 255f;
+        float max = Math.max(r, Math.max(g, b));
+        float min = Math.min(r, Math.min(g, b));
+        float d = max - min;
+        float h = 0f;
+        if (d > 0f) {
+            if (max == r) h = 60f * (((g - b) / d) % 6f);
+            else if (max == g) h = 60f * (((b - r) / d) + 2f);
+            else h = 60f * (((r - g) / d) + 4f);
+            if (h < 0f) h += 360f;
+        }
+        hsv[0] = h;
+        hsv[1] = max == 0f ? 0f : d / max;
+        hsv[2] = max;
+    }
 }
