@@ -328,6 +328,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
         val volumeKeysInverted by remember { readerPreferences.readWithVolumeKeysInverted().changes() }.collectAsState(readerPreferences.readWithVolumeKeysInverted().get())
 
         Column {
+            AudiobookCaptureControl()
             tachiyomi.presentation.core.components.HeadingItem(tachiyomi.i18n.kmk.KMR.strings.novel_navigation)
             tachiyomi.presentation.core.components.CheckboxItem(
                 label = tachiyomi.presentation.core.i18n.stringResource(tachiyomi.i18n.kmk.KMR.strings.novel_use_volume_keys),
@@ -371,6 +372,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
         val activeProfile: chimahon.anki.AnkiProfile,
         val screenshot: Bitmap? = null,
         val sentenceOffset: Int = 0,
+        val audiobook: chimahon.anki.AnkiMediaRequest? = null,
     )
 
     private var lookupDeferred: kotlinx.coroutines.Deferred<chimahon.DictionaryRepository.LookupResult2>? = null
@@ -436,7 +438,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
         }
         // Set preliminary state with tap coordinates; refined to exact
         // character position when rects arrive from JS (match path).
-        lookupState = LookupState(word, sentence, x, y, w, h, vertical, profile, screenshot, sentenceOffset)
+        lookupState = LookupState(word, sentence, x, y, w, h, vertical, profile, screenshot, sentenceOffset, currentAudiobookClip())
 
         lifecycleScope.launch(Dispatchers.Default) {
             val result = try { lookupDeferred?.await() } catch (_: Exception) { null }
@@ -560,6 +562,15 @@ class ChimaReaderActivity : NovelReaderActivity() {
                     isVertical = popupState.isVertical,
                     activeProfile = if (popupVisible) getOrRefreshLookupPaths().first else popupState.activeProfile,
                     type = "novel",
+                    mediaRequest = popupState.audiobook,
+                    onAnkiMediaWarnings = { warnings ->
+                        if (popupState.audiobook != null && warnings.isNotEmpty()) {
+                            runOnUiThread {
+                                android.widget.Toast.makeText(this, "No audiobook clip. Check playback capture access.",
+                                    android.widget.Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    },
                     mediaInfo = mediaInfo,
                     onRequestScreenshot = if (popupState.screenshot != null) {
                         { popupState.screenshot }
@@ -657,6 +668,14 @@ class ChimaReaderActivity : NovelReaderActivity() {
         } else {
             securityPreferences.useAuthenticator().set(false)
         }
+    }
+
+    override fun onStop() {
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            stopService(android.content.Intent(this, AudiobookCaptureService::class.java))
+            lookupState = lookupState?.copy(audiobook = null)
+        }
+        super.onStop()
     }
 
     override fun onDestroy() {
