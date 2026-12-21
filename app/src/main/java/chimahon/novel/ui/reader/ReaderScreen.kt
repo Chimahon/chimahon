@@ -724,8 +724,10 @@ fun ReaderScreen(
             is ReaderLoadState.Ready -> {
                 val viewModel = state.viewModel
                 // Pause tracking while any sheet is open, resume when dismissed
+                LaunchedEffect(activeSheet != null || (isPopupActive && viewModel.pauseOnLookup)) {
+                    viewModel.setTrackingLocked(activeSheet != null || (isPopupActive && viewModel.pauseOnLookup))
+                }
                 LaunchedEffect(activeSheet) {
-                    viewModel.setTrackingLocked(activeSheet != null)
                     if (activeSheet != ActiveSheet.Appearance) {
                         isSliderPreviewing = false
                         isAdjustingTapZone = false

@@ -793,6 +793,26 @@ private fun GeneralTab(
                 )
             }
         }
+        val bounds = viewModel.speedRange
+        SliderItem(
+            value = bounds.first / 500,
+            valueRange = 0..minOf(20, bounds.last / 500 - 1).coerceAtLeast(1),
+            label = "Minimum reading speed",
+            valueString = "${bounds.first} characters/h",
+            onChange = { viewModel.updateSpeedRange(it * 500, maxOf(bounds.last, it * 500 + 500)) },
+        )
+        SliderItem(
+            value = bounds.last / 500,
+            valueRange = (bounds.first / 500 + 1)..100,
+            label = "Maximum reading speed",
+            valueString = "${bounds.last} characters/h",
+            onChange = { viewModel.updateSpeedRange(bounds.first, it * 500) },
+        )
+        FilterChip(
+            selected = viewModel.pauseOnLookup,
+            onClick = { viewModel.updatePauseOnLookup(!viewModel.pauseOnLookup) },
+            label = { Text("Pause reading statistics during dictionary lookups") },
+        )
     }
 }
 
