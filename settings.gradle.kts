@@ -26,6 +26,9 @@ pluginManagement {
         mavenCentral()
         maven(url = "https://www.jitpack.io")
     }
+    if (providers.gradleProperty("chimahon.desktop").orNull == "true") {
+        includeBuild("desktop/build-logic")
+    }
 }
 
 dependencyResolutionManagement {
@@ -42,12 +45,27 @@ dependencyResolutionManagement {
         create("sylibs") {
             from(files("gradle/sy.versions.toml"))
         }
+        if (providers.gradleProperty("chimahon.desktop").orNull == "true") {
+            create("desktopLibs") {
+                from(files("desktop/gradle/desktop.versions.toml"))
+            }
+        }
     }
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
         mavenCentral()
         google()
         maven(url = "https://www.jitpack.io")
+        if (providers.gradleProperty("chimahon.desktop").orNull == "true") {
+            ivy(url = "https://github.com/Chimahon/aniyomi-mpv-lib/releases/download") {
+                name = "mpvDesktopReleases"
+                patternLayout {
+                    artifact("[revision]/mpv-desktop-[classifier].[ext]")
+                }
+                metadataSources { artifact() }
+                content { includeModule("io.github.chimahon", "mpv-desktop") }
+            }
+        }
     }
 }
 
@@ -87,6 +105,19 @@ include(":source-local")
 val hasLocalOcr = file("chimahon-local-ocr/build.gradle.kts").exists()
 if (hasLocalOcr) {
     include(":chimahon-local-ocr")
+}
+if (providers.gradleProperty("chimahon.desktop").orNull == "true") {
+    include(
+        ":desktop:app",
+        ":desktop:android-shims",
+        ":desktop:dex2jvm",
+        ":desktop:bridges:core",
+        ":desktop:bridges:data",
+        ":desktop:bridges:i18n",
+        ":desktop:bridges:i18n-sy",
+        ":desktop:bridges:i18n-ank",
+        ":desktop:bridges:i18n-kmk",
+    )
 }
 
 val localProperties = java.util.Properties().apply {

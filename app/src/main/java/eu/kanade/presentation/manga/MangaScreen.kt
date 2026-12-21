@@ -84,6 +84,8 @@ import eu.kanade.presentation.manga.components.PagePreviewItems
 import eu.kanade.presentation.manga.components.PagePreviews
 import eu.kanade.presentation.manga.components.RelatedMangasRow
 import eu.kanade.presentation.manga.components.SearchMetadataChips
+import eu.kanade.presentation.util.LocalDesktopUiOverrides
+import eu.kanade.presentation.util.MangaScreenParams
 import eu.kanade.presentation.util.formatChapterNumber
 import eu.kanade.tachiyomi.data.download.model.Download
 import eu.kanade.tachiyomi.source.Source
@@ -223,6 +225,75 @@ fun MangaScreen(
         if (it.isNotEmpty()) {
             context.copyToClipboard(it, it)
         }
+    }
+
+    LocalDesktopUiOverrides.current.mangaScreen?.let { renderer ->
+        renderer(
+            MangaScreenParams(
+                state = state,
+                snackbarHostState = snackbarHostState,
+                nextUpdate = nextUpdate,
+                chapterSwipeStartAction = chapterSwipeStartAction,
+                chapterSwipeEndAction = chapterSwipeEndAction,
+                navigateUp = navigateUp,
+                onChapterClicked = onChapterClicked,
+                onDownloadChapter = onDownloadChapter,
+                onAddToLibraryClicked = onAddToLibraryClicked,
+                onWebViewClicked = onWebViewClicked,
+                onWebViewLongClicked = onWebViewLongClicked,
+                onTrackingClicked = onTrackingClicked,
+                onTagSearch = onTagSearch,
+                onCopyTagToClipboard = onCopyTagToClipboard,
+                onFilterButtonClicked = onFilterButtonClicked,
+                onRefresh = onRefresh,
+                onContinueReading = onContinueReading,
+                onSearch = onSearch,
+                onCoverClicked = onCoverClicked,
+                onShareClicked = onShareClicked,
+                onDownloadActionClicked = onDownloadActionClicked,
+                onEditCategoryClicked = onEditCategoryClicked,
+                onEditFetchIntervalClicked = onEditFetchIntervalClicked,
+                onMigrateClicked = onMigrateClicked,
+                onEditNotesClicked = onEditNotesClicked,
+                onMetadataViewerClicked = onMetadataViewerClicked,
+                onEditInfoClicked = onEditInfoClicked,
+                onRecommendClicked = onRecommendClicked,
+                onMergedSettingsClicked = onMergedSettingsClicked,
+                onMergeClicked = onMergeClicked,
+                onMergeWithAnotherClicked = onMergeWithAnotherClicked,
+                onOpenPagePreview = onOpenPagePreview,
+                onMorePreviewsClicked = onMorePreviewsClicked,
+                previewsRowCount = previewsRowCount,
+                onMultiBookmarkClicked = onMultiBookmarkClicked,
+                onMultiMarkAsReadClicked = onMultiMarkAsReadClicked,
+                onMarkPreviousAsReadClicked = onMarkPreviousAsReadClicked,
+                onMultiDeleteClicked = onMultiDeleteClicked,
+                onChapterSwipe = onChapterSwipe,
+                onChapterSelected = onChapterSelected,
+                onAllChapterSelected = onAllChapterSelected,
+                onInvertSelection = onInvertSelection,
+                getMangaState = getMangaState,
+                onClickSourceSettingsClicked = onClickSourceSettingsClicked,
+                onClearManga = onClearManga,
+                onClearOcrCache = onClearOcrCache,
+                onOpenMangaFolder = onOpenMangaFolder,
+                onRelatedMangasScreenClick = onRelatedMangasScreenClick,
+                onRelatedMangaClick = onRelatedMangaClick,
+                onRelatedMangaLongClick = onRelatedMangaLongClick,
+                librarySearch = librarySearch,
+                onSourceClick = onSourceClick,
+                onCoverLoaded = onCoverLoaded,
+                coverRatio = coverRatio,
+                onPaletteScreenClick = onPaletteScreenClick,
+                hazeState = hazeState,
+                onClickDictionaryProfile = onClickDictionaryProfile,
+                onClickPreOcr = onClickPreOcr,
+                onOcrChapters = onOcrChapters,
+                onExportMokuro = onExportMokuro,
+                onClickMangaStats = onClickMangaStats,
+            ),
+        )
+        return
     }
 
     if (!isTabletUi) {
