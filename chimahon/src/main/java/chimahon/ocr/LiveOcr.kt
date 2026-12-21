@@ -10,21 +10,24 @@ class LiveFrame(val width: Int, val height: Int) {
 
 /** Frame sampling is main-thread confined. Model calls run on one worker. */
 interface LiveOcr : Closeable {
-    suspend fun prepare(progress: (Int) -> Unit)
+    suspend fun prepare(view: LiveViewport, detail: Int, progress: (Int) -> Unit)
     fun processPlane(
         source: ByteBuffer, width: Int, height: Int, rowStride: Int, pixelStride: Int,
         reset: Boolean, destination: LiveFrame? = null,
     ): Long
     fun detect(frame: LiveFrame, region: LiveBox): List<LiveBox>
-    fun recognize(frame: LiveFrame, box: LiveBox): LiveLine
+    fun recognize(frame: LiveFrame, box: LiveBox, window: LiveWindow): LiveLine
 }
 
-data class LiveLine(val text: String, val centers: List<Float>) {
+data class LiveLine(val text: String, val centers: List<Float>, val timesteps: Int = 0) {
     fun hit(position: Float): Int? = centers.indices.minByOrNull { kotlin.math.abs(centers[it] - position) }
 }
 
 /** Greedy CTC with one peak per nonblank run. Positions are normalized to the reading axis. */
-fun decodeLiveLine(ids: IntArray, scores: FloatArray, vocabulary: List<String>): LiveLine {
+fun decodeLiveLine(
+    ids: IntArray, scores: FloatArray, vocabulary: List<String>, window: LiveWindow? = null,
+): LiveLine {
+    require(ids.size == scores.size)
     val text = StringBuilder()
     val centers = mutableListOf<Float>()
     var i = 0
@@ -38,9 +41,9 @@ fun decodeLiveLine(ids: IntArray, scores: FloatArray, vocabulary: List<String>):
         if (id == 0) continue
         val token = vocabulary[id]
         text.append(token)
-        repeat(token.codePointCount(0, token.length)) { centers += (peak + 0.5f) / ids.size }
+        repeat(token.codePointCount(0, token.length)) { centers += window?.center(peak, ids.size) ?: ((peak + .5f) / ids.size) }
     }
-    return LiveLine(text.toString(), centers)
+    return LiveLine(text.toString(), centers, ids.size)
 }
 
 /** Dictionary lengths and hit indices count Unicode code points. The popup uses UTF-16. */

@@ -113,3 +113,45 @@ class LiveViewport(val screenWidth: Int, val screenHeight: Int) {
         )
     }
 }
+
+private val recognitionWidths = intArrayOf(128, 256, 384, 512, 768, 1024)
+
+/** Window coordinates are capture pixels along the reading axis. */
+data class LiveWindow(
+    val lineLength: Int,
+    val start: Int,
+    val end: Int,
+    val unpaddedWidth: Int,
+    val bucketWidth: Int,
+) {
+    val from get() = start.toFloat() / lineLength
+    val to get() = end.toFloat() / lineLength
+
+    fun center(peak: Int, timesteps: Int): Float {
+        val u = ((peak + .5f) / timesteps * (bucketWidth.toFloat() / unpaddedWidth)).coerceIn(0f, 1f)
+        return (start + u * (end - start)) / lineLength
+    }
+}
+
+fun LiveBox.window(position: Float): LiveWindow {
+    val scale = 48f / thickness
+    val radius = if (length * scale > 768f) (280 / scale).roundToInt() else length
+    val center = (position.coerceIn(0f, 1f) * length).roundToInt()
+    val start = max(0, center - radius)
+    val end = min(length, center + radius)
+    val width = (48f * (end - start + 10) / (thickness + 10)).roundToInt().coerceAtLeast(1)
+    return LiveWindow(length, start, end, width, recognitionWidths.first { it >= width })
+}
+
+fun List<LiveBox>.withoutFurigana() = filterNot { small ->
+    any { base ->
+        if (base.vertical != small.vertical || small.thickness >= base.thickness * .55f ||
+            base.length < small.length * 1.5f || abs(base.skew - small.skew) > 10
+        ) return@any false
+        val dx = max(base.left, small.left) - min(base.right, small.right)
+        val dy = max(base.top, small.top) - min(base.bottom, small.bottom)
+        val gap = if (base.vertical) dx else dy
+        val overlap = if (base.vertical) -dy else -dx
+        gap in -small.thickness / 2..base.thickness && overlap * 2 >= small.length
+    }
+}

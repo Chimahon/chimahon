@@ -7,8 +7,8 @@ namespace live {
 // a 90 degree CCW rotation. Fuse deskew, padding, bilinear resize and RGB
 // normalization to avoid constructing intermediate crops.
 inline void crop(const Plane& frame, int l, int t, int r, int b, int width, int bucket,
-                 float start, float end, float skew, ncnn::Mat& input) {
-    input.create(bucket, 48, 3);
+                 float start, float end, float skew, ncnn::Mat& input, ncnn::Allocator* pool) {
+    input.create(bucket, 48, 3, 4u, pool);
     const bool vertical = b-t > (r-l)*1.3f;
     const float theta = skew * 0.01745329252f;
     const float cs = std::cos(theta), sn = std::sin(theta);

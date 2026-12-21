@@ -1,5 +1,6 @@
 #include "live_shapes.h"
 #include "live_plane.h"
+#include "live_db.h"
 #include <cassert>
 
 int main() {
@@ -30,4 +31,32 @@ int main() {
     uint8_t copy[48*80*4]{};
     src.copy(copy);
     assert(copy[0] == 255 && copy[sizeof(copy)-4] == 255 && copy[4] == 0);
+
+    live::Outputs out;
+    {
+        float native[] = {.1f,.7f,.2f,.9f,.1f,.0f};
+        assert(out.peaks(native,3,2));
+        std::fill(native,native+6,0);
+    }
+    assert(out.result == std::vector<float>({1,.7f,0,.9f}));
+    float bad[] = {NAN,INFINITY};
+    assert(!out.peaks(bad,2,1));
+    float scores[32*32]{};
+    for (int y=0;y<10;++y) for (int x=0;x<10;++x) {
+        scores[y*32+x]=.7f;
+        scores[(y+10)*32+x+10]=.9f; // Diagonals are separate components.
+        scores[(y+21)*32+x+21]=.20f;
+    }
+    assert(out.boxes(scores,32,32,60,10,92,42));
+    assert(out.result.size()==10 && out.result[0]==60 && out.result[1]==10);
+    live::Moments tilted, vertical, steep, small;
+    for (int i=0;i<100;++i) {
+        tilted.add(i,.25*i);
+        vertical.add(.25*i,i);
+        steep.add(i,.9*i);
+        small.add(i,.01*i);
+    }
+    assert(std::abs(tilted.skew()-14.036f)<.01f);
+    assert(std::abs(vertical.skew()+14.036f)<.01f);
+    assert(steep.skew()==0 && small.skew()==0);
 }

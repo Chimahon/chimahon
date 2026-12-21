@@ -7,11 +7,14 @@
 #include <vector>
 #include "live_shapes.h"
 #include "live_crop.h"
+#include "live_db.h"
 
 #define JNI_METHOD(name) Java_chimahon_local_ocr_MangaLiveOcr_##name
 namespace {
 struct Engine {
     live::Sampler sampler;
+    live::Outputs outputs;
+    ncnn::PoolAllocator workspace;
     ncnn::UnlockedPoolAllocator pool;
     ncnn::Mat detIn, recIn;
     ncnn::Net det, rec;
@@ -25,17 +28,17 @@ struct Path {
     ~Path() { if (text) env->ReleaseStringUTFChars(value, text); }
 };
 
-// The caller owns job for the duration of this synchronous JNI call.
+// The caller owns the cancellation probe for the duration of this synchronous JNI call.
 struct WeightReader final : ncnn::DataReaderFromStdio {
     JNIEnv* env;
-    jobject job;
+    jobject probe;
     jmethodID active;
     WeightReader(FILE* f, JNIEnv* e, jobject j)
-        : DataReaderFromStdio(f), env(e), job(j),
-          active(e->GetMethodID(e->GetObjectClass(j), "isActive", "()Z")) {}
+        : DataReaderFromStdio(f), env(e), probe(j),
+          active(e->GetMethodID(e->GetObjectClass(j), "isLoading", "()Z")) {}
     size_t read(void* output, size_t count) const override {
         size_t done = 0;
-        while (done < count && active && env->CallBooleanMethod(job, active)) {
+        while (done < count && active && env->CallBooleanMethod(probe, active)) {
             auto n = DataReaderFromStdio::read(static_cast<char*>(output) + done,
                 std::min<size_t>(count - done, 65536));
             if (!n) break;
@@ -62,10 +65,12 @@ extern "C" JNIEXPORT void JNICALL JNI_METHOD(destroy)(JNIEnv*, jobject, jlong ha
     delete reinterpret_cast<Engine*>(handle);
 }
 extern "C" JNIEXPORT jboolean JNICALL JNI_METHOD(load)(
-    JNIEnv* env, jobject, jlong handle, jboolean rec, jstring param, jstring bin, jint threads, jobject job) {
+    JNIEnv* env, jobject self, jlong handle, jboolean rec, jstring param, jstring bin, jint threads) {
     auto* engine = reinterpret_cast<Engine*>(handle);
     auto& net = rec ? engine->rec : engine->det;
     net.opt.num_threads = threads;
+    net.opt.blob_allocator = &engine->pool;
+    net.opt.workspace_allocator = &engine->workspace;
     net.opt.use_fp16_storage = true;
     net.opt.use_fp16_packed = true;
     net.opt.use_fp16_arithmetic = true;
@@ -73,7 +78,7 @@ extern "C" JNIEXPORT jboolean JNICALL JNI_METHOD(load)(
     if (!p.text || !b.text || net.load_param(p.text) != 0) return false;
     std::unique_ptr<FILE, decltype(&fclose)> f(fopen(b.text, "rb"), fclose);
     if (!f) return false;
-    WeightReader reader(f.get(), env, job);
+    WeightReader reader(f.get(), env, self);
     return net.load_model(reader) == 0;
 }
 
@@ -103,14 +108,17 @@ extern "C" JNIEXPORT jlong JNICALL JNI_METHOD(nativePlane)(
 
 extern "C" JNIEXPORT jfloatArray JNICALL JNI_METHOD(predict)(
     JNIEnv* env, jobject, jlong handle, jobject frame, jint fw, jint fh,
-    jint l, jint t, jint r, jint b, jboolean rec, jint w, jint h, jint vocab) {
+    jint l, jint t, jint r, jint b, jboolean rec, jint w, jint h, jint vocab,
+    jint width, jfloat start, jfloat end, jfloat skew) {
     auto* engine = reinterpret_cast<Engine*>(handle);
     const auto* src = static_cast<uint8_t*>(env->GetDirectBufferAddress(frame));
     if (!src || env->GetDirectBufferCapacity(frame) < 4LL*fw*fh ||
         l < 0 || t < 0 || r > fw || b > fh || l >= r || t >= b || w <= 0 || h <= 0) return nullptr;
     auto& input = rec ? engine->recIn : engine->detIn;
     if (rec) {
-        live::crop({src,fw,fh,4*fw,4}, l,t,r,b,w,w,0,1,0, input);
+        if (width <= 0 || width > w || h != 48 || !(0 <= start && start < end && end <= 1) ||
+            !std::isfinite(skew)) return nullptr;
+        live::crop({src,fw,fh,4*fw,4}, l,t,r,b,width,w,start,end,skew, input, &engine->pool);
     } else {
         input = ncnn::Mat::from_pixels_resize(src + (t*fw+l)*4, ncnn::Mat::PIXEL_RGBA2RGB,
             r-l, b-t, fw*4, w, h, &engine->pool);
@@ -121,7 +129,14 @@ extern "C" JNIEXPORT jfloatArray JNICALL JNI_METHOD(predict)(
     ncnn::Mat out;
     if (!infer(rec ? engine->rec : engine->det, input, out)) return nullptr;
     if (rec ? !shape(out).recognition(vocab) : !shape(out).detection(w,h)) return nullptr;
-    auto copy = env->NewFloatArray(out.w * out.h);
-    if (copy) env->SetFloatArrayRegion(copy, 0, out.w * out.h, out.row(0));
+    auto& outputs = engine->outputs;
+    bool finite = rec ? outputs.peaks(out.row(0),vocab,out.h) : outputs.boxes(out.row(0),w,h,l,t,r,b);
+    if (!finite) {
+        env->ThrowNew(env->FindClass("java/lang/ArithmeticException"), "Non-finite OCR output");
+        return nullptr;
+    }
+    const auto& values = outputs.result;
+    auto copy = env->NewFloatArray(values.size());
+    if (copy && !values.empty()) env->SetFloatArrayRegion(copy, 0, values.size(), values.data());
     return copy;
 }

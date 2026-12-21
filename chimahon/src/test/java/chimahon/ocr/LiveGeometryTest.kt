@@ -40,4 +40,37 @@ class LiveGeometryTest {
         assertEquals(LiveBox(765, 2055, 1080, 2400), v.dirtyRegion(Int.MIN_VALUE))
         assertEquals(1f, LiveViewport(1280, 720).scaleY)
     }
+
+    @Test
+    fun windowedBucketCentersIgnoreRightPadding() {
+        val window = LiveWindow(1200, 100, 660, 384, 512)
+        val line = decodeLiveLine(
+            intArrayOf(1, 0, 2, 1), floatArrayOf(.9f, .8f, .8f, .9f), listOf("", "字", "々"), window,
+        )
+        assertEquals("字々字", line.text)
+        assertEquals((100 + 560 / 6f) / 1200, line.centers.first(), .00001f)
+        assertEquals(.55f, line.centers.last(), .00001f)
+        assertEquals(1, line.hit(.46f))
+        val box = LiveBox(0, 0, 48, 1500)
+        val middle = box.window(.5f)
+        assertEquals(470, middle.start)
+        assertEquals(1030, middle.end)
+        assertEquals(512, middle.bucketWidth)
+        assertEquals(0, box.window(0f).start)
+        assertEquals(1500, box.window(1f).end)
+        assertEquals(128, LiveBox(0, 0, 60, 48).window(.5f).bucketWidth)
+    }
+
+    @Test
+    fun filtersOnlySmallParallelNeighbors() {
+        val main = LiveBox(20, 20, 200, 40)
+        val ruby = LiveBox(23, 8, 78, 17)
+        val far = LiveBox(23, 70, 78, 79)
+        val column = LiveBox(220, 30, 240, 230)
+        val side = LiveBox(243, 50, 250, 130)
+        val dialogue = LiveBox(22, 42, 105, 54)
+        assertEquals(
+            listOf(main, far, column, dialogue), listOf(main, ruby, far, column, side, dialogue).withoutFurigana(),
+        )
+    }
 }

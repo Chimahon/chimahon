@@ -185,6 +185,20 @@ object SettingsOcrScreen : SearchableSettings {
             Preference.PreferenceGroup(
                 title = "Live Reading",
                 preferenceItems = buildList {
+                    add(
+                        Preference.PreferenceItem.ListPreference(
+                            preference = dictionaryPreferences.liveDetail(),
+                            entries = mapOf(736 to "Balanced (736 px)", 960 to "High detail (960 px)").toPersistentMap(),
+                            title = "Scan detail",
+                        ),
+                    )
+                    add(
+                        Preference.PreferenceItem.SwitchPreference(
+                            preference = dictionaryPreferences.liveFurigana(),
+                            title = "Filter furigana",
+                            subtitle = "Skip small reading guides beside longer lines.",
+                        ),
+                    )
                     if (android.os.Build.VERSION.SDK_INT >= 33) {
                         add(
                             Preference.PreferenceItem.SwitchPreference(

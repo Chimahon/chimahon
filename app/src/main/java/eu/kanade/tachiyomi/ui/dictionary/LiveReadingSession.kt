@@ -14,8 +14,11 @@ import chimahon.ocr.LiveFrame
 import chimahon.ocr.LiveLine
 import chimahon.ocr.LiveOcr
 import chimahon.ocr.LiveViewport
+import chimahon.ocr.LiveWindow
 import chimahon.ocr.ReadingBounds
 import chimahon.ocr.liveLookupStart
+import chimahon.ocr.window
+import chimahon.ocr.withoutFurigana
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.data.ocr.ModelDownloader
 import java.util.concurrent.Executors
@@ -45,7 +48,10 @@ internal class LiveReadingSession(
     private val status: (Int, Int?) -> Unit,
     private val stopService: () -> Unit,
 ) {
-    private val targets = LiveTargets(touch, Injekt.get<DictionaryPreferences>().liveDrag().get())
+    private val preferences = Injekt.get<DictionaryPreferences>()
+    private val targets = LiveTargets(touch, preferences.liveDrag().get())
+    private val filterFurigana = preferences.liveFurigana().get()
+    private val detail = preferences.liveDetail().get()
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "Live OCR") }.asCoroutineDispatcher()
     private val scope = CoroutineScope(
@@ -71,8 +77,18 @@ internal class LiveReadingSession(
     private var snapshot: LiveFrame? = null
     private var afterPopup = Long.MIN_VALUE
 
-    private class Page(val frame: LiveFrame, val boxes: List<LiveBox>) {
-        val lines = mutableMapOf<LiveBox, LiveLine>()
+    private data class LineKey(val box: LiveBox, val window: LiveWindow)
+
+    private inner class Page(val frame: LiveFrame, val boxes: List<LiveBox>) {
+        val lines = mutableMapOf<LineKey, LiveLine>()
+
+        fun read(box: LiveBox, position: Float): LiveLine {
+            lines.entries.firstOrNull { (key, _) ->
+                key.box == box && position in key.window.from..key.window.to
+            }?.let { return it.value }
+            val window = box.window(position)
+            return lines.getOrPut(LineKey(box, window)) { engine!!.recognize(frame, box, window) }
+        }
     }
 
     fun start(source: ImageReader, size: LiveViewport) {
@@ -94,7 +110,7 @@ internal class LiveReadingSession(
                     .newInstance(touch.applicationContext) as LiveOcr
                 try {
                     ensureActive()
-                    candidate.prepare { percent ->
+                    candidate.prepare(size, detail) { percent ->
                         main.post { if (!closed && !ready) status(R.string.live_loading, percent) }
                     }
                     ensureActive()
@@ -206,8 +222,9 @@ internal class LiveReadingSession(
                         it.thickness >= 6 && it.area < frame.width.toLong() * frame.height / 8
                     }
                 }
-                Page(frame, retained + detected).also { next ->
-                    previous?.lines?.filterKeys { it in retained }?.let { next.lines.putAll(it) }
+                val boxes = retained + detected
+                Page(frame, if (filterFurigana) boxes.withoutFurigana() else boxes).also { next ->
+                    previous?.lines?.filterKeys { it.box in retained }?.let { next.lines.putAll(it) }
                     changes.settled()
                     page = next
                 }
@@ -232,13 +249,13 @@ internal class LiveReadingSession(
 
     private suspend fun recognize(current: Page, view: LiveViewport, box: LiveBox, x: Float, y: Float) {
         val result = withContext(worker) {
-            val line = current.lines.getOrPut(box) { engine!!.recognize(current.frame, box) }
             val position = view.position(box, x, y)
+            val line = current.read(box, position)
             val hit = line.hit(position) ?: return@withContext null
             val text = if (hit >= line.centers.size - 3 && line.text.last() !in sentenceEnds) {
                 val next = current.nextLine(box)
                 if (next == null) line.text else {
-                    line.text + current.lines.getOrPut(next) { engine!!.recognize(current.frame, next) }.text
+                    line.text + current.read(next, 0f).text
                 }
             } else {
                 line.text
