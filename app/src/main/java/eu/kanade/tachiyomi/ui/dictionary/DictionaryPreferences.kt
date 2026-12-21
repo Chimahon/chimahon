@@ -22,6 +22,8 @@ class DictionaryPreferences(
     fun popupAvoidCoveringText() = preferenceStore.getBoolean("pref_dictionary_popup_avoid_covering", true)
     fun popupGap() = preferenceStore.getInt("pref_dictionary_popup_gap", 8)
     fun fontSize() = preferenceStore.getInt("pref_dictionary_font_size", 16)
+    fun fallbackFonts() = preferenceStore.getString("pref_shared_fallback_fonts", "[]")
+
     fun fontFamily() = preferenceStore.getString("pref_dictionary_font_family", "")
 
     fun ocrBoxScale() = preferenceStore.getFloat("pref_ocr_box_scale", 1.0f)

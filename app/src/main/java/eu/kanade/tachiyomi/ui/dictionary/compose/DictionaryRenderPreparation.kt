@@ -91,7 +91,16 @@ internal fun rememberDictionaryPlanBuilder(width: Int, fontSize: Int, eInkMode: 
         FontManager.getFontFile(context, fontFamily)
             ?.takeIf { runCatching { Typeface.createFromFile(it) }.isSuccess }
     }
-    val fontFiles = customFont?.let { listOf(it.absolutePath to 0) } ?: emptyList()
+    val order by prefs.fallbackFonts().collectAsState()
+    val fontFiles = remember(order, customFont, fontFamily) {
+        buildList {
+            if (customFont != null) add(customFont.absolutePath to 0)
+            for (file in eu.kanade.tachiyomi.ui.dictionary.fallbackFontPaths(context, order, fontFamily)) {
+                // -1 puts user fallback faces after the system catalog when it is the primary.
+                if (runCatching { Typeface.createFromFile(file) }.isSuccess) add(file to if (customFont == null) -1 else 0)
+            }
+        }
+    }
     val isSystemSerif = fontFamily == "System Serif"
     val defaultFontFamily = if (isSystemSerif) "serif" else "sans-serif"
     val customFamily = remember(customFont, isSystemSerif) {
@@ -99,7 +108,7 @@ internal fun rememberDictionaryPlanBuilder(width: Int, fontSize: Int, eInkMode: 
             ?: if (isSystemSerif) FontFamily.Serif else null
     }
     val language = nativeLanguageTag(profile.languageCode)
-    return remember(context, environment, appearance, density, direction, resolver, width, fontSize, customCss, profile, groupTerms, cardOptions, fontFamily, customFont, customFamily, defaultFontFamily, compactGlossary, compactTags) {
+    return remember(context, environment, appearance, density, direction, resolver, width, fontSize, customCss, profile, groupTerms, cardOptions, fontFiles, fontFamily, customFont, customFamily, defaultFontFamily, compactGlossary, compactTags) {
         DictionaryPlanBuilder(context, appearance,
             NativeGlossaryLayoutContext(dictionaryBaseStyle(appearance.onBg, fontSize, customFamily), density, direction,
                 resolver, appearance.secondary, appearance.border, width, fontFiles, language, customFamily,

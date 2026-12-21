@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <memory>
 #include <string_view>
+#include <string>
 #include <vector>
 
 namespace epub::text {
@@ -59,6 +60,7 @@ class FontFace {
   FontFace(FontFace&&) noexcept;
   FontFace& operator=(FontFace&&) noexcept;
 
+  void set_fallbacks(const std::vector<std::string>& paths);
   FontMetrics metrics() const;
   // Advance of the space glyph in this direction, cached after first use
   // (layout asks for it per text node).
@@ -71,6 +73,7 @@ class FontFace {
   std::size_t mask_count() const;
 
  private:
+  std::vector<Glyph> shape_primary(std::string_view utf8, Direction direction) const;
   struct Impl;
   std::unique_ptr<Impl> impl_;
 };
