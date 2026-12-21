@@ -6,6 +6,7 @@ import java.io.Closeable
 
 /** Session owned by one worker. Coordinates are pixels of the unscaled capture. */
 interface LiveOcr : Closeable {
+    suspend fun prepare(progress: (Int) -> Unit)
     fun detect(frame: Bitmap): List<Rect>
     fun recognize(frame: Bitmap, box: Rect): LiveLine
 }

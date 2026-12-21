@@ -1,10 +1,11 @@
 <resources>
     <string name="live_reading_title">Live Reading (experimental)</string>
     <string name="live_reading_summary">Tap Japanese text in other apps to look it up</string>
-    <string name="live_reading_disclosure">Chimahon captures the entire display for on-device text detection. Accessibility listens for scroll and window changes, intercepts touches on detected lines and replays missed taps and swipes after you lift your finger. Multi-finger gestures starting on text may be lost. Screen images stay in memory unless you save a card. Avoid sensitive screens and stop from the Screen OCR notification. First use downloads about 23 MB of models from Hugging Face.</string>
+    <string name="live_reading_disclosure">Chimahon captures the entire display for on-device text detection. Accessibility listens for scroll and window changes, intercepts touches on detected lines and replays missed taps and swipes after you lift your finger. Multi-finger gestures starting on text may be lost. Screen images stay in memory unless you save a card. Avoid sensitive screens and stop from the Screen OCR notification. Uses the Paddle OCR models installed in Chimahon.</string>
     <string name="live_enable">Open accessibility settings</string>
     <string name="live_start">Continue to screen sharing</string>
     <string name="live_loading">Preparing Live Reading…</string>
     <string name="live_no_dictionary">Enable a term dictionary before starting Live Reading.</string>
     <string name="live_failed">Live Reading stopped. Check accessibility access, full screen sharing and model download.</string>
+    <string name="live_models_required">Install Paddle OCR in Settings → OCR → Models, then start Live Reading again.</string>
 </resources>

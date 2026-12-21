@@ -11,11 +11,17 @@ import eu.kanade.tachiyomi.data.model.ModelVersionResolver
 import eu.kanade.tachiyomi.data.notification.Notifications
 import eu.kanade.tachiyomi.util.system.notify
 import java.io.File
+import java.io.FilterInputStream
 import java.io.InputStream
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -178,14 +184,18 @@ class ModelDownloader(
         }
     }
 
+    private val paddleInstall = Mutex()
+
     fun triggerPaddleDownload(force: Boolean = false) {
-        if (isPaddleDownloaded && !force) return
         scope.launch {
-            downloadWithNotifications(
-                progressText = "Downloading Paddle OCR models...",
-                successText = "Paddle OCR models downloaded successfully",
-            ) {
-                downloadPaddleAndExtract()
+            paddleInstall.withLock {
+                if (isPaddleDownloaded && !force) return@withLock
+                downloadWithNotifications(
+                    progressText = "Downloading Paddle OCR models...",
+                    successText = "Paddle OCR models downloaded successfully",
+                ) {
+                    downloadPaddleAndExtract()
+                }
             }
         }
     }
@@ -211,8 +221,11 @@ class ModelDownloader(
             setOngoing(true)
             setOnlyAlertOnce(true)
         }
-        val result = download()
-        context.cancelNotification(Notifications.ID_OCR_PROGRESS)
+        val result = try {
+            download()
+        } finally {
+            context.cancelNotification(Notifications.ID_OCR_PROGRESS)
+        }
         if (result.isSuccess) {
             context.notify(
                 Notifications.ID_OCR_PROGRESS,
@@ -267,22 +280,35 @@ class ModelDownloader(
             val bundle = if (zipName == LENS_ZIP) LENS_DIR else PADDLE_DIR
             val url = "$RELEASE_URL$version/$zipName"
             val request = Request.Builder().url(url).build()
-            httpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    return@withContext Result.failure(
-                        RuntimeException("Download failed: HTTP ${response.code}")
-                    )
-                }
+            val call = httpClient.newCall(request)
+            // Closing the socket interrupts a blocking read. ModelBundleInstaller
+            // removes its staging tree in finally and keeps the previous install.
+            suspendCancellableCoroutine<Unit> { continuation ->
+                continuation.invokeOnCancellation { call.cancel() }
+                continuation.resumeWith(runCatching {
+                    call.execute().use { response ->
+                        check(response.isSuccessful) { "Download failed: HTTP ${response.code}" }
+                        val body = checkNotNull(response.body)
+                        val stream = object : FilterInputStream(body.byteStream()) {
+                            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                                continuation.context.ensureActive()
+                                return super.read(b, off, len)
+                            }
 
-                val body = response.body ?: return@withContext Result.failure(
-                    RuntimeException("Empty response body")
-                )
-
-                body.byteStream().use { input -> extractZip(input, bundle) }
+                            override fun read(): Int {
+                                continuation.context.ensureActive()
+                                return super.read()
+                            }
+                        }
+                        stream.use { extractZip(it, bundle) }
+                    }
+                })
             }
             onBundleInstalled(bundle, version)
 
             return@withContext Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             return@withContext Result.failure(e)
         }

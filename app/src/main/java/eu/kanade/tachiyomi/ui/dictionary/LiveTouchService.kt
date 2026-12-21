@@ -15,9 +15,9 @@ import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.view.WindowManager.LayoutParams
 import android.view.accessibility.AccessibilityEvent
+import kotlin.math.hypot
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlin.math.hypot
 
 /** Does not request node access, key events or touch exploration. Idle outside a live session. */
 class LiveTouchService : AccessibilityService() {
@@ -43,8 +43,23 @@ class LiveTouchService : AccessibilityService() {
         connected = this
     }
 
+    internal var externalWindow = -1
+        private set
+    internal var externalPackage: String? = null
+        private set
+
+    override fun onDestroy() {
+        if (connected === this) connected = null
+        session?.stop()
+        super.onDestroy()
+    }
+
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
-        if (event.packageName?.toString() != packageName) session?.screenChanged()
+        val pkg = event.packageName?.toString()
+        if (pkg == packageName || session == null) return
+        externalWindow = event.windowId
+        externalPackage = pkg
+        session?.screenChanged()
     }
 
     override fun onInterrupt() {

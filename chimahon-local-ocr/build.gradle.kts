@@ -42,7 +42,6 @@ android {
 }
 
 dependencies {
-    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.24.3")
     implementation(project(":chimahon"))
     implementation(project(":presentation-core"))
     implementation(project(":domain"))

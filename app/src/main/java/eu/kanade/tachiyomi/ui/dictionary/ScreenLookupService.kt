@@ -54,6 +54,7 @@ import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.data.notification.Notifications
 import eu.kanade.tachiyomi.data.ocr.recognizePage
 import eu.kanade.tachiyomi.util.system.notificationBuilder
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -75,7 +76,6 @@ import tachiyomi.i18n.MR
 import tachiyomi.i18n.kmk.KMR
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
-import kotlin.math.roundToInt
 
 object ScreenLookupServiceState {
     val isRunning = MutableStateFlow(false)
@@ -110,6 +110,9 @@ class ScreenLookupService : Service() {
     private var captureJob: Job? = null
     private var live: LiveReadingSession? = null
     private var liveMode = false
+    private var liveMessage: String? = null
+    private var liveProgress: Int? = null
+    private var resizeCheck: Runnable? = null
     private var overlayController: ScreenLookupOverlayController? = null
     private val historyStore = ScreenOcrHistoryStore()
     private var historyPreferencesJob: Job? = null
@@ -222,7 +225,7 @@ class ScreenLookupService : Service() {
                         stopSelf()
                         return START_NOT_STICKY
                     }
-                    live = LiveReadingSession(touch, ensureOverlayController()) { stopSelf() }
+                    live = LiveReadingSession(touch, ensureOverlayController(), ::updateLiveStatus) { stopSelf() }
                     live?.start(checkNotNull(imageReader))
                 } else {
                     showFloatingButton()
@@ -238,6 +241,7 @@ class ScreenLookupService : Service() {
     }
 
     override fun onDestroy() {
+        resizeCheck?.let(mainHandler::removeCallbacks)
         live?.stop()
         live = null
         runCatching { getSystemService<DisplayManager>()?.unregisterDisplayListener(displayListener) }
@@ -274,6 +278,12 @@ class ScreenLookupService : Service() {
         }
     }
 
+    private fun updateLiveStatus(message: Int, progress: Int? = null) {
+        liveMessage = getString(message)
+        liveProgress = progress
+        getSystemService(android.app.NotificationManager::class.java)?.notify(NOTIFICATION_ID, buildNotification())
+    }
+
     private fun buildNotification(): Notification {
         val stopIntent = PendingIntent.getService(
             this,
@@ -286,9 +296,11 @@ class ScreenLookupService : Service() {
             setSmallIcon(R.drawable.ic_chimahon)
             setContentTitle(this@ScreenLookupService.stringResource(MR.strings.screen_lookup_notification_title))
             setContentText(
-                if (liveMode) this@ScreenLookupService.getString(R.string.live_reading_title)
+                if (liveMode) liveMessage ?: this@ScreenLookupService.getString(R.string.live_loading)
                 else this@ScreenLookupService.stringResource(MR.strings.screen_lookup_notification_text),
             )
+            setOnlyAlertOnce(true)
+            liveProgress?.let { setProgress(100, it, false) }
             setOngoing(true)
             setShowWhen(false)
             setCategory(NotificationCompat.CATEGORY_SERVICE)
@@ -323,13 +335,18 @@ class ScreenLookupService : Service() {
             // duplicate setup callbacks and reject unmappable single-app captures.
             override fun onCapturedContentResize(width: Int, height: Int) {
                 if (!liveMode) return
-                val size = captureSize()
-                if (size.width != width || size.height != height) {
-                    live?.stop()
-                    stopSelf()
-                } else if (virtualDisplay != null && size != virtualDisplaySize) {
-                    resizeVirtualDisplay(size)
-                }
+                resizeCheck?.let(mainHandler::removeCallbacks)
+                resizeCheck = Runnable {
+                    if (projection !== nextProjection) return@Runnable
+                    val size = captureSize()
+                    if (!captureMatchesDisplay(width, height, size.width, size.height)) {
+                        live?.stop()
+                        stopSelf()
+                    } else if (virtualDisplay != null && size != virtualDisplaySize) {
+                        overlayController?.dismiss()
+                        resizeVirtualDisplay(size)
+                    }
+                }.also { mainHandler.postDelayed(it, 350) }
             }
         }
         nextProjection.registerCallback(callback, mainHandler)
@@ -390,7 +407,7 @@ class ScreenLookupService : Service() {
         imageReader = newReader
         virtualDisplaySize = size
         live?.attach(newReader)
-        oldReader?.close()
+        if (oldReader != null) mainHandler.postDelayed({ oldReader.close() }, 500)
     }
 
     private fun captureFromButton() {
@@ -858,32 +875,15 @@ class ScreenLookupService : Service() {
         projection = null
     }
 
-    private fun captureSize(): CaptureSize = resolveCaptureSize()
-
-    private fun resolveCaptureSize(): CaptureSize {
+    private fun captureSize(): CaptureSize {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            try {
-                val display = getSystemService<DisplayManager>()
-                    ?.getDisplay(Display.DEFAULT_DISPLAY)
-                if (display != null) {
-                    val wm = createDisplayContext(display)
-                        .createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null)
-                        .getSystemService<WindowManager>()
-                    val bounds = wm?.currentWindowMetrics?.bounds
-                    if (bounds != null && bounds.width() > 0 && bounds.height() > 0) {
-                        return CaptureSize(bounds.width(), bounds.height())
-                    }
-                }
-            } catch (_: Exception) {}
+            val bounds = windowManager.maximumWindowMetrics.bounds
+            return CaptureSize(bounds.width(), bounds.height())
         }
-        if (liveMode) {
-            val size = android.graphics.Point()
-            @Suppress("DEPRECATION")
-            windowManager.defaultDisplay.getRealSize(size)
-            return CaptureSize(size.x, size.y)
-        }
-        val metrics = resources.displayMetrics
-        return CaptureSize(metrics.widthPixels, metrics.heightPixels)
+        val size = android.graphics.Point()
+        @Suppress("DEPRECATION")
+        windowManager.defaultDisplay.getRealSize(size)
+        return CaptureSize(size.x, size.y)
     }
 
     private fun Intent.getProjectionIntent(): Intent? {

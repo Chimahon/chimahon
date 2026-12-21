@@ -33,11 +33,14 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.getSystemService
 import eu.kanade.presentation.theme.TachiyomiTheme
 import eu.kanade.tachiyomi.R
+import eu.kanade.tachiyomi.data.ocr.ModelDownloader
 import eu.kanade.tachiyomi.ui.base.activity.BaseActivity
 import eu.kanade.tachiyomi.util.view.setComposeContent
-import tachiyomi.core.common.i18n.stringResource as contextStringResource
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.i18n.stringResource
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.get
+import tachiyomi.core.common.i18n.stringResource as contextStringResource
 
 class ScreenLookupPermissionActivity : BaseActivity() {
 
@@ -112,6 +115,15 @@ class ScreenLookupPermissionActivity : BaseActivity() {
     private fun requestProjection() {
         if (projectionRequested) return
         if (live) {
+            if (!Injekt.get<ModelDownloader>().isPaddleDownloaded) {
+                android.app.AlertDialog.Builder(this)
+                    .setTitle(R.string.live_reading_title)
+                    .setMessage(R.string.live_models_required)
+                    .setPositiveButton(android.R.string.ok) { _, _ -> finish() }
+                    .setOnCancelListener { finish() }
+                    .show()
+                return
+            }
             val connected = LiveTouchService.connected != null
             android.app.AlertDialog.Builder(this)
                 .setTitle(R.string.live_reading_title)
