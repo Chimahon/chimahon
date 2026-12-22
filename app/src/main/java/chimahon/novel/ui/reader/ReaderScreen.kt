@@ -97,7 +97,6 @@ fun ReaderScreen(
     var activeSheet by remember { mutableStateOf<ActiveSheet?>(null) }
     var isSliderPreviewing by remember { mutableStateOf(false) }
     var isAdjustingTapZone by remember { mutableStateOf(false) }
-    var tappedImageUri by remember { mutableStateOf<String?>(null) }
     var selectionAction by remember {
         mutableStateOf<SelectionActionState?>(null)
     }
@@ -448,7 +447,7 @@ fun ReaderScreen(
                                 selectionAction = null
                                 if (viewModel.einkRefreshOnScroll) einkRefreshHost.triggerScroll()
                             },
-                            onImageTapped = { uri -> tappedImageUri = uri },
+                            onImageTapped = { uri -> viewModel.tappedImageUri = uri },
                         )
                     }
 
@@ -767,7 +766,8 @@ fun ReaderScreen(
         }
 
         // Full-screen zoomable image viewer for novel illustrations
-        tappedImageUri?.let { uri ->
+        val readyViewModel = (loadState as? ReaderLoadState.Ready)?.viewModel
+        readyViewModel?.tappedImageUri?.let { uri ->
             NovelImageViewer(
                 imageUri = uri,
                 readerBackgroundColor = currentSettings.backgroundColor,
@@ -779,7 +779,7 @@ fun ReaderScreen(
                 onOcrLookupRequested = onImageOcrLookupRequested,
                 isPopupActive = isPopupActive,
                 onDismissPopupRequested = onDismissPopupRequested,
-                onDismiss = { tappedImageUri = null },
+                onDismiss = { readyViewModel.tappedImageUri = null },
             )
         }
     }

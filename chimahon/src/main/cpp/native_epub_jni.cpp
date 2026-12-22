@@ -1105,6 +1105,42 @@ Java_chimahon_nativeepub_NativeEpub_caretAt(JNIEnv*, jclass, jlong handle, jint 
 // Fragments are in reading order, so this follows the writing mode without
 // the caller knowing it. Returns -1 at the page ends.
 
+// Every character on a page in reading order, without ruby, for the lookup
+// cursor: source offset, code point, 1 if the text does not continue from the
+// previous one, then x, y, w, h.
+JNIEXPORT jfloatArray JNICALL
+Java_chimahon_nativeepub_NativeEpub_glyphs(JNIEnv* env, jclass, jlong handle, jint page) {
+  try {
+    auto* doc = from_doc(handle);
+    if (page < 0 || page >= doc->pages) return env->NewFloatArray(0);
+    std::vector<jfloat> values;
+    const epub::Fragment* previous = nullptr;
+    bool crossed_ruby = false;
+    const auto& fragments = doc->page_layouts[std::size_t(page)].fragments;
+    for (std::size_t i = 0; i < fragments.size(); ++i) {
+      const auto& f = fragments[i];
+      if (f.ruby) { crossed_ruby = true; continue; }
+      if (f.source_end <= f.source_begin || f.text.empty()) continue;
+      const bool at_ruby = crossed_ruby || (i + 1 < fragments.size() && fragments[i + 1].ruby);
+      const bool starts_run = !previous || previous->block != f.block ||
+          (!at_ruby && previous->source_end != f.source_begin);
+      std::size_t length = 1;
+      const char32_t code_point = epub::decode_utf8_at(f.text, 0, length);
+      for (const double value : {double(f.source_begin), double(code_point), starts_run ? 1.0 : 0.0,
+                                 f.bounds.x, f.bounds.y, f.bounds.width, f.bounds.height}) {
+        values.push_back(jfloat(value));
+      }
+      previous = &f;
+      crossed_ruby = false;
+    }
+    auto result = env->NewFloatArray(jsize(values.size()));
+    if (result) env->SetFloatArrayRegion(result, 0, jsize(values.size()), values.data());
+    return result;
+  } catch (const std::exception&) {
+    return env->NewFloatArray(0);
+  }
+}
+
 // Highlight/selection boxes for a source range on one page: x, y, w, h floats.
 JNIEXPORT jfloatArray JNICALL
 Java_chimahon_nativeepub_NativeEpub_selectionRects(JNIEnv* env, jclass, jlong handle, jint page,

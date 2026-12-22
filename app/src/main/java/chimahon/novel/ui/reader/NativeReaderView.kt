@@ -37,6 +37,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -44,6 +47,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import chimahon.nativeepub.LongPressGate
 import chimahon.nativeepub.NativeEpub
 import chimahon.novel.data.epub.EpubBook
+import eu.kanade.tachiyomi.ui.controller.ControllerPreferences
+import eu.kanade.tachiyomi.ui.controller.CursorGlyph
+import eu.kanade.tachiyomi.ui.controller.TextCursorTarget
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -51,6 +57,8 @@ import org.json.JSONObject
 import java.io.File
 import java.nio.ByteBuffer
 import kotlin.math.abs
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.get
 
 // â”€â”€â”€ The native alternative to ReaderWebView â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 //
@@ -109,7 +117,10 @@ fun NativeReaderView(
     }
 
     DisposableEffect(session) {
-        onDispose { scope.launch(Dispatchers.IO) { session.close() } }
+        onDispose {
+            session.detachCursor()
+            scope.launch(Dispatchers.IO) { session.close() }
+        }
     }
 
     // Chapter index / progress from the bridge drive layout+restore, exactly
@@ -355,6 +366,7 @@ private class NativeReaderSession(private val appContext: Context) {
         this.onSelectionActionsRequested = onSelectionActionsRequested
         this.onSelectionCleared = onSelectionCleared
         this.storedHighlights = viewModel.highlights
+        bridge.cursorTarget = cursorTarget
         continuous = settings.continuousMode
         prevContinuousMode = continuous
         page.pagedView.selectionListener = object : NativePageView.SelectionListener {
@@ -966,6 +978,8 @@ private class NativeReaderSession(private val appContext: Context) {
         hsv.visibility = if (vertical) View.VISIBLE else View.GONE
         updateScrollWindow(scrollCurrentPage)
         val target = scrollCurrentPage
+        cursorPage = target
+        bridge?.onTextChanged?.invoke()
         val installToken = layoutToken.get()
         val intraX = (pendingIntraFraction * contentWidth).toInt()
         val intraY = (pendingIntraFraction * contentHeight).toInt()
@@ -1086,6 +1100,7 @@ private class NativeReaderSession(private val appContext: Context) {
 
     private fun onScrollVisible() {
         onScrollMoved()
+        bridge?.onTextScrolled?.invoke()
         if (!suppressPageTurned) {
             pinnedRestorePos = null
             if (popupActive) onDismissPopupRequested()
@@ -1668,6 +1683,7 @@ private class NativeReaderSession(private val appContext: Context) {
         if (doc == 0L) return
         val page1 = target.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
         pageIndex = page1
+        if (attempt == 0) bridge?.onTextChanged?.invoke()
         val token = ++pagedRenderToken
         // Snapshot sizes with the doc: a relayout landing between queue and
         // render must not change the expected buffer size under this render.
@@ -1912,15 +1928,15 @@ private class NativeReaderSession(private val appContext: Context) {
         }
     }
 
-    /** Tap lookup: forward phrase, strict hit. */
-    private fun tryTapLookup(x: Float, y: Float): Boolean {
+    /** Tap lookup: forward phrase, strict hit. [toggle] closes the popup when its own word is tapped. */
+    private fun tryTapLookup(x: Float, y: Float, toggle: Boolean = true): Boolean {
         if (documentHandle == 0L) return false
         val mode = if (scanWholeWord) 2 else 1
         val packed = NativeEpub.wordAt(documentHandle, pageIndex, x - marginX, y - marginY, mode)
         if (packed == -1L) return false
         val b = (packed shr 32).toInt()
         val e = packed.toInt()
-        if (!selectionShowHandles && selBegin >= 0 && b >= selBegin && b < selEnd) {
+        if (toggle && !selectionShowHandles && selBegin >= 0 && b >= selBegin && b < selEnd) {
             clearSelection()
             onDismissPopupRequested()
             return true
@@ -1930,19 +1946,19 @@ private class NativeReaderSession(private val appContext: Context) {
         selectionShowHandles = false
         // Highlight appears at final bounds.
         page?.setSelection(emptyList(), null)
-        page?.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+        if (toggle) page?.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
         selectionEnd(fromLookup = true)
         return true
     }
 
-    private fun tryScrollTapLookup(page: Int, x: Float, y: Float): Boolean {
+    private fun tryScrollTapLookup(page: Int, x: Float, y: Float, toggle: Boolean = true): Boolean {
         if (documentHandle == 0L) return false
         val mode = if (scanWholeWord) 2 else 1
         val packed = NativeEpub.wordAt(documentHandle, page, x, y, mode)
         if (packed == -1L) return false
         val b = (packed shr 32).toInt()
         val e = packed.toInt()
-        if (!selectionShowHandles && selBegin >= 0 && b >= selBegin && b < selEnd) {
+        if (toggle && !selectionShowHandles && selBegin >= 0 && b >= selBegin && b < selEnd) {
             clearSelection()
             onDismissPopupRequested()
             return true
@@ -1954,7 +1970,7 @@ private class NativeReaderSession(private val appContext: Context) {
         selectionShowHandles = false
         // Delayed highlight until final bounds (see tryTapLookup).
         for ((_, view) in scrollPageViews) view.clearSelectionVisuals()
-        this.page?.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+        if (toggle) this.page?.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
         selectionEndScroll(page, fromLookup = true)
         return true
     }
@@ -2517,6 +2533,88 @@ private class NativeReaderSession(private val appContext: Context) {
         }
         view.setSelection(rects, handles)
     }
+
+    // The page whose text the controller's cursor walks through. In continuous mode it can differ
+    // from the page at the center of the screen.
+    private var cursorPage = 0
+
+    private val cursorTarget = object : TextCursorTarget {
+        override val page get() = loadedSpine to pageIndex
+
+        override val viewport: Rect
+            get() = container?.let { windowRect(it, Rect(0f, 0f, it.width.toFloat(), it.height.toFloat())) } ?: Rect.Zero
+
+        override fun glyphs(): List<CursorGlyph> {
+            val raw = synchronized(lock) {
+                if (documentHandle == 0L) return emptyList()
+                NativeEpub.glyphs(documentHandle, if (continuous) cursorPage else pageIndex)
+            }
+            var afterSpace = false
+            return buildList {
+                for (i in raw.indices step 7) {
+                    val codePoint = raw[i + 1].toInt()
+                    if (Character.isWhitespace(codePoint)) {
+                        afterSpace = true
+                        continue
+                    }
+                    val rect = Rect(Offset(raw[i + 3], raw[i + 4]), Size(raw[i + 5], raw[i + 6]))
+                    val startsRun = afterSpace || raw[i + 2] != 0f
+                    add(CursorGlyph(raw[i].toLong(), codePoint, rect, vertical, startsRun = startsRun))
+                    afterSpace = false
+                }
+            }
+        }
+
+        override fun toWindow(rect: Rect): Rect = if (continuous) {
+            scrollSlots[cursorPage]?.let { windowRect(it, rect) } ?: Rect.Zero
+        } else {
+            this@NativeReaderSession.page?.let {
+                windowRect(it, rect.translate(marginX.toFloat(), marginY.toFloat()))
+            } ?: Rect.Zero
+        }
+
+        override fun reveal(rect: Rect) {
+            if (!continuous) return
+            val shown = viewport
+            val at = toWindow(rect)
+            val dx = minOf(0f, at.left - shown.left - marginX) + maxOf(0f, at.right - shown.right + marginX)
+            val dy = minOf(0f, at.top - shown.top - marginY) + maxOf(0f, at.bottom - shown.bottom + marginY)
+            // Not a manual scroll, which would close the popup.
+            suppressPageTurned = true
+            if (vertical) hScrollView?.scrollBy(dx.toInt(), 0) else scrollView?.scrollBy(0, dy.toInt())
+            suppressPageTurned = false
+        }
+
+        override fun lookup(glyph: CursorGlyph) {
+            val at = glyph.rect.center
+            if (continuous) {
+                tryScrollTapLookup(cursorPage, at.x, at.y, toggle = false)
+            } else {
+                tryTapLookup(at.x + marginX, at.y + marginY, toggle = false)
+            }
+        }
+
+        override fun turnPage(forward: Boolean) {
+            if (continuous) scrollCurrentPage = cursorPage
+            if (forward) turnForward() else turnBackward()
+            if (continuous && cursorPage != scrollCurrentPage) {
+                cursorPage = scrollCurrentPage
+                bridge?.onTextChanged?.invoke()
+            }
+        }
+    }
+
+    private fun windowRect(view: View, rect: Rect): Rect {
+        val at = IntArray(2)
+        view.getLocationInWindow(at)
+        return rect.translate(at[0].toFloat(), at[1].toFloat())
+    }
+
+    fun detachCursor() {
+        if (bridge?.cursorTarget !== cursorTarget) return
+        bridge?.cursorTarget = null
+        bridge?.onTextChanged?.invoke()
+    }
 }
 
 // â”€â”€â”€ The page view (gestures ported from the standalone reader) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -2903,17 +3001,22 @@ private class NativePageView(context: Context) : View(context) {
 // switch; the session only toggles visibility and rebuilds the slots.
 
 private class NativeReaderContainer(context: Context) : FrameLayout(context) {
+    // The first D-pad press after a touch would focus the scroll view, which jumps to its start.
+    private val scrollsWithDpad = !Injekt.get<ControllerPreferences>().enabled().get()
+
     val pagedView: NativePageView = NativePageView(context)
     val scrollView: ScrollView = ScrollView(context).apply {
         isFillViewport = true
         overScrollMode = OVER_SCROLL_NEVER
         isVerticalScrollBarEnabled = false
+        isFocusable = scrollsWithDpad
         visibility = View.GONE
     }
     val horizontalScroll: HorizontalScrollView = HorizontalScrollView(context).apply {
         isFillViewport = true
         overScrollMode = OVER_SCROLL_NEVER
         isHorizontalScrollBarEnabled = false
+        isFocusable = scrollsWithDpad
         visibility = View.GONE
     }
     val verticalPages: LinearLayout = LinearLayout(context).apply {

@@ -457,4 +457,24 @@
     <string name="novel_progress_percentage">Percentage</string>
     <string name="novel_progress_speed">Speed</string>
     <string name="novel_progress_time_left">Time left</string>
+    <string name="pref_category_controller">Controller and keyboard</string>
+    <string name="pref_controller_summary">Lookup cursor, button bindings</string>
+    <string name="pref_controller_enabled">Use a controller or keyboard</string>
+    <string name="pref_controller_enabled_summary">Move a cursor over text and look up words with buttons. While off, buttons keep turning pages as before</string>
+    <string name="pref_controller_cursor">Cursor</string>
+    <string name="pref_controller_cursor_style">Style</string>
+    <string name="pref_controller_cursor_highlight">Highlight</string>
+    <string name="pref_controller_cursor_underline">Underline</string>
+    <string name="pref_controller_cursor_box">Box</string>
+    <string name="pref_controller_cursor_whole_word">Mark the whole word</string>
+    <string name="pref_controller_cursor_turns_pages">Turn pages with the cursor</string>
+    <string name="pref_controller_cursor_turns_pages_summary">Moving past the first or last character goes to the previous or next page</string>
+    <string name="pref_controller_lookup_while_moving">Look up while moving</string>
+    <string name="pref_controller_lookup_while_moving_summary">While the popup is open, it follows the cursor</string>
+    <string name="pref_controller_start">Start position</string>
+    <string name="pref_controller_start_estimated">Estimated from reading speed</string>
+    <string name="pref_controller_start_first">First character</string>
+    <string name="pref_controller_start_middle">Middle character</string>
+    <string name="pref_controller_fallback_speed">Reading speed</string>
+    <string name="pref_controller_fallback_speed_summary">Characters per hour, used until there are reading statistics</string>
 </resources>
