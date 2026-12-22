@@ -43,5 +43,6 @@ object DictionaryCore {
     external fun nearestCharRange(handle: Long, source: Int, x: Float, y: Float): IntArray?
     external fun sourceBounds(handle: Long, source: Int): IntArray?
     external fun rangeRects(handle: Long, source: Int, startOffset: Int, endOffset: Int): FloatArray
+    external fun bodyCharacters(handle: Long, source: Int): FloatArray
     external fun rangeText(handle: Long, source: Int, startOffset: Int, endOffset: Int): String?
 }

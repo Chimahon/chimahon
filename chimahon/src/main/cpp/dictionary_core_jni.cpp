@@ -854,6 +854,23 @@ extern "C" JNIEXPORT jfloatArray JNICALL Java_chimahon_renderer_DictionaryCore_r
     return nullptr;
 }
 
+extern "C" JNIEXPORT jfloatArray JNICALL Java_chimahon_renderer_DictionaryCore_bodyCharacters(
+    JNIEnv *env, jobject, jlong handle, jint source) {
+    try {
+        auto &d = object<Drawing>(handle);
+        if (!d.plan) throw std::invalid_argument("Missing drawing plan");
+        float *characters = nullptr;
+        size_t count = 0;
+        const int status = dc_body_characters(d.plan.get(), static_cast<uint32_t>(source), &characters, &count);
+        if (status < 0) throw std::runtime_error("Body characters failed");
+        auto result = env->NewFloatArray(static_cast<jsize>(count));
+        if (result && count > 0) env->SetFloatArrayRegion(result, 0, static_cast<jsize>(count), characters);
+        dc_selection_rects_destroy(characters);
+        return result;
+    } catch (const std::exception &e) { failure(env, e.what()); }
+    return nullptr;
+}
+
 extern "C" JNIEXPORT jstring JNICALL Java_chimahon_renderer_DictionaryCore_rangeText(
     JNIEnv *env, jobject, jlong handle, jint source, jint start_offset, jint end_offset) {
     try {

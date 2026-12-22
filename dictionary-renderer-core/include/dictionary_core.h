@@ -104,6 +104,9 @@ DC_API int dc_source_bounds(dc_drawing_plan *plan, uint32_t source,
 /* Merged line highlight rectangles [x, y, w, h, ...] for UTF-16 range [start, end). */
 DC_API int dc_range_rects(dc_drawing_plan *plan, uint32_t source, uint32_t start_offset,
                           uint32_t end_offset, float **rects, size_t *count);
+/* Every selectable character as [UTF-16 offset, code point, context, x, y, w, h, ...].
+ * Free with dc_selection_rects_destroy. */
+DC_API int dc_body_characters(dc_drawing_plan *plan, uint32_t source, float **characters, size_t *count);
 /* Plain UTF-16 text across non-annotation contexts for UTF-16 range [start, end). */
 DC_API int dc_range_text(dc_drawing_plan *plan, uint32_t source, uint32_t start_offset,
                          uint32_t end_offset, uint16_t **text, size_t *length);

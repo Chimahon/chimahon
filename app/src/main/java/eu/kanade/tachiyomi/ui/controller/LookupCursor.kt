@@ -34,6 +34,9 @@ interface TextCursorTarget {
     /** Opens or updates the dictionary popup for the text at [glyph]. */
     fun lookup(glyph: CursorGlyph)
 
+    /** False if [glyphs] is all the text there is. */
+    val hasMorePages: Boolean get() = true
+
     /** Must lead to [LookupCursor.onTextChanged] once the new page is there. */
     fun turnPage(forward: Boolean)
 }
@@ -54,6 +57,9 @@ class LookupCursor(
     /** Split into words only when a word is needed, and once per page. */
     private var words: WordIndex? = null
     val visible get() = index in glyphs.indices
+
+    /** The character it is on. */
+    val glyph get() = glyphs.getOrNull(index)
 
     /** Visible, or waiting for text to show up on. */
     val active get() = visible || landing != null
@@ -100,6 +106,12 @@ class LookupCursor(
             else -> return false
         }
         return true
+    }
+
+    /** Goes to the first character that [matches], if there is one. */
+    fun moveTo(matches: (CursorGlyph) -> Boolean) {
+        val next = glyphs.indexOfFirst(matches)
+        if (next >= 0) goTo(next, forward = true, lookup = false) { null }
     }
 
     fun hide() {
@@ -225,7 +237,7 @@ class LookupCursor(
 
     private fun goTo(next: Int?, forward: Boolean, lookup: Boolean, landing: (old: Int?) -> Int?) {
         if (next == null) {
-            if (preferences.cursorTurnsPages().get()) turnPage(forward, lookup, landing)
+            if (target()?.hasMorePages == true && preferences.cursorTurnsPages().get()) turnPage(forward, lookup, landing)
             return
         }
         index = next

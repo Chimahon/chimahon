@@ -1,7 +1,10 @@
 package eu.kanade.tachiyomi.ui.controller
 
 /** What buttons can do inside a dictionary popup. */
-fun interface PopupControls {
+interface PopupControls {
+    /** The popup itself, or the cursor or selection inside its definitions. */
+    val situation: Situation
+
     /** Returns false if the action is not the popup's. */
     fun perform(action: ControllerAction, direction: Direction?): Boolean
 }

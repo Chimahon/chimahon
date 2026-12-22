@@ -276,16 +276,22 @@ void dc_source_text_destroy(uint16_t *text) { std::free(text); }
 
 namespace {
 
+/* The non-annotation context of an offset, or -1. */
 template <typename View>
-bool is_body_offset(const View &view, uint32_t source, uint32_t offset) {
+int64_t body_context(const View &view, uint32_t source, uint32_t offset) {
     for (size_t i = 0; i < view.context_count; ++i) {
         const auto &context = view.contexts[i];
         if (context.source != source || (context.annotation & 1) != 0)
             continue;
         if (offset >= context.start && offset < context.start + context.count)
-            return true;
+            return static_cast<int64_t>(i);
     }
-    return false;
+    return -1;
+}
+
+template <typename View>
+bool is_body_offset(const View &view, uint32_t source, uint32_t offset) {
+    return body_context(view, source, offset) >= 0;
 }
 
 uint32_t next_char_offset(const uint16_t *text, size_t text_count, uint32_t offset) {
@@ -428,6 +434,41 @@ int dc_range_rects(dc_drawing_plan *plan, uint32_t source, uint32_t start_offset
         return 1;
     std::memcpy(storage, out.data(), out.size() * sizeof(float));
     *rects = storage;
+    *count = out.size();
+    return 1;
+}
+
+int dc_body_characters(dc_drawing_plan *plan, uint32_t source, float **characters, size_t *count) {
+    if (characters)
+        *characters = nullptr;
+    if (count)
+        *count = 0;
+    if (!plan || !characters || !count)
+        return 1;
+    const auto view = dc_drawing_plan_view(plan);
+    if (source >= view.source_count || !view.text)
+        return 0;
+    const auto &item = view.sources[source];
+    std::vector<float> out;
+    out.reserve(static_cast<size_t>(item.hit_count) * 7);
+    for (uint32_t i = item.first_hit; i < item.first_hit + item.hit_count; ++i) {
+        const auto &hit = view.hits[i];
+        const int64_t context = body_context(view, source, hit.offset);
+        if (context < 0 || hit.offset >= view.text_count)
+            continue;
+        uint32_t code_point = view.text[hit.offset];
+        if (next_char_offset(view.text, view.text_count, hit.offset) == hit.offset + 2)
+            code_point = 0x10000 + ((code_point - 0xD800) << 10) + (view.text[hit.offset + 1] - 0xDC00);
+        out.insert(out.end(), {static_cast<float>(hit.offset), static_cast<float>(code_point),
+                               static_cast<float>(context), hit.x, hit.y, hit.width, hit.height});
+    }
+    if (out.empty())
+        return 0;
+    auto *storage = static_cast<float *>(std::malloc(out.size() * sizeof(float)));
+    if (!storage)
+        return 1;
+    std::memcpy(storage, out.data(), out.size() * sizeof(float));
+    *characters = storage;
     *count = out.size();
     return 1;
 }

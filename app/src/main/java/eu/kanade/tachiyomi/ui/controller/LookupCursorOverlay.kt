@@ -9,6 +9,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -34,6 +35,7 @@ fun LookupCursorOverlay(cursor: LookupCursor, preferences: ControllerPreferences
     Spacer(
         Modifier
             .fillMaxSize()
+            .clipToBounds()
             .onGloballyPositioned { origin = it.positionInWindow() }
             .drawBehind {
                 val line = 3.dp.toPx()

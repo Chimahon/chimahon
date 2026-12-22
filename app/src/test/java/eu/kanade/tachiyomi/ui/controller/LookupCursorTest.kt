@@ -107,6 +107,7 @@ class LookupCursorTest {
     private class Surface(vararg val pages: List<CursorGlyph>) : TextCursorTarget {
         lateinit var cursor: LookupCursor
         var current = 0
+        override var hasMorePages = true
         val lookups = mutableListOf<Char>()
         override var progress: Float? = null
         override val page get() = current
@@ -340,5 +341,28 @@ class LookupCursorTest {
         strip.scrolled = 120f
         cursor.onTextChanged(reveal = false)
         strip.scrolled shouldBe 120f
+    }
+
+    @Test
+    fun `it goes where it is sent, and stays put if there is no such place`() {
+        val cursor = cursor(Surface(text("abc", "def")))
+        cursor.perform(ControllerAction.CURSOR_SHOW, null)
+        cursor.moveTo { it.codePoint == 'e'.code }
+        cursor.glyph?.codePoint shouldBe 'e'.code
+        cursor.moveTo { it.codePoint == 'x'.code }
+        cursor.glyph?.codePoint shouldBe 'e'.code
+    }
+
+    @Test
+    fun `it stops at the end of a text without pages, and stays there when more text shows up`() {
+        val all = text("ab", "cd")
+        val surface = Surface(all.take(2), all).apply { hasMorePages = false }
+        val cursor = cursor(surface)
+        cursor.perform(ControllerAction.CURSOR_SHOW, null)
+        repeat(2) { cursor.perform(ControllerAction.CURSOR_MOVE, Direction.RIGHT) }
+        surface.current shouldBe 0
+        surface.current = 1
+        cursor.onTextChanged()
+        cursor.at() shouldBe Offset(10f, 0f)
     }
 }

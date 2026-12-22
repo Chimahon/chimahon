@@ -64,6 +64,19 @@ public data class NativeGlossaryHit(val lookup: String? = null, val disclosure: 
     internal var pressBounds: android.graphics.RectF? = null
 }
 
+/**
+ * One character of a document.
+ *
+ * @param surface tells apart texts that cannot be selected together
+ * @param offset its place in that text, in UTF-16 units
+ * @param run changes where the text does not go on, such as in the next list item
+ */
+public class NativeGlossaryCharacter(val surface: Int, val offset: Int, val codePoint: Int, val run: Int,
+    val bounds: android.graphics.RectF) {
+    /** Where the next character starts. */
+    val end: Int get() = offset + Character.charCount(codePoint)
+}
+
 public class NativeGlossaryDocument(
     val nodes: List<StructuredNode>,
     val css: ParsedCss,
@@ -92,6 +105,10 @@ public class NativeGlossaryDocument(
             is NativeCommandSurface -> item.text
             else -> null
         } }.joinToString("\n")
+    }
+    /** Every character that can be looked up or selected, in reading order. */
+    val characters: List<NativeGlossaryCharacter> by lazy {
+        items.flatMapIndexed { index, item -> (item as? NativeCommandSurface)?.characters(index).orEmpty() }
     }
     fun hit(x: Float, y: Float): NativeGlossaryHit? {
         for (item in items.asReversed()) {

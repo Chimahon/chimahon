@@ -107,11 +107,13 @@ public fun NativeDocumentContent(document: NativeGlossaryDocument, dictionary: S
     modifier: Modifier = Modifier, onLongAction: ((StructuredNode.Element) -> Unit)? = null,
     onKanjiLookup: ((String) -> Unit)? = null, onRecursiveLookup: ((NativeGlossaryHit) -> Unit)? = null,
     onDetails: ((NativeGlossaryDetails) -> Unit)? = null, onTextSelectionChanged: ((String?) -> Unit)? = null,
-    onSelectionControllerChanged: ((NativeSelectionController?) -> Unit)? = null) {
+    onSelectionControllerChanged: ((NativeSelectionController?) -> Unit)? = null,
+    onView: ((NativeGlossaryView) -> Unit)? = null) {
     val selection = LocalNativeRecursiveSelection.current
     if (document.images.isEmpty()) {
         AndroidView(modifier = modifier, factory = { createNativeGlossaryView(it, document) }, update = {
             it.bind(document, dictionary, onLookup, onAction, onLongAction, onKanjiLookup, onRecursiveLookup, selection, onDetails, onTextSelectionChanged, onSelectionControllerChanged)
+            onView?.invoke(it)
         })
         return
     }
@@ -119,6 +121,7 @@ public fun NativeDocumentContent(document: NativeGlossaryDocument, dictionary: S
     Layout(modifier = modifier, content = {
         AndroidView(factory = { createNativeGlossaryView(it, document) }, update = {
             it.bind(document, dictionary, onLookup, onAction, onLongAction, onKanjiLookup, onRecursiveLookup, selection, onDetails, onTextSelectionChanged, onSelectionControllerChanged)
+            onView?.invoke(it)
         })
         document.images.forEach { image ->
             val props = image.source.attributes.properties

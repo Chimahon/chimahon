@@ -78,6 +78,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
@@ -89,7 +90,9 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -101,6 +104,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalDensity
 import java.util.IdentityHashMap
+import java.util.Locale
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -114,6 +118,7 @@ import chimahon.diagnostics.LookupProfiler
 import chimahon.renderer.DictionaryCore
 import eu.kanade.tachiyomi.ui.controller.ControllerAction
 import eu.kanade.tachiyomi.ui.controller.ControllerPreferences
+import eu.kanade.tachiyomi.ui.controller.Direction
 import eu.kanade.tachiyomi.ui.controller.PopupControls
 import eu.kanade.tachiyomi.ui.controller.definitionStop
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
@@ -608,12 +613,22 @@ fun DictionaryEntryCompose(
         }
         /* Mirrors `DictionaryRenderer.navigate`: the entry closest to the viewport top is current,
            then the target entry is aligned to the viewport start with the configured behavior. */
-        fun currentEntry(): Int? = popupListState.layoutInfo.visibleItemsInfo.minByOrNull { abs(it.offset) }?.index
+        val latestPlan = rememberUpdatedState(effectivePlan)
+        val latestLocale = rememberUpdatedState(Locale.forLanguageTag(activeProfile.languageCode))
+        val controllerPreferences = remember { Injekt.get<ControllerPreferences>() }
+        val definitions = remember(popupListState) {
+            DefinitionCursor(controllerPreferences, scrollScope, { latestLocale.value }, popupListState) {
+                latestPlan.value.nativeCards
+            }
+        }
+        fun currentEntry(): Int? = definitions.entry
+            ?: popupListState.layoutInfo.visibleItemsInfo.minByOrNull { abs(it.offset) }?.index
         val entryNavigator: (Int) -> Unit = remember(popupListState, scrollScope, scrollBehavior) {
             { delta ->
                 scrollScope.launch {
                     val count = popupListState.layoutInfo.totalItemsCount
                     val target = currentEntry()?.plus(delta)?.coerceIn(0, count - 1) ?: return@launch
+                    definitions.follow(target)
                     if (scrollBehavior == DictionaryPreferences.SCROLL_INSTANT) {
                         popupListState.scrollToItem(target)
                     } else {
@@ -622,52 +637,64 @@ fun DictionaryEntryCompose(
                 }
             }
         }
-        val shownDocuments = remember(popupListState) { mutableMapOf<Int, NativeGlossaryDocument>() }
-        val controls = PopupControls { action, _ ->
-            val instant = scrollBehavior == DictionaryPreferences.SCROLL_INSTANT
-            fun scrollScreen(direction: Int) = scrollScope.launch {
-                val percent = Injekt.get<ControllerPreferences>().popupScrollPercent().get()
-                val step = direction * popupListState.layoutInfo.viewportSize.height * percent / 100f
-                if (instant) popupListState.scrollBy(step) else popupListState.animateScrollBy(step)
-            }
-            fun goToDefinition(forward: Boolean) = scrollScope.launch {
-                val (entry, top) = definitionStop(
-                    entry = popupListState.firstVisibleItemIndex,
-                    scrolled = popupListState.firstVisibleItemScrollOffset,
-                    forward = forward,
-                    entries = popupListState.layoutInfo.totalItemsCount,
-                ) { entry ->
-                    val document = shownDocuments[entry] ?: effectivePlan.nativeCards.getOrNull(entry)?.initial
-                    document?.definitionTops.orEmpty()
-                } ?: return@launch
-                if (instant) popupListState.scrollToItem(entry, top) else popupListState.animateScrollToItem(entry, top)
-            }
-            when (action) {
-                ControllerAction.POPUP_SCROLL_UP -> scrollScreen(-1)
-                ControllerAction.POPUP_SCROLL_DOWN -> scrollScreen(1)
-                ControllerAction.ENTRY_PREV -> entryNavigator(-1)
-                ControllerAction.ENTRY_NEXT -> entryNavigator(1)
-                ControllerAction.DEFINITION_PREV -> goToDefinition(forward = false)
-                ControllerAction.DEFINITION_NEXT -> goToDefinition(forward = true)
-                ControllerAction.ANKI_ADD -> {
-                    val card = currentEntry()?.let(effectivePlan.nativeCards::getOrNull)
-                    val expression = card?.card?.expression
-                    // What the card's own button allows.
-                    val allowed = expression != null && expression !in pendingAnkiExpressions &&
-                        (expression !in existingExpressions || activeProfile.ankiDupAction != "prevent")
-                    if (onAnkiLookup == null) {
-                        context.toast(MR.strings.anki_not_configured)
-                    } else if (allowed) {
-                        onAnkiLookup(card.card.resultIndex, null, historyCardStates?.get(card.index)?.selected, null, false)
-                    }
+        val controls = object : PopupControls {
+            override val situation get() = definitions.situation
+
+            override fun perform(action: ControllerAction, direction: Direction?): Boolean {
+                val instant = scrollBehavior == DictionaryPreferences.SCROLL_INSTANT
+                fun scrollScreen(direction: Int) = scrollScope.launch {
+                    val percent = controllerPreferences.popupScrollPercent().get()
+                    val step = direction * popupListState.layoutInfo.viewportSize.height * percent / 100f
+                    if (instant) popupListState.scrollBy(step) else popupListState.animateScrollBy(step)
+                    definitions.followScroll()
                 }
-                else -> return@PopupControls false
+                fun goToDefinition(forward: Boolean) = scrollScope.launch {
+                    val (entry, top) = definitionStop(
+                        entry = popupListState.firstVisibleItemIndex,
+                        scrolled = popupListState.firstVisibleItemScrollOffset,
+                        forward = forward,
+                        entries = popupListState.layoutInfo.totalItemsCount,
+                    ) { entry -> definitions.document(entry)?.definitionTops.orEmpty() } ?: return@launch
+                    if (instant) popupListState.scrollToItem(entry, top) else popupListState.animateScrollToItem(entry, top)
+                }
+                when (action) {
+                    ControllerAction.POPUP_SCROLL_UP -> scrollScreen(-1)
+                    ControllerAction.POPUP_SCROLL_DOWN -> scrollScreen(1)
+                    ControllerAction.ENTRY_PREV -> entryNavigator(-1)
+                    ControllerAction.ENTRY_NEXT -> entryNavigator(1)
+                    ControllerAction.DEFINITION_PREV -> goToDefinition(forward = false)
+                    ControllerAction.DEFINITION_NEXT -> goToDefinition(forward = true)
+                    ControllerAction.ANKI_ADD, ControllerAction.DEF_SELECTION_CONFIRM_ANKI -> {
+                        val card = currentEntry()?.let(effectivePlan.nativeCards::getOrNull)
+                        // The same limits as for the card's own button.
+                        when (card?.card?.expression) {
+                            null, in pendingAnkiExpressions -> Unit
+                            in existingExpressions if activeProfile.ankiDupAction == "prevent" ->
+                                context.toast(MR.strings.anki_card_exists)
+                            else -> onAnkiLookup?.invoke(
+                                card.card.resultIndex,
+                                null,
+                                historyCardStates?.get(card.index)?.selected,
+                                definitions.views[card.index]?.selectedText,
+                                false,
+                            ) ?: context.toast(MR.strings.anki_not_configured)
+                        }
+                        definitions.cancelSelection()
+                    }
+                    else -> return definitions.perform(action, direction)
+                }
+                return true
             }
-            true
         }
         val latestControls = rememberUpdatedState(controls)
         DisposableEffect(onControlsReady) {
-            onControlsReady { action, direction -> latestControls.value.perform(action, direction) }
+            onControlsReady(
+                object : PopupControls {
+                    override val situation get() = latestControls.value.situation
+                    override fun perform(action: ControllerAction, direction: Direction?) =
+                        latestControls.value.perform(action, direction)
+                },
+            )
             onDispose { onControlsReady(null) }
         }
         /* renderer.js: while paginated, touchmove is cancelled (no free drag) and wheel events
@@ -776,16 +803,23 @@ fun DictionaryEntryCompose(
                 }
                 else -> {
                     val activeChrome = effectivePlan.chromeStyle ?: resolvedChrome
+                    val listPadding = PaddingValues(
+                        start = (activeChrome.entriesPadLeftDp ?: 4f).dp,
+                        end = (activeChrome.entriesPadRightDp ?: 12f).dp,
+                        top = (activeChrome.entriesPadTopDp ?: 4f).dp,
+                        bottom = (activeChrome.entriesPadBottomDp ?: 12f).dp,
+                    )
+                    val listLeft = with(LocalDensity.current) {
+                        listPadding.calculateLeftPadding(LocalLayoutDirection.current).toPx()
+                    }
                     LazyColumn(
-                        modifier = Modifier.fillMaxSize().then(listInputModifier),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .onGloballyPositioned { definitions.origin = it.positionInWindow() + Offset(listLeft, 0f) }
+                            .then(listInputModifier),
                         state = popupListState,
                         userScrollEnabled = !paginatedScrolling,
-                        contentPadding = PaddingValues(
-                            start = (activeChrome.entriesPadLeftDp ?: 4f).dp,
-                            end = (activeChrome.entriesPadRightDp ?: 12f).dp,
-                            top = (activeChrome.entriesPadTopDp ?: 4f).dp,
-                            bottom = (activeChrome.entriesPadBottomDp ?: 12f).dp,
-                        ),
+                        contentPadding = listPadding,
                     ) {
                         items(count = effectivePlan.nativeCards.size, key = { "native-card-$it" },
                             contentType = { "native-card" }) { index ->
@@ -801,9 +835,10 @@ fun DictionaryEntryCompose(
                                 },
                                 onSelectionControllerChanged = onSelectionControllerChanged,
                                 cardStates = historyCardStates,
-                                shownDocuments = shownDocuments)
+                                definitions = definitions)
                         }
                     }
+                    if (controllerPreferences.enabled().get()) definitions.Overlay()
                 }
         }
             // renderer.js `renderFloatingNav`: fixed bottom-right, 40dp circles 12dp apart.

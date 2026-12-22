@@ -71,6 +71,14 @@ internal class NativePortableDrawing(handle: Long) {
     }
 
     @Synchronized
+    fun bodyCharacters(source: Int): FloatArray {
+        val handle = allocation.handle.get()
+        check(handle != 0L) { "Portable document is closed" }
+        try { return DictionaryCore.bodyCharacters(handle, source) }
+        finally { fence() }
+    }
+
+    @Synchronized
     fun rangeText(source: Int, startOffset: Int, endOffset: Int): String {
         val handle = allocation.handle.get()
         check(handle != 0L) { "Portable document is closed" }

@@ -86,7 +86,9 @@ import eu.kanade.tachiyomi.ui.dictionary.compose.GlossTab
 import eu.kanade.tachiyomi.ui.dictionary.compose.LocalNativeRecursiveSelection
 import eu.kanade.tachiyomi.ui.dictionary.compose.NativeRecursiveSelection
 import eu.kanade.tachiyomi.ui.controller.ControllerAction
+import eu.kanade.tachiyomi.ui.controller.Direction
 import eu.kanade.tachiyomi.ui.controller.PopupControls
+import eu.kanade.tachiyomi.ui.controller.Situation
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.dictionary.getDictionaryColorScheme
 import eu.kanade.tachiyomi.ui.dictionary.resolveDictionaryTheme
@@ -1122,16 +1124,23 @@ fun OcrLookupPopup(
     var childControls by remember { mutableStateOf<PopupControls?>(null) }
     val latestDismiss = rememberUpdatedState { dismissPopup() }
     androidx.compose.runtime.DisposableEffect(Unit) {
-        onControlsReady { action, direction ->
-            when {
-                action == ControllerAction.POPUP_CLOSE || action == ControllerAction.LOOKUP_TOGGLE -> latestDismiss.value()
-                childPopupRequest != null -> return@onControlsReady childControls?.perform(action, direction) == true
-                action == ControllerAction.POPUP_BACK_OR_CLOSE ->
-                    if (lookupStackState.activeIndex > 0) onBack() else latestDismiss.value()
-                else -> return@onControlsReady entryControls?.perform(action, direction) == true
+        onControlsReady(object : PopupControls {
+            override val situation
+                get() = (if (childPopupRequest != null) childControls else entryControls)?.situation
+                    ?: Situation.DICTIONARY_POPUP
+
+            override fun perform(action: ControllerAction, direction: Direction?): Boolean {
+                when {
+                    action == ControllerAction.POPUP_CLOSE || action == ControllerAction.LOOKUP_TOGGLE ->
+                        latestDismiss.value()
+                    childPopupRequest != null -> return childControls?.perform(action, direction) == true
+                    action == ControllerAction.POPUP_BACK_OR_CLOSE ->
+                        if (lookupStackState.activeIndex > 0) onBack() else latestDismiss.value()
+                    else -> return entryControls?.perform(action, direction) == true
+                }
+                return true
             }
-            true
-        }
+        })
         onDispose { onControlsReady(null) }
     }
     // Same stability treatment for the ready callbacks crossing into both renderer branches:

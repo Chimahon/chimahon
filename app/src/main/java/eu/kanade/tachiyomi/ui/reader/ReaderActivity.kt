@@ -1346,7 +1346,7 @@ class ReaderActivity : BaseActivity() {
             preferences = controllerPreferences,
             situation = {
                 when {
-                    ocrPopupVisible -> Situation.DICTIONARY_POPUP
+                    ocrPopupVisible -> popupControls?.situation ?: Situation.DICTIONARY_POPUP
                     cursor.visible && !viewModel.state.value.menuVisible -> Situation.LOOKUP_CURSOR
                     else -> Situation.READER
                 }

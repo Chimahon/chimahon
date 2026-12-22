@@ -475,8 +475,7 @@ internal fun NativeTermCardContent(model: NativeTermCard, profile: AnkiProfile,
     onTextSelectionActiveChange: ((Boolean) -> Unit)? = null,
     onSelectionControllerChanged: ((NativeSelectionController?) -> Unit)? = null,
     cardStates: MutableMap<Int, NativeCardUiState>? = null,
-    /** Told what the card shows now, by index. */
-    shownDocuments: MutableMap<Int, NativeGlossaryDocument>? = null) {
+    definitions: DefinitionCursor? = null) {
     val persisted = remember(model, cardStates) { cardStates?.get(model.index) }
     var open by remember(model, cardStates) { mutableStateOf(persisted?.open ?: model.initiallyOpen) }
     var processDetails by remember(model, cardStates) { mutableStateOf(persisted?.processDetails ?: false) }
@@ -552,7 +551,7 @@ internal fun NativeTermCardContent(model: NativeTermCard, profile: AnkiProfile,
         ready = result.first
         document = result.second
     }
-    androidx.compose.runtime.SideEffect { shownDocuments?.put(model.index, document) }
+    LaunchedEffect(document) { definitions?.onShown(model.index, document) }
     val sink = rememberUpdatedState(onRecursiveLookup)
     val lookup = remember(model) { { text: String -> sink.value?.invoke(text, null, null, null, null, "term"); Unit } }
     Box(Modifier.fillMaxWidth()) {
@@ -594,7 +593,8 @@ internal fun NativeTermCardContent(model: NativeTermCard, profile: AnkiProfile,
                 selectedText = text
                 onTextSelectionActiveChange?.invoke(!text.isNullOrEmpty())
             },
-            onSelectionControllerChanged = onSelectionControllerChanged)
+            onSelectionControllerChanged = onSelectionControllerChanged,
+            onView = { definitions?.views?.put(model.index, it) })
         val headHeight = with(model.layout.density) { model.documents.getValue(model.pieces.first().nodes).height.toDp() }
         val chromeStyle = model.chromeStyle
         val btnSize = (chromeStyle.actionBtnSizeDp ?: 28f).dp

@@ -1303,7 +1303,8 @@ class PlayerActivity : BaseActivity() {
             inPlayer = true,
             situation = {
                 when {
-                    subtitleLookup.request != null -> Situation.DICTIONARY_POPUP
+                    subtitleLookup.request != null ->
+                        subtitleLookup.popupControls?.situation ?: Situation.DICTIONARY_POPUP
                     menuShown -> Situation.APP
                     cursor.active -> Situation.PLAYER_LOOKUP_CURSOR
                     else -> Situation.PLAYER

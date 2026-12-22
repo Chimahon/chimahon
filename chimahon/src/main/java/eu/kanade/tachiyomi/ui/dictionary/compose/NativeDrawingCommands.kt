@@ -95,6 +95,18 @@ internal class NativeCommandSurface(
         }
     }
 
+    /** The characters to stand on, as part of the [surface]th text of a document. */
+    fun characters(surface: Int): List<NativeGlossaryCharacter> {
+        val flat = drawing.bodyCharacters(source)
+        return (0 until flat.size / 7).map { index ->
+            fun value(at: Int) = flat[index * 7 + at]
+            val left = x + value(3) * scale
+            val top = y + value(4) * scale
+            NativeGlossaryCharacter(surface, offset = value(0).toInt(), codePoint = value(1).toInt(),
+                run = value(2).toInt(), bounds = RectF(left, top, left + value(5) * scale, top + value(6) * scale))
+        }.sortedBy { it.offset }
+    }
+
     fun rangeText(startOffset: Int, endOffset: Int): String =
         drawing.rangeText(source, startOffset, endOffset)
 

@@ -171,13 +171,14 @@ val DefaultBindings: ControllerBindings = mapOf(
         ControllerAction.DEF_CURSOR_MOVE to dpad,
         ControllerAction.DEF_WORD_PREV to press(KeyEvent.KEYCODE_BUTTON_X),
         ControllerAction.DEF_WORD_NEXT to press(KeyEvent.KEYCODE_BUTTON_Y),
-        ControllerAction.DEF_LOOKUP_RECURSIVE to press(KeyEvent.KEYCODE_BUTTON_A),
+        ControllerAction.DEF_LOOKUP_RECURSIVE to press(KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_ENTER),
         ControllerAction.DEF_SELECTION_TOGGLE to press(KeyEvent.KEYCODE_BUTTON_START),
         ControllerAction.DEF_CURSOR_EXIT to press(KeyEvent.KEYCODE_BUTTON_B),
     ),
     Situation.DEFINITION_SELECTION to mapOf(
         ControllerAction.DEF_SELECTION_EXTEND to dpad,
-        ControllerAction.DEF_SELECTION_CONFIRM_ANKI to press(KeyEvent.KEYCODE_BUTTON_SELECT, KeyEvent.KEYCODE_BUTTON_A),
+        ControllerAction.DEF_SELECTION_CONFIRM_ANKI to
+            press(KeyEvent.KEYCODE_BUTTON_SELECT, KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_ENTER),
         ControllerAction.DEF_SELECTION_CANCEL to press(KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_BUTTON_START),
     ),
     Situation.PLAYER to mapOf(

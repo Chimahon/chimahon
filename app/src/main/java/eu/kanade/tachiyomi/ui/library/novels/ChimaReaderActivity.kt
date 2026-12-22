@@ -306,7 +306,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
             preferences = controllerPreferences,
             situation = {
                 when {
-                    popupVisible -> Situation.DICTIONARY_POPUP
+                    popupVisible -> popupControls?.situation ?: Situation.DICTIONARY_POPUP
                     cursor.visible && !inMenu -> Situation.LOOKUP_CURSOR
                     else -> Situation.READER
                 }
