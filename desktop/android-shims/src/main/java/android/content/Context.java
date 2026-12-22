@@ -110,6 +110,7 @@ public class Context {
     public static final String MEDIA_PROJECTION_SERVICE = "media_projection";
     public static final String DOWNLOAD_SERVICE = "download";
     public static final String LOCALE_SERVICE = "locale";
+    public static final String BIOMETRIC_SERVICE = "biometric";
     public static final int MODE_PRIVATE = 0;
     public static final int CONTEXT_INCLUDE_CODE = 0x00000001;
     public static final int CONTEXT_IGNORE_SECURITY = 0x00000002;
@@ -126,6 +127,7 @@ public class Context {
     private final android.app.job.JobScheduler mJobScheduler = new android.app.job.JobScheduler();
     private final android.media.projection.MediaProjectionManager mMediaProjectionManager = new android.media.projection.MediaProjectionManager();
     private final android.app.LocaleManager mLocaleManager = new android.app.LocaleManager();
+    private final android.hardware.biometrics.BiometricManager mBiometricManager = new android.hardware.biometrics.BiometricManager();
     public Object getSystemService(String name) {
         if (NOTIFICATION_SERVICE.equals(name)) return android.app.NotificationManagerHolder.get();
         if (ACTIVITY_SERVICE.equals(name)) return mActivityManager;
@@ -141,6 +143,7 @@ public class Context {
         if (JOB_SCHEDULER_SERVICE.equals(name)) return mJobScheduler;
         if (MEDIA_PROJECTION_SERVICE.equals(name)) return mMediaProjectionManager;
         if (LOCALE_SERVICE.equals(name)) return mLocaleManager;
+        if (BIOMETRIC_SERVICE.equals(name)) return mBiometricManager;
         return null;
     }
     @SuppressWarnings("unchecked")
@@ -159,6 +162,7 @@ public class Context {
         if (serviceClass == android.app.job.JobScheduler.class) return (T) mJobScheduler;
         if (serviceClass == android.media.projection.MediaProjectionManager.class) return (T) mMediaProjectionManager;
         if (serviceClass == android.app.LocaleManager.class) return (T) mLocaleManager;
+        if (serviceClass == android.hardware.biometrics.BiometricManager.class) return (T) mBiometricManager;
         return null;
     }
 
