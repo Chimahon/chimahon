@@ -3,6 +3,7 @@ package eu.kanade.tachiyomi.ui.controller
 import android.graphics.Bitmap
 import android.graphics.Color
 import androidx.core.net.toUri
+import androidx.preference.PreferenceManager
 import androidx.test.platform.app.InstrumentationRegistry
 import chimahon.DictionaryRepository
 import chimahon.HoshiDicts
@@ -67,7 +68,11 @@ class ControllerFixtures : ExternalResource() {
         addDictionary()
     }
 
-    override fun after() = undo.forEach { it() }
+    override fun after() {
+        undo.forEach { it() }
+        // The process is killed after the last test, with the settings not written yet.
+        PreferenceManager.getDefaultSharedPreferences(context).edit().commit()
+    }
 
     private fun <T> Preference<T>.use(value: T) {
         val old = if (isSet()) get() else null

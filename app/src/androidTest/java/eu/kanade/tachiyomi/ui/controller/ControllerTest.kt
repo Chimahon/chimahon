@@ -213,6 +213,8 @@ class ControllerTest {
             assertEquals("The screen should stay open", false, activity!!.isFinishing)
         } finally {
             instrumentation.runOnMainSync { activity?.finishAndRemoveTask() }
+            // It saves the position while it closes, into the files that are removed next.
+            poll { activity?.isDestroyed != false }
         }
     }
 
