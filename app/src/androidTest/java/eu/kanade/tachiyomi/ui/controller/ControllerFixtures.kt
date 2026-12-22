@@ -1,0 +1,194 @@
+package eu.kanade.tachiyomi.ui.controller
+
+import android.graphics.Bitmap
+import android.graphics.Color
+import androidx.core.net.toUri
+import androidx.test.platform.app.InstrumentationRegistry
+import chimahon.DictionaryRepository
+import chimahon.HoshiDicts
+import chimahon.anki.AnkiProfile
+import chimahon.dictionary.DictionaryCommitter
+import chimahon.dictionary.detectedTypes
+import chimahon.novel.data.BookImporter
+import chimahon.novel.data.BookStorage
+import eu.kanade.domain.base.BasePreferences
+import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
+import eu.kanade.tachiyomi.ui.reader.setting.ReaderOrientation
+import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.rules.ExternalResource
+import tachiyomi.core.common.preference.Preference
+import tachiyomi.domain.chapter.model.Chapter
+import tachiyomi.domain.chapter.repository.ChapterRepository
+import tachiyomi.domain.manga.model.Manga
+import tachiyomi.domain.manga.repository.MangaRepository
+import tachiyomi.domain.novel.repository.NovelRepository
+import tachiyomi.domain.storage.service.StorageManager
+import tachiyomi.domain.storage.service.StoragePreferences
+import tachiyomi.source.local.LocalSource
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.get
+import java.io.File
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+/** A small book, manga, video and dictionary. Afterwards, the app is as it was before the test. */
+class ControllerFixtures : ExternalResource() {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val context = instrumentation.targetContext
+    private val folder = File(context.getExternalFilesDir(null), NAME)
+    private val undo = ArrayDeque<() -> Unit>()
+
+    val preferences: ControllerPreferences = Injekt.get()
+
+    override fun before() {
+        folder.deleteRecursively()
+        folder.mkdirs()
+        undo.addFirst { folder.deleteRecursively() }
+        preferences.run {
+            enabled().use(true)
+            cursorStart().use(CursorStart.FIRST_CHARACTER)
+            listOf(cursorTurnsPages(), lookupWhileMoving()).forEach { it.use(true) }
+            bindings().use(emptyMap())
+        }
+        Injekt.get<BasePreferences>().shownOnboardingFlow().use(true)
+        Injekt.get<ReaderPreferences>().run {
+            ocrOverlayEnabled().use(true)
+            // In landscape, two pages are side by side.
+            defaultOrientationType().use(ReaderOrientation.LOCKED_PORTRAIT.flagValue)
+        }
+        Injekt.get<DictionaryPreferences>().run {
+            rawActiveProfileId().use("")
+            rawProfiles().use("[]")
+            profileStore.saveProfiles(listOf(AnkiProfile.createDefault().copy(enabledDictionaries = setOf(NAME))))
+        }
+        addDictionary()
+    }
+
+    override fun after() = undo.forEach { it() }
+
+    private fun <T> Preference<T>.use(value: T) {
+        val old = if (isSet()) get() else null
+        undo.addFirst { if (old == null) delete() else set(old) }
+        set(value)
+    }
+
+    private fun addDictionary() {
+        val words = listOf("猫" to "cat", "な" to "particle", "図書館" to "library 本を読む所", "本" to "book", "外" to "outside")
+        val terms = words.joinToString(",", "[", "]") { (word, meaning) -> """["$word","","","",1,["$meaning"],1,""]""" }
+        val zip = zip(
+            "dictionary.zip",
+            "index.json" to """{"title":"$NAME","format":3,"revision":"1"}""",
+            "term_bank_1.json" to terms,
+        )
+        val imported = File(folder, "dictionary").apply { mkdirs() }
+        val result = HoshiDicts.importDictionary(zip.path, imported.path)
+        val dictionaries = File(context.getExternalFilesDir(null), "dictionaries").apply { mkdirs() }
+        val report =
+            DictionaryCommitter.commit(imported.listFiles()!!.single(), dictionaries, NAME, result.detectedTypes())
+        Injekt.get<DictionaryRepository>().invalidateSession()
+        undo.addFirst {
+            report.writtenDir.deleteRecursively()
+            Injekt.get<DictionaryRepository>().invalidateSession()
+        }
+    }
+
+    /** Two chapters. Returns the folder it was imported to. */
+    fun book(): File = runBlocking {
+        fun chapter(text: String) =
+            """<html xmlns="http://www.w3.org/1999/xhtml"><head><title/></head><body><p>$text</p></body></html>"""
+        val epub = zip(
+            "book.epub",
+            "META-INF/container.xml" to """<container version="1.0"
+                xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile
+                full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>""",
+            "book.opf" to """<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
+                <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">$NAME</dc:identifier>
+                <dc:title>$NAME</dc:title><dc:language>ja</dc:language></metadata><manifest>
+                <item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>
+                <item id="c2" href="c2.xhtml" media-type="application/xhtml+xml"/></manifest>
+                <spine><itemref idref="c1"/><itemref idref="c2"/></spine></package>""",
+            "c1.xhtml" to chapter("猫は静かな図書館で本を読んでいた。".repeat(100)),
+            "c2.xhtml" to chapter("外では雨が降っている。"),
+        )
+        // Left from another test, it would open the book where that one stopped.
+        val novels = Injekt.get<NovelRepository>()
+        novels.getNovelByLocalFolder(NAME)?.let { novels.deleteNovel(it.id) }
+        val result = BookImporter.importEpub(context, epub.toUri())
+        val name = checkNotNull(result.metadata?.folder) { result.error.orEmpty() }
+        File(BookStorage.getBooksDirectory(context), name).also { undo.addFirst { it.deleteRecursively() } }
+    }
+
+    /** A page with two text boxes, one without text, and one with a single box. Returns the manga and chapter. */
+    fun manga(): Pair<Long, Long> = runBlocking {
+        val storage = Injekt.get<StoragePreferences>().baseStorageDirectory()
+        storage.use(folder.toUri().toString())
+        withTimeout(5_000) {
+            while (Injekt.get<StorageManager>().getLocalSourceDirectory()?.filePath?.startsWith(folder.path) != true) {
+                delay(50)
+            }
+        }
+        val pages = listOf(
+            listOf(Triple(800, 200, "猫は静かな"), Triple(300, 200, "図書館で")),
+            emptyList(),
+            listOf(Triple(800, 200, "外では雨")),
+        )
+        val manga = File(folder, "local/$NAME")
+        val chapter = File(manga, "ch1").apply { mkdirs() }
+        val text = pages.mapIndexed { index, boxes ->
+            val image = "$index.png"
+            Bitmap.createBitmap(1000, 1500, Bitmap.Config.ARGB_8888).run {
+                eraseColor(Color.WHITE)
+                File(chapter, image).outputStream().use { compress(Bitmap.CompressFormat.PNG, 100, it) }
+            }
+            val blocks = boxes.joinToString { (x, y, line) ->
+                val right = x + 60
+                val bottom = y + 60 * line.length
+                """{"box":[$x,$y,$right,$bottom],"vertical":true,"font_size":60,"lines":["$line"],
+                    "lines_coords":[[[$x,$y],[$right,$y],[$right,$bottom],[$x,$bottom]]]}"""
+            }
+            """{"img_path":"$image","img_width":1000,"img_height":1500,"blocks":[$blocks]}"""
+        }
+        File(manga, "ch1.mokuro").writeText("""{"title":"$NAME","volume":"ch1","pages":$text}""")
+
+        val mangas = Injekt.get<MangaRepository>()
+        val row = Manga.create().copy(source = LocalSource.ID, url = NAME, ogTitle = NAME, initialized = true)
+        val mangaId = mangas.insertNetworkManga(listOf(row)).single().id
+        undo.addFirst { runBlocking { mangas.deleteManga(mangaId) } }
+        val chapters = listOf(Chapter.create().copy(mangaId = mangaId, url = "$NAME/ch1", name = "ch1"))
+        mangaId to Injekt.get<ChapterRepository>().addAll(chapters).single().id
+    }
+
+    /** A minute of grey with two subtitles. The player freezes on much smaller files. */
+    fun video(): File {
+        File(folder, "video.srt").writeText(
+            """
+            1
+            00:00:00,000 --> 00:00:30,000
+            猫は静かな図書館で本を読む
+
+            2
+            00:00:30,000 --> 00:00:59,000
+            外では雨が降っている
+            """.trimIndent(),
+        )
+        return File(folder, "video.mkv").apply {
+            outputStream().use { instrumentation.context.assets.open(name).copyTo(it) }
+        }
+    }
+
+    private fun zip(name: String, vararg files: Pair<String, String>) = File(folder, name).apply {
+        ZipOutputStream(outputStream()).use { zip ->
+            for ((path, text) in files) {
+                zip.putNextEntry(ZipEntry(path))
+                zip.write(text.toByteArray())
+            }
+        }
+    }
+
+    private companion object {
+        const val NAME = "ControllerTest"
+    }
+}

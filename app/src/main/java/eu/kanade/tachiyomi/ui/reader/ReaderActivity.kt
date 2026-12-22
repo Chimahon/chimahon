@@ -1347,7 +1347,7 @@ class ReaderActivity : BaseActivity() {
         )
     }
 
-    private val controller by lazy {
+    internal val controller by lazy {
         ControllerInput(
             preferences = controllerPreferences,
             situation = {

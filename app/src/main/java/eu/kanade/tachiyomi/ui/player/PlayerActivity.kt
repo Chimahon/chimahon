@@ -1258,7 +1258,7 @@ class PlayerActivity : BaseActivity() {
 
     private val subtitleLookup by lazy { SubtitleLookup(viewModel) }
 
-    private val cursor by lazy {
+    internal val cursor by lazy {
         val target = SubtitleCursorTarget(player, viewModel, subtitleLookup)
         LookupCursor(
             preferences = controllerPreferences,
@@ -1300,7 +1300,7 @@ class PlayerActivity : BaseActivity() {
             viewModel.dialogShown.value != Dialogs.None ||
             viewModel.ocrScreenshot.value != null
 
-    private val controller by lazy {
+    internal val controller by lazy {
         ControllerInput(
             preferences = controllerPreferences,
             inPlayer = true,

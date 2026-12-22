@@ -47,7 +47,6 @@ class LookupCursor(
     private val scope: CoroutineScope,
     private val locale: () -> Locale,
     private val charsPerHour: () -> Int,
-    private val now: () -> Long = SystemClock::uptimeMillis,
     private val target: () -> TextCursorTarget?,
 ) {
     private var glyphs by mutableStateOf(emptyList<CursorGlyph>())
@@ -64,7 +63,7 @@ class LookupCursor(
     /** Visible, or waiting for text to show up on. */
     val active get() = visible || landing != null
 
-    val timer = PageTimer(now)
+    val timer = PageTimer()
     private var timedPage: Any? = null
 
     /**
@@ -273,7 +272,7 @@ class LookupCursor(
     /** Looks up at once for a single step, but only where it stops while the button is held. */
     private fun lookupSoon() {
         if (!preferences.lookupWhileMoving().get()) return
-        val time = now()
+        val time = SystemClock.uptimeMillis()
         val held = time - movedAt < LOOKUP_DELAY_MS
         movedAt = time
         lookupJob?.cancel()
@@ -289,14 +288,15 @@ class LookupCursor(
 }
 
 /** How long the current page has been read, not counting the time menus or popups were open. */
-class PageTimer(private val now: () -> Long) {
+class PageTimer {
     private var counted = 0L
     private var since: Long? = null
+    private val now get() = SystemClock.uptimeMillis()
 
-    val elapsedMs get() = counted + (since?.let { now() - it } ?: 0)
+    val elapsedMs get() = counted + (since?.let { now - it } ?: 0)
 
     fun resume() {
-        since = since ?: now()
+        since = since ?: now
     }
 
     fun pause() {
@@ -306,6 +306,6 @@ class PageTimer(private val now: () -> Long) {
 
     fun restart() {
         counted = 0
-        since = since?.let { now() }
+        since = since?.let { now }
     }
 }

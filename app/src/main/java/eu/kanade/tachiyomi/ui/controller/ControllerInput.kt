@@ -15,10 +15,7 @@ import android.view.KeyEvent
 class ControllerInput(
     private val preferences: ControllerPreferences,
     private val inPlayer: Boolean = false,
-    private val schedule: (delayMs: Long, block: () -> Unit) -> Unit = { delayMs, block ->
-        Handler(Looper.getMainLooper()).postDelayed(block, delayMs)
-    },
-    private val situation: () -> Situation?,
+    internal val situation: () -> Situation?,
     private val perform: (ControllerAction, Direction?) -> Boolean,
 ) {
     /** A button that is down, with the bindings from when it went down: its action may change the situation. */
@@ -34,6 +31,7 @@ class ControllerInput(
         var firedAt = downAt
     }
 
+    private val handler = Handler(Looper.getMainLooper())
     private val held = LinkedHashMap<Int, Held>()
 
     /** Buttons that are down, but that were left to others. */
@@ -46,7 +44,7 @@ class ControllerInput(
         else -> false
     }
 
-    internal fun onDown(keyCode: Int, time: Long, repeatCount: Int = 0): Boolean {
+    private fun onDown(keyCode: Int, time: Long, repeatCount: Int = 0): Boolean {
         if (repeatCount == 0) {
             held.remove(keyCode)
             unused.remove(keyCode)
@@ -83,12 +81,13 @@ class ControllerInput(
             perform(combo.action, null)
         } else if (key.waits) {
             key.hold?.takeIf { it.fireOn() == HoldFireOn.THRESHOLD }?.let { hold ->
-                schedule(hold.holdMs()) {
+                val fire = Runnable {
                     if (held[keyCode] === key && !key.spent) {
                         key.spent = true
                         run(hold, keyCode)
                     }
                 }
+                handler.postDelayed(fire, hold.holdMs())
             }
         } else {
             val used = key.taps.firstOrNull { run(it, keyCode) }
@@ -102,7 +101,7 @@ class ControllerInput(
         return true
     }
 
-    internal fun onUp(keyCode: Int, time: Long, canceled: Boolean = false): Boolean {
+    private fun onUp(keyCode: Int, time: Long, canceled: Boolean): Boolean {
         // Android keeps the first D-pad press after a touch to itself, and only sends its release.
         if (keyCode !in held && keyCode !in unused && !canceled) onDown(keyCode, time)
         unused.remove(keyCode)

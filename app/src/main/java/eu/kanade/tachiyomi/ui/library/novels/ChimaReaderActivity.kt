@@ -292,7 +292,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
 
     private val controllerPreferences: ControllerPreferences by injectLazy()
 
-    private val cursor by lazy {
+    internal val cursor by lazy {
         LookupCursor(
             preferences = controllerPreferences,
             scope = lifecycleScope,
@@ -302,7 +302,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
         )
     }
 
-    private val controller by lazy {
+    internal val controller by lazy {
         ControllerInput(
             preferences = controllerPreferences,
             situation = {
