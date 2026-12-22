@@ -2559,7 +2559,7 @@ private class NativeReaderSession(private val appContext: Context) {
                     }
                     val rect = Rect(Offset(raw[i + 3], raw[i + 4]), Size(raw[i + 5], raw[i + 6]))
                     val startsRun = afterSpace || raw[i + 2] != 0f
-                    add(CursorGlyph(raw[i].toLong(), codePoint, rect, vertical, startsRun = startsRun))
+                    add(CursorGlyph(loadedSpine to raw[i], codePoint, rect, vertical, startsRun = startsRun))
                     afterSpace = false
                 }
             }

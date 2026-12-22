@@ -55,8 +55,11 @@ class LookupCursor(
     val timer = PageTimer(now)
     private var timedPage: Any? = null
 
-    /** Where to put the cursor when the page being turned to arrives. */
-    private var landing: (() -> Int)? = null
+    /**
+     * Where to put the cursor when the text being turned to arrives, or null if it is not there yet.
+     * Given where the cursor was, or null if another page took the place of that text.
+     */
+    private var landing: ((old: Int?) -> Int?)? = null
     private var lookupAfterLanding = false
     private var lookupJob: Job? = null
     private var movedAt = 0L
@@ -68,13 +71,21 @@ class LookupCursor(
             ControllerAction.CURSOR_MOVE -> move(direction ?: return false, lookup = false)
             ControllerAction.CURSOR_MOVE_AND_RELOOKUP -> move(direction ?: return false, lookup = true)
             ControllerAction.WORD_PREV -> if (visible) {
-                goTo(words().before(index), forward = false, lookup = false) { words().before(glyphs.size) ?: 0 }
+                goTo(words().before(index), forward = false, lookup = false) { old ->
+                    words().before(old ?: glyphs.size) ?: if (old == null) 0 else null
+                }
             }
             ControllerAction.WORD_NEXT -> if (visible) {
-                goTo(words().after(index), forward = true, lookup = false) { 0 }
+                goTo(words().after(index), forward = true, lookup = false) { old ->
+                    if (old == null) 0 else words().after(old)
+                }
             }
-            ControllerAction.PAGE_PREV_FOLLOW -> turnPage(forward = false, lookup = false) { 0 }
-            ControllerAction.PAGE_NEXT_FOLLOW -> turnPage(forward = true, lookup = false) { 0 }
+            ControllerAction.PAGE_PREV_FOLLOW, ControllerAction.PAGE_NEXT_FOLLOW -> {
+                val forward = action == ControllerAction.PAGE_NEXT_FOLLOW
+                turnPage(forward, lookup = false) { old ->
+                    if (old == null) 0 else onScreen().firstOrNull() ?: outOfView(forward)
+                }
+            }
             ControllerAction.LOOKUP_TOGGLE -> if (visible) target()?.lookup(glyphs[index])
             ControllerAction.CURSOR_HIDE -> hide()
             else -> return false
@@ -90,11 +101,15 @@ class LookupCursor(
 
     /** To be called when the reader itself turns a page without text, over which the cursor is waiting. */
     fun onPassingPage(forward: Boolean) {
-        if (landing != null) landing = { if (forward) 0 else glyphs.lastIndex }
+        if (landing != null) landing = { beyond(it, forward) }
     }
 
-    /** To be called when another page or layout is showing. */
-    fun onTextChanged() {
+    /**
+     * To be called when another page or layout is showing.
+     *
+     * @param reveal bring the cursor back into view, unless the reader may have moved away from it on purpose
+     */
+    fun onTextChanged(reveal: Boolean = true) {
         val target = target()
         timePage(target)
         if (!visible && landing == null) return
@@ -106,11 +121,12 @@ class LookupCursor(
             landing = landing ?: { 0 }
             return
         }
-        val land = landing
-        landing = null
-        index = land?.invoke() ?: glyphs.indexOfFirst { it.id == id }.coerceAtLeast(0)
-        target?.reveal(glyphs[index].rect)
-        if (land != null && lookupAfterLanding) lookupSoon()
+        val old = glyphs.indexOfFirst { it.id == id }.takeIf { it >= 0 }
+        val landed = landing?.invoke(old)
+        if (landed != null) landing = null
+        index = landed ?: old ?: onScreen().firstOrNull() ?: 0
+        if (reveal || landed != null) target?.reveal(glyphs[index].rect)
+        if (landed != null && lookupAfterLanding) lookupSoon()
     }
 
     /** To be called when the same text is somewhere else on screen. */
@@ -144,11 +160,34 @@ class LookupCursor(
 
     private fun words() = words ?: WordIndex(glyphs, locale()).also { words = it }
 
-    private fun show(): Boolean {
-        val target = target() ?: return false
-        load(target)
+    private fun onScreen(): List<Int> {
+        val target = target() ?: return emptyList()
         val viewport = target.viewport
-        val onScreen = glyphs.indices.filter { viewport.contains(target.toWindow(glyphs[it].rect).center) }
+        return glyphs.indices.filter { viewport.contains(target.toWindow(glyphs[it].rect).center) }
+    }
+
+    /** The nearest text further up or down, when there is none on screen. */
+    private fun outOfView(forward: Boolean): Int? {
+        val target = target() ?: return null
+        val viewport = target.viewport
+        fun place(index: Int) = target.toWindow(glyphs[index].rect)
+        return if (forward) {
+            glyphs.indices.firstOrNull { place(it).top >= viewport.bottom }
+        } else {
+            glyphs.indices.lastOrNull { place(it).bottom <= viewport.top }
+        }
+    }
+
+    /** The character next to [old], or the nearest one of a new page. */
+    private fun beyond(old: Int?, forward: Boolean): Int? = when {
+        old == null -> if (forward) 0 else glyphs.lastIndex
+        forward -> old + 1
+        else -> old - 1
+    }.takeIf { it in glyphs.indices }
+
+    private fun show(): Boolean {
+        load(target())
+        val onScreen = onScreen()
         if (onScreen.isEmpty()) return false
         val start = when (preferences.cursorStart().get()) {
             CursorStart.FIRST_CHARACTER -> 0
@@ -171,10 +210,10 @@ class LookupCursor(
         val forward = glyphs[index].isForward(direction)
         val next = glyphs.step(index, direction)
         if (next == null && !glyphs.isPageEdge(index, forward)) return
-        goTo(next, forward, lookup) { if (forward) 0 else glyphs.lastIndex }
+        goTo(next, forward, lookup) { beyond(it, forward) }
     }
 
-    private fun goTo(next: Int?, forward: Boolean, lookup: Boolean, landing: () -> Int) {
+    private fun goTo(next: Int?, forward: Boolean, lookup: Boolean, landing: (old: Int?) -> Int?) {
         if (next == null) {
             if (preferences.cursorTurnsPages().get()) turnPage(forward, lookup, landing)
             return
@@ -185,7 +224,7 @@ class LookupCursor(
         if (lookup) lookupSoon()
     }
 
-    private fun turnPage(forward: Boolean, lookup: Boolean, landing: () -> Int) {
+    private fun turnPage(forward: Boolean, lookup: Boolean, landing: (old: Int?) -> Int?) {
         this.landing = landing
         lookupAfterLanding = lookup
         target()?.turnPage(forward)

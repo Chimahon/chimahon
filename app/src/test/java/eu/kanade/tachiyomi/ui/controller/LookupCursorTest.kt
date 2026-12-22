@@ -19,14 +19,22 @@ import java.util.Locale
 @OptIn(ExperimentalCoroutinesApi::class)
 class LookupCursorTest {
 
+    private var texts = 0
+
     /** Lines of 10x10 characters. Vertical lines go from right to left. */
-    private fun text(vararg lines: String, vertical: Boolean = false, block: Int = 0, at: Offset = Offset.Zero) =
-        lines.flatMapIndexed { line, text ->
+    private fun text(
+        vararg lines: String,
+        vertical: Boolean = false,
+        block: Int = 0,
+        at: Offset = Offset.Zero,
+    ): List<CursorGlyph> {
+        val textId = texts++
+        return lines.flatMapIndexed { line, text ->
             text.mapIndexedNotNull { i, char ->
                 if (char == ' ') return@mapIndexedNotNull null
                 val position = if (vertical) Offset(-20f * line, 10f * i) else Offset(10f * i, 20f * line)
                 CursorGlyph(
-                    id = block * 10_000L + line * 100 + i,
+                    id = Triple(textId, line, i),
                     codePoint = char.code,
                     rect = Rect(at + position, Size(10f, 10f)),
                     vertical = vertical,
@@ -35,6 +43,7 @@ class LookupCursorTest {
                 )
             }
         }
+    }
 
     private fun List<CursorGlyph>.walk(from: Char, vararg directions: Direction): Char? {
         val start = indexOfFirst { it.codePoint == from.code }
@@ -114,17 +123,42 @@ class LookupCursorTest {
         }
     }
 
+    /** Pages below each other: scrolling on keeps the text that was there. */
+    private class Strip(var text: List<CursorGlyph>) : TextCursorTarget {
+        lateinit var cursor: LookupCursor
+        var scrolled = 0f
+        override val page get() = null
+        override val viewport = Rect(0f, 0f, 100f, 100f)
+        override fun glyphs() = text.map {
+            CursorGlyph(it.id, it.codePoint, it.rect.translate(0f, -scrolled), it.vertical, it.block)
+        }
+        override fun toWindow(rect: Rect) = rect
+        override fun reveal(rect: Rect) = scrollBy(minOf(0f, rect.top) + maxOf(0f, rect.bottom - 100f))
+        override fun lookup(glyph: CursorGlyph) = Unit
+        override fun turnPage(forward: Boolean) = scrollBy(if (forward) 80f else -80f)
+        private fun scrollBy(distance: Float) {
+            if (distance == 0f) return
+            scrolled += distance
+            cursor.onTextChanged(reveal = false)
+        }
+    }
+
     private val scope = TestScope(UnconfinedTestDispatcher())
     private var time = 0L
 
-    private fun cursor(surface: Surface, vararg preferences: InMemoryPreference<*>) = LookupCursor(
+    private fun cursor(surface: TextCursorTarget, vararg preferences: InMemoryPreference<*>) = LookupCursor(
         preferences = ControllerPreferences(InMemoryPreferenceStore(sequenceOf(*preferences))),
         scope = scope,
         locale = { Locale.ENGLISH },
         charsPerHour = { 0 },
         now = { time },
         target = { surface },
-    ).also { surface.cursor = it }
+    ).also {
+        when (surface) {
+            is Surface -> surface.cursor = it
+            is Strip -> surface.cursor = it
+        }
+    }
 
     private fun LookupCursor.at() = rects(wholeWord = false).singleOrNull()?.topLeft
 
@@ -233,5 +267,51 @@ class LookupCursorTest {
         }
         scope.advanceTimeBy(1000)
         surface.lookups.shouldContainExactly('b', 'e')
+    }
+
+    @Test
+    fun `in a strip it goes on to the next text once that is there`() {
+        val first = text("ab")
+        val second = text("cd", block = 1, at = Offset(0f, 300f))
+        val strip = Strip(first)
+        val cursor = cursor(strip)
+        cursor.perform(ControllerAction.CURSOR_SHOW, null)
+        repeat(2) { cursor.perform(ControllerAction.CURSOR_MOVE, Direction.RIGHT) }
+        strip.scrolled shouldBe 80f
+        cursor.at() shouldBe Offset(10f, -80f)
+        strip.text = first + second
+        cursor.onTextChanged(reveal = false)
+        cursor.at() shouldBe Offset(0f, 90f)
+        cursor.perform(ControllerAction.CURSOR_MOVE, Direction.LEFT)
+        cursor.at() shouldBe Offset(10f, 0f)
+    }
+
+    @Test
+    fun `turning a page in a strip goes to the text that comes into view`() {
+        val strip = Strip(
+            text("ab") + text("cd", block = 1, at = Offset(0f, 150f)) + text("ef", block = 2, at = Offset(0f, 400f)),
+        )
+        val cursor = cursor(strip)
+        cursor.perform(ControllerAction.CURSOR_SHOW, null)
+        cursor.perform(ControllerAction.PAGE_NEXT_FOLLOW, null)
+        cursor.at() shouldBe Offset(0f, 70f)
+        // Nothing in view after 160: as far as the next text.
+        cursor.perform(ControllerAction.PAGE_NEXT_FOLLOW, null)
+        strip.scrolled shouldBe 310f
+        cursor.at() shouldBe Offset(0f, 90f)
+        // And nothing after 230 on the way back.
+        cursor.perform(ControllerAction.PAGE_PREV_FOLLOW, null)
+        strip.scrolled shouldBe 150f
+        cursor.at() shouldBe Offset(10f, 0f)
+    }
+
+    @Test
+    fun `scrolling away does not pull the page back to the cursor`() {
+        val strip = Strip(text("ab") + text("cd", block = 1, at = Offset(0f, 150f)))
+        val cursor = cursor(strip)
+        cursor.perform(ControllerAction.CURSOR_SHOW, null)
+        strip.scrolled = 120f
+        cursor.onTextChanged(reveal = false)
+        strip.scrolled shouldBe 120f
     }
 }

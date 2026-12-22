@@ -70,6 +70,8 @@ class OcrSubsamplingImageView(
 
     var dismissHandledInThisGesture = false
 
+    private var drawnAt: RectF? = null
+
     // Text paint for rendering OCR text
     private val textPaint = TextPaint().apply {
         isAntiAlias = true
@@ -108,6 +110,13 @@ class OcrSubsamplingImageView(
         // Guard 2: no host or OCR disabled
         val host = ocrHost ?: return
         if (!host.ocrEnabled) return
+
+        // Panning and zooming only take effect here.
+        val place = getLineRect(OcrLineGeometry(0f, 0f, 1f, 1f), 1f, 1f)
+        if (place != drawnAt) {
+            drawnAt = place
+            post { host.onOcrMoved?.invoke() }
+        }
 
         // Guard 3: no blocks to draw
         if (host.ocrBlocks.isEmpty()) return

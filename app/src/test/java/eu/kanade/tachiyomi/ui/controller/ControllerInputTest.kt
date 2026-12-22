@@ -224,4 +224,31 @@ class ControllerInputTest {
             inputs shouldBe inputs.distinct()
         }
     }
+
+    @Test
+    fun `a release without a press counts as a press`() {
+        input().onUp(KEYCODE_DPAD_LEFT, 0) shouldBe true
+        fired.shouldContainExactly(ControllerAction.CURSOR_SHOW_OR_PAGE_TURN to Direction.LEFT)
+    }
+
+    @Test
+    fun `a held button whose press was missed starts with its first repeat`() {
+        situation = Situation.LOOKUP_CURSOR
+        val input = input()
+        input.onDown(KEYCODE_DPAD_LEFT, 500, repeatCount = 1) shouldBe true
+        input.onDown(KEYCODE_DPAD_LEFT, 600, repeatCount = 2) shouldBe true
+        input.onUp(KEYCODE_DPAD_LEFT, 650) shouldBe true
+        fired.map { it.first }.shouldContainExactly(ControllerAction.CURSOR_MOVE, ControllerAction.CURSOR_MOVE)
+    }
+
+    @Test
+    fun `a button left to others stays theirs until it is released`() {
+        ignored = ControllerAction.entries.toSet()
+        val input = input()
+        input.onDown(KEYCODE_DPAD_LEFT, 0) shouldBe false
+        ignored = emptySet()
+        input.onDown(KEYCODE_DPAD_LEFT, 500, repeatCount = 1) shouldBe false
+        input.onUp(KEYCODE_DPAD_LEFT, 550) shouldBe false
+        input.onDown(KEYCODE_DPAD_LEFT, 600) shouldBe true
+    }
 }

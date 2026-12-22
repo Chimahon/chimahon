@@ -36,6 +36,9 @@ class ControllerInput(
 
     private val held = LinkedHashMap<Int, Held>()
 
+    /** Buttons that are down, but that were left to others. */
+    private val unused = HashSet<Int>()
+
     /** Returns true if the event was used. A button whose press was used also has its release used. */
     fun dispatch(event: KeyEvent): Boolean = when (event.action) {
         KeyEvent.ACTION_DOWN -> onDown(event.keyCode, event.eventTime, event.repeatCount)
@@ -44,15 +47,22 @@ class ControllerInput(
     }
 
     internal fun onDown(keyCode: Int, time: Long, repeatCount: Int = 0): Boolean {
-        if (repeatCount > 0) {
-            val key = held[keyCode] ?: return false
+        if (repeatCount == 0) {
+            held.remove(keyCode)
+            unused.remove(keyCode)
+        }
+        if (keyCode in unused) return false
+        return press(keyCode, time).also { if (!it) unused.add(keyCode) }
+    }
+
+    private fun press(keyCode: Int, time: Long): Boolean {
+        held[keyCode]?.let { key ->
             key.repeating?.takeIf { time - key.firedAt >= REPEAT_MS }?.let {
                 key.firedAt = time
                 run(it, keyCode)
             }
             return true
         }
-        held.remove(keyCode)
         if (!preferences.enabled().get()) return false
         val chain = situation()?.chain(inPlayer) ?: return false
         val bound = preferences.bindings().get().resolve(chain)
@@ -89,6 +99,9 @@ class ControllerInput(
     }
 
     internal fun onUp(keyCode: Int, time: Long, canceled: Boolean = false): Boolean {
+        // Android keeps the first D-pad press after a touch to itself, and only sends its release.
+        if (keyCode !in held && keyCode !in unused && !canceled) onDown(keyCode, time)
+        unused.remove(keyCode)
         val key = held.remove(keyCode) ?: return false
         if (key.spent || canceled) return true
         val hold = key.hold

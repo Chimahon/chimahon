@@ -9,12 +9,15 @@ import android.view.View
 import android.view.ViewGroup.LayoutParams
 import android.webkit.WebView
 import androidx.annotation.ColorInt
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.core.view.children
 import androidx.core.view.isGone
 import androidx.core.view.isVisible
 import androidx.viewpager.widget.ViewPager
 import chimahon.DictionaryRepository
 import chimahon.MediaInfo
+import com.davemorrissey.labs.subscaleview.SubsamplingScaleImageView
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.data.download.DownloadManager
 import eu.kanade.tachiyomi.ui.reader.ReaderActivity
@@ -23,6 +26,7 @@ import eu.kanade.tachiyomi.ui.reader.model.InsertPage
 import eu.kanade.tachiyomi.ui.reader.model.ReaderItem
 import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
 import eu.kanade.tachiyomi.ui.reader.model.ViewerChapters
+import eu.kanade.tachiyomi.ui.reader.viewer.OcrCursorTarget
 import eu.kanade.tachiyomi.ui.reader.viewer.OcrTextBlock
 import eu.kanade.tachiyomi.ui.reader.viewer.OcrPageRegion
 import eu.kanade.tachiyomi.ui.reader.viewer.Viewer
@@ -127,6 +131,34 @@ abstract class PagerViewer(
             }
         }
 
+    override val cursorTarget = object : OcrCursorTarget() {
+        private val holder get() = (currentPage as? ReaderPage)?.let(::getPageHolder)
+
+        override val page get() = currentPage
+
+        override val views get() = listOfNotNull(holder)
+
+        override val viewport get() = holder?.boundsInWindow() ?: Rect.Zero
+
+        override fun reveal(rect: Rect) {
+            val image = holder?.pageView as? SubsamplingScaleImageView ?: return
+            val distance = distanceTo(rect) / image.scale
+            val center = image.center ?: return
+            if (distance != Offset.Zero) {
+                image.setScaleAndCenter(image.scale, PointF(center.x + distance.x, center.y + distance.y))
+            }
+        }
+
+        override fun turnPage(forward: Boolean) {
+            val step = if (forward == (this@PagerViewer is R2LPagerViewer)) -1 else 1
+            val position = pager.currentItem + step
+            if (position !in 0 until adapter.count) return
+            holder?.dismissActiveOcrBlock()
+            // Not animated: a lookup that follows needs the text to be in its place.
+            pager.setCurrentItem(position, false)
+        }
+    }
+
     private val pagerListener = object : ViewPager.SimpleOnPageChangeListener() {
         override fun onPageSelected(position: Int) {
             // SY -->
@@ -136,6 +168,10 @@ abstract class PagerViewer(
                 activity.hideMenu()
             }
             onPageChange(position)
+        }
+
+        override fun onPageScrolled(position: Int, positionOffset: Float, positionOffsetPixels: Int) {
+            activity.cursor.onTextChanged(reveal = false)
         }
 
         override fun onPageScrollStateChanged(state: Int) {
@@ -288,6 +324,8 @@ abstract class PagerViewer(
                 is ReaderPage -> onReaderPageSelected(page, allowPreload, forward, pagePair.second != null)
                 is ChapterTransition -> onTransitionSelected(page)
             }
+            // The page is only in its place after this.
+            pager.post { activity.cursor.onTextChanged(reveal = false) }
         }
     }
 

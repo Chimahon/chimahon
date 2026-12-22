@@ -173,7 +173,7 @@ internal fun OcrTextBlock.extractLookupString(global: Int, wholeWord: Boolean): 
     return extractWholeWord(fullText, global, lineStart, lineEnd)
 }
 
-private fun isCjkOrKanaChar(ch: Char): Boolean {
+internal fun isCjkOrKanaChar(ch: Char): Boolean {
     val code = ch.code
     return code in 0x3005..0x3007 ||
         code in 0x3040..0x30FF ||

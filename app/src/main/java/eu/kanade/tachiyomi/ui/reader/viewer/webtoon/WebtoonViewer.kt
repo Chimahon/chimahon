@@ -10,7 +10,9 @@ import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.animation.LinearInterpolator
 import android.webkit.WebView
 import androidx.annotation.ColorInt
+import androidx.compose.ui.geometry.Rect
 import androidx.core.app.ActivityCompat
+import androidx.core.view.children
 import androidx.core.view.doOnLayout
 import androidx.core.view.isGone
 import androidx.core.view.isVisible
@@ -26,8 +28,10 @@ import eu.kanade.tachiyomi.ui.reader.model.ReaderChapter
 import eu.kanade.tachiyomi.ui.reader.model.ViewerChapters
 import eu.kanade.tachiyomi.ui.reader.viewer.webtoon.WebtoonPageHolder
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
+import eu.kanade.tachiyomi.ui.reader.viewer.OcrCursorTarget
 import eu.kanade.tachiyomi.ui.reader.viewer.OcrTextBlock
 import eu.kanade.tachiyomi.ui.reader.viewer.OcrPageRegion
+import eu.kanade.tachiyomi.ui.reader.viewer.ReaderPageImageView
 import eu.kanade.tachiyomi.ui.reader.viewer.Viewer
 import eu.kanade.tachiyomi.ui.reader.viewer.ViewerNavigation.NavigationRegion
 import kotlinx.coroutines.MainScope
@@ -139,6 +143,22 @@ class WebtoonViewer(
     /* [EXH] private */
     var currentPage: Any? = null
 
+    override val cursorTarget = object : OcrCursorTarget() {
+        override val page get() = currentPage
+
+        override val views get() = recycler.children.filterIsInstance<ReaderPageImageView>().toList()
+
+        override val viewport get() = frame.boundsInWindow()
+
+        override fun reveal(rect: Rect) {
+            recycler.scrollBy(0, (distanceTo(rect).y / recycler.scaleY).toInt())
+        }
+
+        override fun turnPage(forward: Boolean) {
+            recycler.scrollBy(0, if (forward) scrollDistance else -scrollDistance)
+        }
+    }
+
     private val threshold: Int =
         // KMK -->
         readerPreferences
@@ -166,8 +186,14 @@ class WebtoonViewer(
         }
         recycler.addOnScrollListener(
             object : RecyclerView.OnScrollListener() {
+                override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+                    // Or the page would jump back to the cursor later.
+                    if (newState == RecyclerView.SCROLL_STATE_DRAGGING) activity.cursor.hide()
+                }
+
                 override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
                     onScrolled()
+                    activity.cursor.onTextChanged(reveal = false)
 
                     if (dy != 0) {
                         activity.onReaderScroll()

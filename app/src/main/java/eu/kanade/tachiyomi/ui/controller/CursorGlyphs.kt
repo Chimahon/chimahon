@@ -14,7 +14,7 @@ import kotlin.math.abs
  * @param startsRun the text does not continue from the previous character
  */
 class CursorGlyph(
-    val id: Long,
+    val id: Any,
     val codePoint: Int,
     val rect: Rect,
     val vertical: Boolean,

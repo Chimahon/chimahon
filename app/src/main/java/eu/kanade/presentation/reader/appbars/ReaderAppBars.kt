@@ -25,6 +25,7 @@ import androidx.compose.material3.surfaceColorAtElevation
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import eu.kanade.presentation.reader.components.ChapterNavigator
@@ -133,6 +134,8 @@ fun ReaderAppBars(
                 ReaderTopBar(
                     modifier = Modifier
                         .background(backgroundColor)
+                        // The D-pad would only see this one big button, not those on it.
+                        .focusProperties { canFocus = false }
                         .clickable(onClick = onClickTopAppBar),
                     mangaTitle = mangaTitle,
                     chapterTitle = chapterTitle,

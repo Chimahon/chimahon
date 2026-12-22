@@ -152,6 +152,9 @@ open class ReaderPageImageView @JvmOverloads constructor(
     var onOcrLookup: ((String) -> Unit)? = null
     var onDismissOcrPopup: (() -> Unit)? = null
 
+    /** The OCR text is different, or somewhere else on screen. */
+    var onOcrMoved: (() -> Unit)? = null
+
     var onShowOcrPopup: (
         (
             lookupString: String,
@@ -771,6 +774,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
         ocrLayoutCache = null
         logcat { "OCR blocks attached: count=${blocks.size}" }
         (pageView as? SubsamplingScaleImageView)?.invalidate()
+        onOcrMoved?.invoke()
     }
 
     /** Converts the on-screen selection to the image space used by the existing OCR overlay. */
@@ -810,6 +814,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
         ocrLayoutCache = null
         ocrPopupLookupString = null
         onDismissOcrPopup?.invoke()
+        onOcrMoved?.invoke()
     }
 
     fun refineActiveOcrBlock(charCount: Int): RectF? {
@@ -957,39 +962,47 @@ open class ReaderPageImageView @JvmOverloads constructor(
             onDismissOcrPopup?.invoke()
             return true // Consume the tap so it doesn't trigger pagination/HUD
         }
-        
+
+        lookUpOcr(block, charOffset)
+        return true
+    }
+
+    /** Opens the dictionary popup for the text of [block] at [charOffset], or moves it there. */
+    internal fun lookUpOcr(block: OcrTextBlock, charOffset: Int) {
+        val ssiv = pageView as? SubsamplingScaleImageView ?: return
+        activeOcrBlock = block
         activeOcrCharOffset = charOffset
         activeOcrMatchedCount = 0 // Reset until dictionary matches
+        ssiv.invalidate()
         if (charOffset !in block.fullText.indices) {
             logcat(LogPriority.WARN) { "OCR char offset out of bounds: offset=$charOffset len=${block.fullText.length}" }
-            return true
+            return
         }
         val tappedChar = block.fullText[charOffset]
         if (!isLookupStartChar(tappedChar)) {
             logcat { "OCR tap ignored on punctuation/non-word char '$tappedChar' at offset=$charOffset" }
-            return true
+            return
         }
         val lookupString = block.extractLookupString(charOffset, ocrWholeWordScan(block))
         logcat {
-            "OCR tap: lookup offset=$charOffset remainingChars=${lookupString.length} x=$viewX y=$viewY"
+            "OCR: lookup offset=$charOffset remainingChars=${lookupString.length}"
         }
         if (lookupString.isBlank()) {
             logcat(LogPriority.WARN) { "OCR lookup string is blank" }
-            return true
+            return
         }
         val sentenceText = block.orderedDisplayText
         val sentenceOffset = block.toOrderedOffset(charOffset)
 
         ocrPopupLookupString = lookupString
 
-        val anchorBounds = getOcrBlockScreenBounds(block, viewX, viewY, ssiv)
+        val anchorBounds = getOcrBlockScreenBounds(block, 0f, 0f, ssiv)
 
         onShowOcrPopup?.invoke(
             lookupString, sentenceText, sentenceOffset,
             anchorBounds.left, anchorBounds.top, anchorBounds.width(), anchorBounds.height(),
             block.vertical, null, block
         )
-        return true
     }
 
     /**

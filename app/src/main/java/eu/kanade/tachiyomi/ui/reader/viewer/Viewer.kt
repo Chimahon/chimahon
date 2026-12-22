@@ -3,6 +3,7 @@ package eu.kanade.tachiyomi.ui.reader.viewer
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import eu.kanade.tachiyomi.ui.controller.TextCursorTarget
 import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
 import eu.kanade.tachiyomi.ui.reader.model.ViewerChapters
 
@@ -10,6 +11,11 @@ import eu.kanade.tachiyomi.ui.reader.model.ViewerChapters
  * Interface for implementing a viewer.
  */
 interface Viewer {
+
+    /**
+     * The text on screen, for the lookup cursor.
+     */
+    val cursorTarget: TextCursorTarget
 
     /**
      * Returns the view this viewer uses.
