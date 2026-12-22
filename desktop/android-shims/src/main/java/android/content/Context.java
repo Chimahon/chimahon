@@ -59,6 +59,15 @@ public class Context {
         dir.mkdirs();
         return dir;
     }
+    /**
+     * Desktop has a single storage location under the Chimahon root. AndroidX
+     * {@code ContextCompat.getExternalFilesDirs} (used by DiskUtil/StorageInfo)
+     * calls this API 19+ method directly, so keep the exact framework
+     * signature even though there is only one entry.
+     */
+    public File[] getExternalFilesDirs(String type) {
+        return new File[] { getExternalFilesDir(type) };
+    }
     public File getExternalCacheDir() { return cacheDir; }
     public File getDir(String name, int mode) {
         File dir = new File(filesDir, name);
