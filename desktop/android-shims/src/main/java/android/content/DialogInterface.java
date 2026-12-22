@@ -28,4 +28,8 @@ public interface DialogInterface {
     interface OnMultiChoiceClickListener {
         void onClick(DialogInterface dialog, int which, boolean isChecked);
     }
+
+    interface OnKeyListener {
+        boolean onKey(DialogInterface dialog, int keyCode, android.view.KeyEvent event);
+    }
 }

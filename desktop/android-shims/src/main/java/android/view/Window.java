@@ -28,6 +28,22 @@ public class Window {
 
     public View getDecorView() { return decorView; }
 
+    public interface Callback {
+        boolean dispatchKeyEvent(android.view.KeyEvent event);
+        boolean dispatchKeyShortcutEvent(android.view.KeyEvent event);
+        boolean dispatchTouchEvent(android.view.MotionEvent event);
+        boolean dispatchTrackballEvent(android.view.MotionEvent event);
+        boolean dispatchGenericMotionEvent(android.view.MotionEvent event);
+        void onWindowFocusChanged(boolean hasFocus);
+        void onAttachedToWindow();
+        void onDetachedFromWindow();
+    }
+
+    private Callback callback;
+
+    public Callback getCallback() { return callback; }
+    public void setCallback(Callback callback) { this.callback = callback; }
+
     public void addFlags(int flags) {
         attributes.flags |= flags;
     }
@@ -45,6 +61,7 @@ public class Window {
     public void setNavigationBarColor(int color) { this.navigationBarColor = color; }
     public int getNavigationBarColor() { return navigationBarColor; }
     public void setBackgroundDrawable(Drawable drawable) { this.backgroundDrawable = drawable; }
+    public void setBackgroundDrawableResource(int resId) { }
     public Drawable getBackgroundDrawable() { return backgroundDrawable; }
     public void setDimAmount(float amount) { attributes.dimAmount = amount; }
     public void setLayout(int width, int height) {

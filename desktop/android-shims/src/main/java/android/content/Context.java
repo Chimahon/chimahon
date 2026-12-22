@@ -69,6 +69,7 @@ public class Context {
         return new File[] { getExternalFilesDir(type) };
     }
     public File getExternalCacheDir() { return cacheDir; }
+    public android.os.Looper getMainLooper() { return android.os.Looper.getMainLooper(); }
     public File getDir(String name, int mode) {
         File dir = new File(filesDir, name);
         dir.mkdirs();
@@ -78,6 +79,9 @@ public class Context {
     public String getPackageName() { return "app.chimahon.desktop"; }
     public String getString(int resId) {
         return Resources.lookup(resId);
+    }
+    public CharSequence getText(int resId) {
+        return getString(resId);
     }
     public String getString(int resId, Object... args) {
         String s = Resources.lookup(resId);

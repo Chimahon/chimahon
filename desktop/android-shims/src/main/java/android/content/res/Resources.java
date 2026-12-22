@@ -64,6 +64,7 @@ public class Resources {
     public android.content.res.AssetManager getAssets() { return new android.content.res.AssetManager(); }
     public Configuration getConfiguration() { return configuration; }
     public DisplayMetrics getDisplayMetrics() { return metrics; }
+    public void updateConfiguration(Configuration config, DisplayMetrics metrics) { }
     public int getIdentifier(String name, String defType, String defPackage) { return 0; }
     public String getResourceName(int id) throws NotFoundException { return ""; }
     public String getQuantityString(int id, int quantity) { return ResourceTable.text(id); }
