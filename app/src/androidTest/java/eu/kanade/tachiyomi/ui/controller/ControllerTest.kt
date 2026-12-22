@@ -71,6 +71,9 @@ class ControllerTest {
         press(R2, R2)
         press(A)
         isAt('外', Situation.LOOKUP_CURSOR)
+        // The longest word in the dictionary, not the one the system sees.
+        press(R2)
+        isAt('が')
     }
 
     @Test

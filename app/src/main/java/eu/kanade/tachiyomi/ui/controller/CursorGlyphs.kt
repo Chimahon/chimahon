@@ -1,8 +1,6 @@
 package eu.kanade.tachiyomi.ui.controller
 
 import androidx.compose.ui.geometry.Rect
-import java.text.BreakIterator
-import java.util.Locale
 import kotlin.math.abs
 
 /**
@@ -78,32 +76,4 @@ fun List<CursorGlyph>.lineRects(): List<Rect> = fold(emptyList<Rect>()) { lines,
     } else {
         lines + rect
     }
-}
-
-/** Word positions in a page of text. The system's word breaker knows Japanese and Chinese words. */
-class WordIndex(private val glyphs: List<CursorGlyph>, locale: Locale) {
-    /** Where words, and the punctuation between them, start. */
-    private val starts: List<Int>
-
-    init {
-        val text = StringBuilder()
-        val offsets = glyphs.map {
-            if (it.startsRun) text.append('\n')
-            text.length.also { _ -> text.appendCodePoint(it.codePoint) }
-        }
-        val breaks = BreakIterator.getWordInstance(locale).apply { setText(text.toString()) }
-        starts = glyphs.indices.filter { breaks.isBoundary(offsets[it]) }
-    }
-
-    fun before(index: Int): Int? = starts.lastOrNull { it < index && isWord(it) }
-
-    fun after(index: Int): Int? = starts.firstOrNull { it > index && isWord(it) }
-
-    fun around(index: Int): IntRange {
-        val start = starts.lastOrNull { it <= index } ?: 0
-        val end = starts.firstOrNull { it > index } ?: glyphs.size
-        return start until end
-    }
-
-    private fun isWord(index: Int) = Character.isLetterOrDigit(glyphs[index].codePoint)
 }

@@ -10,7 +10,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.util.Locale
 
 /** A surface whose text the cursor can walk through. */
 interface TextCursorTarget {
@@ -45,7 +44,7 @@ interface TextCursorTarget {
 class LookupCursor(
     private val preferences: ControllerPreferences,
     private val scope: CoroutineScope,
-    private val locale: () -> Locale,
+    private val wordFinder: () -> WordFinder,
     private val charsPerHour: () -> Int,
     private val target: () -> TextCursorTarget?,
 ) {
@@ -53,7 +52,7 @@ class LookupCursor(
     private var index by mutableIntStateOf(-1)
     private var frame by mutableIntStateOf(0)
 
-    /** Split into words only when a word is needed, and once per page. */
+    /** Split into words only as far as they are needed, and once per page. */
     private var words: WordIndex? = null
     val visible get() = index in glyphs.indices
 
@@ -204,7 +203,7 @@ class LookupCursor(
         words = null
     }
 
-    private fun words() = words ?: WordIndex(glyphs, locale()).also { words = it }
+    private fun words() = words ?: WordIndex(glyphs, wordFinder()).also { words = it }
 
     /** Where paragraphs or text boxes start. The top of a page counts, even in the middle of a paragraph. */
     private fun paragraphs() = glyphs.indices.filter {

@@ -104,7 +104,6 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalDensity
 import java.util.IdentityHashMap
-import java.util.Locale
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -121,6 +120,7 @@ import eu.kanade.tachiyomi.ui.controller.ControllerPreferences
 import eu.kanade.tachiyomi.ui.controller.Direction
 import eu.kanade.tachiyomi.ui.controller.PopupControls
 import eu.kanade.tachiyomi.ui.controller.definitionStop
+import eu.kanade.tachiyomi.ui.controller.wordFinder
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.dictionary.getDictionaryColorScheme
 import eu.kanade.tachiyomi.ui.dictionary.getDictionaryTitle
@@ -614,10 +614,10 @@ fun DictionaryEntryCompose(
         /* Mirrors `DictionaryRenderer.navigate`: the entry closest to the viewport top is current,
            then the target entry is aligned to the viewport start with the configured behavior. */
         val latestPlan = rememberUpdatedState(effectivePlan)
-        val latestLocale = rememberUpdatedState(Locale.forLanguageTag(activeProfile.languageCode))
+        val latestWordFinder = rememberUpdatedState { context.wordFinder(activeProfile) }
         val controllerPreferences = remember { Injekt.get<ControllerPreferences>() }
         val definitions = remember(popupListState) {
-            DefinitionCursor(controllerPreferences, scrollScope, { latestLocale.value }, popupListState) {
+            DefinitionCursor(controllerPreferences, scrollScope, { latestWordFinder.value() }, popupListState) {
                 latestPlan.value.nativeCards
             }
         }
@@ -649,12 +649,12 @@ fun DictionaryEntryCompose(
                     definitions.followScroll()
                 }
                 fun goToDefinition(forward: Boolean) = scrollScope.launch {
-                    val (entry, top) = definitionStop(
-                        entry = popupListState.firstVisibleItemIndex,
+                    val entry = popupListState.firstVisibleItemIndex
+                    val top = definitionStop(
+                        definitionTops = definitions.document(entry)?.definitionTops.orEmpty(),
                         scrolled = popupListState.firstVisibleItemScrollOffset,
                         forward = forward,
-                        entries = popupListState.layoutInfo.totalItemsCount,
-                    ) { entry -> definitions.document(entry)?.definitionTops.orEmpty() } ?: return@launch
+                    ) ?: return@launch
                     if (instant) {
                         popupListState.scrollToItem(entry, top)
                     } else {

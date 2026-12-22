@@ -18,15 +18,15 @@ import eu.kanade.tachiyomi.ui.controller.LookupCursor
 import eu.kanade.tachiyomi.ui.controller.LookupCursorOverlay
 import eu.kanade.tachiyomi.ui.controller.Situation
 import eu.kanade.tachiyomi.ui.controller.TextCursorTarget
+import eu.kanade.tachiyomi.ui.controller.WordFinder
 import kotlinx.coroutines.CoroutineScope
-import java.util.Locale
 import kotlin.math.abs
 
 /** The cursor inside the entries of a popup, and the selection made with it. */
 internal class DefinitionCursor(
     private val preferences: ControllerPreferences,
     scope: CoroutineScope,
-    locale: () -> Locale,
+    wordFinder: () -> WordFinder,
     private val list: LazyListState,
     private val cards: () -> List<NativeTermCard>,
 ) : TextCursorTarget {
@@ -34,7 +34,7 @@ internal class DefinitionCursor(
     /** One character: from [start] to [end] in one of the texts of an entry. */
     private data class Place(val entry: Int, val surface: Int, val start: Int, val end: Int)
 
-    val cursor = LookupCursor(preferences, scope, locale, charsPerHour = { 0 }) { this }
+    val cursor = LookupCursor(preferences, scope, wordFinder, charsPerHour = { 0 }) { this }
 
     /** Where the content of the list starts in the window. */
     var origin by mutableStateOf(Offset.Zero)

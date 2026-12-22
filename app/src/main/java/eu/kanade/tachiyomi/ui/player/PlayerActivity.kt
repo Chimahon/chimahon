@@ -95,6 +95,8 @@ import eu.kanade.tachiyomi.ui.controller.Situation
 import eu.kanade.tachiyomi.ui.controller.isTyping
 import eu.kanade.tachiyomi.ui.controller.performNavigation
 import eu.kanade.tachiyomi.ui.controller.performOrIgnore
+import eu.kanade.tachiyomi.ui.controller.WordFinder
+import eu.kanade.tachiyomi.ui.controller.wordFinder
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.dictionary.ScreenLookupPermissionActivity
 import eu.kanade.tachiyomi.ui.dictionary.ScreenLookupService
@@ -121,6 +123,7 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import logcat.LogPriority
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.core.common.util.lang.launchIO
@@ -142,7 +145,6 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.Calendar
-import java.util.Locale
 import kotlin.math.ceil
 import kotlin.math.floor
 
@@ -1264,22 +1266,29 @@ class PlayerActivity : BaseActivity() {
         LookupCursor(
             preferences = controllerPreferences,
             scope = lifecycleScope,
-            locale = {
-                val source = viewModel.currentSource.value
-                val profile = Injekt.get<DictionaryPreferences>().profileResolver.resolve(
-                    animeId = viewModel.currentAnime.value?.id ?: 0L,
-                    sourceId = source?.id ?: 0L,
-                    sourceLang = source?.lang.orEmpty(),
-                )
-                Locale.forLanguageTag(profile.languageCode)
-            },
+            wordFinder = ::wordFinder,
             charsPerHour = { 0 },
             target = { target },
         )
     }
 
+    private fun wordFinder(): WordFinder {
+        val source = viewModel.currentSource.value
+        val profile = Injekt.get<DictionaryPreferences>().profileResolver.resolve(
+            animeId = viewModel.currentAnime.value?.id ?: 0L,
+            sourceId = source?.id ?: 0L,
+            sourceLang = source?.lang.orEmpty(),
+        )
+        return wordFinder(profile)
+    }
+
     @Composable
     private fun SubtitleCursor() {
+        val anime by viewModel.currentAnime.collectAsState()
+        LaunchedEffect(anime) {
+            // Opens the dictionaries, so that the first word does not have to wait for them.
+            if (controllerPreferences.enabled().get()) withContext(Dispatchers.IO) { wordFinder().matchLength("a") }
+        }
         val paused by viewModel.paused.collectAsState()
         val subtitlesVisible by viewModel.subtitlesVisible.collectAsState()
         val sheet by viewModel.sheetShown.collectAsState()

@@ -87,7 +87,6 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
-import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import com.davemorrissey.labs.subscaleview.SubsamplingScaleImageView
@@ -134,6 +133,7 @@ import eu.kanade.tachiyomi.ui.controller.Situation
 import eu.kanade.tachiyomi.ui.controller.isDpad
 import eu.kanade.tachiyomi.ui.controller.performNavigation
 import eu.kanade.tachiyomi.ui.controller.performOrIgnore
+import eu.kanade.tachiyomi.ui.controller.wordFinder
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.dictionary.cropAroundAnchor
 import eu.kanade.tachiyomi.ui.main.MainActivity
@@ -1341,7 +1341,7 @@ class ReaderActivity : BaseActivity() {
         LookupCursor(
             preferences = controllerPreferences,
             scope = lifecycleScope,
-            locale = { Locale.forLanguageTag(getOrRefreshLookupPaths().first.languageCode) },
+            wordFinder = { wordFinder(getOrRefreshLookupPaths().first) },
             charsPerHour = ::charsPerHour,
             target = { viewModel.state.value.viewer?.cursorTarget },
         )

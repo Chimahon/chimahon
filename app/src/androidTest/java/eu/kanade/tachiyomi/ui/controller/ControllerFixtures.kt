@@ -81,7 +81,7 @@ class ControllerFixtures : ExternalResource() {
     }
 
     private fun addDictionary() {
-        val words = listOf("猫" to "cat", "な" to "particle", "図書館" to "library 本を読む所", "本" to "book", "外" to "outside")
+        val words = listOf("猫" to "cat", "な" to "particle", "図書館" to "library 本を読む所", "本" to "book", "外" to "outside", "外では雨" to "rain")
         val terms = words.joinToString(",", "[", "]") { (word, meaning) -> """["$word","","","",1,["$meaning"],1,""]""" }
         val zip = zip(
             "dictionary.zip",

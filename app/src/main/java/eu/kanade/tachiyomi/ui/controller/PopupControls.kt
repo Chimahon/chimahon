@@ -21,24 +21,12 @@ fun PopupControls?.performOrIgnore(action: ControllerAction, direction: Directio
             )
 
 /**
- * Where the previous or next definition starts, as an entry and a distance from its top. The first
- * definition of an entry counts from the headword. Null at either end.
+ * Where the previous or next definition of an entry starts, as a distance from its top. The first definition
+ * counts from the headword. Null at either end, as other entries have their own buttons.
  *
- * @param definitionTops where the definitions of an entry start
+ * @param definitionTops where the definitions of the entry start
  */
-fun definitionStop(
-    entry: Int,
-    scrolled: Int,
-    forward: Boolean,
-    entries: Int,
-    definitionTops: (entry: Int) -> List<Int>,
-): Pair<Int, Int>? {
-    fun stops(entry: Int) = listOf(0) + definitionTops(entry).drop(1)
-    return if (forward) {
-        stops(entry).firstOrNull { it > scrolled + 1 }?.let { entry to it }
-            ?: (entry + 1 to 0).takeIf { entry + 1 < entries }
-    } else {
-        stops(entry).lastOrNull { it < scrolled - 1 }?.let { entry to it }
-            ?: if (entry > 0) entry - 1 to stops(entry - 1).last() else null
-    }
+fun definitionStop(definitionTops: List<Int>, scrolled: Int, forward: Boolean): Int? {
+    val stops = listOf(0) + definitionTops.drop(1)
+    return if (forward) stops.firstOrNull { it > scrolled + 1 } else stops.lastOrNull { it < scrolled - 1 }
 }

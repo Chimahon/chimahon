@@ -72,11 +72,17 @@ internal fun List<PlacedSubtitle>.cursorGlyphs(): List<CursorGlyph> =
             }
     }
 
-/** mpv only measures the ink, so a full stop would be below the characters next to it. */
+/**
+ * mpv only measures the ink, so a full stop would be below the characters next to it. The outline around
+ * the characters is not measured either.
+ */
 private fun NativeSubtitleRectangle.fill(line: Rect, vertical: Boolean) = copy(
     bounds = if (vertical) {
-        Rect(line.left, bounds.top, line.right, bounds.bottom)
+        Rect(line.left - line.width * OUTLINE, bounds.top, line.right + line.width * OUTLINE, bounds.bottom)
     } else {
-        Rect(bounds.left, line.top, bounds.right, line.bottom)
+        Rect(bounds.left, line.top - line.height * OUTLINE, bounds.right, line.bottom + line.height * OUTLINE)
     },
 )
+
+/** About how thick it is next to the size of the text. */
+private const val OUTLINE = 0.1f

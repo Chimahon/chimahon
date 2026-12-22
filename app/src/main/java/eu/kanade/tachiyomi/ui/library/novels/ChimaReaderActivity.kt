@@ -7,7 +7,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import java.io.File
-import java.util.Locale
 import android.os.SystemClock
 import android.util.Log
 import chimahon.novel.data.BookStorage
@@ -66,6 +65,7 @@ import eu.kanade.tachiyomi.ui.controller.Situation
 import eu.kanade.tachiyomi.ui.controller.isDpad
 import eu.kanade.tachiyomi.ui.controller.performNavigation
 import eu.kanade.tachiyomi.ui.controller.performOrIgnore
+import eu.kanade.tachiyomi.ui.controller.wordFinder
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.dictionary.getDictionaryPaths
 import eu.kanade.tachiyomi.ui.reader.viewer.OcrLookupPopup
@@ -296,7 +296,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
         LookupCursor(
             preferences = controllerPreferences,
             scope = lifecycleScope,
-            locale = { Locale.forLanguageTag(getOrRefreshLookupPaths().first.languageCode) },
+            wordFinder = { wordFinder(getOrRefreshLookupPaths().first) },
             charsPerHour = { readerViewModel?.statisticsTracker?.state?.allTime?.lastReadingSpeed ?: 0 },
             target = { readerViewModel?.bridge?.cursorTarget },
         )
