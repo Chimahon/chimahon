@@ -33,7 +33,7 @@ internal class SubtitleCursorTarget(
     override fun lookup(glyph: CursorGlyph) {
         val (key, offset) = glyph.id as SubtitlePosition
         val subtitle = subtitles().firstOrNull { it.key == key } ?: return
-        if (isLookupStartChar(subtitle.event.text[offset])) subtitle.lookup(offset)?.let(lookup::toggle)
+        if (isLookupStartChar(subtitle.event.text[offset])) subtitle.lookup(offset)?.let { lookup.open(it) }
     }
 
     override fun turnPage(forward: Boolean) = viewModel.seekToAdjacentSubtitle(forward)

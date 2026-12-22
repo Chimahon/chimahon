@@ -20,18 +20,22 @@ class CursorGlyph(
     val block: Int = 0,
     val startsRun: Boolean = false,
     val startsParagraph: Boolean = false,
-) {
-    /** Whether [direction] follows the reading order. Vertical text runs from right to left. */
-    fun isForward(direction: Direction) =
-        direction == Direction.DOWN || direction == if (vertical) Direction.LEFT else Direction.RIGHT
-}
+)
+
+/** The smallest rectangle around both. */
+infix fun Rect.union(other: Rect) = Rect(
+    minOf(left, other.left),
+    minOf(top, other.top),
+    maxOf(right, other.right),
+    maxOf(bottom, other.bottom),
+)
 
 /** The character one step away on screen, or null if there is none that way. */
 fun List<CursorGlyph>.step(from: Int, direction: Direction): Int? {
     val glyph = this[from]
     val upOrDown = direction == Direction.UP || direction == Direction.DOWN
     if (upOrDown == glyph.vertical) {
-        return (if (glyph.isForward(direction)) from + 1 else from - 1).takeIf { it in indices }
+        return (if (direction.isForward(glyph.vertical)) from + 1 else from - 1).takeIf { it in indices }
     }
 
     val center = glyph.rect.center
@@ -52,10 +56,6 @@ fun List<CursorGlyph>.step(from: Int, direction: Direction): Int? {
     return inBlock.filter { distance(it) <= lineEnd }.minBy(::drift)
 }
 
-/** Whether there is no text left in that direction. Boxes placed freely only end with the last one. */
-fun List<CursorGlyph>.isPageEdge(index: Int, forward: Boolean) =
-    this[index].block == (if (forward) last() else first()).block
-
 /** One rectangle per line, rather than one per character. */
 fun List<CursorGlyph>.lineRects(): List<Rect> = fold(emptyList<Rect>()) { lines, glyph ->
     val line = lines.lastOrNull()
@@ -66,14 +66,5 @@ fun List<CursorGlyph>.lineRects(): List<Rect> = fold(emptyList<Rect>()) { lines,
         } else {
             rect.center.y in line.top..line.bottom && rect.left >= line.left
         }
-    if (continues) {
-        lines.dropLast(1) + Rect(
-            minOf(line.left, rect.left),
-            minOf(line.top, rect.top),
-            maxOf(line.right, rect.right),
-            maxOf(line.bottom, rect.bottom),
-        )
-    } else {
-        lines + rect
-    }
+    if (continues) lines.dropLast(1) + (line union rect) else lines + rect
 }

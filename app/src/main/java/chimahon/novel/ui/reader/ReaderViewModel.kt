@@ -27,8 +27,8 @@ import chimahon.novel.source.LocalNovelFiles
 import chimahon.novel.sync.ttu.SyncResult
 import chimahon.novel.sync.ttu.TtuBookRef
 import chimahon.novel.sync.ttu.TtuSyncManager
-import kotlinx.coroutines.CancellationException
 import eu.kanade.tachiyomi.ui.controller.TextCursorTarget
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job

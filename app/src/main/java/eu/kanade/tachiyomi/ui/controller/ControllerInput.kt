@@ -3,6 +3,7 @@ package eu.kanade.tachiyomi.ui.controller
 import android.os.Handler
 import android.os.Looper
 import android.view.KeyEvent
+import androidx.core.os.postDelayed
 
 /**
  * Turns key events into [ControllerAction]s for one activity. Hat-axis D-pads need no handling
@@ -21,7 +22,7 @@ class ControllerInput(
     private val perform: (ControllerAction, Direction?) -> Boolean,
 ) {
     /** A button that is down, with the bindings from when it went down: its action may change the situation. */
-    private class Held(val keyCode: Int, val downAt: Long, bound: List<BoundAction>) {
+    private class Held(val keyCode: Int, val downAt: Long, val situation: Situation, bound: List<BoundAction>) {
         private val own = bound.filter { keyCode in it.trigger.inputs }
         val taps = own.filter { it.trigger.type == TriggerType.PRESS || it.trigger.type == TriggerType.RELEASE }
         val hold = own.firstOrNull { it.trigger.type == TriggerType.HOLD }
@@ -34,107 +35,96 @@ class ControllerInput(
     }
 
     private val handler = Handler(Looper.getMainLooper())
-    private val held = LinkedHashMap<Int, Held>()
 
-    /** Buttons that are down, but that were left to others. */
-    private val unused = HashSet<Int>()
+    /** The buttons that are down, or null for the ones that are left to others. */
+    private val held = HashMap<Int, Held?>()
 
-    /** Returns true if the event was used. A button whose press was used also has its release used. */
-    fun dispatch(event: KeyEvent): Boolean = when (event.action) {
-        KeyEvent.ACTION_DOWN -> onDown(event.keyCode, event.eventTime, event.repeatCount)
-        KeyEvent.ACTION_UP -> onUp(event.keyCode, event.eventTime, event.isCanceled)
-        else -> false
+    /** Returns true if the event was used. */
+    fun dispatch(event: KeyEvent): Boolean {
+        val keyCode = event.keyCode
+        val time = event.eventTime
+        val isUp = event.action == KeyEvent.ACTION_UP
+        // Without its press, a button was pressed in another window, unless Android kept the press.
+        val missed = keyCode in keptAfterTouch && keyCode !in held && !event.isCanceled
+        if (missed || (!isUp && event.repeatCount == 0)) held[keyCode] = press(keyCode, time)
+        val key = (if (isUp) held.remove(keyCode) else held[keyCode]) ?: return false
+        if (isUp) return key.spent || event.isCanceled || release(key, time)
+        repeat(key, time)
+        return true
     }
 
-    private fun onDown(keyCode: Int, time: Long, repeatCount: Int = 0): Boolean {
-        if (repeatCount == 0) {
-            held.remove(keyCode)
-            unused.remove(keyCode)
-        }
-        if (keyCode in unused) return false
-        return press(keyCode, time).also { if (!it) unused.add(keyCode) }
-    }
-
-    private fun press(keyCode: Int, time: Long): Boolean {
-        held[keyCode]?.let { key ->
-            key.repeating?.takeIf { time - key.firedAt >= REPEAT_MS }?.let {
-                key.firedAt = time
-                run(it, keyCode)
-            }
-            return true
-        }
-        if (!preferences.enabled().get()) return false
-        val situation = situation() ?: return false
+    /** Returns null to leave the button to others. */
+    private fun press(keyCode: Int, time: Long): Held? {
+        if (!preferences.enabled().get()) return null
+        val situation = situation() ?: return null
         val bindings = preferences.bindings().get()
         val bound = bindings.resolve(situation, host) +
             if (inMenu()) bindings.resolve(Situation.APP, host) else emptyList()
         // Left alone, Android would turn unused buttons into "back" or "select".
-        val isButton = keyCode in KeyEvent.KEYCODE_BUTTON_A..KeyEvent.KEYCODE_BUTTON_MODE
-        if (!isButton && bound.none { keyCode in it.trigger.inputs }) return false
-        val key = Held(keyCode, time, bound)
-        held[keyCode] = key
+        val isButton = KeyEvent.isGamepadButton(keyCode)
+        if (!isButton && bound.none { keyCode in it.trigger.inputs }) return null
 
+        val key = Held(keyCode, time, situation, bound)
         val combo = bound.firstOrNull { (_, trigger) ->
             trigger.type == TriggerType.COMBO && keyCode in trigger.inputs &&
-                trigger.inputs.all {
-                    held[it]?.let { other -> !other.spent && time - other.downAt <= COMBO_MS } == true
+                (trigger.inputs - keyCode).all { input ->
+                    held[input]?.let { !it.spent && time - it.downAt <= COMBO_MS } == true
                 }
         }
         if (combo != null) {
-            combo.trigger.inputs.forEach { held.getValue(it).spent = true }
+            combo.trigger.inputs.forEach { held[it]?.spent = true }
+            key.spent = true
             perform(combo.action, null)
         } else if (key.waits) {
             key.hold?.takeIf { it.fireOn() == HoldFireOn.THRESHOLD }?.let { hold ->
-                val fire = Runnable {
+                handler.postDelayed(hold.holdMs()) {
                     if (held[keyCode] === key && !key.spent) {
                         key.spent = true
-                        run(hold, keyCode)
+                        run(hold, key)
                     }
                 }
-                handler.postDelayed(fire, hold.holdMs())
             }
         } else {
-            val used = key.taps.firstOrNull { run(it, keyCode) }
-            if (used == null && !isButton) {
-                held.remove(keyCode)
-                return false
-            }
+            val used = key.taps.firstOrNull { run(it, key) }
+            if (used == null && !isButton) return null
             key.spent = true
             key.repeating = used?.takeIf { it.action.repeats }
         }
-        return true
+        return key
     }
 
-    private fun onUp(keyCode: Int, time: Long, canceled: Boolean): Boolean {
-        // Android keeps the first D-pad press after a touch to itself, and only sends its release.
-        if (keyCode !in held && keyCode !in unused && !canceled) onDown(keyCode, time)
-        unused.remove(keyCode)
-        val key = held.remove(keyCode) ?: return false
-        if (key.spent || canceled) return true
-        val hold = key.hold
-        if (hold != null && time - key.downAt >= hold.holdMs()) {
-            run(hold, keyCode)
-        } else {
-            key.taps.firstOrNull { run(it, keyCode) }
-        }
-        return true
+    private fun repeat(key: Held, time: Long) {
+        if (time - key.firedAt < REPEAT_MS || situation() != key.situation) return
+        key.firedAt = time
+        key.repeating?.let { run(it, key) }
     }
 
-    private fun run(bound: BoundAction, keyCode: Int): Boolean {
-        val direction = if (bound.action.directional) {
-            Direction.entries.getOrNull(bound.trigger.inputs.indexOf(keyCode))
-        } else {
-            null
-        }
-        return perform(bound.action, direction)
+    private fun release(key: Held, time: Long): Boolean {
+        val hold = key.hold?.takeIf { time - key.downAt >= it.holdMs() }
+        val used = if (hold != null) run(hold, key) else key.taps.any { run(it, key) }
+        // The viewers turn pages when a D-pad key comes up.
+        return used || KeyEvent.isGamepadButton(key.keyCode)
+    }
+
+    private fun run(bound: BoundAction, key: Held): Boolean {
+        val (action, trigger) = bound
+        val input = trigger.inputs.indexOf(key.keyCode)
+        return perform(action, if (action.directional) Direction.entries.getOrNull(input) else null)
     }
 
     private fun BoundAction.holdMs() = (trigger.holdMs ?: preferences.holdMs().get()).toLong()
 
     private fun BoundAction.fireOn() = trigger.fireOn ?: preferences.holdFireOn().get()
-
-    private companion object {
-        const val COMBO_MS = 150L
-        const val REPEAT_MS = 90L
-    }
 }
+
+private const val COMBO_MS = 150L
+private const val REPEAT_MS = 90L
+
+/** Android keeps the first press of these after a touch to itself. */
+private val keptAfterTouch = listOf(
+    KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_CENTER,
+    KeyEvent.KEYCODE_TAB..KeyEvent.KEYCODE_SPACE,
+    KeyEvent.KEYCODE_ENTER..KeyEvent.KEYCODE_ENTER,
+    KeyEvent.KEYCODE_PAGE_UP..KeyEvent.KEYCODE_PAGE_DOWN,
+    KeyEvent.KEYCODE_MOVE_HOME..KeyEvent.KEYCODE_MOVE_END,
+).flatten()

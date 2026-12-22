@@ -1,5 +1,6 @@
 package eu.kanade.presentation.more.settings.screen
 
+import android.os.SystemClock
 import android.view.KeyEvent
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
@@ -45,7 +46,6 @@ import eu.kanade.tachiyomi.ui.controller.ControllerAction
 import eu.kanade.tachiyomi.ui.controller.ControllerBindings
 import eu.kanade.tachiyomi.ui.controller.ControllerPreferences
 import eu.kanade.tachiyomi.ui.controller.Direction
-import eu.kanade.tachiyomi.ui.controller.Host
 import eu.kanade.tachiyomi.ui.controller.Situation
 import eu.kanade.tachiyomi.ui.controller.Trigger
 import eu.kanade.tachiyomi.ui.controller.TriggerType
@@ -95,7 +95,7 @@ class SettingsControllerBindingsScreen : Screen() {
                         Tab(
                             selected = it == situation,
                             onClick = { situation = it },
-                            text = { Text(stringResource(it.title)) },
+                            text = { Text(stringResource(it.titleRes)) },
                             unselectedContentColor = MaterialTheme.colorScheme.onSurface,
                         )
                     }
@@ -103,23 +103,22 @@ class SettingsControllerBindingsScreen : Screen() {
                 LazyColumn(state = key(situation) { rememberLazyListState() }) {
                     if (bindings.convertsPresses(situation)) {
                         item {
-                            InfoWidget(
-                                stringResource(KMR.strings.pref_controller_converted, stringResource(situation.title)),
-                            )
+                            val title = stringResource(situation.titleRes)
+                            InfoWidget(stringResource(KMR.strings.pref_controller_converted, title))
                         }
                     }
                     situation.actions().forEach { (from, actions) ->
                         // The same buttons do different things in the reader and in the player.
                         val sections = if (from == Situation.READER_PLAYER && situation.host == null) {
-                            actions.groupBy { it.host?.title }
+                            actions.groupBy { it.host?.titleRes }
                         } else {
-                            mapOf(from.title.takeIf { from != situation } to actions)
+                            mapOf(from.titleRes.takeIf { from != situation } to actions)
                         }
                         sections.forEach { (title, actions) ->
                             if (title != null) item { PreferenceGroupHeader(stringResource(title)) }
                             items(actions) { action ->
                                 TextPreferenceWidget(
-                                    title = stringResource(action.title),
+                                    title = stringResource(action.titleRes),
                                     subtitle = bindings.describe(situation, action),
                                     onPreferenceClick = { editing = action },
                                 )
@@ -156,7 +155,7 @@ class SettingsControllerBindingsScreen : Screen() {
     }
 }
 
-private enum class Mode(val title: StringResource) {
+private enum class Mode(val titleRes: StringResource) {
     INHERIT(KMR.strings.pref_controller_inherit),
     OVERRIDE(KMR.strings.pref_controller_override),
     DISABLED(MR.strings.disabled),
@@ -190,22 +189,28 @@ private fun BindingDialog(
         type == TriggerType.COMBO -> inputs.size > 1
         else -> inputs.isNotEmpty()
     }
+    val chosen = when (mode) {
+        Mode.INHERIT -> bindings.inherited(situation, action)
+        Mode.OVERRIDE -> Trigger(inputs, type, current?.holdMs, current?.fireOn)
+        Mode.DISABLED -> null
+    }
     val focus = remember { FocusRequester() }
+    val openedAt = remember { SystemClock.uptimeMillis() }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(action.title)) },
+        title = { Text(stringResource(action.titleRes)) },
         text = {
             Column(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.onPreviewKeyEvent {
                     val event = it.nativeKeyEvent
                     if (mode != Mode.OVERRIDE || event.isSystem) return@onPreviewKeyEvent false
-                    // After a touch, Android only sends the release of the first D-pad press.
+                    // After a touch, Android only sends the release of the first D-pad press. The button that
+                    // opened this comes up here too.
+                    val released = event.action == KeyEvent.ACTION_UP && event.downTime >= openedAt
                     val full = action.directional && pressed.size == Direction.entries.size
-                    if (event.action == KeyEvent.ACTION_UP && event.keyCode !in pressed && !full) {
-                        pressed = pressed + event.keyCode
-                    }
+                    if (released && event.keyCode !in pressed && !full) pressed = pressed + event.keyCode
                     true
                 },
             ) {
@@ -218,7 +223,7 @@ private fun BindingDialog(
                             shape = SegmentedButtonDefaults.itemShape(index, modes.size),
                             icon = {},
                         ) {
-                            Text(stringResource(it.title), maxLines = 1)
+                            Text(stringResource(it.titleRes), maxLines = 1)
                         }
                     }
                 }
@@ -230,43 +235,39 @@ private fun BindingDialog(
                             FilterChip(
                                 selected = it == type,
                                 onClick = { type = it },
-                                label = { Text(stringResource(it.title)) },
+                                label = { Text(stringResource(it.titleRes)) },
                             )
                         }
                     }
                     Text(
-                        text = if (inputs.isEmpty()) {
-                            stringResource(KMR.strings.pref_controller_not_set)
-                        } else {
-                            Trigger(inputs, type).describe()
-                        },
+                        text = chosen?.takeIf { inputs.isNotEmpty() }?.describe()
+                            ?: stringResource(KMR.strings.pref_controller_not_set),
                         style = MaterialTheme.typography.titleLarge,
                         modifier = Modifier.focusRequester(focus).focusable(),
                     )
                     val hint = when {
                         action.directional -> Direction.entries.getOrNull(pressed.size)?.let {
-                            stringResource(KMR.strings.pref_controller_press_direction, stringResource(it.title))
+                            stringResource(KMR.strings.pref_controller_press_direction, stringResource(it.titleRes))
                         }
                         type == TriggerType.COMBO -> stringResource(KMR.strings.pref_controller_press_combo)
                         else -> stringResource(KMR.strings.pref_controller_press_any)
                     }
                     if (hint != null) Text(hint)
-                    val clash = own.entries.firstOrNull { (other, trigger) ->
-                        other != action && other meets action && trigger != null && trigger.inputs.any(inputs::contains) &&
-                            TriggerType.COMBO !in listOf(type, trigger.type) &&
-                            (type == TriggerType.HOLD) == (trigger.type == TriggerType.HOLD)
-                    }
-                    if (clash != null) {
-                        Text(
-                            stringResource(KMR.strings.pref_controller_clash, stringResource(clash.key.title)),
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
                     if (pressed.isNotEmpty()) {
                         TextButton(onClick = { pressed = emptyList() }) {
                             Text(stringResource(KMR.strings.pref_controller_press_again))
                         }
                     }
+                }
+                val clash = own.keys.firstOrNull { other ->
+                    val trigger = own[other] ?: bindings.inherited(situation, other)
+                    other != action && other meets action && trigger != null && chosen?.clashesWith(trigger) == true
+                }
+                if (clash != null) {
+                    Text(
+                        stringResource(KMR.strings.pref_controller_clash, stringResource(clash.titleRes)),
+                        color = MaterialTheme.colorScheme.error,
+                    )
                 }
             }
         },
@@ -275,7 +276,7 @@ private fun BindingDialog(
                 onClick = {
                     val changed = when (mode) {
                         Mode.INHERIT -> own + (action to null)
-                        Mode.OVERRIDE -> own + (action to Trigger(inputs, type, current?.holdMs, current?.fireOn))
+                        Mode.OVERRIDE -> own + (action to chosen)
                         Mode.DISABLED -> own - action
                     }
                     onSave(bindings.with(situation, changed))
@@ -312,89 +313,6 @@ private fun Trigger.describe(): String {
     return when (type) {
         TriggerType.PRESS -> names.joinToString()
         TriggerType.COMBO -> names.joinToString(" + ")
-        else -> "${names.joinToString()} (${stringResource(type.title)})"
+        else -> "${names.joinToString()} (${stringResource(type.titleRes)})"
     }
 }
-
-private val Direction.title
-    get() = when (this) {
-        Direction.UP -> KMR.strings.pref_controller_up
-        Direction.DOWN -> KMR.strings.pref_controller_down
-        Direction.LEFT -> KMR.strings.pref_controller_left
-        Direction.RIGHT -> KMR.strings.pref_controller_right
-    }
-
-private val TriggerType.title
-    get() = when (this) {
-        TriggerType.PRESS -> KMR.strings.pref_controller_press
-        TriggerType.RELEASE -> KMR.strings.pref_controller_release
-        TriggerType.HOLD -> KMR.strings.pref_controller_hold
-        TriggerType.COMBO -> KMR.strings.pref_controller_combo
-    }
-
-private val Host.title
-    get() = when (this) {
-        Host.READER -> KMR.strings.controller_host_reader
-        Host.PLAYER -> KMR.strings.controller_host_player
-    }
-
-private val Situation.title
-    get() = when (this) {
-        Situation.APP -> KMR.strings.controller_situation_app
-        Situation.READER_PLAYER -> KMR.strings.controller_situation_reader_player
-        Situation.LOOKUP_CURSOR -> KMR.strings.controller_situation_lookup_cursor
-        Situation.DICTIONARY_POPUP -> KMR.strings.controller_situation_dictionary_popup
-        Situation.DEFINITION_CURSOR -> KMR.strings.controller_situation_definition_cursor
-        Situation.DEFINITION_SELECTION -> KMR.strings.controller_situation_definition_selection
-        Situation.PLAYER_LOOKUP_CURSOR -> KMR.strings.controller_situation_player_lookup_cursor
-    }
-
-private val ControllerAction.title
-    get() = when (this) {
-        ControllerAction.NAV_BACK -> KMR.strings.controller_action_nav_back
-        ControllerAction.NAV_ACTIVATE -> KMR.strings.controller_action_nav_activate
-        ControllerAction.TAB_PREV -> KMR.strings.controller_action_tab_prev
-        ControllerAction.TAB_NEXT -> KMR.strings.controller_action_tab_next
-        ControllerAction.CURSOR_SHOW_OR_PAGE_TURN -> KMR.strings.controller_action_cursor_show_or_page_turn
-        ControllerAction.CURSOR_SHOW -> KMR.strings.controller_action_cursor_show
-        ControllerAction.PAGE_PREV -> KMR.strings.controller_action_page_prev
-        ControllerAction.PAGE_NEXT -> KMR.strings.controller_action_page_next
-        ControllerAction.CHAPTER_PREV -> KMR.strings.controller_action_chapter_prev
-        ControllerAction.CHAPTER_NEXT -> KMR.strings.controller_action_chapter_next
-        ControllerAction.READER_MENU_TOGGLE -> KMR.strings.controller_action_reader_menu_toggle
-        ControllerAction.CURSOR_MOVE -> KMR.strings.controller_action_cursor_move
-        ControllerAction.WORD_PREV -> KMR.strings.controller_action_word_prev
-        ControllerAction.WORD_NEXT -> KMR.strings.controller_action_word_next
-        ControllerAction.PARAGRAPH_PREV -> KMR.strings.controller_action_paragraph_prev
-        ControllerAction.PARAGRAPH_NEXT -> KMR.strings.controller_action_paragraph_next
-        ControllerAction.LOOKUP_TOGGLE -> KMR.strings.controller_action_lookup_toggle
-        ControllerAction.CURSOR_HIDE -> KMR.strings.controller_action_cursor_hide
-        ControllerAction.CURSOR_MOVE_AND_RELOOKUP -> KMR.strings.controller_action_cursor_move_and_relookup
-        ControllerAction.POPUP_SCROLL_UP -> KMR.strings.controller_action_popup_scroll_up
-        ControllerAction.POPUP_SCROLL_DOWN -> KMR.strings.controller_action_popup_scroll_down
-        ControllerAction.ENTRY_PREV -> KMR.strings.controller_action_entry_prev
-        ControllerAction.ENTRY_NEXT -> KMR.strings.controller_action_entry_next
-        ControllerAction.DEFINITION_NEXT -> KMR.strings.controller_action_definition_next
-        ControllerAction.DEFINITION_PREV -> KMR.strings.controller_action_definition_prev
-        ControllerAction.POPUP_BACK_OR_CLOSE -> KMR.strings.controller_action_popup_back_or_close
-        ControllerAction.POPUP_CLOSE -> KMR.strings.controller_action_popup_close
-        ControllerAction.ANKI_ADD -> KMR.strings.controller_action_anki_add
-        ControllerAction.DEF_CURSOR_ENTER -> KMR.strings.controller_action_def_cursor_enter
-        ControllerAction.DEF_CURSOR_MOVE -> KMR.strings.controller_action_def_cursor_move
-        ControllerAction.DEF_WORD_PREV -> KMR.strings.controller_action_def_word_prev
-        ControllerAction.DEF_WORD_NEXT -> KMR.strings.controller_action_def_word_next
-        ControllerAction.DEF_LOOKUP_RECURSIVE -> KMR.strings.controller_action_def_lookup_recursive
-        ControllerAction.DEF_CURSOR_EXIT -> KMR.strings.controller_action_def_cursor_exit
-        ControllerAction.DEF_SELECTION_TOGGLE -> KMR.strings.controller_action_def_selection_toggle
-        ControllerAction.DEF_SELECTION_EXTEND -> KMR.strings.controller_action_def_selection_extend
-        ControllerAction.DEF_SELECTION_CONFIRM_ANKI -> KMR.strings.controller_action_def_selection_confirm_anki
-        ControllerAction.DEF_SELECTION_CANCEL -> KMR.strings.controller_action_def_selection_cancel
-        ControllerAction.PLAYER_PLAY_PAUSE -> KMR.strings.controller_action_player_play_pause
-        ControllerAction.SUBTITLE_PREV -> KMR.strings.controller_action_subtitle_prev
-        ControllerAction.SUBTITLE_NEXT -> KMR.strings.controller_action_subtitle_next
-        ControllerAction.SUBTITLE_REPLAY -> KMR.strings.controller_action_subtitle_replay
-        ControllerAction.SEEK_BACKWARD -> KMR.strings.controller_action_seek_backward
-        ControllerAction.SEEK_FORWARD -> KMR.strings.controller_action_seek_forward
-        ControllerAction.PLAYER_CURSOR_SHOW -> KMR.strings.controller_action_player_cursor_show
-        ControllerAction.PLAYER_CLOSE_AND_RESUME -> KMR.strings.controller_action_player_close_and_resume
-    }

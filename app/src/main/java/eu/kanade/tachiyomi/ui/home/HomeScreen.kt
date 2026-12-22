@@ -205,6 +205,8 @@ object HomeScreen : Screen() {
                 cycleTabEvent.receiveAsFlow().collectLatest { forward ->
                     val next = navbarTabs.indexOf(tabNavigator.current) + if (forward) 1 else -1
                     tabNavigator.current = navbarTabs[next.mod(navbarTabs.size)]
+                    // Selecting hides it, and that stays behind in the tab.
+                    showBottomNav(true)
                 }
             }
             LaunchedEffect(Unit) {

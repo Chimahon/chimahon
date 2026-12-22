@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.ui.player.controls
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import eu.kanade.tachiyomi.ui.controller.union
 import eu.kanade.tachiyomi.ui.reader.viewer.extractOcrLookupString
 import eu.kanade.tachiyomi.ui.reader.viewer.isLookupStartChar
 import `is`.xyz.mpv.MPVLib
@@ -60,9 +61,7 @@ internal class PlacedSubtitle(
     fun lookup(offset: Int): SubtitleLookupRequest? {
         val lookup = extractOcrLookupString(event.text, offset).take(80).trim()
         if (lookup.isBlank()) return null
-        val bounds = rectangles.map { it.bounds }.reduce { a, b ->
-            Rect(minOf(a.left, b.left), minOf(a.top, b.top), maxOf(a.right, b.right), maxOf(a.bottom, b.bottom))
-        }
+        val bounds = rectangles.map { it.bounds }.reduce(Rect::union)
         return SubtitleLookupRequest(
             lookupString = lookup,
             fullText = event.text,
@@ -160,13 +159,7 @@ internal fun List<NativeSubtitleRectangle>.groupVisualLines(): List<Pair<Rect, L
             lineRects += rect
             lineGlyphs += mutableListOf(glyph)
         } else {
-            val previous = lineRects[line]
-            lineRects[line] = Rect(
-                minOf(previous.left, rect.left),
-                minOf(previous.top, rect.top),
-                maxOf(previous.right, rect.right),
-                maxOf(previous.bottom, rect.bottom),
-            )
+            lineRects[line] = lineRects[line] union rect
             lineGlyphs[line] += glyph
         }
     }

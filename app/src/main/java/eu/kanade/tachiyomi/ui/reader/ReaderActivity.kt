@@ -121,7 +121,6 @@ import eu.kanade.tachiyomi.databinding.ReaderActivityBinding
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.ui.base.activity.BaseActivity
-import eu.kanade.tachiyomi.ui.dictionary.DictionaryNativeWarmup
 import eu.kanade.tachiyomi.ui.controller.ControllerAction
 import eu.kanade.tachiyomi.ui.controller.ControllerInput
 import eu.kanade.tachiyomi.ui.controller.ControllerPreferences
@@ -134,6 +133,7 @@ import eu.kanade.tachiyomi.ui.controller.isDpad
 import eu.kanade.tachiyomi.ui.controller.performNavigation
 import eu.kanade.tachiyomi.ui.controller.performOrIgnore
 import eu.kanade.tachiyomi.ui.controller.wordFinder
+import eu.kanade.tachiyomi.ui.dictionary.DictionaryNativeWarmup
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.dictionary.cropAroundAnchor
 import eu.kanade.tachiyomi.ui.main.MainActivity
@@ -270,7 +270,6 @@ class ReaderActivity : BaseActivity() {
 
     private var ocrPopupState by mutableStateOf<OcrPopupState?>(null)
     private var ocrPopupVisible by mutableStateOf(false)
-    /** Entry navigator published by the native dictionary popup, for volume-key parity. */
     private var popupControls: PopupControls? = null
     private var ocrSelectionPanelState by mutableStateOf<OcrSelectionPanelState?>(null)
     private var ocrRegionSelecting by mutableStateOf(false)
@@ -1364,7 +1363,10 @@ class ReaderActivity : BaseActivity() {
 
     private fun performControllerAction(action: ControllerAction, direction: Direction?): Boolean {
         if (ocrPopupVisible && popupControls.performOrIgnore(action, direction)) {
-            if (!ocrPopupVisible) clearActiveOcrBlock()
+            if (!ocrPopupVisible) {
+                cursor.cancelLookup()
+                clearActiveOcrBlock()
+            }
             return true
         }
         val menuVisible = viewModel.state.value.menuVisible
@@ -1373,8 +1375,8 @@ class ReaderActivity : BaseActivity() {
             ControllerAction.READER_MENU_TOGGLE -> toggleMenu()
             ControllerAction.NAV_BACK -> if (menuVisible) hideMenu() else return performNavigation(action)
             ControllerAction.CURSOR_SHOW_OR_PAGE_TURN -> {
-                val left = if (viewModel.state.value.viewer is R2LPagerViewer) Direction.LEFT else Direction.RIGHT
-                if (!menuVisible) cursor.onPassingPage(direction == Direction.DOWN || direction == left)
+                val rightToLeft = viewModel.state.value.viewer is R2LPagerViewer
+                if (!menuVisible) cursor.onPassingPage(direction?.isForward(rightToLeft) == true)
                 // The viewer has its own use for the D-pad: it can also pan.
                 return false
             }
@@ -1399,11 +1401,10 @@ class ReaderActivity : BaseActivity() {
             return super.dispatchKeyEvent(event)
         }
 
-        if (controller.dispatch(event)) return true
-        if (viewModel.state.value.menuVisible && controllerPreferences.enabled().get() && event.isDpad) {
-            // Moves between the buttons of the menu, where the viewer would turn pages.
-            return super.dispatchKeyEvent(event)
-        }
+        // Moves between the buttons of the menu, where the viewer would turn pages.
+        val forMenu = viewModel.state.value.menuVisible && controllerPreferences.enabled().get() && event.isDpad
+        if ((ocrPopupVisible || !forMenu) && controller.dispatch(event)) return true
+        if (forMenu) return super.dispatchKeyEvent(event)
 
         // Chimahon: Redirect volume keys to the OCR popup if it's active
         if (ocrPopupVisible) {

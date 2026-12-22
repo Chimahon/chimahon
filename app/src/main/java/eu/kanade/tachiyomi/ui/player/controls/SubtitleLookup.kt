@@ -16,9 +16,10 @@ class SubtitleLookup(private val viewModel: PlayerViewModel) {
     var popupControls: PopupControls? = null
     private var wasPlayerAlreadyPause = false
 
-    /** Does nothing while something else than [panel] is open. */
+    /** Does nothing while something else than [panel] is open, or if it shows [new] already. */
     fun open(new: SubtitleLookupRequest, panel: Panels = Panels.None) {
         if (
+            request?.matchesTap(new) == true ||
             viewModel.sheetShown.value != Sheets.None ||
             viewModel.panelShown.value != panel ||
             viewModel.dialogShown.value != Dialogs.None

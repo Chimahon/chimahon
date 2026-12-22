@@ -1,12 +1,22 @@
 package eu.kanade.tachiyomi.ui.controller
 
+import dev.icerock.moko.resources.StringResource
 import kotlinx.serialization.json.Json
 import tachiyomi.core.common.preference.PreferenceStore
 import tachiyomi.core.common.preference.getEnum
+import tachiyomi.i18n.kmk.KMR
 
-enum class CursorStyle { HIGHLIGHT, UNDERLINE, BOX }
+enum class CursorStyle(val titleRes: StringResource) {
+    HIGHLIGHT(KMR.strings.pref_controller_cursor_highlight),
+    UNDERLINE(KMR.strings.pref_controller_cursor_underline),
+    BOX(KMR.strings.pref_controller_cursor_box),
+}
 
-enum class CursorStart { ESTIMATED, FIRST_CHARACTER, MIDDLE_CHARACTER }
+enum class CursorStart(val titleRes: StringResource) {
+    ESTIMATED(KMR.strings.pref_controller_start_estimated),
+    FIRST_CHARACTER(KMR.strings.pref_controller_start_first),
+    MIDDLE_CHARACTER(KMR.strings.pref_controller_start_middle),
+}
 
 class ControllerPreferences(private val preferenceStore: PreferenceStore) {
 

@@ -13,10 +13,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -119,12 +119,12 @@ import eu.kanade.tachiyomi.ui.controller.ControllerAction
 import eu.kanade.tachiyomi.ui.controller.ControllerPreferences
 import eu.kanade.tachiyomi.ui.controller.Direction
 import eu.kanade.tachiyomi.ui.controller.PopupControls
-import eu.kanade.tachiyomi.ui.controller.definitionStop
 import eu.kanade.tachiyomi.ui.controller.wordFinder
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.dictionary.getDictionaryColorScheme
 import eu.kanade.tachiyomi.ui.dictionary.getDictionaryTitle
 import eu.kanade.tachiyomi.ui.dictionary.orderLookupResultsForDisplay
+import eu.kanade.tachiyomi.util.system.toast
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -134,7 +134,6 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import kotlinx.collections.immutable.ImmutableMap
 import kotlinx.collections.immutable.toImmutableMap
-import eu.kanade.tachiyomi.util.system.toast
 import tachiyomi.i18n.MR
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
@@ -623,17 +622,19 @@ fun DictionaryEntryCompose(
         }
         fun currentEntry(): Int? = definitions.entry
             ?: popupListState.layoutInfo.visibleItemsInfo.minByOrNull { abs(it.offset) }?.index
+        val instant = scrollBehavior == DictionaryPreferences.SCROLL_INSTANT
+        suspend fun scrollTo(entry: Int, offset: Int = 0) = if (instant) {
+            popupListState.scrollToItem(entry, offset)
+        } else {
+            popupListState.animateScrollToItem(entry, offset)
+        }
         val entryNavigator: (Int) -> Unit = remember(popupListState, scrollScope, scrollBehavior) {
             { delta ->
                 scrollScope.launch {
                     val count = popupListState.layoutInfo.totalItemsCount
                     val target = currentEntry()?.plus(delta)?.coerceIn(0, count - 1) ?: return@launch
                     definitions.follow(target)
-                    if (scrollBehavior == DictionaryPreferences.SCROLL_INSTANT) {
-                        popupListState.scrollToItem(target)
-                    } else {
-                        popupListState.animateScrollToItem(target)
-                    }
+                    scrollTo(target)
                 }
             }
         }
@@ -641,25 +642,22 @@ fun DictionaryEntryCompose(
             override val situation get() = definitions.situation
 
             override fun perform(action: ControllerAction, direction: Direction?): Boolean {
-                val instant = scrollBehavior == DictionaryPreferences.SCROLL_INSTANT
                 fun scrollScreen(direction: Int) = scrollScope.launch {
                     val percent = controllerPreferences.popupScrollPercent().get()
                     val step = direction * popupListState.layoutInfo.viewportSize.height * percent / 100f
                     if (instant) popupListState.scrollBy(step) else popupListState.animateScrollBy(step)
                     definitions.followScroll()
                 }
+                // Stays within the entry, as the others have their own buttons.
                 fun goToDefinition(forward: Boolean) = scrollScope.launch {
                     val entry = popupListState.firstVisibleItemIndex
-                    val top = definitionStop(
-                        definitionTops = definitions.document(entry)?.definitionTops.orEmpty(),
-                        scrolled = popupListState.firstVisibleItemScrollOffset,
-                        forward = forward,
-                    ) ?: return@launch
-                    if (instant) {
-                        popupListState.scrollToItem(entry, top)
-                    } else {
-                        popupListState.animateScrollToItem(entry, top)
-                    }
+                    val scrolled = popupListState.firstVisibleItemScrollOffset
+                    // The first definition counts from the headword.
+                    val tops = listOf(0) + definitions.document(entry)?.definitionTops.orEmpty().drop(1)
+                    val top =
+                        if (forward) tops.firstOrNull { it > scrolled + 1 } else tops.lastOrNull { it < scrolled - 1 }
+                    scrollTo(entry, top ?: return@launch)
+                    definitions.followScroll()
                 }
                 when (action) {
                     ControllerAction.POPUP_SCROLL_UP -> scrollScreen(-1)
@@ -690,17 +688,8 @@ fun DictionaryEntryCompose(
                 return true
             }
         }
-        val latestControls = rememberUpdatedState(controls)
-        DisposableEffect(onControlsReady) {
-            onControlsReady(
-                object : PopupControls {
-                    override val situation get() = latestControls.value.situation
-                    override fun perform(action: ControllerAction, direction: Direction?) =
-                        latestControls.value.perform(action, direction)
-                },
-            )
-            onDispose { onControlsReady(null) }
-        }
+        SideEffect { onControlsReady(controls) }
+        DisposableEffect(Unit) { onDispose { onControlsReady(null) } }
         /* renderer.js: while paginated, touchmove is cancelled (no free drag) and wheel events
            turn one page each; a swipe shorter than 15px is a tap and does nothing. */
         val pagingModifier = if (!paginatedScrolling) {

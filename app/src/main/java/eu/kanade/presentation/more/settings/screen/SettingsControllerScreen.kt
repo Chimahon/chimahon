@@ -12,7 +12,7 @@ import eu.kanade.tachiyomi.ui.controller.CursorStart
 import eu.kanade.tachiyomi.ui.controller.CursorStyle
 import eu.kanade.tachiyomi.ui.controller.HoldFireOn
 import kotlinx.collections.immutable.persistentListOf
-import kotlinx.collections.immutable.persistentMapOf
+import kotlinx.collections.immutable.toImmutableMap
 import tachiyomi.i18n.kmk.KMR
 import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.util.collectAsState
@@ -73,10 +73,7 @@ object SettingsControllerScreen : SearchableSettings {
                 ),
                 Preference.PreferenceItem.ListPreference(
                     preference = preferences.holdFireOn(),
-                    entries = persistentMapOf(
-                        HoldFireOn.THRESHOLD to stringResource(KMR.strings.pref_controller_hold_threshold),
-                        HoldFireOn.RELEASE to stringResource(KMR.strings.pref_controller_hold_release),
-                    ),
+                    entries = HoldFireOn.entries.associateWith { stringResource(it.titleRes) }.toImmutableMap(),
                     title = stringResource(KMR.strings.pref_controller_hold_fire_on),
                 ),
             ),
@@ -93,11 +90,7 @@ object SettingsControllerScreen : SearchableSettings {
             preferenceItems = persistentListOf(
                 Preference.PreferenceItem.ListPreference(
                     preference = preferences.cursorStyle(),
-                    entries = persistentMapOf(
-                        CursorStyle.HIGHLIGHT to stringResource(KMR.strings.pref_controller_cursor_highlight),
-                        CursorStyle.UNDERLINE to stringResource(KMR.strings.pref_controller_cursor_underline),
-                        CursorStyle.BOX to stringResource(KMR.strings.pref_controller_cursor_box),
-                    ),
+                    entries = CursorStyle.entries.associateWith { stringResource(it.titleRes) }.toImmutableMap(),
                     title = stringResource(KMR.strings.pref_controller_cursor_style),
                 ),
                 Preference.PreferenceItem.SwitchPreference(
@@ -121,11 +114,7 @@ object SettingsControllerScreen : SearchableSettings {
                 ),
                 Preference.PreferenceItem.ListPreference(
                     preference = preferences.cursorStart(),
-                    entries = persistentMapOf(
-                        CursorStart.ESTIMATED to stringResource(KMR.strings.pref_controller_start_estimated),
-                        CursorStart.FIRST_CHARACTER to stringResource(KMR.strings.pref_controller_start_first),
-                        CursorStart.MIDDLE_CHARACTER to stringResource(KMR.strings.pref_controller_start_middle),
-                    ),
+                    entries = CursorStart.entries.associateWith { stringResource(it.titleRes) }.toImmutableMap(),
                     title = stringResource(KMR.strings.pref_controller_start),
                 ),
                 Preference.PreferenceItem.SliderPreference(

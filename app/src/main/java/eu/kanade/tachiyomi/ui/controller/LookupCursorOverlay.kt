@@ -61,18 +61,19 @@ fun LookupCursorOverlay(
                 }
                 cursor.rects(wholeWord).forEach {
                     // In proportion to the characters, with some room so that no line touches them.
-                    val size = if (cursor.vertical) it.width else it.height
-                    val thin = (size * 0.05f).coerceIn(1.dp.toPx(), 2.dp.toPx())
-                    val rect = it.translate(-origin).inflate(size * 0.05f)
+                    val room = (if (cursor.vertical) it.width else it.height) * 0.05f
+                    val thin = room.coerceIn(1.dp.toPx(), 2.dp.toPx())
+                    val text = it.translate(-origin)
+                    val rect = text.inflate(room)
                     when (style) {
                         CursorStyle.HIGHLIGHT -> drawRect(color, rect.topLeft, rect.size, alpha = 0.35f)
                         CursorStyle.BOX -> rect.inflate(thin / 2).let { box ->
                             drawRect(color, box.topLeft, box.size, style = Stroke(thin))
                         }
                         CursorStyle.UNDERLINE -> if (cursor.vertical) {
-                            drawRect(color, Offset(rect.left - thin, it.top - origin.y), Size(thin, it.height))
+                            drawRect(color, Offset(rect.left - thin, text.top), Size(thin, text.height))
                         } else {
-                            drawRect(color, Offset(it.left - origin.x, rect.bottom), Size(it.width, thin))
+                            drawRect(color, Offset(text.left, rect.bottom), Size(text.width, thin))
                         }
                     }
                 }

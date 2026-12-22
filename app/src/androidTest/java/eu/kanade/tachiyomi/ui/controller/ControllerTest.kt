@@ -74,6 +74,31 @@ class ControllerTest {
         // The longest word in the dictionary, not the one the system sees.
         press(R2)
         isAt('が')
+        press(START)
+        isAt('本')
+        press(SELECT)
+        isAt('外')
+    }
+
+    @Test
+    fun scrollingNovel() {
+        fixtures.scrollNovels()
+        openNovel {
+            enter(Situation.LOOKUP_CURSOR, A)
+            press(B)
+            // By hand, until nothing is left of the first page. Vertical text goes on to the left.
+            val (width, y) = device.displayWidth to device.displayHeight / 2
+            repeat(2) { device.swipe(width / 5, y, width * 4 / 5, y, 10) }
+            enter(Situation.LOOKUP_CURSOR, A)
+
+            // Back over the start of a page, which the popup survives.
+            press(R1)
+            poll(200) { (onMain { cursor.glyph?.codePoint?.toChar() } == '図').also { if (!it) press(R2) } }
+            press(A)
+            isIn(Situation.DICTIONARY_POPUP)
+            repeat(20) { press(UP) }
+            staysIn(Situation.DICTIONARY_POPUP)
+        }
     }
 
     @Test
@@ -99,8 +124,9 @@ class ControllerTest {
         // The popup follows the cursor of the page.
         press(UP)
         isAt('な', Situation.DICTIONARY_POPUP)
-        press(B)
-        isIn(Situation.LOOKUP_CURSOR)
+        // Closed before it has looked up the last of two quick steps.
+        press(UP, UP, B)
+        staysIn(Situation.LOOKUP_CURSOR)
         press(B)
         isIn(Situation.READER_PLAYER)
     }
@@ -141,6 +167,19 @@ class ControllerTest {
                 isAt('外')
                 press(B)
                 isIn(Situation.READER_PLAYER)
+
+                // A hold makes the presses wait for the release, also the ones that are left to the viewer.
+                val hold = ControllerAction.CHAPTER_NEXT to Trigger(listOf(R2), TriggerType.HOLD)
+                val reader = Situation.READER_PLAYER
+                fixtures.preferences.bindings().set(mapOf(reader to DefaultBindings.getValue(reader) + hold))
+                press(L1)
+                press(UP)
+                enter(Situation.LOOKUP_CURSOR, A)
+                isAt('猫')
+                press(B, START)
+                assertEquals(false, device.hasObject(By.focused(true)))
+                press(DOWN)
+                assertEquals(true, device.wait(Until.hasObject(By.focused(true)), TIMEOUT_MS))
             }
         }
     }
@@ -154,10 +193,15 @@ class ControllerTest {
                 isAt('猫')
                 press(A)
                 isIn(Situation.DICTIONARY_POPUP)
+                // Over a comma and back to the word that is already open.
+                press(RIGHT, LEFT)
+                staysIn(Situation.DICTIONARY_POPUP)
                 press(B)
                 isIn(Situation.PLAYER_LOOKUP_CURSOR)
                 press(R1)
                 isAt('外', Situation.PLAYER_LOOKUP_CURSOR)
+                press(UP)
+                isAt('む')
                 press(B)
                 isIn(Situation.READER_PLAYER)
             }
@@ -168,6 +212,8 @@ class ControllerTest {
     fun homeTabs() {
         openHome {
             isSelected(MR.strings.label_library)
+            // Pressed on another screen.
+            send(KeyEvent.ACTION_UP, R1)
             press(R1)
             isSelected(MR.strings.history)
             press(L1, L1)
@@ -183,7 +229,10 @@ class ControllerTest {
             tap(KMR.strings.pref_category_controller)
             tap(KMR.strings.pref_controller_bindings)
             tap(KMR.strings.controller_situation_reader_player)
+            val opening = SystemClock.uptimeMillis()
             tap(KMR.strings.controller_action_cursor_show)
+            find(MR.strings.action_save)
+            send(KeyEvent.ACTION_UP, X, opening)
             // The dialog names the button once it has it.
             poll(200) { device.hasObject(By.text("Y")).also { if (!it) press(Y) } }
             tap(MR.strings.action_save)
@@ -236,6 +285,12 @@ class ControllerTest {
 
         fun isIn(situation: Situation) = eventually(situation) { controller.situation() }
 
+        /** For what would only change it after a while. */
+        fun staysIn(situation: Situation) {
+            SystemClock.sleep(1_000)
+            assertEquals(situation, onMain(controller.situation))
+        }
+
         fun isAt(char: Char, situation: Situation? = null) {
             eventually(char) { cursor.glyph?.codePoint?.toChar() }
             situation?.let(::isIn)
@@ -246,13 +301,16 @@ class ControllerTest {
         val inFront = poll { instrumentation.uiAutomation.rootInActiveWindow?.packageName == context.packageName }
         assertEquals("Only this app may get the buttons", true, inFront)
         val down = SystemClock.uptimeMillis()
-        for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
-            val event = KeyEvent(
-                down, SystemClock.uptimeMillis(), action, key, 0, 0,
-                KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_GAMEPAD,
-            )
-            instrumentation.uiAutomation.injectInputEvent(event, true)
-        }
+        send(KeyEvent.ACTION_DOWN, key, down)
+        send(KeyEvent.ACTION_UP, key, down)
+    }
+
+    private fun send(action: Int, key: Int, down: Long = SystemClock.uptimeMillis()) {
+        val event = KeyEvent(
+            down, SystemClock.uptimeMillis(), action, key, 0, 0,
+            KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_GAMEPAD,
+        )
+        instrumentation.uiAutomation.injectInputEvent(event, true)
     }
 
     private fun <T> eventually(expected: T, actual: () -> T) {
@@ -307,5 +365,6 @@ class ControllerTest {
         const val UP = KeyEvent.KEYCODE_DPAD_UP
         const val DOWN = KeyEvent.KEYCODE_DPAD_DOWN
         const val LEFT = KeyEvent.KEYCODE_DPAD_LEFT
+        const val RIGHT = KeyEvent.KEYCODE_DPAD_RIGHT
     }
 }

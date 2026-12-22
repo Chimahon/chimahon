@@ -73,6 +73,11 @@ import chimahon.anki.AnkiMediaRequest
 import chimahon.anki.AnkiMediaWarning
 import chimahon.anki.AnkiResult
 import chimahon.util.ImageEncoder
+import eu.kanade.tachiyomi.ui.controller.ControllerAction
+import eu.kanade.tachiyomi.ui.controller.Direction
+import eu.kanade.tachiyomi.ui.controller.PopupControls
+import eu.kanade.tachiyomi.ui.controller.Situation
+import eu.kanade.tachiyomi.ui.controller.performOrIgnore
 import eu.kanade.tachiyomi.ui.dictionary.buildKanjiEntryJson
 import eu.kanade.tachiyomi.ui.dictionary.compose.DictionaryEntryCompose
 import eu.kanade.tachiyomi.ui.dictionary.compose.NativeCardUiState
@@ -85,11 +90,6 @@ import eu.kanade.tachiyomi.ui.dictionary.compose.rememberDictionaryPlanBuilder
 import eu.kanade.tachiyomi.ui.dictionary.compose.GlossTab
 import eu.kanade.tachiyomi.ui.dictionary.compose.LocalNativeRecursiveSelection
 import eu.kanade.tachiyomi.ui.dictionary.compose.NativeRecursiveSelection
-import eu.kanade.tachiyomi.ui.controller.ControllerAction
-import eu.kanade.tachiyomi.ui.controller.Direction
-import eu.kanade.tachiyomi.ui.controller.PopupControls
-import eu.kanade.tachiyomi.ui.controller.Situation
-import eu.kanade.tachiyomi.ui.controller.performOrIgnore
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.dictionary.getDictionaryColorScheme
 import eu.kanade.tachiyomi.ui.dictionary.resolveDictionaryTheme

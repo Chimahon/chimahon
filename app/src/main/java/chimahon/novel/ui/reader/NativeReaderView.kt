@@ -50,15 +50,16 @@ import chimahon.novel.data.epub.EpubBook
 import eu.kanade.tachiyomi.ui.controller.ControllerPreferences
 import eu.kanade.tachiyomi.ui.controller.CursorGlyph
 import eu.kanade.tachiyomi.ui.controller.TextCursorTarget
+import eu.kanade.tachiyomi.ui.controller.boundsInWindow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.get
 import java.io.File
 import java.nio.ByteBuffer
 import kotlin.math.abs
-import uy.kohesive.injekt.Injekt
-import uy.kohesive.injekt.api.get
 
 // â”€â”€â”€ The native alternative to ReaderWebView â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 //
@@ -978,7 +979,6 @@ private class NativeReaderSession(private val appContext: Context) {
         hsv.visibility = if (vertical) View.VISIBLE else View.GONE
         updateScrollWindow(scrollCurrentPage)
         val target = scrollCurrentPage
-        cursorPage = target
         bridge?.onTextChanged?.invoke()
         val installToken = layoutToken.get()
         val intraX = (pendingIntraFraction * contentWidth).toInt()
@@ -2534,21 +2534,20 @@ private class NativeReaderSession(private val appContext: Context) {
         view.setSelection(rects, handles)
     }
 
-    // The page whose text the controller's cursor walks through. In continuous mode it can differ
-    // from the page at the center of the screen.
+    // The page whose text the controller's cursor walks through. In continuous mode, the one at the
+    // center of the screen can be another by now.
     private var cursorPage = 0
 
     private val cursorTarget = object : TextCursorTarget {
         override val page get() = loadedSpine to pageIndex
 
-        override val viewport: Rect
-            get() = container?.let { windowRect(it, Rect(0f, 0f, it.width.toFloat(), it.height.toFloat())) }
-                ?: Rect.Zero
+        override val viewport get() = container?.boundsInWindow() ?: Rect.Zero
 
         override fun glyphs(): List<CursorGlyph> {
+            cursorPage = if (continuous) scrollCurrentPage else pageIndex
             val raw = synchronized(lock) {
                 if (documentHandle == 0L) return emptyList()
-                NativeEpub.glyphs(documentHandle, if (continuous) cursorPage else pageIndex)
+                NativeEpub.glyphs(documentHandle, cursorPage)
             }
             var afterSpace = false
             var startsParagraph = false
@@ -2561,15 +2560,13 @@ private class NativeReaderSession(private val appContext: Context) {
                         afterSpace = true
                         continue
                     }
-                    val rect = Rect(Offset(raw[i + 3], raw[i + 4]), Size(raw[i + 5], raw[i + 6]))
-                    val startsRun = afterSpace || raw[i + 2] != 0f
                     add(
                         CursorGlyph(
                             id = loadedSpine to raw[i],
                             codePoint = codePoint,
-                            rect = rect,
+                            rect = Rect(Offset(raw[i + 3], raw[i + 4]), Size(raw[i + 5], raw[i + 6])),
                             vertical = vertical,
-                            startsRun = startsRun,
+                            startsRun = afterSpace || raw[i + 2] != 0f,
                             startsParagraph = startsParagraph,
                         ),
                     )
@@ -2579,16 +2576,15 @@ private class NativeReaderSession(private val appContext: Context) {
             }
         }
 
-        override fun toWindow(rect: Rect): Rect = if (continuous) {
-            scrollSlots[cursorPage]?.let { windowRect(it, rect) } ?: Rect.Zero
-        } else {
-            this@NativeReaderSession.page?.let {
-                windowRect(it, rect.translate(marginX.toFloat(), marginY.toFloat()))
-            } ?: Rect.Zero
+        override fun toWindow(rect: Rect): Rect {
+            val view = (if (continuous) scrollSlots[cursorPage] else this@NativeReaderSession.page) ?: return Rect.Zero
+            val margin = if (continuous) Offset.Zero else Offset(marginX.toFloat(), marginY.toFloat())
+            return rect.translate(view.boundsInWindow().topLeft + margin)
         }
 
         override fun reveal(rect: Rect) {
-            if (!continuous) return
+            // Turning to a page already scrolls all of it into view.
+            if (!continuous || suppressPageTurned) return
             val shown = viewport
             val at = toWindow(rect)
             val dx = minOf(0f, at.left - shown.left - marginX) + maxOf(0f, at.right - shown.right + marginX)
@@ -2611,17 +2607,8 @@ private class NativeReaderSession(private val appContext: Context) {
         override fun turnPage(forward: Boolean) {
             if (continuous) scrollCurrentPage = cursorPage
             if (forward) turnForward() else turnBackward()
-            if (continuous && cursorPage != scrollCurrentPage) {
-                cursorPage = scrollCurrentPage
-                bridge?.onTextChanged?.invoke()
-            }
+            if (continuous && cursorPage != scrollCurrentPage) bridge?.onTextChanged?.invoke()
         }
-    }
-
-    private fun windowRect(view: View, rect: Rect): Rect {
-        val at = IntArray(2)
-        view.getLocationInWindow(at)
-        return rect.translate(at[0].toFloat(), at[1].toFloat())
     }
 
     fun detachCursor() {

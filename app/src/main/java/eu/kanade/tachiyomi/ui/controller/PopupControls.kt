@@ -15,18 +15,4 @@ interface PopupControls {
  */
 fun PopupControls?.performOrIgnore(action: ControllerAction, direction: Direction?): Boolean =
     this?.perform(action, direction)
-        ?: (
-            action != ControllerAction.CURSOR_MOVE_AND_RELOOKUP &&
-                action in DefaultBindings.getValue(Situation.DICTIONARY_POPUP)
-            )
-
-/**
- * Where the previous or next definition of an entry starts, as a distance from its top. The first definition
- * counts from the headword. Null at either end, as other entries have their own buttons.
- *
- * @param definitionTops where the definitions of the entry start
- */
-fun definitionStop(definitionTops: List<Int>, scrolled: Int, forward: Boolean): Int? {
-    val stops = listOf(0) + definitionTops.drop(1)
-    return if (forward) stops.firstOrNull { it > scrolled + 1 } else stops.lastOrNull { it < scrolled - 1 }
-}
+        ?: (action != ControllerAction.CURSOR_MOVE_AND_RELOOKUP && action in Situation.DICTIONARY_POPUP.ownActions)

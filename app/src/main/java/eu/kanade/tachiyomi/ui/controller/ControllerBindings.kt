@@ -1,26 +1,40 @@
 package eu.kanade.tachiyomi.ui.controller
 
 import android.view.KeyEvent
+import dev.icerock.moko.resources.StringResource
 import kotlinx.serialization.Serializable
+import tachiyomi.i18n.kmk.KMR
 
-enum class Direction { UP, DOWN, LEFT, RIGHT }
+enum class Direction(val titleRes: StringResource) {
+    UP(KMR.strings.pref_controller_up),
+    DOWN(KMR.strings.pref_controller_down),
+    LEFT(KMR.strings.pref_controller_left),
+    RIGHT(KMR.strings.pref_controller_right),
+    ;
+
+    /** Whether it follows the reading order, which runs down and to one side. */
+    fun isForward(rightToLeft: Boolean) = this == DOWN || this == if (rightToLeft) LEFT else RIGHT
+}
 
 /** The kinds of screen that share situations but not all of their actions. */
-enum class Host { READER, PLAYER }
+enum class Host(val titleRes: StringResource) {
+    READER(KMR.strings.controller_host_reader),
+    PLAYER(KMR.strings.controller_host_player),
+}
 
 /**
  * Input contexts. The actions of a [parent] can be used too, but only do something if they are bound here.
  *
  * @param host the only screen it is for, or null for both
  */
-enum class Situation(val parent: Situation?, val host: Host? = null) {
-    APP(null),
-    READER_PLAYER(APP),
-    LOOKUP_CURSOR(READER_PLAYER, Host.READER),
-    PLAYER_LOOKUP_CURSOR(READER_PLAYER, Host.PLAYER),
-    DICTIONARY_POPUP(LOOKUP_CURSOR),
-    DEFINITION_CURSOR(DICTIONARY_POPUP),
-    DEFINITION_SELECTION(DEFINITION_CURSOR),
+enum class Situation(val titleRes: StringResource, val parent: Situation?, val host: Host? = null) {
+    APP(KMR.strings.controller_situation_app, null),
+    READER_PLAYER(KMR.strings.controller_situation_reader_player, APP),
+    LOOKUP_CURSOR(KMR.strings.controller_situation_lookup_cursor, READER_PLAYER, Host.READER),
+    PLAYER_LOOKUP_CURSOR(KMR.strings.controller_situation_player_lookup_cursor, READER_PLAYER, Host.PLAYER),
+    DICTIONARY_POPUP(KMR.strings.controller_situation_dictionary_popup, LOOKUP_CURSOR),
+    DEFINITION_CURSOR(KMR.strings.controller_situation_definition_cursor, DICTIONARY_POPUP),
+    DEFINITION_SELECTION(KMR.strings.controller_situation_definition_selection, DEFINITION_CURSOR),
     ;
 
     /** This situation and its ancestors, nearest first. The popup is shared, so its ancestry follows the host. */
@@ -34,61 +48,78 @@ enum class Situation(val parent: Situation?, val host: Host? = null) {
  * while their button stays down. [host] is the only screen that has the action, or null for both.
  */
 enum class ControllerAction(
+    val titleRes: StringResource,
     val directional: Boolean = false,
     val repeats: Boolean = false,
     val host: Host? = null,
 ) {
-    NAV_BACK,
-    NAV_ACTIVATE,
-    TAB_PREV,
-    TAB_NEXT,
-    CURSOR_SHOW_OR_PAGE_TURN(directional = true, host = Host.READER),
-    CURSOR_SHOW(host = Host.READER),
-    PAGE_PREV(host = Host.READER),
-    PAGE_NEXT(host = Host.READER),
-    CHAPTER_PREV(host = Host.READER),
-    CHAPTER_NEXT(host = Host.READER),
-    READER_MENU_TOGGLE(host = Host.READER),
-    CURSOR_MOVE(directional = true, repeats = true),
-    WORD_PREV(repeats = true),
-    WORD_NEXT(repeats = true),
-    PARAGRAPH_PREV(repeats = true, host = Host.READER),
-    PARAGRAPH_NEXT(repeats = true, host = Host.READER),
-    LOOKUP_TOGGLE,
-    CURSOR_HIDE,
-    CURSOR_MOVE_AND_RELOOKUP(directional = true, repeats = true),
-    POPUP_SCROLL_UP(repeats = true),
-    POPUP_SCROLL_DOWN(repeats = true),
-    ENTRY_PREV,
-    ENTRY_NEXT,
-    DEFINITION_NEXT,
-    DEFINITION_PREV,
-    POPUP_BACK_OR_CLOSE,
-    POPUP_CLOSE,
-    ANKI_ADD,
-    DEF_CURSOR_ENTER,
-    DEF_CURSOR_MOVE(directional = true, repeats = true),
-    DEF_WORD_PREV(repeats = true),
-    DEF_WORD_NEXT(repeats = true),
-    DEF_LOOKUP_RECURSIVE,
-    DEF_CURSOR_EXIT,
-    DEF_SELECTION_TOGGLE,
-    DEF_SELECTION_EXTEND(directional = true, repeats = true),
-    DEF_SELECTION_CONFIRM_ANKI,
-    DEF_SELECTION_CANCEL,
-    PLAYER_PLAY_PAUSE(host = Host.PLAYER),
-    SUBTITLE_PREV(host = Host.PLAYER),
-    SUBTITLE_NEXT(host = Host.PLAYER),
-    SUBTITLE_REPLAY(host = Host.PLAYER),
-    SEEK_BACKWARD(repeats = true, host = Host.PLAYER),
-    SEEK_FORWARD(repeats = true, host = Host.PLAYER),
-    PLAYER_CURSOR_SHOW(host = Host.PLAYER),
-    PLAYER_CLOSE_AND_RESUME(host = Host.PLAYER),
+    NAV_BACK(KMR.strings.controller_action_nav_back),
+    NAV_ACTIVATE(KMR.strings.controller_action_nav_activate),
+    TAB_PREV(KMR.strings.controller_action_tab_prev),
+    TAB_NEXT(KMR.strings.controller_action_tab_next),
+    CURSOR_SHOW_OR_PAGE_TURN(
+        KMR.strings.controller_action_cursor_show_or_page_turn,
+        directional = true,
+        host = Host.READER,
+    ),
+    CURSOR_SHOW(KMR.strings.controller_action_cursor_show, host = Host.READER),
+    PAGE_PREV(KMR.strings.controller_action_page_prev, host = Host.READER),
+    PAGE_NEXT(KMR.strings.controller_action_page_next, host = Host.READER),
+    CHAPTER_PREV(KMR.strings.controller_action_chapter_prev, host = Host.READER),
+    CHAPTER_NEXT(KMR.strings.controller_action_chapter_next, host = Host.READER),
+    READER_MENU_TOGGLE(KMR.strings.controller_action_reader_menu_toggle, host = Host.READER),
+    CURSOR_MOVE(KMR.strings.controller_action_cursor_move, directional = true, repeats = true),
+    WORD_PREV(KMR.strings.controller_action_word_prev, repeats = true),
+    WORD_NEXT(KMR.strings.controller_action_word_next, repeats = true),
+    PARAGRAPH_PREV(KMR.strings.controller_action_paragraph_prev, repeats = true, host = Host.READER),
+    PARAGRAPH_NEXT(KMR.strings.controller_action_paragraph_next, repeats = true, host = Host.READER),
+    LOOKUP_TOGGLE(KMR.strings.controller_action_lookup_toggle),
+    CURSOR_HIDE(KMR.strings.controller_action_cursor_hide),
+    CURSOR_MOVE_AND_RELOOKUP(
+        KMR.strings.controller_action_cursor_move_and_relookup,
+        directional = true,
+        repeats = true,
+    ),
+    POPUP_SCROLL_UP(KMR.strings.controller_action_popup_scroll_up, repeats = true),
+    POPUP_SCROLL_DOWN(KMR.strings.controller_action_popup_scroll_down, repeats = true),
+    ENTRY_PREV(KMR.strings.controller_action_entry_prev),
+    ENTRY_NEXT(KMR.strings.controller_action_entry_next),
+    DEFINITION_NEXT(KMR.strings.controller_action_definition_next),
+    DEFINITION_PREV(KMR.strings.controller_action_definition_prev),
+    POPUP_BACK_OR_CLOSE(KMR.strings.controller_action_popup_back_or_close),
+    POPUP_CLOSE(KMR.strings.controller_action_popup_close),
+    ANKI_ADD(KMR.strings.controller_action_anki_add),
+    DEF_CURSOR_ENTER(KMR.strings.controller_action_def_cursor_enter),
+    DEF_CURSOR_MOVE(KMR.strings.controller_action_def_cursor_move, directional = true, repeats = true),
+    DEF_WORD_PREV(KMR.strings.controller_action_def_word_prev, repeats = true),
+    DEF_WORD_NEXT(KMR.strings.controller_action_def_word_next, repeats = true),
+    DEF_LOOKUP_RECURSIVE(KMR.strings.controller_action_def_lookup_recursive),
+    DEF_CURSOR_EXIT(KMR.strings.controller_action_def_cursor_exit),
+    DEF_SELECTION_TOGGLE(KMR.strings.controller_action_def_selection_toggle),
+    DEF_SELECTION_EXTEND(KMR.strings.controller_action_def_selection_extend, directional = true, repeats = true),
+    DEF_SELECTION_CONFIRM_ANKI(KMR.strings.controller_action_def_selection_confirm_anki),
+    DEF_SELECTION_CANCEL(KMR.strings.controller_action_def_selection_cancel),
+    PLAYER_PLAY_PAUSE(KMR.strings.controller_action_player_play_pause, host = Host.PLAYER),
+    SUBTITLE_PREV(KMR.strings.controller_action_subtitle_prev, host = Host.PLAYER),
+    SUBTITLE_NEXT(KMR.strings.controller_action_subtitle_next, host = Host.PLAYER),
+    SUBTITLE_REPLAY(KMR.strings.controller_action_subtitle_replay, host = Host.PLAYER),
+    SEEK_BACKWARD(KMR.strings.controller_action_seek_backward, repeats = true, host = Host.PLAYER),
+    SEEK_FORWARD(KMR.strings.controller_action_seek_forward, repeats = true, host = Host.PLAYER),
+    PLAYER_CURSOR_SHOW(KMR.strings.controller_action_player_cursor_show, host = Host.PLAYER),
+    PLAYER_CLOSE_AND_RESUME(KMR.strings.controller_action_player_close_and_resume, host = Host.PLAYER),
 }
 
-enum class TriggerType { PRESS, RELEASE, HOLD, COMBO }
+enum class TriggerType(val titleRes: StringResource) {
+    PRESS(KMR.strings.pref_controller_press),
+    RELEASE(KMR.strings.pref_controller_release),
+    HOLD(KMR.strings.pref_controller_hold),
+    COMBO(KMR.strings.pref_controller_combo),
+}
 
-enum class HoldFireOn { THRESHOLD, RELEASE }
+enum class HoldFireOn(val titleRes: StringResource) {
+    THRESHOLD(KMR.strings.pref_controller_hold_threshold),
+    RELEASE(KMR.strings.pref_controller_hold_release),
+}
 
 /** Any one of [inputs] (key codes) fires the trigger, except for a combo, which needs all of them. */
 @Serializable
@@ -97,7 +128,12 @@ data class Trigger(
     val type: TriggerType = TriggerType.PRESS,
     val holdMs: Int? = null,
     val fireOn: HoldFireOn? = null,
-)
+) {
+    /** Whether the same button would set off both. */
+    fun clashesWith(other: Trigger) = inputs.any(other.inputs::contains) &&
+        TriggerType.COMBO !in listOf(type, other.type) &&
+        (type == TriggerType.HOLD) == (other.type == TriggerType.HOLD)
+}
 
 /** Null takes the trigger from the parent, and a missing action is disabled. */
 typealias SituationBindings = Map<ControllerAction, Trigger?>
@@ -113,16 +149,10 @@ infix fun ControllerAction.meets(other: ControllerAction) = host meets other.hos
 
 /** What is bound in [situation], its own buttons before the ones it takes from its parents. */
 fun ControllerBindings.resolve(situation: Situation, host: Host): List<BoundAction> {
-    val chain = situation.chain(host)
-    return of(situation).keys
-        .filter { it.host meets host }
-        .mapNotNull { action ->
-            chain.withIndex().firstNotNullOfOrNull { (distance, from) ->
-                of(from)[action]?.let { distance to BoundAction(action, it) }
-            }
-        }
-        .sortedBy { (distance) -> distance }
-        .map { (_, bound) -> bound }
+    val actions = of(situation).keys.filter { it.host meets host }
+    return situation.chain(host)
+        .flatMap { from -> actions.mapNotNull { action -> of(from)[action]?.let { BoundAction(action, it) } } }
+        .distinctBy { it.action }
 }
 
 /** With a hold or combo around, a press has to wait for the release to know it was only a tap. */
@@ -207,6 +237,14 @@ val DefaultBindings: ControllerBindings = mapOf(
         ControllerAction.LOOKUP_TOGGLE to press(KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_ENTER),
         ControllerAction.CURSOR_HIDE to press(KeyEvent.KEYCODE_BUTTON_X, KeyEvent.KEYCODE_BUTTON_B),
     ),
+    Situation.PLAYER_LOOKUP_CURSOR to mapOf(
+        ControllerAction.CURSOR_MOVE to dpad,
+        ControllerAction.SUBTITLE_PREV to null,
+        ControllerAction.SUBTITLE_NEXT to null,
+        ControllerAction.LOOKUP_TOGGLE to press(KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_ENTER),
+        ControllerAction.PLAYER_CLOSE_AND_RESUME to press(KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_BUTTON_START),
+        ControllerAction.CURSOR_HIDE to press(KeyEvent.KEYCODE_BUTTON_X),
+    ),
     Situation.DICTIONARY_POPUP to mapOf(
         ControllerAction.CURSOR_MOVE_AND_RELOOKUP to dpad,
         ControllerAction.POPUP_SCROLL_UP to press(KeyEvent.KEYCODE_BUTTON_L1),
@@ -233,13 +271,5 @@ val DefaultBindings: ControllerBindings = mapOf(
         ControllerAction.DEF_SELECTION_CONFIRM_ANKI to
             press(KeyEvent.KEYCODE_BUTTON_SELECT, KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_ENTER),
         ControllerAction.DEF_SELECTION_CANCEL to press(KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_BUTTON_START),
-    ),
-    Situation.PLAYER_LOOKUP_CURSOR to mapOf(
-        ControllerAction.CURSOR_MOVE to dpad,
-        ControllerAction.SUBTITLE_PREV to null,
-        ControllerAction.SUBTITLE_NEXT to null,
-        ControllerAction.LOOKUP_TOGGLE to press(KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_ENTER),
-        ControllerAction.PLAYER_CLOSE_AND_RESUME to press(KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_BUTTON_START),
-        ControllerAction.CURSOR_HIDE to press(KeyEvent.KEYCODE_BUTTON_X),
     ),
 )

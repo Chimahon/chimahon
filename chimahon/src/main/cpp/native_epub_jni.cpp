@@ -1101,10 +1101,6 @@ Java_chimahon_nativeepub_NativeEpub_caretAt(JNIEnv*, jclass, jlong handle, jint 
   }
 }
 
-// Next/previous character start on a page for keyboard cursor movement.
-// Fragments are in reading order, so this follows the writing mode without
-// the caller knowing it. Returns -1 at the page ends.
-
 // Every character on a page in reading order, without ruby, for the lookup
 // cursor: source offset, code point, 1 if the text does not continue from the
 // previous one or 2 if a paragraph starts, then x, y, w, h.
@@ -1141,6 +1137,10 @@ Java_chimahon_nativeepub_NativeEpub_glyphs(JNIEnv* env, jclass, jlong handle, ji
     return env->NewFloatArray(0);
   }
 }
+
+// Next/previous character start on a page for keyboard cursor movement.
+// Fragments are in reading order, so this follows the writing mode without
+// the caller knowing it. Returns -1 at the page ends.
 
 // Highlight/selection boxes for a source range on one page: x, y, w, h floats.
 JNIEXPORT jfloatArray JNICALL

@@ -12,11 +12,13 @@ import chimahon.dictionary.DictionaryCommitter
 import chimahon.dictionary.detectedTypes
 import chimahon.novel.data.BookImporter
 import chimahon.novel.data.BookStorage
+import chimahon.novel.data.NovelReaderSettings
 import eu.kanade.domain.base.BasePreferences
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderOrientation
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.rules.ExternalResource
@@ -81,8 +83,17 @@ class ControllerFixtures : ExternalResource() {
     }
 
     private fun addDictionary() {
-        val words = listOf("猫" to "cat", "な" to "particle", "図書館" to "library 本を読む所", "本" to "book", "外" to "outside", "外では雨" to "rain")
-        val terms = words.joinToString(",", "[", "]") { (word, meaning) -> """["$word","","","",1,["$meaning"],1,""]""" }
+        val words = mapOf(
+            "猫" to "cat",
+            "な" to "particle",
+            "図書館" to "library 本を読む所",
+            "本" to "book",
+            "外" to "outside",
+            "外では雨" to "rain",
+        )
+        val terms = words.entries.joinToString(prefix = "[", postfix = "]") { (word, meaning) ->
+            """["$word","","","",1,["$meaning"],1,""]"""
+        }
         val zip = zip(
             "dictionary.zip",
             "index.json" to """{"title":"$NAME","format":3,"revision":"1"}""",
@@ -116,7 +127,7 @@ class ControllerFixtures : ExternalResource() {
                 <item id="c2" href="c2.xhtml" media-type="application/xhtml+xml"/></manifest>
                 <spine><itemref idref="c1"/><itemref idref="c2"/></spine></package>""",
             "c1.xhtml" to chapter("猫は静かな図書館で本を読んでいた。".repeat(100)),
-            "c2.xhtml" to chapter("外では雨が降っている。"),
+            "c2.xhtml" to chapter("外では雨が降っている。</p><p>本を読む。"),
         )
         // Left from another test, it would open the book where that one stopped.
         val novels = Injekt.get<NovelRepository>()
@@ -124,6 +135,15 @@ class ControllerFixtures : ExternalResource() {
         val result = BookImporter.importEpub(context, epub.toUri())
         val name = checkNotNull(result.metadata?.folder) { result.error.orEmpty() }
         File(BookStorage.getBooksDirectory(context), name).also { undo.addFirst { it.deleteRecursively() } }
+    }
+
+    /** Books scroll instead of turning pages. */
+    fun scrollNovels() = runBlocking {
+        val profile = Injekt.get<DictionaryPreferences>().profileStore.getActiveProfile()
+        val settings = NovelReaderSettings(context, profile.id)
+        val old = settings.continuousMode.first()
+        undo.addFirst { runBlocking { settings.setContinuousMode(old) } }
+        settings.setContinuousMode(true)
     }
 
     /** A page with two text boxes, one without text, and one with a single box. Returns the manga and chapter. */
@@ -172,7 +192,7 @@ class ControllerFixtures : ExternalResource() {
             """
             1
             00:00:00,000 --> 00:00:30,000
-            猫は静かな図書館で本を読む
+            猫、図書館で本を読む
 
             2
             00:00:30,000 --> 00:00:59,000

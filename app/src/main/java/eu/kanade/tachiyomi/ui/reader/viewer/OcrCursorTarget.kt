@@ -8,6 +8,7 @@ import androidx.compose.ui.geometry.Size
 import chimahon.ocr.OcrHitTester
 import eu.kanade.tachiyomi.ui.controller.CursorGlyph
 import eu.kanade.tachiyomi.ui.controller.TextCursorTarget
+import eu.kanade.tachiyomi.ui.controller.boundsInWindow
 
 /**
  * The OCR text of the pages a viewer shows. Its characters are placed in the window, so the viewer has
@@ -48,15 +49,17 @@ abstract class OcrCursorTarget : TextCursorTarget {
 
     private fun glyphs(view: ReaderPageImageView, block: OcrTextBlock, index: Int): List<CursorGlyph> {
         val image = view.pageView as? OcrSubsamplingImageView ?: return emptyList()
-        val at = IntArray(2).also(image::getLocationInWindow)
+        val at = image.boundsInWindow().topLeft
         val scale = generateSequence<View>(image) { it.parent as? View }.fold(1f) { scale, it -> scale * it.scaleX }
+        val scaleX = view.ocrBoxScaleX
+        val scaleY = view.ocrBoxScaleY
         val geometries = block.lineGeometries?.takeIf { it.size == block.lines.size } ?: block.evenLines()
         val starts = block.lines.runningFold(0) { start, line -> start + line.length }
         return buildList {
             for (line in block.orderedLineIndices()) {
                 val text = block.lines[line]
                 val geometry = geometries[line]
-                val bounds = image.getLineRect(geometry, view.ocrBoxScaleX, view.ocrBoxScaleY) ?: return emptyList()
+                val bounds = image.getLineRect(geometry, scaleX, scaleY) ?: return emptyList()
                 val vertical = block.vertical ||
                     (
                         text.length > 1 &&
@@ -65,7 +68,7 @@ abstract class OcrCursorTarget : TextCursorTarget {
                 val placement = Matrix().apply {
                     setRotate(geometry.rotation, bounds.centerX(), bounds.centerY())
                     postScale(scale, scale)
-                    postTranslate(at[0].toFloat(), at[1].toFloat())
+                    postTranslate(at.x, at.y)
                 }
                 // Words written with spaces do not go on in the next line.
                 var startsRun = isEmpty() || text.firstOrNull()?.let(::isCjkOrKanaChar) == false
@@ -76,9 +79,8 @@ abstract class OcrCursorTarget : TextCursorTarget {
                     if (Character.isWhitespace(codePoint)) {
                         startsRun = true
                     } else {
-                        val rect = image.getLineSubstringRect(
-                            text, geometry, i, end, view.ocrBoxScaleX, view.ocrBoxScaleY, block.vertical,
-                        ) ?: return emptyList()
+                        val rect = image.getLineSubstringRect(text, geometry, i, end, scaleX, scaleY, block.vertical)
+                            ?: return emptyList()
                         val center = floatArrayOf(rect.centerX(), rect.centerY()).also(placement::mapPoints)
                         val size = Size(rect.width(), rect.height()) * scale
                         val place = Rect(Offset(center[0] - size.width / 2, center[1] - size.height / 2), size)

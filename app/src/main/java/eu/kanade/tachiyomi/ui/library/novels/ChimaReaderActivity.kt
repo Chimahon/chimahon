@@ -53,7 +53,6 @@ import eu.kanade.tachiyomi.data.connections.discord.DiscordRPCService
 import eu.kanade.tachiyomi.data.connections.discord.NovelData
 import eu.kanade.tachiyomi.data.ocr.recognizePage
 import eu.kanade.tachiyomi.ui.base.delegate.SecureActivityDelegate
-import eu.kanade.tachiyomi.ui.dictionary.DictionaryNativeWarmup
 import eu.kanade.tachiyomi.ui.controller.ControllerAction
 import eu.kanade.tachiyomi.ui.controller.ControllerInput
 import eu.kanade.tachiyomi.ui.controller.ControllerPreferences
@@ -66,6 +65,7 @@ import eu.kanade.tachiyomi.ui.controller.isDpad
 import eu.kanade.tachiyomi.ui.controller.performNavigation
 import eu.kanade.tachiyomi.ui.controller.performOrIgnore
 import eu.kanade.tachiyomi.ui.controller.wordFinder
+import eu.kanade.tachiyomi.ui.dictionary.DictionaryNativeWarmup
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.dictionary.getDictionaryPaths
 import eu.kanade.tachiyomi.ui.reader.viewer.OcrLookupPopup
@@ -323,7 +323,10 @@ class ChimaReaderActivity : NovelReaderActivity() {
 
     private fun performControllerAction(action: ControllerAction, direction: Direction?): Boolean {
         val viewModel = readerViewModel ?: return performNavigation(action)
-        if (popupVisible && popupControls.performOrIgnore(action, direction)) return true
+        if (popupVisible && popupControls.performOrIgnore(action, direction)) {
+            if (!popupVisible) cursor.cancelLookup()
+            return true
+        }
         if (!inMenu && cursor.perform(action, direction)) return true
         if (viewModel.tappedImageUri != null) {
             // The page behind the picture stays as it is.
@@ -337,11 +340,9 @@ class ChimaReaderActivity : NovelReaderActivity() {
                 val transition = viewModel.chapterTransition ?: return false
                 turnPage(viewModel, transition.direction == NovelTurnDirection.NEXT)
             }
-            ControllerAction.CURSOR_SHOW_OR_PAGE_TURN -> if (showHud) {
-                return false
-            } else {
-                val left = if (viewModel.verticalWriting) Direction.LEFT else Direction.RIGHT
-                turnPage(viewModel, direction == Direction.DOWN || direction == left)
+            ControllerAction.CURSOR_SHOW_OR_PAGE_TURN -> {
+                if (showHud) return false
+                turnPage(viewModel, direction?.isForward(rightToLeft = viewModel.verticalWriting) == true)
             }
             ControllerAction.PAGE_PREV -> turnPage(viewModel, forward = false)
             ControllerAction.PAGE_NEXT -> turnPage(viewModel, forward = true)
@@ -366,11 +367,10 @@ class ChimaReaderActivity : NovelReaderActivity() {
     }
 
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
-        if (controller.dispatch(event)) return true
-        if (showHud && controllerPreferences.enabled().get() && event.isDpad) {
-            // Moves between the buttons of the menu, where the reader would turn pages.
-            return window.superDispatchKeyEvent(event)
-        }
+        // Moves between the buttons of the menu, where the reader would turn pages.
+        val forMenu = showHud && controllerPreferences.enabled().get() && event.isDpad
+        if ((popupVisible || !forMenu) && controller.dispatch(event)) return true
+        if (forMenu) return window.superDispatchKeyEvent(event)
         if (isPopupActive && event.action == android.view.KeyEvent.ACTION_DOWN) {
             when (event.keyCode) {
                 android.view.KeyEvent.KEYCODE_VOLUME_UP -> {
