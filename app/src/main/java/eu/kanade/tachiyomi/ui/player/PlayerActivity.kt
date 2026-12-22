@@ -1125,7 +1125,8 @@ class PlayerActivity : BaseActivity() {
         when (property) {
             "time-pos" -> {
                 viewModel.updatePlayBackPos(value.toFloat())
-                cursor.onTextChanged()
+                // Playing on ends the wait for another subtitle, and mpv tells about the time first.
+                if (cursor.active && player.paused == true) cursor.onTextChanged()
                 viewModel.setChapter(value.toFloat())
             }
             "speed" -> viewModel.playbackSpeed.update { value.toFloat() }
