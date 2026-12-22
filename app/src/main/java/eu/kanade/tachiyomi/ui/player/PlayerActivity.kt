@@ -91,6 +91,7 @@ import eu.kanade.tachiyomi.ui.controller.Direction
 import eu.kanade.tachiyomi.ui.controller.LookupCursor
 import eu.kanade.tachiyomi.ui.controller.LookupCursorOverlay
 import eu.kanade.tachiyomi.ui.controller.Situation
+import eu.kanade.tachiyomi.ui.controller.isTyping
 import eu.kanade.tachiyomi.ui.controller.performNavigation
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.dictionary.ScreenLookupPermissionActivity
@@ -1306,7 +1307,7 @@ class PlayerActivity : BaseActivity() {
                 when {
                     subtitleLookup.request != null ->
                         subtitleLookup.popupControls?.situation ?: Situation.DICTIONARY_POPUP
-                    menuShown -> Situation.APP
+                    menuShown -> Situation.APP.takeUnless { isTyping }
                     cursor.active -> Situation.PLAYER_LOOKUP_CURSOR
                     else -> Situation.PLAYER
                 }

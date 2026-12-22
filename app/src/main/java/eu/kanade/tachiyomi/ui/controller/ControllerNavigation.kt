@@ -21,6 +21,9 @@ fun ComponentActivity.performNavigation(action: ControllerAction): Boolean {
     return true
 }
 
+/** While typing, all keys belong to the text field. */
+val ComponentActivity.isTyping get() = currentFocus?.onCheckIsTextEditor() == true
+
 fun View.boundsInWindow(): Rect {
     val at = IntArray(2).also(::getLocationInWindow)
     return Rect(Offset(at[0].toFloat(), at[1].toFloat()), Size(width.toFloat(), height.toFloat()))

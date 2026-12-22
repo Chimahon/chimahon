@@ -60,8 +60,18 @@ class ControllerInputTest {
     fun `an action that does not apply lets the whole key press through`() {
         ignored = ControllerAction.entries.toSet()
         val input = input()
-        input.onDown(KEYCODE_BUTTON_A, 0) shouldBe false
-        input.onUp(KEYCODE_BUTTON_A, 10) shouldBe false
+        input.onDown(KEYCODE_DPAD_LEFT, 0) shouldBe false
+        input.onUp(KEYCODE_DPAD_LEFT, 10) shouldBe false
+    }
+
+    @Test
+    fun `a button without a use does nothing, rather than what Android would do with it`() {
+        bind(Situation.APP, ControllerAction.NAV_BACK to null)
+        val input = input()
+        input.onDown(KEYCODE_BUTTON_B, 0) shouldBe true
+        input.onDown(KEYCODE_BUTTON_B, 500, repeatCount = 1) shouldBe true
+        input.onUp(KEYCODE_BUTTON_B, 550) shouldBe true
+        fired.shouldBeEmpty()
     }
 
     @Test

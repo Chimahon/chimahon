@@ -66,7 +66,9 @@ class ControllerInput(
         if (!preferences.enabled().get()) return false
         val chain = situation()?.chain(inPlayer) ?: return false
         val bound = preferences.bindings().get().resolve(chain)
-        if (bound.none { keyCode in it.trigger.inputs }) return false
+        // Left alone, Android would turn unused buttons into "back" or "select".
+        val isButton = keyCode in KeyEvent.KEYCODE_BUTTON_A..KeyEvent.KEYCODE_BUTTON_MODE
+        if (!isButton && bound.none { keyCode in it.trigger.inputs }) return false
         val key = Held(keyCode, time, bound)
         held[keyCode] = key
 
@@ -88,12 +90,12 @@ class ControllerInput(
             }
         } else {
             val used = key.taps.firstOrNull { run(it, keyCode) }
-            if (used == null) {
+            if (used == null && !isButton) {
                 held.remove(keyCode)
                 return false
             }
             key.spent = true
-            key.repeating = used.takeIf { it.action.repeats }
+            key.repeating = used?.takeIf { it.action.repeats }
         }
         return true
     }

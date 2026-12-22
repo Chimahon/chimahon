@@ -4,10 +4,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import cafe.adriel.voyager.navigator.LocalNavigator
+import cafe.adriel.voyager.navigator.currentOrThrow
 import eu.kanade.presentation.more.settings.Preference
 import eu.kanade.tachiyomi.ui.controller.ControllerPreferences
 import eu.kanade.tachiyomi.ui.controller.CursorStart
 import eu.kanade.tachiyomi.ui.controller.CursorStyle
+import eu.kanade.tachiyomi.ui.controller.HoldFireOn
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
 import tachiyomi.i18n.kmk.KMR
@@ -33,6 +36,50 @@ object SettingsControllerScreen : SearchableSettings {
                 subtitle = stringResource(KMR.strings.pref_controller_enabled_summary),
             ),
             cursorGroup(preferences, enabled),
+            buttonGroup(preferences, enabled),
+        )
+    }
+
+    @Composable
+    private fun buttonGroup(preferences: ControllerPreferences, enabled: Boolean): Preference.PreferenceGroup {
+        val navigator = LocalNavigator.currentOrThrow
+        val scrollPercent by preferences.popupScrollPercent().collectAsState()
+        val holdMs by preferences.holdMs().collectAsState()
+        return Preference.PreferenceGroup(
+            title = stringResource(KMR.strings.pref_controller_popup),
+            enabled = enabled,
+            preferenceItems = persistentListOf(
+                Preference.PreferenceItem.TextPreference(
+                    title = stringResource(KMR.strings.pref_controller_bindings),
+                    subtitle = stringResource(KMR.strings.pref_controller_bindings_summary),
+                    onClick = { navigator.push(SettingsControllerBindingsScreen()) },
+                ),
+                Preference.PreferenceItem.SliderPreference(
+                    value = scrollPercent,
+                    title = stringResource(KMR.strings.pref_controller_popup_scroll),
+                    subtitle = stringResource(KMR.strings.pref_controller_popup_scroll_summary),
+                    valueString = "$scrollPercent%",
+                    valueRange = 10..100 step 5,
+                    steps = 17,
+                    onValueChanged = { preferences.popupScrollPercent().set(it) },
+                ),
+                Preference.PreferenceItem.SliderPreference(
+                    value = holdMs,
+                    title = stringResource(KMR.strings.pref_controller_hold_ms),
+                    valueString = "$holdMs ms",
+                    valueRange = 200..1000 step 50,
+                    steps = 15,
+                    onValueChanged = { preferences.holdMs().set(it) },
+                ),
+                Preference.PreferenceItem.ListPreference(
+                    preference = preferences.holdFireOn(),
+                    entries = persistentMapOf(
+                        HoldFireOn.THRESHOLD to stringResource(KMR.strings.pref_controller_hold_threshold),
+                        HoldFireOn.RELEASE to stringResource(KMR.strings.pref_controller_hold_release),
+                    ),
+                    title = stringResource(KMR.strings.pref_controller_hold_fire_on),
+                ),
+            ),
         )
     }
 

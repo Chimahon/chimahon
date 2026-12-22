@@ -108,7 +108,7 @@ data class BoundAction(val action: ControllerAction, val trigger: Trigger)
 fun ControllerBindings.resolve(chain: List<Situation>): List<BoundAction> {
     val seen = HashSet<ControllerAction>()
     return chain.flatMap { situation ->
-        (this[situation] ?: DefaultBindings.getValue(situation))
+        of(situation)
             .filterKeys(seen::add)
             .mapNotNull { (action, trigger) -> trigger?.let { BoundAction(action, it) } }
     }
@@ -117,6 +117,30 @@ fun ControllerBindings.resolve(chain: List<Situation>): List<BoundAction> {
 /** With a hold or combo around, a press has to wait for the release to know it was only a tap. */
 fun List<BoundAction>.pressWaitsForRelease(): Boolean =
     any { it.trigger.type == TriggerType.HOLD || it.trigger.type == TriggerType.COMBO }
+
+fun ControllerBindings.of(situation: Situation): SituationBindings =
+    this[situation] ?: DefaultBindings.getValue(situation)
+
+/** Only keeps what differs from the defaults. */
+fun ControllerBindings.with(situation: Situation, bindings: SituationBindings): ControllerBindings =
+    if (bindings == DefaultBindings[situation]) this - situation else this + (situation to bindings)
+
+/** Nearest first. The popup has parents in the readers and in the player. */
+private val Situation.ancestry get() = (chain(inPlayer = false) + chain(inPlayer = true)).distinct()
+
+/** The trigger [action] has if [situation] does not mention it. */
+fun ControllerBindings.inherited(situation: Situation, action: ControllerAction): Trigger? =
+    situation.ancestry.drop(1).map(::of).firstOrNull { action in it }?.get(action)
+
+/** Whether a hold or combo makes the presses of [situation] wait for the release. */
+fun ControllerBindings.convertsPresses(situation: Situation): Boolean =
+    listOf(false, true).any { resolve(situation.chain(it)).pressWaitsForRelease() }
+
+/** What can be bound here, by the situation it was made for. */
+fun Situation.actions(): Map<Situation, List<ControllerAction>> {
+    val seen = HashSet<ControllerAction>()
+    return ancestry.associateWith { DefaultBindings.getValue(it).keys.filter(seen::add) }
+}
 
 private fun press(vararg keys: Int) = Trigger(keys.toList())
 
