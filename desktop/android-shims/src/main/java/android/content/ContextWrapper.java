@@ -58,6 +58,21 @@ public class ContextWrapper extends Context {
     }
 
     @Override
+    public java.io.File getExternalFilesDir(String type) {
+        return base != null ? base.getExternalFilesDir(type) : super.getExternalFilesDir(type);
+    }
+
+    @Override
+    public java.io.File[] getExternalFilesDirs(String type) {
+        return base != null ? base.getExternalFilesDirs(type) : super.getExternalFilesDirs(type);
+    }
+
+    @Override
+    public java.io.File getExternalCacheDir() {
+        return base != null ? base.getExternalCacheDir() : super.getExternalCacheDir();
+    }
+
+    @Override
     public Object getSystemService(String name) {
         return base != null ? base.getSystemService(name) : super.getSystemService(name);
     }
