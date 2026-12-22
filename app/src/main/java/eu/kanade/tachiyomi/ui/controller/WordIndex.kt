@@ -29,69 +29,77 @@ fun Context.wordFinder(profile: AnkiProfile): WordFinder {
 /**
  * Word positions in a page of text. Text written without spaces is split into as few dictionary words as
  * possible, which gives long ones. The rest, and what is not in the dictionaries, is left to the system's
- * word breaker.
+ * word breaker. Only the text around the words that are asked for is read.
  */
 class WordIndex(private val glyphs: List<CursorGlyph>, private val finder: WordFinder) {
-    /** Where the system sees a new word, or the punctuation between words. */
-    private val breaks: Set<Int>
+    private val breaker = BreakIterator.getWordInstance(finder.locale)
 
-    /** Text that belongs together: words do not go over punctuation or spaces. */
-    private val runs: List<IntRange>
-    private val wordsByRun = HashMap<IntRange, List<IntRange>>()
+    /** Where the system sees a new word, or the punctuation between words. */
+    private val breaks = HashSet<Int>()
+
+    // All by character.
+    /** The text that belongs together: words do not go over punctuation or spaces. */
+    private val runs = HashMap<Int, IntRange>()
+    private val words = HashMap<Int, IntRange>()
     private val matches = HashMap<Int, List<Int>>()
 
-    init {
-        val text = StringBuilder()
-        val offsets = glyphs.map {
-            if (it.startsRun) text.append('\n')
-            text.length.also { _ -> text.appendCodePoint(it.codePoint) }
-        }
-        val iterator = BreakIterator.getWordInstance(finder.locale).apply { setText(text.toString()) }
-        breaks = glyphs.indices.filterTo(HashSet()) { iterator.isBoundary(offsets[it]) }
-        val punctuation = breaks.filterNotTo(HashSet(), ::isWord)
-        val starts = glyphs.indices.filter {
-            it == 0 || glyphs[it].startsRun || it in punctuation || it - 1 in punctuation
-        }
-        runs = starts.zip(starts.drop(1) + glyphs.size) { start, end -> start until end }
-    }
+    /** Where the word before [index] starts. */
+    fun before(index: Int): Int? = starts(index - 1) { it.first - 1 }.firstOrNull()
 
-    /** Where the word before [index] starts. Only what is needed for it is split up. */
-    fun before(index: Int): Int? = runs.asReversed().firstNotNullOfOrNull { run ->
-        if (run.first < index) wordStarts(run).lastOrNull { it < index } else null
-    }
-
-    fun after(index: Int): Int? = runs.firstNotNullOfOrNull { run ->
-        if (run.last > index) wordStarts(run).firstOrNull { it > index } else null
-    }
+    fun after(index: Int): Int? = starts(maxOf(index, 0)) { it.last + 1 }.firstOrNull { it > index }
 
     /** The word at [index]. In the middle of one without spaces, what would be looked up from there. */
     fun around(index: Int): IntRange {
-        val word = words(runAt(index)).first { index in it }
+        val word = wordAt(index)
         if (index == word.first || !isUnspaced(index)) return word
         return index until index + (matches(index).firstOrNull() ?: 1)
     }
 
-    private fun wordStarts(run: IntRange) = words(run).map { it.first }.filter(::isWord)
+    /** Where words start, from the one at [index] to the [next] ones. */
+    private fun starts(index: Int, next: (IntRange) -> Int) = generateSequence(index) { next(wordAt(it)) }
+        .takeWhile { it in glyphs.indices }
+        .map { wordAt(it).first }
+        .filter(::isWord)
 
-    private fun words(run: IntRange): List<IntRange> = wordsByRun.getOrPut(run) {
-        val end = run.last + 1
+    private fun wordAt(index: Int): IntRange {
+        val run = runAt(index)
+        while (index !in words) split(run, start = run.first { it !in words })
+        return words.getValue(index)
+    }
+
+    /** Finds the words from [start] to the first place that none could go over: what follows changes nothing. */
+    private fun split(run: IntRange, start: Int) {
+        val choices = ArrayList<List<Int>>()
+        var end = start + 1
+        while (start + choices.size < end) {
+            choices += ends(run, start + choices.size)
+            end = maxOf(end, choices.last().max())
+        }
         // From the end: where the best word from each character ends, and the cost from there on.
-        val ends = IntArray(end)
-        val costs = LongArray(end + 1)
-        val unspaced = run.any(::isUnspaced)
-        for (start in run.reversed()) {
-            val found = if (unspaced) matches(start).map { start + it } else emptyList()
-            // Numbers and Latin words may be part of a dictionary word, but are not split up by one.
-            val useBreak = found.isEmpty() || !isUnspaced(start)
-            val all = if (useBreak) found + (start + 1..end).first { it == end || it in breaks } else found
+        val best = IntArray(choices.size)
+        val costs = LongArray(choices.size + 1)
+        for (i in choices.indices.reversed()) {
             // Between equally few words, some long ones are better than all of medium length, then the
             // ones that the system sees too.
-            fun cost(to: Int) = costs[to] + WORD_COST - LENGTH_GAIN * (to - start) * (to - start) +
-                if (to == end || to in breaks) 0 else 1
-            ends[start] = all.minBy(::cost)
-            costs[start] = cost(ends[start])
+            fun cost(to: Int): Long {
+                val length = to - start - i
+                return costs[to - start] + WORD_COST - LENGTH_GAIN * length * length + if (to in breaks) 0 else 1
+            }
+            best[i] = choices[i].minBy(::cost)
+            costs[i] = cost(best[i])
         }
-        generateSequence(run.first) { ends[it] }.takeWhile { it < end }.map { it until ends[it] }.toList()
+        generateSequence(start) { best[it - start] }.takeWhile { it < end }.forEach { from ->
+            val word = from until best[from - start]
+            word.associateWithTo(words) { word }
+        }
+    }
+
+    /** Where a word from [start] could end. */
+    private fun ends(run: IntRange, start: Int): List<Int> {
+        val found = if (run.any(::isUnspaced)) matches(start).map { start + it } else emptyList()
+        // Numbers and Latin words may be part of a dictionary word, but are not split up by one.
+        if (found.isNotEmpty() && isUnspaced(start)) return found
+        return found + (start + 1..run.last + 1).first { it > run.last || it in breaks }
     }
 
     /** The lengths of the dictionary words that start at [start], longest first. */
@@ -103,7 +111,20 @@ class WordIndex(private val glyphs: List<CursorGlyph>, private val finder: WordF
             .toList()
     }
 
-    private fun runAt(index: Int) = runs.first { index in it }
+    private fun runAt(index: Int): IntRange = runs.getOrElse(index) {
+        // The system gets everything up to the next space, paragraph or text box.
+        val start = (index downTo 0).first { it == 0 || glyphs[it].startsRun }
+        val end = (index + 1..glyphs.size).first { it == glyphs.size || glyphs[it].startsRun }
+        val part = start until end
+        val text = StringBuilder()
+        val offsets = part.map { i -> text.length.also { text.appendCodePoint(glyphs[i].codePoint) } }
+        breaker.setText(text.toString())
+        part.filterTo(breaks) { breaker.isBoundary(offsets[it - start]) }
+        fun isPunctuation(at: Int) = at in breaks && !isWord(at)
+        val starts = part.filter { it == start || isPunctuation(it) || isPunctuation(it - 1) }
+        starts.zip(starts.drop(1) + end) { from, to -> (from until to).associateWithTo(runs) { from until to } }
+        runs.getValue(index)
+    }
 
     private fun isWord(index: Int) = Character.isLetterOrDigit(glyphs[index].codePoint)
 

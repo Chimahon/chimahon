@@ -1,6 +1,7 @@
 package eu.kanade.tachiyomi.ui.controller
 
 import android.os.SystemClock
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -54,7 +55,9 @@ class LookupCursor(
 
     /** Split into words only as far as they are needed, and once per page. */
     private var words: WordIndex? = null
-    val visible get() = index in glyphs.indices
+
+    /** Derived, so that a step of the cursor only draws it again, without composing it. */
+    val visible by derivedStateOf { index in glyphs.indices }
 
     /** The character it is on. */
     val glyph get() = glyphs.getOrNull(index)
