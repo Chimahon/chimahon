@@ -8,6 +8,9 @@ public class TypedArray {
     public int getInteger(int index, int defValue) { return defValue; }
     public float getFloat(int index, float defValue) { return defValue; }
     public float getDimension(int index, float defValue) { return defValue; }
+    public int getDimensionPixelSize(int index, int defValue) { return defValue; }
+    public int getDimensionPixelOffset(int index, int defValue) { return defValue; }
+    public android.graphics.drawable.Drawable getDrawable(int index) { return null; }
     public int getResourceId(int index, int defValue) { return defValue; }
     public String getString(int index) { return null; }
     public boolean hasValue(int index) { return false; }
