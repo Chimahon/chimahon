@@ -94,6 +94,8 @@ public class NativeGlossaryDocument(
     val profilingPlanId: Long = 0L,
     /** Where each definition starts, for a whole card. */
     val definitionTops: List<Int> = emptyList(),
+    /** What each definition was made from, for a whole card. By [NativeGlossaryCharacter.surface]. */
+    val definitions: Map<Int, List<StructuredNode>> = emptyMap(),
 ) {
     val images = items.filterIsInstance<NativeGlossaryImage>()
     val disclosures = items.filterIsInstance<NativeGlossaryDisclosure>()

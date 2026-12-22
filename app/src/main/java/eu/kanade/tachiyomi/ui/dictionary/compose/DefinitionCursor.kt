@@ -20,6 +20,9 @@ import eu.kanade.tachiyomi.ui.controller.Situation
 import eu.kanade.tachiyomi.ui.controller.TextCursorTarget
 import eu.kanade.tachiyomi.ui.controller.WordFinder
 import kotlinx.coroutines.CoroutineScope
+import org.json.JSONArray
+import org.json.JSONObject
+import org.json.JSONTokener
 import kotlin.math.abs
 
 /** The cursor inside the entries of a popup, and the selection made with it. */
@@ -31,8 +34,8 @@ internal class DefinitionCursor(
     private val cards: () -> List<NativeTermCard>,
 ) : TextCursorTarget {
 
-    /** One character: from [start] to [end] in one of the texts of an entry. */
-    private data class Place(val entry: Int, val surface: Int, val start: Int, val end: Int)
+    /** One character: the [index]th, from [start] to [end], in one of the texts of an entry. */
+    private data class Place(val entry: Int, val surface: Int, val index: Int, val start: Int, val end: Int)
 
     val cursor = LookupCursor(preferences, scope, wordFinder, charsPerHour = { 0 }) { this }
 
@@ -62,7 +65,11 @@ internal class DefinitionCursor(
 
     fun perform(action: ControllerAction, direction: Direction?): Boolean {
         when (action) {
-            ControllerAction.DEF_CURSOR_ENTER -> cursor.perform(ControllerAction.CURSOR_SHOW, null)
+            ControllerAction.DEF_CURSOR_ENTER -> {
+                cursor.perform(ControllerAction.CURSOR_SHOW, null)
+                // On screen, or further down if there is only a long headword on it.
+                goToDefinition { toWindow(it.rect).center.y >= viewport.top }
+            }
             ControllerAction.DEF_CURSOR_MOVE, ControllerAction.DEF_SELECTION_EXTEND ->
                 cursor.perform(ControllerAction.CURSOR_MOVE, direction)
             ControllerAction.DEF_WORD_PREV -> cursor.perform(ControllerAction.WORD_PREV, null)
@@ -109,6 +116,18 @@ internal class DefinitionCursor(
         if (!cursor.visible) return
         cancelSelection()
         cursor.moveTo { (it.id as Place).entry == entry }
+        goToDefinition { (it.id as Place).entry == entry }
+    }
+
+    /** Goes to the start of the first definition that [matches], after tags such as "noun". */
+    private fun goToDefinition(matches: (CursorGlyph) -> Boolean) {
+        val tags = HashMap<List<StructuredNode>, Int>()
+        cursor.moveTo {
+            val place = it.id as Place
+            val definition = document(place.entry)?.definitions?.get(place.surface)
+            definition != null && matches(it) &&
+                place.index >= tags.getOrPut(definition) { tagLength(nativeCoreRaw(definition)) }
+        }
     }
 
     /** Takes the cursor along after scrolling away from it. */
@@ -119,6 +138,9 @@ internal class DefinitionCursor(
     private fun isOnScreen(glyph: CursorGlyph) = viewport.contains(toWindow(glyph.rect).center)
 
     override val page get() = list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset
+
+    /** Without any definition, it starts at the top. */
+    override val progress get() = 0f
 
     override val viewport get() = Rect(origin, list.layoutInfo.viewportSize.toSize())
 
@@ -131,13 +153,14 @@ internal class DefinitionCursor(
         return shown.flatMapIndexed { entry, document ->
             if (selecting != null && selecting.entry != entry) return@flatMapIndexed emptyList()
             val characters = document.characters.filter {
-                !Character.isWhitespace(it.codePoint) && !Character.isSpaceChar(it.codePoint) &&
-                    (selecting == null || selecting.surface == it.surface)
+                !isSpace(it.codePoint) && (selecting == null || selecting.surface == it.surface)
             }
+            var first = 0
             characters.mapIndexed { index, character ->
                 val before = characters.getOrNull(index - 1)
+                if (before?.surface != character.surface) first = index
                 CursorGlyph(
-                    id = Place(entry, character.surface, character.offset, character.end),
+                    id = Place(entry, character.surface, index - first, character.offset, character.end),
                     codePoint = character.codePoint,
                     rect = character.bounds.run { Rect(left, tops[entry] + top, right, tops[entry] + bottom) },
                     vertical = false,
@@ -179,6 +202,30 @@ internal class DefinitionCursor(
         val cards = cards()
         LaunchedEffect(cards) { cursor.onTextChanged(reveal = false) }
         LaunchedEffect(this) { snapshotFlow { page }.collect { cursor.onScrolled() } }
-        LookupCursorOverlay(cursor, preferences, reading = cards.isNotEmpty())
+        LookupCursorOverlay(cursor, preferences, reading = false)
     }
+}
+
+private fun isSpace(codePoint: Int) = Character.isWhitespace(codePoint) || Character.isSpaceChar(codePoint)
+
+/** How many characters of a definition are in tags before its meaning. */
+private fun tagLength(definition: String): Int {
+    var length = 0
+
+    /** False once the meaning has started. */
+    fun skip(node: Any?, inTag: Boolean): Boolean = when (node) {
+        is JSONArray -> (0 until node.length()).all { skip(node.opt(it), inTag) }
+        is JSONObject -> {
+            val classes = node.optJSONObject("data")?.optString("class").orEmpty().split(' ')
+            skip(node.opt("content"), inTag || "tag" in classes)
+        }
+        is String -> {
+            val characters = node.codePoints().filter { !isSpace(it) }.count().toInt()
+            if (inTag) length += characters
+            inTag || characters == 0
+        }
+        else -> true
+    }
+    skip(runCatching { JSONTokener(definition).nextValue() }.getOrDefault(definition), inTag = false)
+    return length
 }

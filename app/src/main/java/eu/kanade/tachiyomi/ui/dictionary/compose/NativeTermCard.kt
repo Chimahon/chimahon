@@ -101,7 +101,8 @@ internal class NativeTermCard(val card: TermCard, val pieces: List<NativeCardPie
                 background = if (highlighted) appearance.hover.toArgb() else 0,
                 stripe = if (highlighted) appearance.accent.toArgb() else 0,
                 tint = if (highlighted) appearance.accent.toArgb() else null,
-                pieceIndex = pieceIndex, startsDefinition = startsDefinition)
+                pieceIndex = pieceIndex, startsDefinition = startsDefinition,
+                definition = piece.nodes.takeIf { piece.definitionIndex > 0 })
         }
         if (fragments.isEmpty()) {
             return NativeGlossaryDocument(emptyList(), ParsedCss.EMPTY, layout.style, emptyList(), layout.density,

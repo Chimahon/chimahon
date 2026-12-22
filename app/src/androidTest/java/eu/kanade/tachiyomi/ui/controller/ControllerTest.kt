@@ -109,14 +109,13 @@ class ControllerTest {
         press(A)
         isIn(Situation.DICTIONARY_POPUP)
 
-        // The cursor inside the definition: library 本を読む所
+        // The cursor inside the definition, past its tag: library 本を読む所
         enter(Situation.DEFINITION_CURSOR, START)
         press(START)
         isIn(Situation.DEFINITION_SELECTION)
         press(B)
         isIn(Situation.DEFINITION_CURSOR)
-        // From the headword over the name of the dictionary.
-        press(Y, Y, Y, A)
+        press(Y, A)
         isIn(Situation.DICTIONARY_POPUP)
         press(B)
         isIn(Situation.DICTIONARY_POPUP)
