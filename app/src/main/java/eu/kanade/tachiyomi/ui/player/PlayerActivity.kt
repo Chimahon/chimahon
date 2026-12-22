@@ -50,6 +50,10 @@ import android.view.View
 import android.view.WindowManager
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -80,10 +84,21 @@ import eu.kanade.tachiyomi.network.NetworkPreferences
 import eu.kanade.tachiyomi.torrentServer.TorrentServerApi
 import eu.kanade.tachiyomi.torrentServer.TorrentServerUtils
 import eu.kanade.tachiyomi.ui.base.activity.BaseActivity
+import eu.kanade.tachiyomi.ui.controller.ControllerAction
+import eu.kanade.tachiyomi.ui.controller.ControllerInput
+import eu.kanade.tachiyomi.ui.controller.ControllerPreferences
+import eu.kanade.tachiyomi.ui.controller.Direction
+import eu.kanade.tachiyomi.ui.controller.LookupCursor
+import eu.kanade.tachiyomi.ui.controller.LookupCursorOverlay
+import eu.kanade.tachiyomi.ui.controller.Situation
+import eu.kanade.tachiyomi.ui.controller.performNavigation
+import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.dictionary.ScreenLookupPermissionActivity
 import eu.kanade.tachiyomi.ui.dictionary.ScreenLookupService
 import eu.kanade.tachiyomi.ui.dictionary.ScreenLookupServiceState
 import eu.kanade.tachiyomi.ui.player.controls.PlayerControls
+import eu.kanade.tachiyomi.ui.player.controls.SubtitleCursorTarget
+import eu.kanade.tachiyomi.ui.player.controls.SubtitleLookup
 import eu.kanade.tachiyomi.ui.player.settings.AdvancedPlayerPreferences
 import eu.kanade.tachiyomi.ui.player.settings.AudioPreferences
 import eu.kanade.tachiyomi.ui.player.settings.GesturePreferences
@@ -117,12 +132,14 @@ import tachiyomi.i18n.MR
 import tachiyomi.i18n.ank.AMR
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
+import uy.kohesive.injekt.injectLazy
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.Calendar
+import java.util.Locale
 import kotlin.math.ceil
 import kotlin.math.floor
 
@@ -414,6 +431,10 @@ class PlayerActivity : BaseActivity() {
             }
             .launchIn(lifecycleScope)
 
+        player.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) cursor.hide()
+        }
+
         // KMK -->
         viewModel.viewModelScope.launchIO {
             updateDiscordRPC(exitingPlayer = false)
@@ -426,9 +447,11 @@ class PlayerActivity : BaseActivity() {
 
         binding.controls.setContent {
             TachiyomiTheme {
+                SubtitleCursor()
                 PlayerControls(
                     viewModel = viewModel,
                     castManager = castManager, // Pass the castManager instance
+                    subtitleLookup = subtitleLookup,
                     onBackPress = {
                         if (isPipSupportedAndEnabled && player.paused == false && playerPreferences.pipOnExit().get()) {
                             if (!enterPictureInPictureIfAvailable()) {
@@ -1102,6 +1125,7 @@ class PlayerActivity : BaseActivity() {
         when (property) {
             "time-pos" -> {
                 viewModel.updatePlayBackPos(value.toFloat())
+                cursor.onTextChanged()
                 viewModel.setChapter(value.toFloat())
             }
             "speed" -> viewModel.playbackSpeed.update { value.toFloat() }
@@ -1116,7 +1140,11 @@ class PlayerActivity : BaseActivity() {
                 viewModel.viewModelScope.launchIO { fileLoaded() }
             }
             MPVLib.mpvEventId.MPV_EVENT_SEEK -> viewModel.isLoading.update { true }
-            MPVLib.mpvEventId.MPV_EVENT_PLAYBACK_RESTART -> player.isExiting = false
+            MPVLib.mpvEventId.MPV_EVENT_PLAYBACK_RESTART -> {
+                player.isExiting = false
+                // After a seek, the subtitles are only there from now on.
+                cursor.onTextChanged()
+            }
         }
     }
 
@@ -1222,6 +1250,96 @@ class PlayerActivity : BaseActivity() {
             PlayerOrientation.SensorLandscape -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         }
     }
+
+    private val controllerPreferences: ControllerPreferences by injectLazy()
+
+    private val subtitleLookup by lazy { SubtitleLookup(viewModel) }
+
+    private val cursor by lazy {
+        val target = SubtitleCursorTarget(player, viewModel, subtitleLookup)
+        LookupCursor(
+            preferences = controllerPreferences,
+            scope = lifecycleScope,
+            locale = {
+                val source = viewModel.currentSource.value
+                val profile = Injekt.get<DictionaryPreferences>().profileResolver.resolve(
+                    animeId = viewModel.currentAnime.value?.id ?: 0L,
+                    sourceId = source?.id ?: 0L,
+                    sourceLang = source?.lang.orEmpty(),
+                )
+                Locale.forLanguageTag(profile.languageCode)
+            },
+            charsPerHour = { 0 },
+            target = { target },
+        )
+    }
+
+    @Composable
+    private fun SubtitleCursor() {
+        val paused by viewModel.paused.collectAsState()
+        val subtitlesVisible by viewModel.subtitlesVisible.collectAsState()
+        val sheet by viewModel.sheetShown.collectAsState()
+        val panel by viewModel.panelShown.collectAsState()
+        val dialog by viewModel.dialogShown.collectAsState()
+        // It needs subtitles that stay where they are.
+        val usable = paused && subtitlesVisible &&
+            sheet == Sheets.None && panel == Panels.None && dialog == Dialogs.None
+        LaunchedEffect(usable) {
+            if (!usable) cursor.hide()
+        }
+        LookupCursorOverlay(cursor, controllerPreferences, reading = false)
+    }
+
+    /** Whether the buttons are for something in front of the video. */
+    private val menuShown
+        get() = viewModel.sheetShown.value != Sheets.None ||
+            viewModel.panelShown.value != Panels.None ||
+            viewModel.dialogShown.value != Dialogs.None ||
+            viewModel.ocrScreenshot.value != null
+
+    private val controller by lazy {
+        ControllerInput(
+            preferences = controllerPreferences,
+            inPlayer = true,
+            situation = {
+                when {
+                    subtitleLookup.request != null -> Situation.DICTIONARY_POPUP
+                    menuShown -> Situation.APP
+                    cursor.active -> Situation.PLAYER_LOOKUP_CURSOR
+                    else -> Situation.PLAYER
+                }
+            },
+            perform = ::performControllerAction,
+        )
+    }
+
+    private fun performControllerAction(action: ControllerAction, direction: Direction?): Boolean {
+        val popupVisible = subtitleLookup.request != null
+        if (popupVisible && subtitleLookup.popupControls?.perform(action, direction) == true) return true
+        if (!menuShown && cursor.perform(action, direction)) return true
+        when (action) {
+            ControllerAction.PLAYER_PLAY_PAUSE, ControllerAction.PLAYER_CLOSE_AND_RESUME -> {
+                if (popupVisible) subtitleLookup.dismiss()
+                if (popupVisible || cursor.active) viewModel.unpause() else viewModel.pauseUnpause()
+            }
+            ControllerAction.PLAYER_CURSOR_SHOW -> {
+                if (!cursor.perform(ControllerAction.CURSOR_SHOW, null)) return false
+                viewModel.pause()
+                // They cover the subtitles.
+                viewModel.hideControls()
+            }
+            ControllerAction.SUBTITLE_PREV -> viewModel.seekToAdjacentSubtitle(forward = false)
+            ControllerAction.SUBTITLE_NEXT -> viewModel.seekToAdjacentSubtitle(forward = true)
+            ControllerAction.SUBTITLE_REPLAY -> viewModel.replayCurrentSubtitle()
+            ControllerAction.SEEK_BACKWARD -> viewModel.leftSeek()
+            ControllerAction.SEEK_FORWARD -> viewModel.rightSeek()
+            else -> return performNavigation(action)
+        }
+        return true
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+        controller.dispatch(event) || super.dispatchKeyEvent(event)
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         when (keyCode) {

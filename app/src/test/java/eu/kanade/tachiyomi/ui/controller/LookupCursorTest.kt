@@ -108,6 +108,7 @@ class LookupCursorTest {
         lateinit var cursor: LookupCursor
         var current = 0
         val lookups = mutableListOf<Char>()
+        override var progress: Float? = null
         override val page get() = current
         override val viewport = Rect(-1000f, -1000f, 1000f, 1000f)
         override fun glyphs() = pages[current]
@@ -171,6 +172,32 @@ class LookupCursorTest {
         time = 60_000
         cursor.perform(ControllerAction.CURSOR_SHOW, null) shouldBe true
         cursor.at() shouldBe Offset(50f, 0f)
+    }
+
+    @Test
+    fun `it starts as far as a surface that knows its progress has got`() {
+        val surface = Surface(text("abcdefghij"))
+        val cursor = cursor(surface)
+        surface.progress = 0.52f
+        cursor.perform(ControllerAction.CURSOR_SHOW, null)
+        cursor.at() shouldBe Offset(50f, 0f)
+        surface.progress = 1f
+        cursor.perform(ControllerAction.CURSOR_SHOW, null)
+        cursor.at() shouldBe Offset(90f, 0f)
+    }
+
+    @Test
+    fun `it is still active while it waits for text`() {
+        val cursor = cursor(Surface(text("ab"), emptyList(), text("cd")))
+        cursor.active shouldBe false
+        cursor.perform(ControllerAction.CURSOR_SHOW, null)
+        cursor.perform(ControllerAction.SUBTITLE_NEXT_FOLLOW, null)
+        cursor.visible shouldBe false
+        cursor.active shouldBe true
+        cursor.perform(ControllerAction.SUBTITLE_NEXT_FOLLOW, null)
+        cursor.visible shouldBe true
+        cursor.hide()
+        cursor.active shouldBe false
     }
 
     @Test

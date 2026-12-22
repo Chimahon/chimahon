@@ -21,6 +21,7 @@ import androidx.recyclerview.widget.WebtoonLayoutManager
 import chimahon.DictionaryRepository
 import chimahon.MediaInfo
 import eu.kanade.tachiyomi.data.download.DownloadManager
+import eu.kanade.tachiyomi.ui.controller.boundsInWindow
 import eu.kanade.tachiyomi.ui.reader.ReaderActivity
 import eu.kanade.tachiyomi.ui.reader.model.ChapterTransition
 import eu.kanade.tachiyomi.ui.reader.model.ReaderPage

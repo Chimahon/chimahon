@@ -46,11 +46,6 @@ abstract class OcrCursorTarget : TextCursorTarget {
         )
     }
 
-    protected fun View.boundsInWindow(): Rect {
-        val at = IntArray(2).also(::getLocationInWindow)
-        return Rect(Offset(at[0].toFloat(), at[1].toFloat()), Size(width.toFloat(), height.toFloat()))
-    }
-
     private fun glyphs(view: ReaderPageImageView, block: OcrTextBlock, index: Int): List<CursorGlyph> {
         val image = view.pageView as? OcrSubsamplingImageView ?: return emptyList()
         val at = IntArray(2).also(image::getLocationInWindow)

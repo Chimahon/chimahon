@@ -1,7 +1,11 @@
 package eu.kanade.tachiyomi.ui.controller
 
 import android.view.KeyEvent
+import android.view.View
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 
 /** The actions that work the same on every screen. */
 fun ComponentActivity.performNavigation(action: ControllerAction): Boolean {
@@ -15,6 +19,11 @@ fun ComponentActivity.performNavigation(action: ControllerAction): Boolean {
         else -> return false
     }
     return true
+}
+
+fun View.boundsInWindow(): Rect {
+    val at = IntArray(2).also(::getLocationInWindow)
+    return Rect(Offset(at[0].toFloat(), at[1].toFloat()), Size(width.toFloat(), height.toFloat()))
 }
 
 val KeyEvent.isDpad get() = keyCode in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_RIGHT

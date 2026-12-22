@@ -48,11 +48,10 @@ data class SubtitleLookupRequest(
 @Composable
 internal fun PlayerSubtitleLookupPopup(
     viewModel: PlayerViewModel,
-    request: SubtitleLookupRequest?,
-    onDismiss: () -> Unit,
-    onTermMatched: (Int, Int) -> Unit,
+    lookup: SubtitleLookup,
     modifier: Modifier = Modifier,
 ) {
+    val request = lookup.request
     val context = LocalContext.current
     val dictionaryPreferences = remember { Injekt.get<DictionaryPreferences>() }
     val repository = remember { Injekt.get<DictionaryRepository>() }
@@ -73,7 +72,7 @@ internal fun PlayerSubtitleLookupPopup(
         }
     }
 
-    BackHandler(enabled = request != null, onBack = onDismiss)
+    BackHandler(enabled = request != null, onBack = lookup::dismiss)
 
     val visible = request != null
     val mediaRequest: AnkiMediaRequest? = remember(request) {
@@ -87,7 +86,7 @@ internal fun PlayerSubtitleLookupPopup(
         lookupString = request?.lookupString.orEmpty(),
         fullText = request?.fullText.orEmpty(),
         charOffset = request?.charOffset ?: 0,
-        onDismiss = onDismiss,
+        onDismiss = lookup::dismiss,
         repository = repository,
         anchorX = request?.anchorX ?: 0f,
         anchorY = request?.anchorY ?: 0f,
@@ -113,7 +112,8 @@ internal fun PlayerSubtitleLookupPopup(
         mediaRequest = mediaRequest,
         onAnkiMediaWarnings = context::showPlayerAnkiMediaWarnings,
         usePopup = false,
-        onTermMatched = onTermMatched,
+        onTermMatched = lookup::onTermMatched,
+        onControlsReady = { lookup.popupControls = it },
         modifier = modifier,
         titleId = anime?.id?.toString(),
     )

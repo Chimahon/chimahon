@@ -20,6 +20,9 @@ interface TextCursorTarget {
     /** The visible part of the surface, in the window. */
     val viewport: Rect
 
+    /** How much of the page has been read, from 0 to 1. Null to work it out from the reading speed. */
+    val progress: Float? get() = null
+
     /** The characters of the page in reading order, without spaces. */
     fun glyphs(): List<CursorGlyph>
 
@@ -52,6 +55,9 @@ class LookupCursor(
     private var words: WordIndex? = null
     val visible get() = index in glyphs.indices
 
+    /** Visible, or waiting for text to show up on. */
+    val active get() = visible || landing != null
+
     val timer = PageTimer(now)
     private var timedPage: Any? = null
 
@@ -80,8 +86,11 @@ class LookupCursor(
                     if (old == null) 0 else words().after(old)
                 }
             }
-            ControllerAction.PAGE_PREV_FOLLOW, ControllerAction.PAGE_NEXT_FOLLOW -> {
-                val forward = action == ControllerAction.PAGE_NEXT_FOLLOW
+            ControllerAction.PAGE_PREV_FOLLOW, ControllerAction.PAGE_NEXT_FOLLOW,
+            ControllerAction.SUBTITLE_PREV_FOLLOW, ControllerAction.SUBTITLE_NEXT_FOLLOW,
+            -> {
+                val forward =
+                    action == ControllerAction.PAGE_NEXT_FOLLOW || action == ControllerAction.SUBTITLE_NEXT_FOLLOW
                 turnPage(forward, lookup = false) { old ->
                     if (old == null) 0 else onScreen().firstOrNull() ?: outOfView(forward)
                 }
@@ -194,7 +203,8 @@ class LookupCursor(
             CursorStart.MIDDLE_CHARACTER -> onScreen.size / 2
             CursorStart.ESTIMATED -> {
                 val speed = charsPerHour().takeIf { it > 0 } ?: preferences.fallbackCharsPerHour().get()
-                (speed * timer.elapsedMs / 3_600_000).toInt()
+                val read = target()?.progress?.let { it * onScreen.size } ?: (speed * timer.elapsedMs / 3_600_000f)
+                read.toInt()
             }
         }
         landing = null
