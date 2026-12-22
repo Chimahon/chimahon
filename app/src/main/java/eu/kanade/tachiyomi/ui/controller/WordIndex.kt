@@ -12,16 +12,17 @@ import java.util.Locale
 /**
  * What tells words apart.
  *
- * @param matchLength how many code points at the start of a text the longest word in the dictionaries takes
+ * @param matchLength how many code points the longest dictionary word at the start of a text takes, up to a
+ * limit. The text goes on after that, to tell when a word would end in the middle of another one in katakana.
  */
-class WordFinder(val locale: Locale, val matchLength: (String) -> Int)
+class WordFinder(val locale: Locale, val matchLength: (text: String, limit: Int) -> Int)
 
 /** Finds the same words as a lookup with [profile]. */
 fun Context.wordFinder(profile: AnkiProfile): WordFinder {
     val paths = getDictionaryPaths(this, profile)
     val repository = Injekt.get<DictionaryRepository>()
-    return WordFinder(Locale.forLanguageTag(profile.languageCode)) {
-        repository.matchLength(it, paths, profile.languageCode, MAX_LENGTH)
+    return WordFinder(Locale.forLanguageTag(profile.languageCode)) { text, limit ->
+        repository.matchLength(text, paths, profile.languageCode, limit)
     }
 }
 
@@ -95,11 +96,11 @@ class WordIndex(private val glyphs: List<CursorGlyph>, private val finder: WordF
 
     /** The lengths of the dictionary words that start at [start], longest first. */
     private fun matches(start: Int): List<Int> = matches.getOrPut(start) {
-        fun longest(length: Int) = finder.matchLength(
-            buildString { glyphs.subList(start, start + length).forEach { appendCodePoint(it.codePoint) } },
-        ).coerceAtMost(length)
-        val available = minOf(runAt(start).last + 1 - start, MAX_LENGTH)
-        generateSequence(longest(available)) { if (it > 1) longest(it - 1) else 0 }.takeWhile { it > 0 }.toList()
+        val rest = (start..runAt(start).last).take(MAX_LENGTH + 1)
+        val text = buildString { rest.forEach { appendCodePoint(glyphs[it].codePoint) } }
+        generateSequence(finder.matchLength(text, MAX_LENGTH)) { finder.matchLength(text, it - 1) }
+            .takeWhile { it > 0 }
+            .toList()
     }
 
     private fun runAt(index: Int) = runs.first { index in it }

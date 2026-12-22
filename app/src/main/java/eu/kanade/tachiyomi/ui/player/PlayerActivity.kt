@@ -1287,7 +1287,7 @@ class PlayerActivity : BaseActivity() {
         val anime by viewModel.currentAnime.collectAsState()
         LaunchedEffect(anime) {
             // Opens the dictionaries, so that the first word does not have to wait for them.
-            if (controllerPreferences.enabled().get()) withContext(Dispatchers.IO) { wordFinder().matchLength("a") }
+            if (controllerPreferences.enabled().get()) withContext(Dispatchers.IO) { wordFinder().matchLength("a", 1) }
         }
         val paused by viewModel.paused.collectAsState()
         val subtitlesVisible by viewModel.subtitlesVisible.collectAsState()
