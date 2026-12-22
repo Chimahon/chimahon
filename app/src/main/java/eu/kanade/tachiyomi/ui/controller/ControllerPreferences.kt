@@ -17,6 +17,9 @@ class ControllerPreferences(private val preferenceStore: PreferenceStore) {
 
     fun cursorWholeWord() = preferenceStore.getBoolean("pref_controller_cursor_whole_word", false)
 
+    /** Outlines the text boxes of a manga before and after the one with the cursor. */
+    fun markBoxes() = preferenceStore.getBoolean("pref_controller_mark_boxes", false)
+
     fun cursorTurnsPages() = preferenceStore.getBoolean("pref_controller_cursor_turns_pages", true)
 
     fun cursorStart() = preferenceStore.getEnum("pref_controller_cursor_start", CursorStart.ESTIMATED)

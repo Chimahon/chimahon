@@ -797,7 +797,12 @@ class ReaderActivity : BaseActivity() {
         }
 
         val menuVisible by remember { viewModel.state.map { it.menuVisible } }.collectAsState(initial = false)
-        LookupCursorOverlay(cursor, controllerPreferences, reading = !menuVisible && !ocrPopupVisible)
+        LookupCursorOverlay(
+            cursor = cursor,
+            preferences = controllerPreferences,
+            reading = !menuVisible && !ocrPopupVisible,
+            boxes = true,
+        )
 
         BackHandler(enabled = ocrPopupVisible) {
             ocrPopupVisible = false

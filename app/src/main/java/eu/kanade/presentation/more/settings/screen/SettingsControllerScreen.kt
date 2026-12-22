@@ -105,6 +105,11 @@ object SettingsControllerScreen : SearchableSettings {
                     title = stringResource(KMR.strings.pref_controller_cursor_whole_word),
                 ),
                 Preference.PreferenceItem.SwitchPreference(
+                    preference = preferences.markBoxes(),
+                    title = stringResource(KMR.strings.pref_controller_mark_boxes),
+                    subtitle = stringResource(KMR.strings.pref_controller_mark_boxes_summary),
+                ),
+                Preference.PreferenceItem.SwitchPreference(
                     preference = preferences.cursorTurnsPages(),
                     title = stringResource(KMR.strings.pref_controller_cursor_turns_pages),
                     subtitle = stringResource(KMR.strings.pref_controller_cursor_turns_pages_summary),

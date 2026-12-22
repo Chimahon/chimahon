@@ -365,4 +365,21 @@ class LookupCursorTest {
         cursor.onTextChanged()
         cursor.at() shouldBe Offset(10f, 0f)
     }
+
+    @Test
+    fun `it knows the boxes before and after the one it is in`() {
+        val cursor = cursor(
+            Surface(
+                text("ab", "c", block = 0) + text("de", block = 1, at = Offset(100f, 0f)) +
+                    text("f", block = 2, at = Offset(200f, 0f)),
+            ),
+        )
+        cursor.nextBox(forward = true) shouldBe null
+        cursor.perform(ControllerAction.CURSOR_SHOW, null)
+        cursor.nextBox(forward = false) shouldBe null
+        cursor.nextBox(forward = true) shouldBe Rect(100f, 0f, 120f, 10f)
+        cursor.moveTo { it.codePoint == 'e'.code }
+        cursor.nextBox(forward = false) shouldBe Rect(0f, 0f, 20f, 30f)
+        cursor.nextBox(forward = true) shouldBe Rect(200f, 0f, 210f, 10f)
+    }
 }

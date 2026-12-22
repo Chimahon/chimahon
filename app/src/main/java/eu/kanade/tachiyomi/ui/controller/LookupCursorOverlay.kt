@@ -13,6 +13,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
@@ -20,9 +21,19 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import tachiyomi.presentation.core.util.collectAsState
 
-/** Draws [cursor]. While [reading] is false, the time does not count towards the estimated position. */
+/**
+ * Draws [cursor].
+ *
+ * @param reading while false, the time does not count towards the estimated position
+ * @param boxes the text is in separate boxes, whose order can be shown
+ */
 @Composable
-fun LookupCursorOverlay(cursor: LookupCursor, preferences: ControllerPreferences, reading: Boolean) {
+fun LookupCursorOverlay(
+    cursor: LookupCursor,
+    preferences: ControllerPreferences,
+    reading: Boolean,
+    boxes: Boolean = false,
+) {
     LifecycleResumeEffect(reading) {
         if (reading) cursor.timer.resume()
         onPauseOrDispose { cursor.timer.pause() }
@@ -30,6 +41,7 @@ fun LookupCursorOverlay(cursor: LookupCursor, preferences: ControllerPreferences
     if (!cursor.visible) return
     val style by preferences.cursorStyle().collectAsState()
     val wholeWord by preferences.cursorWholeWord().collectAsState()
+    val markBoxes by preferences.markBoxes().collectAsState()
     val color = MaterialTheme.colorScheme.primary
     var origin by remember { mutableStateOf(Offset.Zero) }
     Spacer(
@@ -39,6 +51,14 @@ fun LookupCursorOverlay(cursor: LookupCursor, preferences: ControllerPreferences
             .onGloballyPositioned { origin = it.positionInWindow() }
             .drawBehind {
                 val line = 3.dp.toPx()
+                if (boxes && markBoxes) {
+                    val dashes = PathEffect.dashPathEffect(floatArrayOf(line * 3, line * 2))
+                    listOf(cursor.nextBox(forward = false) to dashes, cursor.nextBox(forward = true) to null)
+                        .forEach { (box, effect) ->
+                            val rect = box?.translate(-origin)?.inflate(line * 2) ?: return@forEach
+                            drawRect(color, rect.topLeft, rect.size, style = Stroke(line, pathEffect = effect))
+                        }
+                }
                 cursor.rects(wholeWord).forEach {
                     val rect = it.translate(-origin)
                     when (style) {

@@ -171,6 +171,22 @@ class LookupCursor(
         return glyphs.slice(range).lineRects().map(target::toWindow)
     }
 
+    /** The text box before or after the one with the cursor, in the window. */
+    fun nextBox(forward: Boolean): Rect? {
+        frame
+        val target = target() ?: return null
+        val block = glyph?.block ?: return null
+        val next = if (forward) glyphs.firstOrNull { it.block > block } else glyphs.lastOrNull { it.block < block }
+        return glyphs.filter { it.block == next?.block }.map { target.toWindow(it.rect) }.reduceOrNull { box, rect ->
+            Rect(
+                minOf(box.left, rect.left),
+                minOf(box.top, rect.top),
+                maxOf(box.right, rect.right),
+                maxOf(box.bottom, rect.bottom),
+            )
+        }
+    }
+
     /** The text runs top to bottom at the cursor. */
     val vertical get() = glyphs.getOrNull(index)?.vertical == true
 
