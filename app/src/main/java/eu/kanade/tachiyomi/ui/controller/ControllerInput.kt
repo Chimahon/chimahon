@@ -1,0 +1,120 @@
+package eu.kanade.tachiyomi.ui.controller
+
+import android.os.Handler
+import android.os.Looper
+import android.view.KeyEvent
+
+/**
+ * Turns key events into [ControllerAction]s for one activity. Hat-axis D-pads need no handling
+ * here: Android already sends unhandled hat motion as D-pad keys.
+ *
+ * @param situation the current top situation, or null to leave keys alone
+ * @param perform runs an action. If it returns false because the action does not apply right now,
+ * the button falls back to what the parent situations use it for.
+ */
+class ControllerInput(
+    private val preferences: ControllerPreferences,
+    private val inPlayer: Boolean = false,
+    private val schedule: (delayMs: Long, block: () -> Unit) -> Unit = { delayMs, block ->
+        Handler(Looper.getMainLooper()).postDelayed(block, delayMs)
+    },
+    private val situation: () -> Situation?,
+    private val perform: (ControllerAction, Direction?) -> Boolean,
+) {
+    /** A button that is down, with the bindings from when it went down: its action may change the situation. */
+    private class Held(val keyCode: Int, val downAt: Long, bound: List<BoundAction>) {
+        private val own = bound.filter { keyCode in it.trigger.inputs }
+        val taps = own.filter { it.trigger.type == TriggerType.PRESS || it.trigger.type == TriggerType.RELEASE }
+        val hold = own.firstOrNull { it.trigger.type == TriggerType.HOLD }
+        val waits = bound.pressWaitsForRelease() || taps.firstOrNull()?.trigger?.type == TriggerType.RELEASE
+
+        /** Set once the button has done its job, so that the release does nothing more. */
+        var spent = false
+        var repeating: BoundAction? = null
+        var firedAt = downAt
+    }
+
+    private val held = LinkedHashMap<Int, Held>()
+
+    /** Returns true if the event was used. A button whose press was used also has its release used. */
+    fun dispatch(event: KeyEvent): Boolean = when (event.action) {
+        KeyEvent.ACTION_DOWN -> onDown(event.keyCode, event.eventTime, event.repeatCount)
+        KeyEvent.ACTION_UP -> onUp(event.keyCode, event.eventTime, event.isCanceled)
+        else -> false
+    }
+
+    internal fun onDown(keyCode: Int, time: Long, repeatCount: Int = 0): Boolean {
+        if (repeatCount > 0) {
+            val key = held[keyCode] ?: return false
+            key.repeating?.takeIf { time - key.firedAt >= REPEAT_MS }?.let {
+                key.firedAt = time
+                run(it, keyCode)
+            }
+            return true
+        }
+        held.remove(keyCode)
+        if (!preferences.enabled().get()) return false
+        val chain = situation()?.chain(inPlayer) ?: return false
+        val bound = preferences.bindings().get().resolve(chain)
+        if (bound.none { keyCode in it.trigger.inputs }) return false
+        val key = Held(keyCode, time, bound)
+        held[keyCode] = key
+
+        val combo = bound.firstOrNull { (_, trigger) ->
+            trigger.type == TriggerType.COMBO && keyCode in trigger.inputs &&
+                trigger.inputs.all { held[it]?.let { other -> !other.spent && time - other.downAt <= COMBO_MS } == true }
+        }
+        if (combo != null) {
+            combo.trigger.inputs.forEach { held.getValue(it).spent = true }
+            perform(combo.action, null)
+        } else if (key.waits) {
+            key.hold?.takeIf { it.fireOn() == HoldFireOn.THRESHOLD }?.let { hold ->
+                schedule(hold.holdMs()) {
+                    if (held[keyCode] === key && !key.spent) {
+                        key.spent = true
+                        run(hold, keyCode)
+                    }
+                }
+            }
+        } else {
+            val used = key.taps.firstOrNull { run(it, keyCode) }
+            if (used == null) {
+                held.remove(keyCode)
+                return false
+            }
+            key.spent = true
+            key.repeating = used.takeIf { it.action.repeats }
+        }
+        return true
+    }
+
+    internal fun onUp(keyCode: Int, time: Long, canceled: Boolean = false): Boolean {
+        val key = held.remove(keyCode) ?: return false
+        if (key.spent || canceled) return true
+        val hold = key.hold
+        if (hold != null && time - key.downAt >= hold.holdMs()) {
+            run(hold, keyCode)
+        } else {
+            key.taps.firstOrNull { run(it, keyCode) }
+        }
+        return true
+    }
+
+    private fun run(bound: BoundAction, keyCode: Int): Boolean {
+        val direction = if (bound.action.directional) {
+            Direction.entries.getOrNull(bound.trigger.inputs.indexOf(keyCode))
+        } else {
+            null
+        }
+        return perform(bound.action, direction)
+    }
+
+    private fun BoundAction.holdMs() = (trigger.holdMs ?: preferences.holdMs().get()).toLong()
+
+    private fun BoundAction.fireOn() = trigger.fireOn ?: preferences.holdFireOn().get()
+
+    private companion object {
+        const val COMBO_MS = 150L
+        const val REPEAT_MS = 90L
+    }
+}

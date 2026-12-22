@@ -10,6 +10,7 @@ import eu.kanade.domain.ui.UiPreferences
 import eu.kanade.tachiyomi.core.security.PrivacyPreferences
 import eu.kanade.tachiyomi.core.security.SecurityPreferences
 import eu.kanade.tachiyomi.network.NetworkPreferences
+import eu.kanade.tachiyomi.ui.controller.ControllerPreferences
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.torrentServer.TorrentServerPreferences
 import eu.kanade.tachiyomi.ui.player.settings.AdvancedPlayerPreferences
@@ -96,6 +97,9 @@ class PreferenceModule(val app: Application) : InjektModule {
         }
         addSingletonFactory {
             DictionaryPreferences(get())
+        }
+        addSingletonFactory {
+            ControllerPreferences(get())
         }
         addSingletonFactory {
             NovelReaderSettings(app)
