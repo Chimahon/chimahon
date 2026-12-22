@@ -121,6 +121,8 @@ import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.ui.base.activity.BaseActivity
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryNativeWarmup
+import eu.kanade.tachiyomi.ui.controller.ControllerAction
+import eu.kanade.tachiyomi.ui.controller.PopupControls
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.dictionary.cropAroundAnchor
 import eu.kanade.tachiyomi.ui.main.MainActivity
@@ -256,7 +258,7 @@ class ReaderActivity : BaseActivity() {
     private var ocrPopupState by mutableStateOf<OcrPopupState?>(null)
     private var ocrPopupVisible by mutableStateOf(false)
     /** Entry navigator published by the native dictionary popup, for volume-key parity. */
-    private var ocrNativeNavigate: ((Int) -> Unit)? = null
+    private var popupControls: PopupControls? = null
     private var ocrSelectionPanelState by mutableStateOf<OcrSelectionPanelState?>(null)
     private var ocrRegionSelecting by mutableStateOf(false)
     private var ocrRegionScanning by mutableStateOf(false)
@@ -865,7 +867,7 @@ class ReaderActivity : BaseActivity() {
                 },
                 initialLookupDeferred = if (ocrPopupVisible) popupState?.deferredLookup else null,
                 usePopup = false,
-                onNativeNavigateReady = { ocrNativeNavigate = it },
+                onControlsReady = { popupControls = it },
                 activeProfile = popupState?.activeProfile ?: defaultProfile,
                 onTermMatched = { charCount, _ ->
                     val viewer = viewModel.state.value.viewer
@@ -1323,11 +1325,11 @@ class ReaderActivity : BaseActivity() {
                 ) {
                     when (event.keyCode) {
                         KeyEvent.KEYCODE_VOLUME_UP -> {
-                            ocrNativeNavigate?.invoke(-1)
+                            popupControls?.perform(ControllerAction.ENTRY_PREV, null)
                             return true
                         }
                         KeyEvent.KEYCODE_VOLUME_DOWN -> {
-                            ocrNativeNavigate?.invoke(1)
+                            popupControls?.perform(ControllerAction.ENTRY_NEXT, null)
                             return true
                         }
                     }

@@ -23,7 +23,7 @@ public class NativeCardFragment(val document: NativeGlossaryDocument, val dictio
     val left: Int = 0, val before: Int = 0, val after: Int = 0,
     val action: StructuredNode.Element? = null, val headword: String? = null,
     val background: Int = 0, val stripe: Int = 0, val tint: Int? = null,
-    val pieceIndex: Int = -1)
+    val pieceIndex: Int = -1, val startsDefinition: Boolean = false)
 
 private data class CardFill(override val x: Int, override val y: Int,
     override val width: Int, override val height: Int, val color: Int) : NativeGlossaryItem {
@@ -52,6 +52,7 @@ public fun placeNativeCard(fragments: List<NativeCardFragment>, visible: Boolean
     }
     val placed = LookupProfiler.section(profilingId, "native.card.place") { DictionaryCore.placeCard(geometry) }
     val items = ArrayList<NativeGlossaryItem>()
+    val definitionTops = ArrayList<Int>()
     if (separator ushr 24 != 0) {
         val thickness = if (separatorHeightPx > 0) separatorHeightPx
         else (2 * fragments.first().document.density.density).roundToInt().coerceAtLeast(1)
@@ -61,6 +62,7 @@ public fun placeNativeCard(fragments: List<NativeCardFragment>, visible: Boolean
         if (!visible[i] || fragment.document.height <= 0) return@forEachIndexed
         val x = placed[i * 4].roundToInt()
         val y = placed[i * 4 + 1].roundToInt()
+        if (fragment.startsDefinition) definitionTops.add(y - fragment.before)
         if (fragment.background ushr 24 != 0) items.add(CardFill(x, y, fragment.document.width,
             fragment.document.height, fragment.background))
         if (fragment.stripe ushr 24 != 0) items.add(CardFill(x, y,
@@ -83,7 +85,7 @@ public fun placeNativeCard(fragments: List<NativeCardFragment>, visible: Boolean
     val first = fragments.first().document
     return NativeGlossaryDocument(first.nodes, first.css, first.style, first.ancestors,
         first.density, first.direction, first.resolver, first.secondary, first.border, width,
-        ceil(placed.last()).toInt().coerceAtLeast(1), items, profilingId, first.profilingPlanId)
+        ceil(placed.last()).toInt().coerceAtLeast(1), items, profilingId, first.profilingPlanId, definitionTops)
 }
 
 /** CSS #RRGGBBAA (the card theme's own serialisation) to a Compose colour. */

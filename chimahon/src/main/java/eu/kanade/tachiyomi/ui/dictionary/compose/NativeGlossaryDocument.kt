@@ -79,6 +79,8 @@ public class NativeGlossaryDocument(
     val items: List<NativeGlossaryItem>,
     val profilingId: Long,
     val profilingPlanId: Long = 0L,
+    /** Where each definition starts, for a whole card. */
+    val definitionTops: List<Int> = emptyList(),
 ) {
     val images = items.filterIsInstance<NativeGlossaryImage>()
     val disclosures = items.filterIsInstance<NativeGlossaryDisclosure>()

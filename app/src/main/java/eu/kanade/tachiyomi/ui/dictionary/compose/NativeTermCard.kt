@@ -90,12 +90,15 @@ internal class NativeTermCard(val card: TermCard, val pieces: List<NativeCardPie
             val highlighted = piece.action?.startsWith("group:") == true && card.dictGroups[piece.group].dictName == selected
             val before = if (idx == 0) firstCardTopPx else piece.before
             val after = if (idx == visiblePieces.lastIndex) piece.after + cardPadBottomPx else piece.after
+            // A dictionary's header begins its first definition; the others follow the one before.
+            val startsDefinition = piece.group >= 0 &&
+                (piece.action != null || visiblePieces.getOrNull(idx - 1)?.let { it.second.definitionIndex > 0 } == true)
             NativeCardFragment(document, piece.dictionary, piece.left, before, after, action,
                 headword = if (piece === pieces.first()) card.expression else null,
                 background = if (highlighted) appearance.hover.toArgb() else 0,
                 stripe = if (highlighted) appearance.accent.toArgb() else 0,
                 tint = if (highlighted) appearance.accent.toArgb() else null,
-                pieceIndex = pieceIndex)
+                pieceIndex = pieceIndex, startsDefinition = startsDefinition)
         }
         if (fragments.isEmpty()) {
             return NativeGlossaryDocument(emptyList(), ParsedCss.EMPTY, layout.style, emptyList(), layout.density,
@@ -471,7 +474,9 @@ internal fun NativeTermCardContent(model: NativeTermCard, profile: AnkiProfile,
     audioEnabled: Boolean, autoplay: Boolean, accent: Color, onBg: Color,
     onTextSelectionActiveChange: ((Boolean) -> Unit)? = null,
     onSelectionControllerChanged: ((NativeSelectionController?) -> Unit)? = null,
-    cardStates: MutableMap<Int, NativeCardUiState>? = null) {
+    cardStates: MutableMap<Int, NativeCardUiState>? = null,
+    /** Told what the card shows now, by index. */
+    shownDocuments: MutableMap<Int, NativeGlossaryDocument>? = null) {
     val persisted = remember(model, cardStates) { cardStates?.get(model.index) }
     var open by remember(model, cardStates) { mutableStateOf(persisted?.open ?: model.initiallyOpen) }
     var processDetails by remember(model, cardStates) { mutableStateOf(persisted?.processDetails ?: false) }
@@ -547,6 +552,7 @@ internal fun NativeTermCardContent(model: NativeTermCard, profile: AnkiProfile,
         ready = result.first
         document = result.second
     }
+    androidx.compose.runtime.SideEffect { shownDocuments?.put(model.index, document) }
     val sink = rememberUpdatedState(onRecursiveLookup)
     val lookup = remember(model) { { text: String -> sink.value?.invoke(text, null, null, null, null, "term"); Unit } }
     Box(Modifier.fillMaxWidth()) {

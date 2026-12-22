@@ -85,6 +85,8 @@ import eu.kanade.tachiyomi.ui.dictionary.compose.rememberDictionaryPlanBuilder
 import eu.kanade.tachiyomi.ui.dictionary.compose.GlossTab
 import eu.kanade.tachiyomi.ui.dictionary.compose.LocalNativeRecursiveSelection
 import eu.kanade.tachiyomi.ui.dictionary.compose.NativeRecursiveSelection
+import eu.kanade.tachiyomi.ui.controller.ControllerAction
+import eu.kanade.tachiyomi.ui.controller.PopupControls
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.dictionary.getDictionaryColorScheme
 import eu.kanade.tachiyomi.ui.dictionary.resolveDictionaryTheme
@@ -180,8 +182,8 @@ fun OcrLookupPopup(
     onContentReadyChange: ((Boolean) -> Unit)? = null,
     dismissOnOutsideTap: Boolean = false,
     isRecursiveChild: Boolean = false,
-    /** Registers the entry navigator so hosts can route volume keys to the popup. */
-    onNativeNavigateReady: (((Int) -> Unit)?) -> Unit = {},
+    /** Registers the controls so hosts can route volume keys and controller buttons to the popup. */
+    onControlsReady: (PopupControls?) -> Unit = {},
     modifier: Modifier = Modifier,
     titleId: String? = null,
 ) {
@@ -1116,6 +1118,22 @@ fun OcrLookupPopup(
             if (lookupStackState.activeIndex > 0) lookupStackState = lookupStackState.copy(activeIndex = lookupStackState.activeIndex - 1)
         }
     }
+    var entryControls by remember { mutableStateOf<PopupControls?>(null) }
+    var childControls by remember { mutableStateOf<PopupControls?>(null) }
+    val latestDismiss = rememberUpdatedState { dismissPopup() }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onControlsReady { action, direction ->
+            when {
+                action == ControllerAction.POPUP_CLOSE || action == ControllerAction.LOOKUP_TOGGLE -> latestDismiss.value()
+                childPopupRequest != null -> return@onControlsReady childControls?.perform(action, direction) == true
+                action == ControllerAction.POPUP_BACK_OR_CLOSE ->
+                    if (lookupStackState.activeIndex > 0) onBack() else latestDismiss.value()
+                else -> return@onControlsReady entryControls?.perform(action, direction) == true
+            }
+            true
+        }
+        onDispose { onControlsReady(null) }
+    }
     // Same stability treatment for the ready callbacks crossing into both renderer branches:
     // all state reads happen at callback time, so the remembered instances always see fresh
     // data while the renderer itself can skip. The outer host callback goes through a ref so
@@ -1550,7 +1568,7 @@ fun OcrLookupPopup(
                             resultsAreOrdered = true,
                             onContentReadyChange = composeContentReady,
                             onPlanReady = composePlanReady,
-                            onNavigateReady = onNativeNavigateReady,
+                            onControlsReady = { entryControls = it },
                             requestFocusOnMount = true,
                             onTextSelectionActiveChange = { nativeTextSelectionActive = it },
                             onSelectionControllerChanged = { activeSelectionController = it },
@@ -1657,6 +1675,7 @@ fun OcrLookupPopup(
             initialLookupDeferred = request.deferredResult,
             initialEntryJsons = request.entryJsons,
             isRecursiveChild = true,
+            onControlsReady = { childControls = it },
             titleId = titleId,
         )
         }

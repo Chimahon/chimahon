@@ -61,6 +61,7 @@ import eu.kanade.tachiyomi.ui.controller.ControllerPreferences
 import eu.kanade.tachiyomi.ui.controller.Direction
 import eu.kanade.tachiyomi.ui.controller.LookupCursor
 import eu.kanade.tachiyomi.ui.controller.LookupCursorOverlay
+import eu.kanade.tachiyomi.ui.controller.PopupControls
 import eu.kanade.tachiyomi.ui.controller.Situation
 import eu.kanade.tachiyomi.ui.controller.isDpad
 import eu.kanade.tachiyomi.ui.controller.performNavigation
@@ -103,8 +104,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
     private val readerPreferences: eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences by uy.kohesive.injekt.injectLazy()
     private val basePreferences: BasePreferences by injectLazy()
     private val securityPreferences: SecurityPreferences by injectLazy()
-    /** Entry navigator published by the native dictionary popup, for volume-key parity. */
-    private var popupNativeNavigate: ((Int) -> Unit)? = null
+    private var popupControls: PopupControls? = null
     private val novelReaderSettings by lazy { chimahon.novel.data.NovelReaderSettings(this, getSettingsNamespace()) }
 
     private var cachedActiveProfile: chimahon.anki.AnkiProfile? = null
@@ -321,11 +321,8 @@ class ChimaReaderActivity : NovelReaderActivity() {
 
     private fun performControllerAction(action: ControllerAction, direction: Direction?): Boolean {
         val viewModel = readerViewModel ?: return performNavigation(action)
+        if (popupVisible && popupControls?.perform(action, direction) == true) return true
         if (!inMenu && cursor.perform(action, direction)) return true
-        if (action == ControllerAction.POPUP_BACK_OR_CLOSE || action == ControllerAction.POPUP_CLOSE) {
-            onDismissPopupRequested()
-            return true
-        }
         if (viewModel.tappedImageUri != null) {
             // The page behind the picture stays as it is.
             performNavigation(action)
@@ -375,11 +372,11 @@ class ChimaReaderActivity : NovelReaderActivity() {
         if (isPopupActive && event.action == android.view.KeyEvent.ACTION_DOWN) {
             when (event.keyCode) {
                 android.view.KeyEvent.KEYCODE_VOLUME_UP -> {
-                    popupNativeNavigate?.invoke(-1)
+                    popupControls?.perform(ControllerAction.ENTRY_PREV, null)
                     return true
                 }
                 android.view.KeyEvent.KEYCODE_VOLUME_DOWN -> {
-                    popupNativeNavigate?.invoke(1)
+                    popupControls?.perform(ControllerAction.ENTRY_NEXT, null)
                     return true
                 }
             }
@@ -676,7 +673,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
                     // The novel SSIV owns outside-tap routing so another OCR word can be
                     // selected while this popup is already visible.
                     dismissOnOutsideTap = false,
-                    onNativeNavigateReady = { popupNativeNavigate = it },
+                    onControlsReady = { popupControls = it },
                     modifier = Modifier,
                     titleId = bookMetadata?.id,
                 )

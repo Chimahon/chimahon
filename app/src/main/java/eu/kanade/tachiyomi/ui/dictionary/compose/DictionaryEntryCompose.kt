@@ -16,6 +16,7 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -111,6 +112,10 @@ import chimahon.PitchEntry
 import chimahon.anki.AnkiProfile
 import chimahon.diagnostics.LookupProfiler
 import chimahon.renderer.DictionaryCore
+import eu.kanade.tachiyomi.ui.controller.ControllerAction
+import eu.kanade.tachiyomi.ui.controller.ControllerPreferences
+import eu.kanade.tachiyomi.ui.controller.PopupControls
+import eu.kanade.tachiyomi.ui.controller.definitionStop
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.dictionary.getDictionaryColorScheme
 import eu.kanade.tachiyomi.ui.dictionary.getDictionaryTitle
@@ -124,6 +129,8 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import kotlinx.collections.immutable.ImmutableMap
 import kotlinx.collections.immutable.toImmutableMap
+import eu.kanade.tachiyomi.util.system.toast
+import tachiyomi.i18n.MR
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import kotlin.math.abs
@@ -352,8 +359,8 @@ fun DictionaryEntryCompose(
     scrollBehavior: String = DictionaryPreferences.SCROLL_SMOOTH,
     /** Mirrors the WebView's `showNavigationButtons` payload gate. */
     showNavigationButtons: Boolean = true,
-    /** Receives the entry navigator so hosts can route volume keys like the WebView key listener. */
-    onNavigateReady: (((Int) -> Unit)?) -> Unit = {},
+    /** Receives the controls so hosts can route volume keys and controller buttons here. */
+    onControlsReady: (PopupControls?) -> Unit = {},
     /** Requests focus when mounted so hardware/volume keys reach the popup navigation handler. */
     requestFocusOnMount: Boolean = false,
     onTextSelectionActiveChange: ((Boolean) -> Unit)? = null,
@@ -601,33 +608,67 @@ fun DictionaryEntryCompose(
         }
         /* Mirrors `DictionaryRenderer.navigate`: the entry closest to the viewport top is current,
            then the target entry is aligned to the viewport start with the configured behavior. */
+        fun currentEntry(): Int? = popupListState.layoutInfo.visibleItemsInfo.minByOrNull { abs(it.offset) }?.index
         val entryNavigator: (Int) -> Unit = remember(popupListState, scrollScope, scrollBehavior) {
             { delta ->
                 scrollScope.launch {
-                    val info = popupListState.layoutInfo
-                    if (info.visibleItemsInfo.isNotEmpty() && info.totalItemsCount > 0) {
-                        var current = info.visibleItemsInfo.first().index
-                        var closest = Int.MAX_VALUE
-                        for (item in info.visibleItemsInfo) {
-                            val distance = abs(item.offset)
-                            if (distance < closest) {
-                                closest = distance
-                                current = item.index
-                            }
-                        }
-                        val target = (current + delta).coerceIn(0, info.totalItemsCount - 1)
-                        if (scrollBehavior == DictionaryPreferences.SCROLL_INSTANT) {
-                            popupListState.scrollToItem(target)
-                        } else {
-                            popupListState.animateScrollToItem(target)
-                        }
+                    val count = popupListState.layoutInfo.totalItemsCount
+                    val target = currentEntry()?.plus(delta)?.coerceIn(0, count - 1) ?: return@launch
+                    if (scrollBehavior == DictionaryPreferences.SCROLL_INSTANT) {
+                        popupListState.scrollToItem(target)
+                    } else {
+                        popupListState.animateScrollToItem(target)
                     }
                 }
             }
         }
-        DisposableEffect(entryNavigator, onNavigateReady) {
-            onNavigateReady(entryNavigator)
-            onDispose { onNavigateReady(null) }
+        val shownDocuments = remember(popupListState) { mutableMapOf<Int, NativeGlossaryDocument>() }
+        val controls = PopupControls { action, _ ->
+            val instant = scrollBehavior == DictionaryPreferences.SCROLL_INSTANT
+            fun scrollScreen(direction: Int) = scrollScope.launch {
+                val percent = Injekt.get<ControllerPreferences>().popupScrollPercent().get()
+                val step = direction * popupListState.layoutInfo.viewportSize.height * percent / 100f
+                if (instant) popupListState.scrollBy(step) else popupListState.animateScrollBy(step)
+            }
+            fun goToDefinition(forward: Boolean) = scrollScope.launch {
+                val (entry, top) = definitionStop(
+                    entry = popupListState.firstVisibleItemIndex,
+                    scrolled = popupListState.firstVisibleItemScrollOffset,
+                    forward = forward,
+                    entries = popupListState.layoutInfo.totalItemsCount,
+                ) { entry ->
+                    val document = shownDocuments[entry] ?: effectivePlan.nativeCards.getOrNull(entry)?.initial
+                    document?.definitionTops.orEmpty()
+                } ?: return@launch
+                if (instant) popupListState.scrollToItem(entry, top) else popupListState.animateScrollToItem(entry, top)
+            }
+            when (action) {
+                ControllerAction.POPUP_SCROLL_UP -> scrollScreen(-1)
+                ControllerAction.POPUP_SCROLL_DOWN -> scrollScreen(1)
+                ControllerAction.ENTRY_PREV -> entryNavigator(-1)
+                ControllerAction.ENTRY_NEXT -> entryNavigator(1)
+                ControllerAction.DEFINITION_PREV -> goToDefinition(forward = false)
+                ControllerAction.DEFINITION_NEXT -> goToDefinition(forward = true)
+                ControllerAction.ANKI_ADD -> {
+                    val card = currentEntry()?.let(effectivePlan.nativeCards::getOrNull)
+                    val expression = card?.card?.expression
+                    // What the card's own button allows.
+                    val allowed = expression != null && expression !in pendingAnkiExpressions &&
+                        (expression !in existingExpressions || activeProfile.ankiDupAction != "prevent")
+                    if (onAnkiLookup == null) {
+                        context.toast(MR.strings.anki_not_configured)
+                    } else if (allowed) {
+                        onAnkiLookup(card.card.resultIndex, null, historyCardStates?.get(card.index)?.selected, null, false)
+                    }
+                }
+                else -> return@PopupControls false
+            }
+            true
+        }
+        val latestControls = rememberUpdatedState(controls)
+        DisposableEffect(onControlsReady) {
+            onControlsReady { action, direction -> latestControls.value.perform(action, direction) }
+            onDispose { onControlsReady(null) }
         }
         /* renderer.js: while paginated, touchmove is cancelled (no free drag) and wheel events
            turn one page each; a swipe shorter than 15px is a tap and does nothing. */
@@ -759,7 +800,8 @@ fun DictionaryEntryCompose(
                                     }
                                 },
                                 onSelectionControllerChanged = onSelectionControllerChanged,
-                                cardStates = historyCardStates)
+                                cardStates = historyCardStates,
+                                shownDocuments = shownDocuments)
                         }
                     }
                 }
