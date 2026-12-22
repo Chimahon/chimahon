@@ -56,7 +56,7 @@ class ControllerTest {
 
         // Up to the end of the page and over it, and back.
         press(X)
-        isIn(Situation.READER)
+        isIn(Situation.READER_PLAYER)
         press(R1)
         press(A)
         isIn(Situation.LOOKUP_CURSOR)
@@ -67,7 +67,7 @@ class ControllerTest {
         eventually(second) { glyph() }
 
         press(B)
-        isIn(Situation.READER)
+        isIn(Situation.READER_PLAYER)
         press(R2, R2)
         press(A)
         isAt('外', Situation.LOOKUP_CURSOR)
@@ -99,7 +99,7 @@ class ControllerTest {
         press(B)
         isIn(Situation.LOOKUP_CURSOR)
         press(B)
-        isIn(Situation.READER)
+        isIn(Situation.READER_PLAYER)
     }
 
     @Test
@@ -107,7 +107,7 @@ class ControllerTest {
         openNovel {
             enter(Situation.LOOKUP_CURSOR, A)
             press(B)
-            isIn(Situation.READER)
+            isIn(Situation.READER_PLAYER)
             fixtures.preferences.enabled().set(false)
             press(A, R2, DOWN)
             assertEquals(null, onMain { glyph() })
@@ -124,6 +124,10 @@ class ControllerTest {
                 eventually(true) { cursor.nextBox(forward = true) != null }
                 press(LEFT)
                 isAt('図')
+                press(SELECT)
+                isAt('猫')
+                press(START)
+                isAt('図')
                 press(A)
                 isIn(Situation.DICTIONARY_POPUP)
                 press(B)
@@ -133,7 +137,7 @@ class ControllerTest {
                 press(R1)
                 isAt('外')
                 press(B)
-                isIn(Situation.READER)
+                isIn(Situation.READER_PLAYER)
             }
         }
     }
@@ -152,7 +156,7 @@ class ControllerTest {
                 press(R1)
                 isAt('外', Situation.PLAYER_LOOKUP_CURSOR)
                 press(B)
-                isIn(Situation.PLAYER)
+                isIn(Situation.READER_PLAYER)
             }
         }
     }
@@ -175,13 +179,13 @@ class ControllerTest {
             tap(MR.strings.label_settings)
             tap(KMR.strings.pref_category_controller)
             tap(KMR.strings.pref_controller_bindings)
-            tap(KMR.strings.controller_situation_reader)
+            tap(KMR.strings.controller_situation_reader_player)
             tap(KMR.strings.controller_action_cursor_show)
             // The dialog names the button once it has it.
             poll(200) { device.hasObject(By.text("Y")).also { if (!it) press(Y) } }
             tap(MR.strings.action_save)
             eventually(listOf(Y)) {
-                val reader = fixtures.preferences.bindings().get().of(Situation.READER)
+                val reader = fixtures.preferences.bindings().get().of(Situation.READER_PLAYER)
                 reader[ControllerAction.CURSOR_SHOW]?.inputs
             }
         }
@@ -295,6 +299,7 @@ class ControllerTest {
         const val R1 = KeyEvent.KEYCODE_BUTTON_R1
         const val L2 = KeyEvent.KEYCODE_BUTTON_L2
         const val R2 = KeyEvent.KEYCODE_BUTTON_R2
+        const val SELECT = KeyEvent.KEYCODE_BUTTON_SELECT
         const val START = KeyEvent.KEYCODE_BUTTON_START
         const val UP = KeyEvent.KEYCODE_DPAD_UP
         const val DOWN = KeyEvent.KEYCODE_DPAD_DOWN

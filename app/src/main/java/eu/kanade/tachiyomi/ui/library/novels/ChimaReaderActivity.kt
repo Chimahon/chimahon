@@ -305,11 +305,12 @@ class ChimaReaderActivity : NovelReaderActivity() {
     internal val controller by lazy {
         ControllerInput(
             preferences = controllerPreferences,
+            inMenu = { inMenu },
             situation = {
                 when {
                     popupVisible -> popupControls?.situation ?: Situation.DICTIONARY_POPUP
                     cursor.visible && !inMenu -> Situation.LOOKUP_CURSOR
-                    else -> Situation.READER
+                    else -> Situation.READER_PLAYER
                 }
             },
             perform = ::performControllerAction,

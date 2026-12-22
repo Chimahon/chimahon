@@ -508,13 +508,14 @@
     <string name="pref_controller_press_any">Press the button to use. Press more for alternatives</string>
     <string name="pref_controller_press_again">Start over</string>
     <string name="pref_controller_clash">Already used here for “%s”: only one of the two will work</string>
+    <string name="controller_host_reader">Reader</string>
+    <string name="controller_host_player">Player</string>
     <string name="controller_situation_app">Everywhere</string>
-    <string name="controller_situation_reader">Reader</string>
+    <string name="controller_situation_reader_player">Reader/Player</string>
     <string name="controller_situation_lookup_cursor">Cursor</string>
     <string name="controller_situation_dictionary_popup">Popup</string>
     <string name="controller_situation_definition_cursor">Popup cursor</string>
     <string name="controller_situation_definition_selection">Popup selection</string>
-    <string name="controller_situation_player">Player</string>
     <string name="controller_situation_player_lookup_cursor">Player cursor</string>
     <string name="controller_action_nav_back">Go back</string>
     <string name="controller_action_nav_activate">Open the selected item</string>
@@ -530,8 +531,8 @@
     <string name="controller_action_cursor_move">Move the cursor</string>
     <string name="controller_action_word_prev">Previous word</string>
     <string name="controller_action_word_next">Next word</string>
-    <string name="controller_action_page_prev_follow">Previous page, keeping the cursor</string>
-    <string name="controller_action_page_next_follow">Next page, keeping the cursor</string>
+    <string name="controller_action_paragraph_prev">Previous paragraph or text box</string>
+    <string name="controller_action_paragraph_next">Next paragraph or text box</string>
     <string name="controller_action_lookup_toggle">Look up the word, or close the popup</string>
     <string name="controller_action_cursor_hide">Hide the cursor</string>
     <string name="controller_action_cursor_move_and_relookup">Move the cursor and look up there</string>
@@ -561,7 +562,5 @@
     <string name="controller_action_seek_backward">Seek backward</string>
     <string name="controller_action_seek_forward">Seek forward</string>
     <string name="controller_action_player_cursor_show">Pause and show the cursor</string>
-    <string name="controller_action_subtitle_prev_follow">Previous subtitle, keeping the cursor</string>
-    <string name="controller_action_subtitle_next_follow">Next subtitle, keeping the cursor</string>
     <string name="controller_action_player_close_and_resume">Hide the cursor and play on</string>
 </resources>

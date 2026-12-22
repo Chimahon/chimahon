@@ -1107,7 +1107,7 @@ Java_chimahon_nativeepub_NativeEpub_caretAt(JNIEnv*, jclass, jlong handle, jint 
 
 // Every character on a page in reading order, without ruby, for the lookup
 // cursor: source offset, code point, 1 if the text does not continue from the
-// previous one, then x, y, w, h.
+// previous one or 2 if a paragraph starts, then x, y, w, h.
 JNIEXPORT jfloatArray JNICALL
 Java_chimahon_nativeepub_NativeEpub_glyphs(JNIEnv* env, jclass, jlong handle, jint page) {
   try {
@@ -1122,11 +1122,12 @@ Java_chimahon_nativeepub_NativeEpub_glyphs(JNIEnv* env, jclass, jlong handle, ji
       if (f.ruby) { crossed_ruby = true; continue; }
       if (f.source_end <= f.source_begin || f.text.empty()) continue;
       const bool at_ruby = crossed_ruby || (i + 1 < fragments.size() && fragments[i + 1].ruby);
-      const bool starts_run = !previous || previous->block != f.block ||
-          (!at_ruby && previous->source_end != f.source_begin);
+      const bool starts_block = !previous || previous->block != f.block;
+      const bool starts_run = !at_ruby && previous && previous->source_end != f.source_begin;
       std::size_t length = 1;
       const char32_t code_point = epub::decode_utf8_at(f.text, 0, length);
-      for (const double value : {double(f.source_begin), double(code_point), starts_run ? 1.0 : 0.0,
+      for (const double value : {double(f.source_begin), double(code_point),
+                                 starts_block ? 2.0 : starts_run ? 1.0 : 0.0,
                                  f.bounds.x, f.bounds.y, f.bounds.width, f.bounds.height}) {
         values.push_back(jfloat(value));
       }

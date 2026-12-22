@@ -91,11 +91,21 @@ class LookupCursor(
                     if (old == null) 0 else words().after(old)
                 }
             }
-            ControllerAction.PAGE_PREV_FOLLOW, ControllerAction.PAGE_NEXT_FOLLOW,
-            ControllerAction.SUBTITLE_PREV_FOLLOW, ControllerAction.SUBTITLE_NEXT_FOLLOW,
+            ControllerAction.PARAGRAPH_PREV -> if (visible) {
+                goTo(paragraphs().lastOrNull { it < index }, forward = false, lookup = false) { old ->
+                    paragraphs().lastOrNull { it < (old ?: glyphs.size) }
+                }
+            }
+            ControllerAction.PARAGRAPH_NEXT -> if (visible) {
+                goTo(paragraphs().firstOrNull { it > index }, forward = true, lookup = false) { old ->
+                    paragraphs().firstOrNull { it > (old ?: -1) }
+                }
+            }
+            ControllerAction.PAGE_PREV, ControllerAction.PAGE_NEXT,
+            ControllerAction.SUBTITLE_PREV, ControllerAction.SUBTITLE_NEXT,
             -> {
-                val forward =
-                    action == ControllerAction.PAGE_NEXT_FOLLOW || action == ControllerAction.SUBTITLE_NEXT_FOLLOW
+                if (!active) return false
+                val forward = action == ControllerAction.PAGE_NEXT || action == ControllerAction.SUBTITLE_NEXT
                 turnPage(forward, lookup = false) { old ->
                     if (old == null) 0 else onScreen().firstOrNull() ?: outOfView(forward)
                 }
@@ -195,6 +205,11 @@ class LookupCursor(
     }
 
     private fun words() = words ?: WordIndex(glyphs, locale()).also { words = it }
+
+    /** Where paragraphs or text boxes start. The top of a page counts, even in the middle of a paragraph. */
+    private fun paragraphs() = glyphs.indices.filter {
+        it == 0 || glyphs[it].startsParagraph || glyphs[it].block != glyphs[it - 1].block
+    }
 
     private fun onScreen(): List<Int> {
         val target = target() ?: return emptyList()

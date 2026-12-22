@@ -65,7 +65,7 @@ object NativeEpub {
     ): Long
 
     /** Characters of a page in reading order, seven floats each: source offset, code point,
-     *  1 if the text does not continue from the previous character, x, y, w, h. */
+     *  1 if the text does not continue from the previous character or 2 if a paragraph starts, x, y, w, h. */
     @JvmStatic external fun glyphs(document: Long, page: Int): FloatArray
 
     /** One-pass {word, sentence, rects} JSON for a source range on a page. */

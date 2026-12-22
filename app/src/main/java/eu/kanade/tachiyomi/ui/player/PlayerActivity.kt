@@ -88,6 +88,7 @@ import eu.kanade.tachiyomi.ui.controller.ControllerAction
 import eu.kanade.tachiyomi.ui.controller.ControllerInput
 import eu.kanade.tachiyomi.ui.controller.ControllerPreferences
 import eu.kanade.tachiyomi.ui.controller.Direction
+import eu.kanade.tachiyomi.ui.controller.Host
 import eu.kanade.tachiyomi.ui.controller.LookupCursor
 import eu.kanade.tachiyomi.ui.controller.LookupCursorOverlay
 import eu.kanade.tachiyomi.ui.controller.Situation
@@ -1303,14 +1304,14 @@ class PlayerActivity : BaseActivity() {
     internal val controller by lazy {
         ControllerInput(
             preferences = controllerPreferences,
-            inPlayer = true,
+            host = Host.PLAYER,
             situation = {
                 when {
                     subtitleLookup.request != null ->
                         subtitleLookup.popupControls?.situation ?: Situation.DICTIONARY_POPUP
                     menuShown -> Situation.APP.takeUnless { isTyping }
                     cursor.active -> Situation.PLAYER_LOOKUP_CURSOR
-                    else -> Situation.PLAYER
+                    else -> Situation.READER_PLAYER
                 }
             },
             perform = ::performControllerAction,

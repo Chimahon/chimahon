@@ -9,12 +9,14 @@ import android.view.KeyEvent
  * here: Android already sends unhandled hat motion as D-pad keys.
  *
  * @param situation the current top situation, or null to leave keys alone
+ * @param inMenu whether a menu is open over the page, so that buttons without another use navigate in it
  * @param perform runs an action. If it returns false because the action does not apply right now,
- * the button falls back to what the parent situations use it for.
+ * the button falls back to the next action it is bound to.
  */
 class ControllerInput(
     private val preferences: ControllerPreferences,
-    private val inPlayer: Boolean = false,
+    private val host: Host = Host.READER,
+    private val inMenu: () -> Boolean = { false },
     internal val situation: () -> Situation?,
     private val perform: (ControllerAction, Direction?) -> Boolean,
 ) {
@@ -62,8 +64,10 @@ class ControllerInput(
             return true
         }
         if (!preferences.enabled().get()) return false
-        val chain = situation()?.chain(inPlayer) ?: return false
-        val bound = preferences.bindings().get().resolve(chain)
+        val situation = situation() ?: return false
+        val bindings = preferences.bindings().get()
+        val bound = bindings.resolve(situation, host) +
+            if (inMenu()) bindings.resolve(Situation.APP, host) else emptyList()
         // Left alone, Android would turn unused buttons into "back" or "select".
         val isButton = keyCode in KeyEvent.KEYCODE_BUTTON_A..KeyEvent.KEYCODE_BUTTON_MODE
         if (!isButton && bound.none { keyCode in it.trigger.inputs }) return false

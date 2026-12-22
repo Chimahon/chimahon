@@ -5,51 +5,55 @@ import kotlinx.serialization.Serializable
 
 enum class Direction { UP, DOWN, LEFT, RIGHT }
 
-/** Input contexts. An action a situation does not mention is inherited from [parent]. */
-enum class Situation(val parent: Situation?) {
+/** The kinds of screen that share situations but not all of their actions. */
+enum class Host { READER, PLAYER }
+
+/**
+ * Input contexts. The actions of a [parent] can be used too, but only do something if they are bound here.
+ *
+ * @param host the only screen it is for, or null for both
+ */
+enum class Situation(val parent: Situation?, val host: Host? = null) {
     APP(null),
-    READER(APP),
-    LOOKUP_CURSOR(READER),
+    READER_PLAYER(APP),
+    LOOKUP_CURSOR(READER_PLAYER, Host.READER),
+    PLAYER_LOOKUP_CURSOR(READER_PLAYER, Host.PLAYER),
     DICTIONARY_POPUP(LOOKUP_CURSOR),
     DEFINITION_CURSOR(DICTIONARY_POPUP),
     DEFINITION_SELECTION(DEFINITION_CURSOR),
-    PLAYER(APP),
-    PLAYER_LOOKUP_CURSOR(PLAYER),
     ;
 
     /** This situation and its ancestors, nearest first. The popup is shared, so its ancestry follows the host. */
-    fun chain(inPlayer: Boolean): List<Situation> = generateSequence(this) { it.parent }
-        .map {
-            when {
-                inPlayer && it == LOOKUP_CURSOR -> PLAYER_LOOKUP_CURSOR
-                inPlayer && it == READER -> PLAYER
-                else -> it
-            }
-        }
+    fun chain(host: Host): List<Situation> = generateSequence(this) { it.parent }
+        .map { if (it == LOOKUP_CURSOR && host == Host.PLAYER) PLAYER_LOOKUP_CURSOR else it }
         .toList()
 }
 
 /**
  * [directional] actions take four inputs, in [Direction] order. [repeats] actions fire again
- * while their button stays down.
+ * while their button stays down. [host] is the only screen that has the action, or null for both.
  */
-enum class ControllerAction(val directional: Boolean = false, val repeats: Boolean = false) {
+enum class ControllerAction(
+    val directional: Boolean = false,
+    val repeats: Boolean = false,
+    val host: Host? = null,
+) {
     NAV_BACK,
     NAV_ACTIVATE,
     TAB_PREV,
     TAB_NEXT,
-    CURSOR_SHOW_OR_PAGE_TURN(directional = true),
-    CURSOR_SHOW,
-    PAGE_PREV,
-    PAGE_NEXT,
-    CHAPTER_PREV,
-    CHAPTER_NEXT,
-    READER_MENU_TOGGLE,
+    CURSOR_SHOW_OR_PAGE_TURN(directional = true, host = Host.READER),
+    CURSOR_SHOW(host = Host.READER),
+    PAGE_PREV(host = Host.READER),
+    PAGE_NEXT(host = Host.READER),
+    CHAPTER_PREV(host = Host.READER),
+    CHAPTER_NEXT(host = Host.READER),
+    READER_MENU_TOGGLE(host = Host.READER),
     CURSOR_MOVE(directional = true, repeats = true),
     WORD_PREV(repeats = true),
     WORD_NEXT(repeats = true),
-    PAGE_PREV_FOLLOW,
-    PAGE_NEXT_FOLLOW,
+    PARAGRAPH_PREV(repeats = true, host = Host.READER),
+    PARAGRAPH_NEXT(repeats = true, host = Host.READER),
     LOOKUP_TOGGLE,
     CURSOR_HIDE,
     CURSOR_MOVE_AND_RELOOKUP(directional = true, repeats = true),
@@ -72,16 +76,14 @@ enum class ControllerAction(val directional: Boolean = false, val repeats: Boole
     DEF_SELECTION_EXTEND(directional = true, repeats = true),
     DEF_SELECTION_CONFIRM_ANKI,
     DEF_SELECTION_CANCEL,
-    PLAYER_PLAY_PAUSE,
-    SUBTITLE_PREV,
-    SUBTITLE_NEXT,
-    SUBTITLE_REPLAY,
-    SEEK_BACKWARD(repeats = true),
-    SEEK_FORWARD(repeats = true),
-    PLAYER_CURSOR_SHOW,
-    SUBTITLE_PREV_FOLLOW,
-    SUBTITLE_NEXT_FOLLOW,
-    PLAYER_CLOSE_AND_RESUME,
+    PLAYER_PLAY_PAUSE(host = Host.PLAYER),
+    SUBTITLE_PREV(host = Host.PLAYER),
+    SUBTITLE_NEXT(host = Host.PLAYER),
+    SUBTITLE_REPLAY(host = Host.PLAYER),
+    SEEK_BACKWARD(repeats = true, host = Host.PLAYER),
+    SEEK_FORWARD(repeats = true, host = Host.PLAYER),
+    PLAYER_CURSOR_SHOW(host = Host.PLAYER),
+    PLAYER_CLOSE_AND_RESUME(host = Host.PLAYER),
 }
 
 enum class TriggerType { PRESS, RELEASE, HOLD, COMBO }
@@ -97,21 +99,30 @@ data class Trigger(
     val fireOn: HoldFireOn? = null,
 )
 
-/** A trigger overrides the parent, null disables the action, and a missing action is inherited. */
+/** Null takes the trigger from the parent, and a missing action is disabled. */
 typealias SituationBindings = Map<ControllerAction, Trigger?>
 
 typealias ControllerBindings = Map<Situation, SituationBindings>
 
 data class BoundAction(val action: ControllerAction, val trigger: Trigger)
 
-/** Every active binding along [chain], nearest first, so a child's button hides its parent's. */
-fun ControllerBindings.resolve(chain: List<Situation>): List<BoundAction> {
-    val seen = HashSet<ControllerAction>()
-    return chain.flatMap { situation ->
-        of(situation)
-            .filterKeys(seen::add)
-            .mapNotNull { (action, trigger) -> trigger?.let { BoundAction(action, it) } }
-    }
+private infix fun Host?.meets(other: Host?) = this == null || other == null || this == other
+
+/** Whether both can be used on the same screen. */
+infix fun ControllerAction.meets(other: ControllerAction) = host meets other.host
+
+/** What is bound in [situation], its own buttons before the ones it takes from its parents. */
+fun ControllerBindings.resolve(situation: Situation, host: Host): List<BoundAction> {
+    val chain = situation.chain(host)
+    return of(situation).keys
+        .filter { it.host meets host }
+        .mapNotNull { action ->
+            chain.withIndex().firstNotNullOfOrNull { (distance, from) ->
+                of(from)[action]?.let { distance to BoundAction(action, it) }
+            }
+        }
+        .sortedBy { (distance) -> distance }
+        .map { (_, bound) -> bound }
 }
 
 /** With a hold or combo around, a press has to wait for the release to know it was only a tap. */
@@ -126,20 +137,27 @@ fun ControllerBindings.with(situation: Situation, bindings: SituationBindings): 
     if (bindings == DefaultBindings[situation]) this - situation else this + (situation to bindings)
 
 /** Nearest first. The popup has parents in the readers and in the player. */
-private val Situation.ancestry get() = (chain(inPlayer = false) + chain(inPlayer = true)).distinct()
+private val Situation.ancestry
+    get() = Host.entries.filter { it meets host }.flatMap(::chain).distinct()
+        .sortedByDescending { it.chain(Host.READER).size }
 
-/** The trigger [action] has if [situation] does not mention it. */
+/** The trigger [action] gets from the parents of [situation]. */
 fun ControllerBindings.inherited(situation: Situation, action: ControllerAction): Trigger? =
-    situation.ancestry.drop(1).map(::of).firstOrNull { action in it }?.get(action)
+    situation.ancestry.drop(1).firstNotNullOfOrNull { of(it)[action] }
 
 /** Whether a hold or combo makes the presses of [situation] wait for the release. */
 fun ControllerBindings.convertsPresses(situation: Situation): Boolean =
-    listOf(false, true).any { resolve(situation.chain(it)).pressWaitsForRelease() }
+    Host.entries.any { it meets situation.host && resolve(situation, it).pressWaitsForRelease() }
+
+/** The actions made for this situation, which have no parent to take a trigger from. */
+val Situation.ownActions: Set<ControllerAction>
+    get() = DefaultBindings.getValue(this).filterValues { it != null }.keys
 
 /** What can be bound here, by the situation it was made for. */
 fun Situation.actions(): Map<Situation, List<ControllerAction>> {
     val seen = HashSet<ControllerAction>()
-    return ancestry.associateWith { DefaultBindings.getValue(it).keys.filter(seen::add) }
+    return ancestry.associateWith { from -> from.ownActions.filter { it.host meets host && seen.add(it) } }
+        .filterValues { it.isNotEmpty() }
 }
 
 private fun press(vararg keys: Int) = Trigger(keys.toList())
@@ -151,7 +169,10 @@ private val dpad = press(
     KeyEvent.KEYCODE_DPAD_RIGHT,
 )
 
-/** Laid out for the 8BitDo Micro: no sticks, and no holds on the keys used most. */
+/**
+ * Laid out for the 8BitDo Micro: no sticks, and no holds on the keys used most. Of the parents' actions,
+ * only the page and subtitle turns are on, because they take the cursor along.
+ */
 val DefaultBindings: ControllerBindings = mapOf(
     Situation.APP to mapOf(
         ControllerAction.NAV_BACK to press(KeyEvent.KEYCODE_BUTTON_B),
@@ -159,7 +180,7 @@ val DefaultBindings: ControllerBindings = mapOf(
         ControllerAction.TAB_PREV to press(KeyEvent.KEYCODE_BUTTON_L1),
         ControllerAction.TAB_NEXT to press(KeyEvent.KEYCODE_BUTTON_R1),
     ),
-    Situation.READER to mapOf(
+    Situation.READER_PLAYER to mapOf(
         ControllerAction.CURSOR_SHOW_OR_PAGE_TURN to dpad,
         ControllerAction.CURSOR_SHOW to press(KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_ENTER),
         ControllerAction.PAGE_PREV to press(KeyEvent.KEYCODE_BUTTON_L1),
@@ -167,15 +188,23 @@ val DefaultBindings: ControllerBindings = mapOf(
         ControllerAction.CHAPTER_PREV to press(KeyEvent.KEYCODE_BUTTON_L2),
         ControllerAction.CHAPTER_NEXT to press(KeyEvent.KEYCODE_BUTTON_R2),
         ControllerAction.READER_MENU_TOGGLE to press(KeyEvent.KEYCODE_BUTTON_START),
+        ControllerAction.PLAYER_PLAY_PAUSE to press(KeyEvent.KEYCODE_BUTTON_A),
+        ControllerAction.SUBTITLE_PREV to press(KeyEvent.KEYCODE_BUTTON_L1),
+        ControllerAction.SUBTITLE_NEXT to press(KeyEvent.KEYCODE_BUTTON_R1),
+        ControllerAction.SUBTITLE_REPLAY to press(KeyEvent.KEYCODE_BUTTON_X),
+        ControllerAction.SEEK_BACKWARD to press(KeyEvent.KEYCODE_BUTTON_L2),
+        ControllerAction.SEEK_FORWARD to press(KeyEvent.KEYCODE_BUTTON_R2),
+        ControllerAction.PLAYER_CURSOR_SHOW to press(KeyEvent.KEYCODE_BUTTON_Y),
     ),
     Situation.LOOKUP_CURSOR to mapOf(
         ControllerAction.CURSOR_MOVE to dpad,
         ControllerAction.WORD_PREV to press(KeyEvent.KEYCODE_BUTTON_L2),
         ControllerAction.WORD_NEXT to press(KeyEvent.KEYCODE_BUTTON_R2),
-        ControllerAction.PAGE_PREV_FOLLOW to press(KeyEvent.KEYCODE_BUTTON_L1),
-        ControllerAction.PAGE_NEXT_FOLLOW to press(KeyEvent.KEYCODE_BUTTON_R1),
+        ControllerAction.PARAGRAPH_PREV to press(KeyEvent.KEYCODE_BUTTON_SELECT),
+        ControllerAction.PARAGRAPH_NEXT to press(KeyEvent.KEYCODE_BUTTON_START),
+        ControllerAction.PAGE_PREV to null,
+        ControllerAction.PAGE_NEXT to null,
         ControllerAction.LOOKUP_TOGGLE to press(KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_ENTER),
-        // B would otherwise inherit "back" and close the book.
         ControllerAction.CURSOR_HIDE to press(KeyEvent.KEYCODE_BUTTON_X, KeyEvent.KEYCODE_BUTTON_B),
     ),
     Situation.DICTIONARY_POPUP to mapOf(
@@ -205,19 +234,10 @@ val DefaultBindings: ControllerBindings = mapOf(
             press(KeyEvent.KEYCODE_BUTTON_SELECT, KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_ENTER),
         ControllerAction.DEF_SELECTION_CANCEL to press(KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_BUTTON_START),
     ),
-    Situation.PLAYER to mapOf(
-        ControllerAction.PLAYER_PLAY_PAUSE to press(KeyEvent.KEYCODE_BUTTON_A),
-        ControllerAction.SUBTITLE_PREV to press(KeyEvent.KEYCODE_BUTTON_L1),
-        ControllerAction.SUBTITLE_NEXT to press(KeyEvent.KEYCODE_BUTTON_R1),
-        ControllerAction.SUBTITLE_REPLAY to press(KeyEvent.KEYCODE_BUTTON_X),
-        ControllerAction.SEEK_BACKWARD to press(KeyEvent.KEYCODE_BUTTON_L2),
-        ControllerAction.SEEK_FORWARD to press(KeyEvent.KEYCODE_BUTTON_R2),
-        ControllerAction.PLAYER_CURSOR_SHOW to press(KeyEvent.KEYCODE_BUTTON_Y),
-    ),
     Situation.PLAYER_LOOKUP_CURSOR to mapOf(
         ControllerAction.CURSOR_MOVE to dpad,
-        ControllerAction.SUBTITLE_PREV_FOLLOW to press(KeyEvent.KEYCODE_BUTTON_L1),
-        ControllerAction.SUBTITLE_NEXT_FOLLOW to press(KeyEvent.KEYCODE_BUTTON_R1),
+        ControllerAction.SUBTITLE_PREV to null,
+        ControllerAction.SUBTITLE_NEXT to null,
         ControllerAction.LOOKUP_TOGGLE to press(KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_ENTER),
         ControllerAction.PLAYER_CLOSE_AND_RESUME to press(KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_BUTTON_START),
         ControllerAction.CURSOR_HIDE to press(KeyEvent.KEYCODE_BUTTON_X),

@@ -1350,11 +1350,12 @@ class ReaderActivity : BaseActivity() {
     internal val controller by lazy {
         ControllerInput(
             preferences = controllerPreferences,
+            inMenu = { viewModel.state.value.menuVisible },
             situation = {
                 when {
                     ocrPopupVisible -> popupControls?.situation ?: Situation.DICTIONARY_POPUP
                     cursor.visible && !viewModel.state.value.menuVisible -> Situation.LOOKUP_CURSOR
-                    else -> Situation.READER
+                    else -> Situation.READER_PLAYER
                 }
             },
             perform = ::performControllerAction,

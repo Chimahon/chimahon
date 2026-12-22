@@ -12,6 +12,7 @@ import kotlin.math.abs
  * @param rect in the coordinates of the surface that drew it
  * @param block text laid out together, such as one manga text box
  * @param startsRun the text does not continue from the previous character
+ * @param startsParagraph the first character of a paragraph inside a block
  */
 class CursorGlyph(
     val id: Any,
@@ -20,6 +21,7 @@ class CursorGlyph(
     val vertical: Boolean,
     val block: Int = 0,
     val startsRun: Boolean = false,
+    val startsParagraph: Boolean = false,
 ) {
     /** Whether [direction] follows the reading order. Vertical text runs from right to left. */
     fun isForward(direction: Direction) =

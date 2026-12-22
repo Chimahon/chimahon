@@ -2551,17 +2551,30 @@ private class NativeReaderSession(private val appContext: Context) {
                 NativeEpub.glyphs(documentHandle, if (continuous) cursorPage else pageIndex)
             }
             var afterSpace = false
+            var startsParagraph = false
             return buildList {
                 for (i in raw.indices step 7) {
                     val codePoint = raw[i + 1].toInt()
+                    // Often on the space that indents the paragraph.
+                    if (raw[i + 2] == 2f) startsParagraph = true
                     if (Character.isWhitespace(codePoint)) {
                         afterSpace = true
                         continue
                     }
                     val rect = Rect(Offset(raw[i + 3], raw[i + 4]), Size(raw[i + 5], raw[i + 6]))
                     val startsRun = afterSpace || raw[i + 2] != 0f
-                    add(CursorGlyph(loadedSpine to raw[i], codePoint, rect, vertical, startsRun = startsRun))
+                    add(
+                        CursorGlyph(
+                            id = loadedSpine to raw[i],
+                            codePoint = codePoint,
+                            rect = rect,
+                            vertical = vertical,
+                            startsRun = startsRun,
+                            startsParagraph = startsParagraph,
+                        ),
+                    )
                     afterSpace = false
+                    startsParagraph = false
                 }
             }
         }

@@ -44,15 +44,17 @@ import eu.kanade.presentation.util.Screen
 import eu.kanade.tachiyomi.ui.controller.ControllerAction
 import eu.kanade.tachiyomi.ui.controller.ControllerBindings
 import eu.kanade.tachiyomi.ui.controller.ControllerPreferences
-import eu.kanade.tachiyomi.ui.controller.DefaultBindings
 import eu.kanade.tachiyomi.ui.controller.Direction
+import eu.kanade.tachiyomi.ui.controller.Host
 import eu.kanade.tachiyomi.ui.controller.Situation
 import eu.kanade.tachiyomi.ui.controller.Trigger
 import eu.kanade.tachiyomi.ui.controller.TriggerType
 import eu.kanade.tachiyomi.ui.controller.actions
 import eu.kanade.tachiyomi.ui.controller.convertsPresses
 import eu.kanade.tachiyomi.ui.controller.inherited
+import eu.kanade.tachiyomi.ui.controller.meets
 import eu.kanade.tachiyomi.ui.controller.of
+import eu.kanade.tachiyomi.ui.controller.ownActions
 import eu.kanade.tachiyomi.ui.controller.with
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.kmk.KMR
@@ -107,13 +109,21 @@ class SettingsControllerBindingsScreen : Screen() {
                         }
                     }
                     situation.actions().forEach { (from, actions) ->
-                        if (from != situation) item { PreferenceGroupHeader(stringResource(from.title)) }
-                        items(actions) { action ->
-                            TextPreferenceWidget(
-                                title = stringResource(action.title),
-                                subtitle = bindings.describe(situation, action),
-                                onPreferenceClick = { editing = action },
-                            )
+                        // The same buttons do different things in the reader and in the player.
+                        val sections = if (from == Situation.READER_PLAYER && situation.host == null) {
+                            actions.groupBy { it.host?.title }
+                        } else {
+                            mapOf(from.title.takeIf { from != situation } to actions)
+                        }
+                        sections.forEach { (title, actions) ->
+                            if (title != null) item { PreferenceGroupHeader(stringResource(title)) }
+                            items(actions) { action ->
+                                TextPreferenceWidget(
+                                    title = stringResource(action.title),
+                                    subtitle = bindings.describe(situation, action),
+                                    onPreferenceClick = { editing = action },
+                                )
+                            }
                         }
                         if (from == situation) {
                             item {
@@ -161,12 +171,12 @@ private fun BindingDialog(
     onSave: (ControllerBindings) -> Unit,
 ) {
     val own = bindings.of(situation)
-    val current = if (action in own) own[action] else bindings.inherited(situation, action)
+    val current = own[action] ?: bindings.inherited(situation, action)
     var mode by remember {
         mutableStateOf(
             when {
-                action !in own -> Mode.INHERIT
-                current == null -> Mode.DISABLED
+                action !in own -> Mode.DISABLED
+                own[action] == null -> Mode.INHERIT
                 else -> Mode.OVERRIDE
             },
         )
@@ -199,7 +209,7 @@ private fun BindingDialog(
                     true
                 },
             ) {
-                val modes = Mode.entries.filter { it != Mode.INHERIT || situation.parent != null }
+                val modes = Mode.entries.filter { it != Mode.INHERIT || action !in situation.ownActions }
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                     modes.forEachIndexed { index, it ->
                         SegmentedButton(
@@ -212,7 +222,7 @@ private fun BindingDialog(
                         }
                     }
                 }
-                if (mode == Mode.INHERIT) Text(bindings.describe(situation, action, inherited = true))
+                if (mode == Mode.INHERIT) Text(bindings.describeInherited(situation, action))
                 if (mode == Mode.OVERRIDE) {
                     LaunchedEffect(Unit) { focus.requestFocus() }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -242,7 +252,7 @@ private fun BindingDialog(
                     }
                     if (hint != null) Text(hint)
                     val clash = own.entries.firstOrNull { (other, trigger) ->
-                        other != action && trigger != null && trigger.inputs.any(inputs::contains) &&
+                        other != action && other meets action && trigger != null && trigger.inputs.any(inputs::contains) &&
                             TriggerType.COMBO !in listOf(type, trigger.type) &&
                             (type == TriggerType.HOLD) == (trigger.type == TriggerType.HOLD)
                     }
@@ -264,9 +274,9 @@ private fun BindingDialog(
             TextButton(
                 onClick = {
                     val changed = when (mode) {
-                        Mode.INHERIT -> own - action
+                        Mode.INHERIT -> own + (action to null)
                         Mode.OVERRIDE -> own + (action to Trigger(inputs, type, current?.holdMs, current?.fireOn))
-                        Mode.DISABLED -> own + (action to null)
+                        Mode.DISABLED -> own - action
                     }
                     onSave(bindings.with(situation, changed))
                 },
@@ -282,16 +292,16 @@ private fun BindingDialog(
 }
 
 @Composable
-private fun ControllerBindings.describe(
-    situation: Situation,
-    action: ControllerAction,
-    inherited: Boolean = action !in of(situation),
-): String = if (inherited) {
+private fun ControllerBindings.describe(situation: Situation, action: ControllerAction): String {
+    val own = of(situation)
+    if (action !in own) return stringResource(MR.strings.disabled)
+    return own[action]?.describe() ?: describeInherited(situation, action)
+}
+
+@Composable
+private fun ControllerBindings.describeInherited(situation: Situation, action: ControllerAction): String =
     inherited(situation, action)?.let { stringResource(KMR.strings.pref_controller_inherited, it.describe()) }
         ?: stringResource(KMR.strings.pref_controller_not_set)
-} else {
-    of(situation)[action]?.describe() ?: stringResource(MR.strings.disabled)
-}
 
 @Composable
 private fun Trigger.describe(): String {
@@ -322,15 +332,20 @@ private val TriggerType.title
         TriggerType.COMBO -> KMR.strings.pref_controller_combo
     }
 
+private val Host.title
+    get() = when (this) {
+        Host.READER -> KMR.strings.controller_host_reader
+        Host.PLAYER -> KMR.strings.controller_host_player
+    }
+
 private val Situation.title
     get() = when (this) {
         Situation.APP -> KMR.strings.controller_situation_app
-        Situation.READER -> KMR.strings.controller_situation_reader
+        Situation.READER_PLAYER -> KMR.strings.controller_situation_reader_player
         Situation.LOOKUP_CURSOR -> KMR.strings.controller_situation_lookup_cursor
         Situation.DICTIONARY_POPUP -> KMR.strings.controller_situation_dictionary_popup
         Situation.DEFINITION_CURSOR -> KMR.strings.controller_situation_definition_cursor
         Situation.DEFINITION_SELECTION -> KMR.strings.controller_situation_definition_selection
-        Situation.PLAYER -> KMR.strings.controller_situation_player
         Situation.PLAYER_LOOKUP_CURSOR -> KMR.strings.controller_situation_player_lookup_cursor
     }
 
@@ -350,8 +365,8 @@ private val ControllerAction.title
         ControllerAction.CURSOR_MOVE -> KMR.strings.controller_action_cursor_move
         ControllerAction.WORD_PREV -> KMR.strings.controller_action_word_prev
         ControllerAction.WORD_NEXT -> KMR.strings.controller_action_word_next
-        ControllerAction.PAGE_PREV_FOLLOW -> KMR.strings.controller_action_page_prev_follow
-        ControllerAction.PAGE_NEXT_FOLLOW -> KMR.strings.controller_action_page_next_follow
+        ControllerAction.PARAGRAPH_PREV -> KMR.strings.controller_action_paragraph_prev
+        ControllerAction.PARAGRAPH_NEXT -> KMR.strings.controller_action_paragraph_next
         ControllerAction.LOOKUP_TOGGLE -> KMR.strings.controller_action_lookup_toggle
         ControllerAction.CURSOR_HIDE -> KMR.strings.controller_action_cursor_hide
         ControllerAction.CURSOR_MOVE_AND_RELOOKUP -> KMR.strings.controller_action_cursor_move_and_relookup
@@ -381,7 +396,5 @@ private val ControllerAction.title
         ControllerAction.SEEK_BACKWARD -> KMR.strings.controller_action_seek_backward
         ControllerAction.SEEK_FORWARD -> KMR.strings.controller_action_seek_forward
         ControllerAction.PLAYER_CURSOR_SHOW -> KMR.strings.controller_action_player_cursor_show
-        ControllerAction.SUBTITLE_PREV_FOLLOW -> KMR.strings.controller_action_subtitle_prev_follow
-        ControllerAction.SUBTITLE_NEXT_FOLLOW -> KMR.strings.controller_action_subtitle_next_follow
         ControllerAction.PLAYER_CLOSE_AND_RESUME -> KMR.strings.controller_action_player_close_and_resume
     }
