@@ -65,6 +65,7 @@ import eu.kanade.tachiyomi.ui.controller.PopupControls
 import eu.kanade.tachiyomi.ui.controller.Situation
 import eu.kanade.tachiyomi.ui.controller.isDpad
 import eu.kanade.tachiyomi.ui.controller.performNavigation
+import eu.kanade.tachiyomi.ui.controller.performOrIgnore
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.dictionary.getDictionaryPaths
 import eu.kanade.tachiyomi.ui.reader.viewer.OcrLookupPopup
@@ -321,7 +322,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
 
     private fun performControllerAction(action: ControllerAction, direction: Direction?): Boolean {
         val viewModel = readerViewModel ?: return performNavigation(action)
-        if (popupVisible && popupControls?.perform(action, direction) == true) return true
+        if (popupVisible && popupControls.performOrIgnore(action, direction)) return true
         if (!inMenu && cursor.perform(action, direction)) return true
         if (viewModel.tappedImageUri != null) {
             // The page behind the picture stays as it is.

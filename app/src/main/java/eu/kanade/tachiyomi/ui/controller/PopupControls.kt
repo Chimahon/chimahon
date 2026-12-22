@@ -10,6 +10,17 @@ interface PopupControls {
 }
 
 /**
+ * Runs [action] in an open popup. Until it has something to show, its actions do nothing, rather than
+ * what the page behind it would do with the button.
+ */
+fun PopupControls?.performOrIgnore(action: ControllerAction, direction: Direction?): Boolean =
+    this?.perform(action, direction)
+        ?: (
+            action != ControllerAction.CURSOR_MOVE_AND_RELOOKUP &&
+                action in DefaultBindings.getValue(Situation.DICTIONARY_POPUP)
+            )
+
+/**
  * Where the previous or next definition starts, as an entry and a distance from its top. The first
  * definition of an entry counts from the headword. Null at either end.
  *

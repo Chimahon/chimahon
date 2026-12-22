@@ -133,6 +133,7 @@ import eu.kanade.tachiyomi.ui.controller.PopupControls
 import eu.kanade.tachiyomi.ui.controller.Situation
 import eu.kanade.tachiyomi.ui.controller.isDpad
 import eu.kanade.tachiyomi.ui.controller.performNavigation
+import eu.kanade.tachiyomi.ui.controller.performOrIgnore
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.dictionary.cropAroundAnchor
 import eu.kanade.tachiyomi.ui.main.MainActivity
@@ -1361,7 +1362,7 @@ class ReaderActivity : BaseActivity() {
     }
 
     private fun performControllerAction(action: ControllerAction, direction: Direction?): Boolean {
-        if (ocrPopupVisible && popupControls?.perform(action, direction) == true) {
+        if (ocrPopupVisible && popupControls.performOrIgnore(action, direction)) {
             if (!ocrPopupVisible) clearActiveOcrBlock()
             return true
         }

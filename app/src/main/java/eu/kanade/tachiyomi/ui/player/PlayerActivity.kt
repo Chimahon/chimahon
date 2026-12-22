@@ -93,6 +93,7 @@ import eu.kanade.tachiyomi.ui.controller.LookupCursorOverlay
 import eu.kanade.tachiyomi.ui.controller.Situation
 import eu.kanade.tachiyomi.ui.controller.isTyping
 import eu.kanade.tachiyomi.ui.controller.performNavigation
+import eu.kanade.tachiyomi.ui.controller.performOrIgnore
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.dictionary.ScreenLookupPermissionActivity
 import eu.kanade.tachiyomi.ui.dictionary.ScreenLookupService
@@ -1318,7 +1319,7 @@ class PlayerActivity : BaseActivity() {
 
     private fun performControllerAction(action: ControllerAction, direction: Direction?): Boolean {
         val popupVisible = subtitleLookup.request != null
-        if (popupVisible && subtitleLookup.popupControls?.perform(action, direction) == true) return true
+        if (popupVisible && subtitleLookup.popupControls.performOrIgnore(action, direction)) return true
         if (!menuShown && cursor.perform(action, direction)) return true
         when (action) {
             ControllerAction.PLAYER_PLAY_PAUSE, ControllerAction.PLAYER_CLOSE_AND_RESUME -> {
