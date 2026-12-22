@@ -19,6 +19,8 @@ public class EditText extends TextView {
     @Override
     public Editable getText() { return editable; }
 
+    public Editable getEditableText() { return editable; }
+
     @Override
     public void setText(CharSequence text) {
         this.editable = new Editable.SimpleEditable(text);

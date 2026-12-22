@@ -198,6 +198,11 @@ public class View {
     public int getId() { return id; }
     public void setId(int id) { this.id = id; }
 
+    @SuppressWarnings("unchecked")
+    public <T extends View> T findViewById(int id) {
+        return null;
+    }
+
     private java.util.Map<Integer, Object> keyedTags;
     public Object getTag() { return tag; }
     public void setTag(Object tag) { this.tag = tag; }

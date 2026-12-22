@@ -23,6 +23,10 @@ public class Html {
         return fromHtml(source, flags, null, null);
     }
 
+    public static Spanned fromHtml(String source, ImageGetter imageGetter, TagHandler tagHandler) {
+        return fromHtml(source, FROM_HTML_MODE_LEGACY, imageGetter, tagHandler);
+    }
+
     public static Spanned fromHtml(String source, int flags, ImageGetter imageGetter, TagHandler tagHandler) {
         String text = source == null ? "" : stripHtml(source);
         return new PlainSpanned(text);

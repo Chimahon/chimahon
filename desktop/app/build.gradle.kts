@@ -399,6 +399,10 @@ val checkAndroidLinkage by tasks.registering(CheckAndroidLinkageTask::class) {
         ":desktop:android-shims:compileJava",
         ":desktop:bridges:core:desktopJar",
         ":desktop:bridges:data:desktopJar",
+        patchCoilCore,
+        patchCoilJvm,
+        patchMokoJvm,
+        patchWorkJvm,
     )
     val main = kotlin.targets.getByName("jvm").compilations.getByName("main")
     scanTargets.from(
@@ -408,6 +412,21 @@ val checkAndroidLinkage by tasks.registering(CheckAndroidLinkageTask::class) {
     )
     desktopandClasses.from(project(":desktop:android-shims").layout.buildDirectory.dir("classes/java/main"))
     supportJars.from(main.compileDependencyFiles)
+    // Runtime jars: AndroidX/third-party wrappers called from app bytecode are
+    // scanned for missing framework shims (see CheckAndroidLinkageTask).
+    runtimeJars.from(
+        patchCoilCore.map { it.outputJar.get().asFile },
+        patchCoilJvm.map { it.outputJar.get().asFile },
+        patchMokoJvm.map { it.outputJar.get().asFile },
+        patchWorkJvm.map { it.outputJar.get().asFile },
+    )
+    runtimeJars.from(main.runtimeDependencyFiles!!)
+    // Follow direct app/module -> runtime-library wrapper calls (AndroidX
+    // compat wrappers). Deeper hops are dominated by unused Android View/Activity
+    // paths; raise with -Pchimahon.linkageWrapperDepth=<n> when auditing.
+    maxWrapperDepth.set(
+        (project.findProperty("chimahon.linkageWrapperDepth") as String?)?.toIntOrNull() ?: 1,
+    )
     reportFile.set(layout.buildDirectory.file("reports/android-linkage.txt"))
 }
 

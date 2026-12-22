@@ -2,9 +2,14 @@ package android.os;
 
 /** Minimal Bundle backing NotificationCompat and saved-state carriers. */
 public class Bundle {
+    public static final Bundle EMPTY = new Bundle();
+
     private final java.util.Map<String, Object> map = new java.util.HashMap<>();
 
     public Bundle() {
+    }
+
+    public Bundle(int capacity) {
     }
 
     public Bundle(Bundle b) {
@@ -23,7 +28,27 @@ public class Bundle {
     public void putBoolean(String k, boolean v) { map.put(k, v); }
     public void putSerializable(String k, java.io.Serializable v) { map.put(k, v); }
     public void putParcelable(String k, Object v) { map.put(k, v); }
+    public void putParcelable(String k, Parcelable v) { map.put(k, v); }
     public void putStringArray(String k, String[] v) { map.put(k, v); }
+    public void putIntArray(String k, int[] v) { map.put(k, v); }
+    public void putLongArray(String k, long[] v) { map.put(k, v); }
+    public void putBooleanArray(String k, boolean[] v) { map.put(k, v); }
+    public void putByte(String k, byte v) { map.put(k, v); }
+    public void putByteArray(String k, byte[] v) { map.put(k, v); }
+    public void putChar(String k, char v) { map.put(k, v); }
+    public void putCharArray(String k, char[] v) { map.put(k, v); }
+    public void putCharSequenceArray(String k, CharSequence[] v) { map.put(k, v); }
+    public void putDouble(String k, double v) { map.put(k, v); }
+    public void putDoubleArray(String k, double[] v) { map.put(k, v); }
+    public void putFloat(String k, float v) { map.put(k, v); }
+    public void putFloatArray(String k, float[] v) { map.put(k, v); }
+    public void putShort(String k, short v) { map.put(k, v); }
+    public void putShortArray(String k, short[] v) { map.put(k, v); }
+    public void putParcelableArray(String k, Parcelable[] v) { map.put(k, v); }
+    public void putSize(String k, android.util.Size v) { map.put(k, v); }
+    public void putSizeF(String k, android.util.SizeF v) { map.put(k, v); }
+    public void putStringArrayList(String k, java.util.ArrayList<String> v) { map.put(k, v); }
+    public void putBinder(String k, IBinder v) { map.put(k, v); }
     public void putParcelableArrayList(String k, java.util.ArrayList<?> v) { map.put(k, v); }
     public void putObject(String k, Object v) { map.put(k, v); }
     public Object get(String k) { return map.get(k); }

@@ -45,6 +45,8 @@ public class Activity extends Context {
 
     public void onWindowFocusChanged(boolean hasFocus) { }
 
+    public void recreate() { }
+
     public boolean dispatchTouchEvent(android.view.MotionEvent ev) { return false; }
 
     public boolean onKeyDown(int keyCode, android.view.KeyEvent event) { return false; }
