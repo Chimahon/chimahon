@@ -655,7 +655,11 @@ fun DictionaryEntryCompose(
                         forward = forward,
                         entries = popupListState.layoutInfo.totalItemsCount,
                     ) { entry -> definitions.document(entry)?.definitionTops.orEmpty() } ?: return@launch
-                    if (instant) popupListState.scrollToItem(entry, top) else popupListState.animateScrollToItem(entry, top)
+                    if (instant) {
+                        popupListState.scrollToItem(entry, top)
+                    } else {
+                        popupListState.animateScrollToItem(entry, top)
+                    }
                 }
                 when (action) {
                     ControllerAction.POPUP_SCROLL_UP -> scrollScreen(-1)

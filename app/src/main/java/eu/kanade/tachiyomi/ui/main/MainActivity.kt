@@ -558,7 +558,8 @@ class MainActivity : BaseActivity() {
     }
     // KMK <--
 
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean = controller.dispatch(event) || super.dispatchKeyEvent(event)
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+        controller.dispatch(event) || super.dispatchKeyEvent(event)
 
     override fun onProvideAssistContent(outContent: AssistContent) {
         super.onProvideAssistContent(outContent)

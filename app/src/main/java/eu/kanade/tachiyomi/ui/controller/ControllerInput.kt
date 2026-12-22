@@ -74,7 +74,9 @@ class ControllerInput(
 
         val combo = bound.firstOrNull { (_, trigger) ->
             trigger.type == TriggerType.COMBO && keyCode in trigger.inputs &&
-                trigger.inputs.all { held[it]?.let { other -> !other.spent && time - other.downAt <= COMBO_MS } == true }
+                trigger.inputs.all {
+                    held[it]?.let { other -> !other.spent && time - other.downAt <= COMBO_MS } == true
+                }
         }
         if (combo != null) {
             combo.trigger.inputs.forEach { held.getValue(it).spent = true }

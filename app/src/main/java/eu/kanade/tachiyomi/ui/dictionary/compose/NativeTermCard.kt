@@ -92,7 +92,10 @@ internal class NativeTermCard(val card: TermCard, val pieces: List<NativeCardPie
             val after = if (idx == visiblePieces.lastIndex) piece.after + cardPadBottomPx else piece.after
             // A dictionary's header begins its first definition; the others follow the one before.
             val startsDefinition = piece.group >= 0 &&
-                (piece.action != null || visiblePieces.getOrNull(idx - 1)?.let { it.second.definitionIndex > 0 } == true)
+                (
+                    piece.action != null ||
+                        visiblePieces.getOrNull(idx - 1)?.let { it.second.definitionIndex > 0 } == true
+                    )
             NativeCardFragment(document, piece.dictionary, piece.left, before, after, action,
                 headword = if (piece === pieces.first()) card.expression else null,
                 background = if (highlighted) appearance.hover.toArgb() else 0,

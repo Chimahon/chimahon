@@ -115,13 +115,15 @@ class SettingsControllerBindingsScreen : Screen() {
                                 onPreferenceClick = { editing = action },
                             )
                         }
-                        if (from == situation) item {
-                            TextButton(
-                                onClick = { preference.set(bindings - situation) },
-                                enabled = situation in bindings,
-                                modifier = Modifier.padding(16.dp),
-                            ) {
-                                Text(stringResource(KMR.strings.pref_controller_reset_situation))
+                        if (from == situation) {
+                            item {
+                                TextButton(
+                                    onClick = { preference.set(bindings - situation) },
+                                    enabled = situation in bindings,
+                                    modifier = Modifier.padding(16.dp),
+                                ) {
+                                    Text(stringResource(KMR.strings.pref_controller_reset_situation))
+                                }
                             }
                         }
                     }
@@ -231,15 +233,14 @@ private fun BindingDialog(
                         style = MaterialTheme.typography.titleLarge,
                         modifier = Modifier.focusRequester(focus).focusable(),
                     )
-                    val next = Direction.entries.getOrNull(pressed.size)
-                    Text(
-                        when {
-                            action.directional && next != null ->
-                                stringResource(KMR.strings.pref_controller_press_direction, stringResource(next.title))
-                            type == TriggerType.COMBO -> stringResource(KMR.strings.pref_controller_press_combo)
-                            else -> stringResource(KMR.strings.pref_controller_press_any)
-                        },
-                    )
+                    val hint = when {
+                        action.directional -> Direction.entries.getOrNull(pressed.size)?.let {
+                            stringResource(KMR.strings.pref_controller_press_direction, stringResource(it.title))
+                        }
+                        type == TriggerType.COMBO -> stringResource(KMR.strings.pref_controller_press_combo)
+                        else -> stringResource(KMR.strings.pref_controller_press_any)
+                    }
+                    if (hint != null) Text(hint)
                     val clash = own.entries.firstOrNull { (other, trigger) ->
                         other != action && trigger != null && trigger.inputs.any(inputs::contains) &&
                             TriggerType.COMBO !in listOf(type, trigger.type) &&

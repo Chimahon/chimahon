@@ -57,8 +57,11 @@ abstract class OcrCursorTarget : TextCursorTarget {
                 val text = block.lines[line]
                 val geometry = geometries[line]
                 val bounds = image.getLineRect(geometry, view.ocrBoxScaleX, view.ocrBoxScaleY) ?: return emptyList()
-                val vertical = block.vertical || text.length > 1 &&
-                    OcrHitTester.isLineVertical(false, bounds.left, bounds.top, bounds.right, bounds.bottom)
+                val vertical = block.vertical ||
+                    (
+                        text.length > 1 &&
+                            OcrHitTester.isLineVertical(false, bounds.left, bounds.top, bounds.right, bounds.bottom)
+                        )
                 val placement = Matrix().apply {
                     setRotate(geometry.rotation, bounds.centerX(), bounds.centerY())
                     postScale(scale, scale)
@@ -95,7 +98,8 @@ abstract class OcrCursorTarget : TextCursorTarget {
         val step = (if (vertical) xmax - xmin else ymax - ymin) / lines.size
         return lines.mapIndexed { i, line ->
             if (vertical) {
-                OcrLineGeometry(xmax - step * (i + 1), ymin, xmax - step * i, ymin + (ymax - ymin) * line.length / longest)
+                val bottom = ymin + (ymax - ymin) * line.length / longest
+                OcrLineGeometry(xmax - step * (i + 1), ymin, xmax - step * i, bottom)
             } else {
                 OcrLineGeometry(xmin, ymin + step * i, xmax, ymin + step * (i + 1))
             }

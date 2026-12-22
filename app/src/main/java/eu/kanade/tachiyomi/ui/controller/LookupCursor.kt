@@ -253,7 +253,9 @@ class LookupCursor(
 
     private fun goTo(next: Int?, forward: Boolean, lookup: Boolean, landing: (old: Int?) -> Int?) {
         if (next == null) {
-            if (target()?.hasMorePages == true && preferences.cursorTurnsPages().get()) turnPage(forward, lookup, landing)
+            if (target()?.hasMorePages == true && preferences.cursorTurnsPages().get()) {
+                turnPage(forward, lookup, landing)
+            }
             return
         }
         index = next

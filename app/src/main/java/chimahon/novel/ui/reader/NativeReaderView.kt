@@ -2542,7 +2542,8 @@ private class NativeReaderSession(private val appContext: Context) {
         override val page get() = loadedSpine to pageIndex
 
         override val viewport: Rect
-            get() = container?.let { windowRect(it, Rect(0f, 0f, it.width.toFloat(), it.height.toFloat())) } ?: Rect.Zero
+            get() = container?.let { windowRect(it, Rect(0f, 0f, it.width.toFloat(), it.height.toFloat())) }
+                ?: Rect.Zero
 
         override fun glyphs(): List<CursorGlyph> {
             val raw = synchronized(lock) {

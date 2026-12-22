@@ -17,7 +17,11 @@ class NativeSubtitleGeometryTest {
         start = 1.0,
         end = 3.0,
         spans = text.indices.filter { text[it] != '\n' }.map {
-            if (vertical) NativeSubtitleSpan(it, it + 1, 0, it * 20, 10, 20) else NativeSubtitleSpan(it, it + 1, it * 10, y, 10, 20)
+            if (vertical) {
+                NativeSubtitleSpan(it, it + 1, 0, it * 20, 10, 20)
+            } else {
+                NativeSubtitleSpan(it, it + 1, it * 10, y, 10, 20)
+            }
         },
     )
 
@@ -47,7 +51,9 @@ class NativeSubtitleGeometryTest {
 
     @Test
     fun `a full stop is not a line below`() {
-        val line = event(1, "猫だ。").let { it.copy(spans = it.spans.dropLast(1) + NativeSubtitleSpan(2, 3, 20, 15, 3, 5)) }
+        val line = event(1, "猫だ。").let {
+            it.copy(spans = it.spans.dropLast(1) + NativeSubtitleSpan(2, 3, 20, 15, 3, 5))
+        }
         val glyphs = place(line).cursorGlyphs()
         glyphs[2].rect shouldBe Rect(20f, 0f, 23f, 20f)
         glyphs.step(0, Direction.DOWN) shouldBe null
