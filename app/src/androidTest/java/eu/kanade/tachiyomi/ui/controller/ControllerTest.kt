@@ -47,6 +47,11 @@ class ControllerTest {
     fun novel() = openNovel {
         enter(Situation.LOOKUP_CURSOR, A)
         isAt('猫')
+        // By line, and by character.
+        press(LEFT)
+        eventually(true) { offset() > 5 }
+        press(RIGHT)
+        isAt('猫')
         press(DOWN)
         isAt('は')
         press(R2, R2, R2)
@@ -57,6 +62,8 @@ class ControllerTest {
         // Up to the end of the page and over it, and back.
         press(X)
         isIn(Situation.READER_PLAYER)
+        // Has no action here, but Android would leave the book.
+        press(B)
         press(R1)
         press(A)
         isIn(Situation.LOOKUP_CURSOR)
@@ -65,6 +72,10 @@ class ControllerTest {
         eventually(true) { glyph() != second }
         press(DOWN)
         eventually(second) { glyph() }
+        fixtures.preferences.cursorTurnsPages().set(false)
+        press(UP)
+        SystemClock.sleep(500)
+        assertEquals(second, onMain { glyph() })
 
         press(B)
         isIn(Situation.READER_PLAYER)
@@ -78,6 +89,12 @@ class ControllerTest {
         isAt('本')
         press(SELECT)
         isAt('外')
+
+        // The second entry, although both of them fit into the popup.
+        press(A)
+        popupLoads()
+        press(R2)
+        sends("外", "", SELECT)
     }
 
     @Test
@@ -116,18 +133,133 @@ class ControllerTest {
         press(B)
         isIn(Situation.DEFINITION_CURSOR)
         press(Y, A)
-        isIn(Situation.DICTIONARY_POPUP)
+        popupLoads()
+        // In the popup on top, not the one behind it.
+        press(KeyEvent.KEYCODE_VOLUME_DOWN)
+        sends("本", "", SELECT)
         press(B)
         isIn(Situation.DICTIONARY_POPUP)
+        sends("図書館", "", SELECT)
 
-        // The popup follows the cursor of the page.
+        // The popup follows the cursor of the page, unless that is off.
         press(UP)
-        isAt('な', Situation.DICTIONARY_POPUP)
+        isAt('な')
+        staysIn(Situation.DICTIONARY_POPUP)
+        sends("な", "", SELECT)
+        fixtures.preferences.lookupWhileMoving().set(false)
+        press(DOWN)
+        isAt('図')
+        staysIn(Situation.DICTIONARY_POPUP)
+        sends("な", "", SELECT)
+        fixtures.preferences.lookupWhileMoving().set(true)
+        press(UP)
+        isAt('な')
         // Closed before it has looked up the last of two quick steps.
         press(UP, UP, B)
         staysIn(Situation.LOOKUP_CURSOR)
         press(B)
         isIn(Situation.READER_PLAYER)
+    }
+
+    @Test
+    fun entries() = openNovel {
+        enter(Situation.LOOKUP_CURSOR, A)
+        press(R2, R2, R2, R2, R2, R2)
+        isAt('本')
+        press(A)
+        isIn(Situation.DICTIONARY_POPUP)
+
+        /** Selects two characters where the cursor starts, to see where the popup is. */
+        fun shows(definition: String, word: String = "本を") {
+            enter(Situation.DEFINITION_CURSOR, START)
+            sends(word, definition, START, RIGHT, SELECT)
+            press(B)
+            isIn(Situation.DICTIONARY_POPUP)
+        }
+        shows("一あ")
+        press(R1)
+        shows("ああ")
+        press(L1)
+        shows("一あ")
+        press(A)
+        shows("二あ")
+        // From the other dictionary, and the last one of the entry.
+        press(A)
+        shows("三あ")
+        press(A)
+        shows("三あ")
+        press(Y)
+        shows("二あ")
+
+        // Short, and at the end.
+        press(R2)
+        sends("本", "", SELECT)
+        shows("bo", "本")
+        press(L2)
+        shows("一あ")
+    }
+
+    @Test
+    fun holdsAndCombos() {
+        val changes = mapOf(
+            ControllerAction.CURSOR_HIDE to Trigger(listOf(R2), TriggerType.HOLD),
+            ControllerAction.LOOKUP_TOGGLE to Trigger(listOf(L1, R1), TriggerType.COMBO),
+        )
+        val cursor = Situation.LOOKUP_CURSOR
+        fixtures.preferences.bindings().set(mapOf(cursor to DefaultBindings.getValue(cursor) + changes))
+        openNovel {
+            enter(cursor, A)
+            send(KeyEvent.ACTION_DOWN, L1)
+            send(KeyEvent.ACTION_DOWN, R1)
+            isIn(Situation.DICTIONARY_POPUP)
+            send(KeyEvent.ACTION_UP, L1)
+            send(KeyEvent.ACTION_UP, R1)
+            press(B)
+            isAt('猫', cursor)
+            press(R2)
+            isAt('は')
+
+            // It goes on while the button is down.
+            send(KeyEvent.ACTION_DOWN, DOWN)
+            eventually(true) { offset() > 5 }
+            send(KeyEvent.ACTION_UP, DOWN)
+            val stopped = onMain { offset() }
+            SystemClock.sleep(500)
+            assertEquals(stopped, onMain { offset() })
+
+            send(KeyEvent.ACTION_DOWN, R2)
+            isIn(Situation.READER_PLAYER)
+            send(KeyEvent.ACTION_UP, R2)
+            press(A)
+            isAt('猫', cursor)
+        }
+    }
+
+    @Test
+    fun estimatedStart() {
+        // A hundred characters a second, until the reader has measured it.
+        fixtures.preferences.fallbackCharsPerHour().set(360_000)
+        openNovel {
+            /** How many characters into the page it starts. */
+            fun start(): Int {
+                val (estimated, first) = listOf(CursorStart.ESTIMATED, CursorStart.FIRST_CHARACTER).map {
+                    fixtures.preferences.cursorStart().set(it)
+                    press(A)
+                    isIn(Situation.LOOKUP_CURSOR)
+                    onMain { offset() }.also { press(B) }
+                }
+                return estimated - first
+            }
+            enter(Situation.LOOKUP_CURSOR, A)
+            press(B)
+            SystemClock.sleep(1_000)
+            val before = start()
+            assertEquals(true, before >= 100)
+            // The time on another page does not count.
+            press(R1)
+            val after = start()
+            assertEquals("$after after $before", true, after in 1 until before)
+        }
     }
 
     @Test
@@ -143,48 +275,63 @@ class ControllerTest {
     }
 
     @Test
-    fun manga() {
-        val (manga, chapter) = fixtures.manga()
-        open<ReaderActivity>(ReaderActivity.newIntent(context, manga, chapter)) { activity ->
-            Screen(activity.cursor, activity.controller).apply {
-                enter(Situation.LOOKUP_CURSOR, A)
-                isAt('猫')
-                eventually(true) { cursor.nextBox(forward = true) != null }
-                press(LEFT)
-                isAt('図')
-                press(SELECT)
-                isAt('猫')
-                press(START)
-                isAt('図')
-                press(A)
-                isIn(Situation.DICTIONARY_POPUP)
-                press(B)
-                isIn(Situation.LOOKUP_CURSOR)
-                // Over the page without text.
-                press(R1)
-                press(R1)
-                isAt('外')
-                press(B)
-                isIn(Situation.READER_PLAYER)
+    fun manga() = openManga {
+        enter(Situation.LOOKUP_CURSOR, A)
+        isAt('猫')
+        eventually(true) { cursor.nextBox(forward = true) != null }
+        press(LEFT)
+        isAt('図')
+        press(SELECT)
+        isAt('猫')
+        press(START)
+        isAt('図')
+        press(A)
+        isIn(Situation.DICTIONARY_POPUP)
+        press(B)
+        isIn(Situation.LOOKUP_CURSOR)
+        // Over the page without text.
+        press(R1)
+        press(R1)
+        isAt('外')
+        press(B)
+        isIn(Situation.READER_PLAYER)
 
-                // A press on a button with a hold waits for the release, which the viewer turns the page with.
-                val hold = ControllerAction.CHAPTER_PREV to Trigger(listOf(UP, DOWN), TriggerType.HOLD)
-                val reader = Situation.READER_PLAYER
-                fixtures.preferences.bindings().set(mapOf(reader to DefaultBindings.getValue(reader) + hold))
-                press(L1)
-                press(UP)
-                enter(Situation.LOOKUP_CURSOR, A)
-                isAt('猫')
-                press(B)
-                // The other buttons do not wait.
-                send(KeyEvent.ACTION_DOWN, A)
-                isIn(Situation.LOOKUP_CURSOR)
-                send(KeyEvent.ACTION_UP, A)
-                press(B, START)
-                assertEquals(false, device.hasObject(By.focused(true)))
-                press(DOWN)
-                assertEquals(true, device.wait(Until.hasObject(By.focused(true)), TIMEOUT_MS))
-            }
+        // A press on a button with a hold waits for the release, which the viewer turns the page with.
+        val hold = ControllerAction.CHAPTER_PREV to Trigger(listOf(UP, DOWN), TriggerType.HOLD)
+        val reader = Situation.READER_PLAYER
+        fixtures.preferences.bindings().set(mapOf(reader to DefaultBindings.getValue(reader) + hold))
+        press(L1)
+        press(UP)
+        enter(Situation.LOOKUP_CURSOR, A)
+        isAt('猫')
+        press(B)
+        // The other buttons do not wait.
+        send(KeyEvent.ACTION_DOWN, A)
+        isIn(Situation.LOOKUP_CURSOR)
+        send(KeyEvent.ACTION_UP, A)
+        press(B, START)
+        assertEquals(false, device.hasObject(By.focused(true)))
+        press(DOWN)
+        assertEquals(true, device.wait(Until.hasObject(By.focused(true)), TIMEOUT_MS))
+    }
+
+    @Test
+    fun longStrip() {
+        fixtures.longStrip()
+        openManga {
+            enter(Situation.LOOKUP_CURSOR, A)
+            isAt('猫')
+            press(START)
+            isAt('図')
+            // Over the page without text.
+            press(START)
+            isAt('外')
+            press(A)
+            isIn(Situation.DICTIONARY_POPUP)
+            press(B)
+            isIn(Situation.LOOKUP_CURSOR)
+            press(SELECT)
+            isAt('図')
         }
     }
 
@@ -195,6 +342,7 @@ class ControllerTest {
             Screen(activity.cursor, activity.controller).apply {
                 enter(Situation.PLAYER_LOOKUP_CURSOR, Y)
                 isAt('猫')
+                eventually(true) { activity.player.paused }
                 press(A)
                 isIn(Situation.DICTIONARY_POPUP)
                 // Over a comma and back to the word that is already open.
@@ -208,6 +356,7 @@ class ControllerTest {
                 isAt('む')
                 press(B)
                 isIn(Situation.READER_PLAYER)
+                eventually(false) { activity.player.paused }
             }
         }
     }
@@ -236,6 +385,8 @@ class ControllerTest {
             val opening = SystemClock.uptimeMillis()
             tap(KMR.strings.controller_action_cursor_show)
             find(MR.strings.action_save)
+            val inherit = context.stringResource(KMR.strings.pref_controller_inherit)
+            assertEquals("There is nothing to inherit", false, device.hasObject(By.text(inherit)))
             send(KeyEvent.ACTION_UP, X, opening)
             // The dialog names the button once it has it.
             poll(200) { device.hasObject(By.text("Y")).also { if (!it) press(Y) } }
@@ -243,6 +394,13 @@ class ControllerTest {
             eventually(listOf(Y)) {
                 val reader = fixtures.preferences.bindings().get().of(Situation.READER_PLAYER)
                 reader[ControllerAction.CURSOR_SHOW]?.inputs
+            }
+            tap(KMR.strings.controller_action_nav_back)
+            tap(KMR.strings.pref_controller_inherit)
+            tap(MR.strings.action_save)
+            eventually(listOf(B)) {
+                fixtures.preferences.bindings().get().resolve(Situation.READER_PLAYER, Host.READER)
+                    .find { it.action == ControllerAction.NAV_BACK }?.trigger?.inputs
             }
         }
         openNovel {
@@ -257,6 +415,13 @@ class ControllerTest {
         val intent = Intent(context, ChimaReaderActivity::class.java)
             .putExtra("extra_book_dir", fixtures.book().path)
         open<ChimaReaderActivity>(intent) { Screen(it.cursor, it.controller).test() }
+    }
+
+    private fun openManga(test: Screen.() -> Unit) {
+        val (manga, chapter) = fixtures.manga()
+        open<ReaderActivity>(ReaderActivity.newIntent(context, manga, chapter)) {
+            Screen(it.cursor, it.controller).test()
+        }
     }
 
     /** Without ActivityScenario, which waits for the main thread to be idle: it never is while a video plays. */
@@ -281,6 +446,9 @@ class ControllerTest {
     private inner class Screen(val cursor: LookupCursor, val controller: ControllerInput) {
         fun glyph() = cursor.glyph?.id
 
+        /** How many characters into the chapter of a novel it is. They take three bytes each. */
+        fun offset() = ((glyph() as Pair<*, *>).second as Float).toInt() / 3
+
         /** Presses [key] until the text it needs has loaded. */
         fun enter(situation: Situation, key: Int) {
             poll(200) { (onMain(controller.situation) == situation).also { if (!it) press(key) } }
@@ -288,6 +456,13 @@ class ControllerTest {
         }
 
         fun isIn(situation: Situation) = eventually(situation) { controller.situation() }
+
+        /** It ignores buttons until then. */
+        fun popupLoads() {
+            isIn(Situation.DICTIONARY_POPUP)
+            enter(Situation.DEFINITION_CURSOR, START)
+            press(B)
+        }
 
         /** For what would only change it after a while. */
         fun staysIn(situation: Situation) {
@@ -299,6 +474,13 @@ class ControllerTest {
             eventually(char) { cursor.glyph?.codePoint?.toChar() }
             situation?.let(::isIn)
         }
+    }
+
+    /** Presses [keys], which should send a card to Anki. */
+    private fun sends(word: String, selection: String, vararg keys: Int) {
+        fixtures.cards.clear()
+        press(*keys)
+        eventually(mapOf("word" to word, "selection" to selection)) { fixtures.cards.lastOrNull() }
     }
 
     private fun press(vararg keys: Int) = keys.forEach { key ->
@@ -344,7 +526,7 @@ class ControllerTest {
         val node = By.text(context.stringResource(text))
         return device.wait(Until.findObject(node), 2_000)
             ?: checkNotNull(
-                device.findObject(By.scrollable(true))
+                device.findObjects(By.scrollable(true)).lastOrNull()
                     ?.scrollUntil(ScrollDirection.DOWN, Until.findObject(node)),
             ) { "Not found: $node" }
     }

@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.ui.controller
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
 import androidx.core.net.toUri
@@ -7,6 +8,8 @@ import androidx.preference.PreferenceManager
 import androidx.test.platform.app.InstrumentationRegistry
 import chimahon.DictionaryRepository
 import chimahon.HoshiDicts
+import chimahon.anki.AnkiCardBridge
+import chimahon.anki.AnkiCardCreator
 import chimahon.anki.AnkiProfile
 import chimahon.dictionary.DictionaryCommitter
 import chimahon.dictionary.detectedTypes
@@ -17,6 +20,7 @@ import eu.kanade.domain.base.BasePreferences
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderOrientation
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
+import eu.kanade.tachiyomi.ui.reader.setting.ReadingMode
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -34,6 +38,8 @@ import tachiyomi.source.local.LocalSource
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.File
+import java.lang.reflect.Proxy
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -46,6 +52,9 @@ class ControllerFixtures : ExternalResource() {
 
     val preferences: ControllerPreferences = Injekt.get()
 
+    /** The fields of the cards that were sent to Anki. They do not get further than this. */
+    val cards = CopyOnWriteArrayList<Map<String, String>>()
+
     override fun before() {
         folder.deleteRecursively()
         folder.mkdirs()
@@ -53,6 +62,9 @@ class ControllerFixtures : ExternalResource() {
         preferences.run {
             enabled().use(true)
             cursorStart().use(CursorStart.FIRST_CHARACTER)
+            fallbackCharsPerHour().use(6_000)
+            holdMs().use(300)
+            holdFireOn().use(HoldFireOn.THRESHOLD)
             listOf(cursorTurnsPages(), lookupWhileMoving()).forEach { it.use(true) }
             bindings().use(emptyMap())
         }
@@ -65,9 +77,33 @@ class ControllerFixtures : ExternalResource() {
         Injekt.get<DictionaryPreferences>().run {
             rawActiveProfileId().use("")
             rawProfiles().use("[]")
-            profileStore.saveProfiles(listOf(AnkiProfile.createDefault().copy(enabledDictionaries = setOf(NAME))))
+            scrollBehavior().use(DictionaryPreferences.SCROLL_INSTANT)
+            val profile = AnkiProfile.createDefault().copy(
+                enabledDictionaries = setOf(NAME, SECOND),
+                dictionaryOrder = listOf(NAME, SECOND),
+                ankiEnabled = true,
+                ankiDeck = NAME,
+                ankiModel = NAME,
+                ankiFieldMap = """{"word":"{expression}","selection":"{popup-selection-text}"}""",
+            )
+            profileStore.saveProfiles(listOf(profile))
         }
-        addDictionary()
+        replaceAnki()
+        // Longer than the popup.
+        fun definition(start: Char) = "\"$start${"あ".repeat(300)}\""
+        addDictionary(
+            NAME,
+            "猫" to """"cat"""",
+            "な" to """"particle"""",
+            "図書館" to """{"type":"structured-content","content":[
+                {"tag":"span","data":{"class":"tag"},"content":"noun"}," library 本を読む所"]}""",
+            "本" to """"book"""",
+            "本を" to definition('一'),
+            "本を" to definition('二'),
+            "外" to """"outside"""",
+            "外では雨" to """"rain"""",
+        )
+        addDictionary(SECOND, "本を" to definition('三'))
     }
 
     override fun after() {
@@ -82,29 +118,40 @@ class ControllerFixtures : ExternalResource() {
         set(value)
     }
 
-    private fun addDictionary() {
-        val words = mapOf(
-            "猫" to """"cat"""",
-            "な" to """"particle"""",
-            "図書館" to """{"type":"structured-content","content":[
-                {"tag":"span","data":{"class":"tag"},"content":"noun"}," library 本を読む所"]}""",
-            "本" to """"book"""",
-            "外" to """"outside"""",
-            "外では雨" to """"rain"""",
-        )
-        val terms = words.entries.joinToString(prefix = "[", postfix = "]") { (word, meaning) ->
+    private fun replaceAnki() {
+        val fake = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(AnkiCardBridge::class.java)) { _, call, args ->
+            when (call.name) {
+                "hasPermission" -> true
+                "getDeckId" -> 1L
+                "findNotes" -> emptyList<Long>()
+                "addNote" -> {
+                    @Suppress("UNCHECKED_CAST")
+                    cards += args[2] as Map<String, String>
+                    error("Refused, so that the app does not count it")
+                }
+                else -> error("Not expected: ${call.name}")
+            }
+        }
+        val factory = AnkiCardCreator::class.java.getDeclaredField("bridgeFactory").apply { isAccessible = true }
+        val real = factory.get(null)
+        undo.addFirst { factory.set(null, real) }
+        factory.set(null, { _: Context -> fake })
+    }
+
+    private fun addDictionary(title: String, vararg words: Pair<String, String>) {
+        val terms = words.joinToString(prefix = "[", postfix = "]") { (word, meaning) ->
             """["$word","","","",1,[$meaning],1,""]"""
         }
         val zip = zip(
-            "dictionary.zip",
-            "index.json" to """{"title":"$NAME","format":3,"revision":"1"}""",
+            "$title.zip",
+            "index.json" to """{"title":"$title","format":3,"revision":"1"}""",
             "term_bank_1.json" to terms,
         )
-        val imported = File(folder, "dictionary").apply { mkdirs() }
+        val imported = File(folder, title).apply { mkdirs() }
         val result = HoshiDicts.importDictionary(zip.path, imported.path)
         val dictionaries = File(context.getExternalFilesDir(null), "dictionaries").apply { mkdirs() }
         val report =
-            DictionaryCommitter.commit(imported.listFiles()!!.single(), dictionaries, NAME, result.detectedTypes())
+            DictionaryCommitter.commit(imported.listFiles()!!.single(), dictionaries, title, result.detectedTypes())
         Injekt.get<DictionaryRepository>().invalidateSession()
         undo.addFirst {
             report.writtenDir.deleteRecursively()
@@ -146,6 +193,9 @@ class ControllerFixtures : ExternalResource() {
         undo.addFirst { runBlocking { settings.setContinuousMode(old) } }
         settings.setContinuousMode(true)
     }
+
+    /** Manga is a long strip instead of separate pages. */
+    fun longStrip() = Injekt.get<ReaderPreferences>().defaultReadingMode().use(ReadingMode.WEBTOON.flagValue)
 
     /** A page with two text boxes, one without text, and one with a single box. Returns the manga and chapter. */
     fun manga(): Pair<Long, Long> = runBlocking {
@@ -216,5 +266,6 @@ class ControllerFixtures : ExternalResource() {
 
     private companion object {
         const val NAME = "ControllerTest"
+        const val SECOND = "$NAME 2"
     }
 }
