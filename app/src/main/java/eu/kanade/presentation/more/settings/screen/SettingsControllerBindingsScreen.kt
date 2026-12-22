@@ -50,11 +50,11 @@ import eu.kanade.tachiyomi.ui.controller.Situation
 import eu.kanade.tachiyomi.ui.controller.Trigger
 import eu.kanade.tachiyomi.ui.controller.TriggerType
 import eu.kanade.tachiyomi.ui.controller.actions
-import eu.kanade.tachiyomi.ui.controller.convertsPresses
 import eu.kanade.tachiyomi.ui.controller.inherited
 import eu.kanade.tachiyomi.ui.controller.meets
 import eu.kanade.tachiyomi.ui.controller.of
 import eu.kanade.tachiyomi.ui.controller.ownActions
+import eu.kanade.tachiyomi.ui.controller.waitingButtons
 import eu.kanade.tachiyomi.ui.controller.with
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.kmk.KMR
@@ -101,11 +101,9 @@ class SettingsControllerBindingsScreen : Screen() {
                     }
                 }
                 LazyColumn(state = key(situation) { rememberLazyListState() }) {
-                    if (bindings.convertsPresses(situation)) {
-                        item {
-                            val title = stringResource(situation.titleRes)
-                            InfoWidget(stringResource(KMR.strings.pref_controller_converted, title))
-                        }
+                    val waiting = bindings.waitingButtons(situation).joinToString(transform = ::buttonName)
+                    if (waiting.isNotEmpty()) {
+                        item { InfoWidget(stringResource(KMR.strings.pref_controller_waits, waiting)) }
                     }
                     situation.actions().forEach { (from, actions) ->
                         // The same buttons do different things in the reader and in the player.
@@ -306,13 +304,14 @@ private fun ControllerBindings.describeInherited(situation: Situation, action: C
 
 @Composable
 private fun Trigger.describe(): String {
-    val names = inputs.map {
-        KeyEvent.keyCodeToString(it).removePrefix("KEYCODE_").removePrefix("BUTTON_")
-            .replace('_', ' ').lowercase().replaceFirstChar(Char::uppercase)
-    }
+    val names = inputs.map(::buttonName)
     return when (type) {
         TriggerType.PRESS -> names.joinToString()
         TriggerType.COMBO -> names.joinToString(" + ")
         else -> "${names.joinToString()} (${stringResource(type.titleRes)})"
     }
 }
+
+private fun buttonName(keyCode: Int) = KeyEvent.keyCodeToString(keyCode)
+    .removePrefix("KEYCODE_").removePrefix("BUTTON_")
+    .replace('_', ' ').lowercase().replaceFirstChar(Char::uppercase)

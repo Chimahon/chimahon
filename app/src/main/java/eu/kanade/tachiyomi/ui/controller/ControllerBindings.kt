@@ -155,10 +155,6 @@ fun ControllerBindings.resolve(situation: Situation, host: Host): List<BoundActi
         .distinctBy { it.action }
 }
 
-/** With a hold or combo around, a press has to wait for the release to know it was only a tap. */
-fun List<BoundAction>.pressWaitsForRelease(): Boolean =
-    any { it.trigger.type == TriggerType.HOLD || it.trigger.type == TriggerType.COMBO }
-
 fun ControllerBindings.of(situation: Situation): SituationBindings =
     this[situation] ?: DefaultBindings.getValue(situation)
 
@@ -175,9 +171,13 @@ private val Situation.ancestry
 fun ControllerBindings.inherited(situation: Situation, action: ControllerAction): Trigger? =
     situation.ancestry.drop(1).firstNotNullOfOrNull { of(it)[action] }
 
-/** Whether a hold or combo makes the presses of [situation] wait for the release. */
-fun ControllerBindings.convertsPresses(situation: Situation): Boolean =
-    Host.entries.any { it meets situation.host && resolve(situation, it).pressWaitsForRelease() }
+/** The buttons whose press waits for the release in [situation], because they have a hold or combo too. */
+fun ControllerBindings.waitingButtons(situation: Situation): Set<Int> =
+    Host.entries.filter { it meets situation.host }.flatMapTo(LinkedHashSet()) { host ->
+        val triggers = resolve(situation, host).map { it.trigger }
+        fun buttons(vararg types: TriggerType) = triggers.filter { it.type in types }.flatMap { it.inputs }.toSet()
+        buttons(TriggerType.PRESS) intersect buttons(TriggerType.HOLD, TriggerType.COMBO)
+    }
 
 /** The actions made for this situation, which have no parent to take a trigger from. */
 val Situation.ownActions: Set<ControllerAction>

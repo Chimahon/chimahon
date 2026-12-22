@@ -26,7 +26,9 @@ class ControllerInput(
         private val own = bound.filter { keyCode in it.trigger.inputs }
         val taps = own.filter { it.trigger.type == TriggerType.PRESS || it.trigger.type == TriggerType.RELEASE }
         val hold = own.firstOrNull { it.trigger.type == TriggerType.HOLD }
-        val waits = bound.pressWaitsForRelease() || taps.firstOrNull()?.trigger?.type == TriggerType.RELEASE
+
+        /** With a hold or combo too, a press has to wait for the release to know it was only a tap. */
+        val waits = taps.size < own.size || taps.firstOrNull()?.trigger?.type == TriggerType.RELEASE
 
         /** Set once the button has done its job, so that the release does nothing more. */
         var spent = false

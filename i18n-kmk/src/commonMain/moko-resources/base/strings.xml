@@ -490,7 +490,7 @@
     <string name="pref_controller_bindings_summary">Choose what each button does</string>
     <string name="pref_controller_reset_all">Reset all</string>
     <string name="pref_controller_reset_situation">Reset this tab</string>
-    <string name="pref_controller_converted">Press bindings in “%s” were converted to release to avoid conflicts with hold/combo bindings.</string>
+    <string name="pref_controller_waits">Because of a hold or combo, a press on %s only acts when you let go</string>
     <string name="pref_controller_inherit">Inherit</string>
     <string name="pref_controller_override">Override</string>
     <string name="pref_controller_inherited">Inherited: %s</string>

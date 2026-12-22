@@ -168,14 +168,19 @@ class ControllerTest {
                 press(B)
                 isIn(Situation.READER_PLAYER)
 
-                // A hold makes the presses wait for the release, also the ones that are left to the viewer.
-                val hold = ControllerAction.CHAPTER_NEXT to Trigger(listOf(R2), TriggerType.HOLD)
+                // A press on a button with a hold waits for the release, which the viewer turns the page with.
+                val hold = ControllerAction.CHAPTER_PREV to Trigger(listOf(UP, DOWN), TriggerType.HOLD)
                 val reader = Situation.READER_PLAYER
                 fixtures.preferences.bindings().set(mapOf(reader to DefaultBindings.getValue(reader) + hold))
                 press(L1)
                 press(UP)
                 enter(Situation.LOOKUP_CURSOR, A)
                 isAt('猫')
+                press(B)
+                // The other buttons do not wait.
+                send(KeyEvent.ACTION_DOWN, A)
+                isIn(Situation.LOOKUP_CURSOR)
+                send(KeyEvent.ACTION_UP, A)
                 press(B, START)
                 assertEquals(false, device.hasObject(By.focused(true)))
                 press(DOWN)
