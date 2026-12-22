@@ -364,7 +364,7 @@ fun DictionaryEntryCompose(
     /** Mirrors the WebView's `showNavigationButtons` payload gate. */
     showNavigationButtons: Boolean = true,
     /** Receives the controls so hosts can route volume keys and controller buttons here. */
-    onControlsReady: (PopupControls?) -> Unit = {},
+    onControlsReady: ((PopupControls?) -> Unit)? = null,
     /** Requests focus when mounted so hardware/volume keys reach the popup navigation handler. */
     requestFocusOnMount: Boolean = false,
     onTextSelectionActiveChange: ((Boolean) -> Unit)? = null,
@@ -615,6 +615,7 @@ fun DictionaryEntryCompose(
         val latestPlan = rememberUpdatedState(effectivePlan)
         val latestWordFinder = rememberUpdatedState { context.wordFinder(activeProfile) }
         val controllerPreferences = remember { Injekt.get<ControllerPreferences>() }
+        val usesButtons = onControlsReady != null && controllerPreferences.enabled().get()
         val definitions = remember(popupListState) {
             DefinitionCursor(controllerPreferences, scrollScope, { latestWordFinder.value() }, popupListState) {
                 latestPlan.value.nativeCards
@@ -688,8 +689,8 @@ fun DictionaryEntryCompose(
                 return true
             }
         }
-        SideEffect { onControlsReady(controls) }
-        DisposableEffect(Unit) { onDispose { onControlsReady(null) } }
+        SideEffect { onControlsReady?.invoke(controls) }
+        DisposableEffect(Unit) { onDispose { onControlsReady?.invoke(null) } }
         /* renderer.js: while paginated, touchmove is cancelled (no free drag) and wheel events
            turn one page each; a swipe shorter than 15px is a tap and does nothing. */
         val pagingModifier = if (!paginatedScrolling) {
@@ -816,22 +817,28 @@ fun DictionaryEntryCompose(
                     ) {
                         items(count = effectivePlan.nativeCards.size, key = { "native-card-$it" },
                             contentType = { "native-card" }) { index ->
-                            NativeTermCardContent(effectivePlan.nativeCards[index], activeProfile,
-                                onAnkiLookup, onRecursiveLookup, wordAudioEnabled, wordAudioAutoplayOverride == true,
-                                accent, onBg,
-                                onTextSelectionActiveChange = { active ->
-                                    activeSelectionCards = if (active) {
-                                        activeSelectionCards + index
-                                    } else {
-                                        activeSelectionCards - index
-                                    }
-                                },
-                                onSelectionControllerChanged = onSelectionControllerChanged,
-                                cardStates = historyCardStates,
-                                definitions = definitions)
+                            Box {
+                                // Buttons act on the entry at the top, so a short last one needs room to get there.
+                                if (usesButtons && index == effectivePlan.nativeCards.lastIndex) {
+                                    Spacer(Modifier.fillParentMaxHeight())
+                                }
+                                NativeTermCardContent(effectivePlan.nativeCards[index], activeProfile,
+                                    onAnkiLookup, onRecursiveLookup, wordAudioEnabled,
+                                    wordAudioAutoplayOverride == true, accent, onBg,
+                                    onTextSelectionActiveChange = { active ->
+                                        activeSelectionCards = if (active) {
+                                            activeSelectionCards + index
+                                        } else {
+                                            activeSelectionCards - index
+                                        }
+                                    },
+                                    onSelectionControllerChanged = onSelectionControllerChanged,
+                                    cardStates = historyCardStates,
+                                    definitions = definitions)
+                            }
                         }
                     }
-                    if (controllerPreferences.enabled().get()) definitions.Overlay()
+                    if (usesButtons) definitions.Overlay()
                 }
         }
             // renderer.js `renderFloatingNav`: fixed bottom-right, 40dp circles 12dp apart.
