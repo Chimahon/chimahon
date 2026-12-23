@@ -39,12 +39,6 @@ set(DC_BUILD_BENCHMARK OFF CACHE BOOL "" FORCE)
 
 add_subdirectory("${MIHON_DIR}/dictionary-renderer-core" dictionary-renderer-core)
 add_subdirectory("${CHIMAHON_CPP}/hoshidicts" hoshidicts)
-# hoshidicts/query.hpp uses uint8_t/uint32_t without including <cstdint>;
-# GCC 16 no longer pulls it in transitively. Inject it without editing upstream.
-target_compile_options(hoshidicts PRIVATE
-    $<$<COMPILE_LANGUAGE:CXX>:-include>
-    $<$<COMPILE_LANGUAGE:CXX>:cstdint>
-)
 
 target_sources(dictionary_core PRIVATE
     "${CHIMAHON_CPP}/dictionary_core_jni.cpp"
