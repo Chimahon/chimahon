@@ -674,6 +674,15 @@ public class RecyclerView extends ViewGroup {
         return null;
     }
 
+    public ViewHolder findViewHolderForItemId(long id) {
+        if (mAdapter == null || !mAdapter.hasStableIds()) return null;
+        for (ViewHolder holder : mAttached) {
+            int pos = holder.getAbsoluteAdapterPosition();
+            if (pos != NO_POSITION && mAdapter.getItemId(pos) == id) return holder;
+        }
+        return null;
+    }
+
     public int getChildAdapterPosition(View child) {
         ViewHolder holder = getChildViewHolder(child);
         return holder != null ? holder.getAbsoluteAdapterPosition() : NO_POSITION;

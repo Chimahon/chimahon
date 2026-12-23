@@ -17,4 +17,11 @@ public final class ActivityStarter {
     public static void setHandler(Consumer<Intent> handler) {
         Context.activityStartHandler = handler;
     }
+
+    public static void start(Intent intent) {
+        Consumer<Intent> handler = Context.activityStartHandler;
+        if (handler != null && intent != null) {
+            handler.accept(intent);
+        }
+    }
 }

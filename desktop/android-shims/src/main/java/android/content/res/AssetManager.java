@@ -85,4 +85,12 @@ public class AssetManager {
     }
 
     public void close() { }
+
+    public static final class AssetInputStream extends InputStream {
+        private final InputStream delegate;
+        public AssetInputStream(InputStream delegate) { this.delegate = delegate; }
+        @Override public int read() throws IOException { return delegate.read(); }
+        @Override public int read(byte[] b, int off, int len) throws IOException { return delegate.read(b, off, len); }
+        @Override public void close() throws IOException { delegate.close(); }
+    }
 }

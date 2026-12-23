@@ -145,7 +145,7 @@ public final class FileSharedPreferences implements SharedPreferences {
 
         @Override
         public Editor putString(String key, String value) {
-            changes.put(key, value == null ? null : escape(value));
+            changes.put(key, value);
             return this;
         }
 

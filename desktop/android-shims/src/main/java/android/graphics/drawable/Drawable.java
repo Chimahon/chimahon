@@ -34,6 +34,8 @@ public abstract class Drawable {
     public ColorFilter getColorFilter() { return colorFilter; }
     public void setTint(int tintColor) { }
     public void setTintList(android.content.res.ColorStateList tint) { }
+    public void setTintMode(android.graphics.PorterDuff.Mode tintMode) { }
+    public boolean setVisible(boolean visible, boolean restart) { return false; }
     public int getIntrinsicWidth() { return 0; }
     public int getIntrinsicHeight() { return 0; }
     public int getOpacity() { return -1; }

@@ -11,4 +11,8 @@ public class PackageInfo {
     public String[] requestedPermissions;
     public Signature[] signatures;
     public SigningInfo signingInfo;
+
+    public long getLongVersionCode() {
+        return longVersionCode != 0L ? longVersionCode : versionCode;
+    }
 }

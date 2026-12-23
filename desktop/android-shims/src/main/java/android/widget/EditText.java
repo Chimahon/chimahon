@@ -42,4 +42,6 @@ public class EditText extends TextView {
     public int getImeOptions() { return imeOptions; }
     public void setSelection(int index) { }
     public void selectAll() { }
+    public android.graphics.drawable.Drawable getTextCursorDrawable() { return null; }
+    public boolean isHovered() { return false; }
 }

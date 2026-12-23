@@ -17,6 +17,10 @@ public class TypedValue {
     public int changingConfigurations = -1;
     public int density;
 
+    public float getDimension(DisplayMetrics metrics) {
+        return data;
+    }
+
     public static float applyDimension(int unit, float value, DisplayMetrics metrics) {
         switch (unit) {
             case COMPLEX_UNIT_PX: return value;

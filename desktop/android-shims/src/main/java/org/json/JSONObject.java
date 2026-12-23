@@ -25,7 +25,9 @@ public class JSONObject {
         Object parsed = JsonSupport.parse(json);
         if (parsed instanceof Map) {
             values = new LinkedHashMap<>();
-            values.putAll((Map<String, Object>) parsed);
+            for (Map.Entry<?, ?> entry : ((Map<?, ?>) parsed).entrySet()) {
+                values.put(String.valueOf(entry.getKey()), wrap(entry.getValue()));
+            }
         } else {
             throw new JSONException("Not a JSONObject");
         }

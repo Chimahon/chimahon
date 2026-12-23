@@ -11,6 +11,9 @@ import android.widget.RemoteViews;
 
 /** Desktop Android runtime leaf: Notification and Builder for NotificationCompat. */
 public class Notification {
+    public static final int FLAG_ONGOING_EVENT = 0x00000002;
+    public static final AudioAttributes AUDIO_ATTRIBUTES_DEFAULT = new AudioAttributes.Builder().build();
+
     public static class Action {
         public int icon;
         public CharSequence title;
@@ -136,7 +139,11 @@ public class Notification {
         public Builder setSound(Uri sound, AudioAttributes audioAttributes) { n.sound = sound; n.audioAttributes = audioAttributes; return this; }
         public Builder setVibrate(long[] pattern) { n.vibrate = pattern; return this; }
         public Builder setLights(int argb, int onMs, int offMs) { n.ledARGB = argb; n.ledOnMS = onMs; n.ledOffMS = offMs; return this; }
-        public Builder setOngoing(boolean ongoing) { return this; }
+        public Builder setOngoing(boolean ongoing) {
+            if (ongoing) n.flags |= FLAG_ONGOING_EVENT;
+            else n.flags &= ~FLAG_ONGOING_EVENT;
+            return this;
+        }
         public Builder setColorized(boolean colorized) { return this; }
         public Builder setOnlyAlertOnce(boolean onlyAlertOnce) { return this; }
         public Builder setAutoCancel(boolean autoCancel) { return this; }

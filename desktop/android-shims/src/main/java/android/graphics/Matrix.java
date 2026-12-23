@@ -60,6 +60,13 @@ public class Matrix {
         return postScale(sx, sy);
     }
 
+    public void setScale(float sx, float sy, float px, float py) {
+        reset();
+        at.translate(px, py);
+        at.scale(sx, sy);
+        at.translate(-px, -py);
+    }
+
     public boolean setTranslate(float dx, float dy) {
         reset();
         return postTranslate(dx, dy);

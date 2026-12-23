@@ -1,10 +1,14 @@
 package desktop.oauth
 
-import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import eu.kanade.tachiyomi.data.sync.service.GoogleDriveService
+import com.google.api.client.googleapis.auth.oauth2.GoogleAuthorizationCodeTokenRequest
+import com.google.api.client.googleapis.auth.oauth2.GoogleClientSecrets
+import com.google.api.client.http.GenericUrl
+import com.google.api.client.http.javanet.NetHttpTransport
+import com.google.api.client.json.gson.GsonFactory
+import eu.kanade.domain.sync.SyncPreferences
 import eu.kanade.tachiyomi.data.track.TrackerManager
 import eu.kanade.tachiyomi.util.system.toast
 import kotlinx.coroutines.CoroutineScope
@@ -154,39 +158,52 @@ object DesktopOAuthLoopback {
         val syntheticUri = buildSyntheticDeepLink(deepLinkHost, callback)
         withContext(Dispatchers.Main) {
             if (isDrive) {
-                handleDriveCallback(context, syntheticUri)
+                handleDriveCallback(context, syntheticUri, loopbackRedirect)
             } else {
                 handleTrackerCallback(context, syntheticUri)
             }
         }
     }
 
-    /** Drive: reuse upstream exchange/storage verbatim. */
-    private fun handleDriveCallback(context: Context, uri: Uri) {
+    /**
+     * Drive: exchange the authorization code using the exact [loopbackRedirect]
+     * sent to Google's /auth endpoint (upstream's `handleAuthorizationCode`
+     * hardcodes Android's custom-scheme REDIRECT_URI, which Google rejects with
+     * `redirect_uri_mismatch`), then persist the tokens in [SyncPreferences] so
+     * upstream `GoogleDriveSyncService` picks them up verbatim.
+     */
+    private fun handleDriveCallback(context: Context, uri: Uri, loopbackRedirect: String) {
         val code = uri.getQueryParameter("code")
         val error = uri.getQueryParameter("error")
-        val service = runCatching { Injekt.get<GoogleDriveService>() }.getOrNull()
-        if (service == null) {
-            context.toast("Google Drive service unavailable")
+        if (code == null) {
+            context.toast("Google Drive sign-in failed: ${error ?: "no code returned"}")
             return
         }
         scope.launch {
             try {
-                if (code != null) {
-                    service.handleAuthorizationCode(
-                        code,
-                        // Upstream signature takes an Activity (calls runOnUiThread);
-                        // desktop has none, so adapt the app context.
-                        object : Activity() {
-                            override fun runOnUiThread(action: Runnable) {
-                                action.run()
-                            }
-                        },
-                        onSuccess = { context.toast("Google Drive sign-in successful") },
-                        onFailure = { msg -> context.toast("Google Drive sign-in failed: $msg") },
-                    )
-                } else {
-                    context.toast("Google Drive sign-in failed: ${error ?: "no code returned"}")
+                val jsonFactory = GsonFactory.getDefaultInstance()
+                val secrets = context.assets.open("client_secrets.json").reader().use {
+                    GoogleClientSecrets.load(jsonFactory, it)
+                }
+                val tokenResponse = GoogleAuthorizationCodeTokenRequest(
+                    NetHttpTransport(),
+                    jsonFactory,
+                    secrets.installed.clientId,
+                    secrets.installed.clientSecret,
+                    code,
+                    loopbackRedirect,
+                ).apply {
+                    grantType = "authorization_code"
+                    tokenServerUrl = GenericUrl("https://oauth2.googleapis.com/token")
+                }.execute()
+
+                val syncPreferences = Injekt.get<SyncPreferences>()
+                syncPreferences.googleDriveAccessToken().set(tokenResponse.accessToken ?: "")
+                tokenResponse.refreshToken?.takeIf { it.isNotBlank() }?.let {
+                    syncPreferences.googleDriveRefreshToken().set(it)
+                }
+                withContext(Dispatchers.Main) {
+                    runCatching { context.toast("Google Drive sign-in successful") }
                 }
             } catch (e: Exception) {
                 System.err.println("[desktop-oauth] drive callback failed: $e")

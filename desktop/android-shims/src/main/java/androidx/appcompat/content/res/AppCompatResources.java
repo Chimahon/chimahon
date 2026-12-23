@@ -14,4 +14,8 @@ public final class AppCompatResources {
     public static Drawable getDrawable(Context context, int resId) {
         return context != null ? context.getDrawable(resId) : new ColorDrawable(0);
     }
+
+    public static android.content.res.ColorStateList getColorStateList(Context context, int resId) {
+        return android.content.res.ColorStateList.valueOf(0xFF000000);
+    }
 }

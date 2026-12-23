@@ -23,6 +23,7 @@ public class Settings {
     }
 
     public static final class System {
+        public static final android.net.Uri DEFAULT_NOTIFICATION_URI = android.net.Uri.parse("content://settings/system/notification_sound");
         public static final String SCREEN_BRIGHTNESS = "screen_brightness";
         public static final String SCREEN_BRIGHTNESS_MODE = "screen_brightness_mode";
         public static final int SCREEN_BRIGHTNESS_MODE_AUTOMATIC = 1;

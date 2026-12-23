@@ -53,4 +53,5 @@ public class Dialog implements DialogInterface {
     public void setOnCancelListener(OnCancelListener listener) { this.cancelListener = listener; }
     public void setOnDismissListener(OnDismissListener listener) { this.dismissListener = listener; }
     public void setOnShowListener(OnShowListener listener) { this.showListener = listener; }
+    public void setOnKeyListener(OnKeyListener listener) { }
 }

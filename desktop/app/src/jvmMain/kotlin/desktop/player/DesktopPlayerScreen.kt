@@ -3,8 +3,22 @@ package desktop.player
 import android.content.Context
 import android.util.AttributeSet
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,16 +40,30 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.automirrored.filled.VolumeDown
+import androidx.compose.material.icons.automirrored.filled.VolumeMute
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Audiotrack
+import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.BrightnessHigh
+import androidx.compose.material.icons.filled.BrightnessLow
+import androidx.compose.material.icons.filled.BrightnessMedium
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.ModeNight
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PauseCircle
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Replay10
+import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
@@ -49,12 +77,16 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import eu.kanade.tachiyomi.ui.player.VideoAspect
+import eu.kanade.tachiyomi.ui.player.settings.PlayerPreferences
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -68,11 +100,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.SwingPanel
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size as ComposeSize
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
@@ -83,6 +122,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import tachiyomi.presentation.core.components.material.padding as materialPadding
 import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
 import chimahon.DictionaryRepository
@@ -103,7 +144,9 @@ import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.dictionary.getDictionaryPaths
 import eu.kanade.tachiyomi.ui.player.AniyomiMPVView
 import eu.kanade.tachiyomi.ui.player.controls.NativeSubtitleGeometry
+import eu.kanade.tachiyomi.ui.player.controls.NativeSubtitleRectangle
 import eu.kanade.tachiyomi.ui.player.controls.SubtitleLookupRequest
+import eu.kanade.tachiyomi.ui.player.controls.mergedHighlightBounds
 import eu.kanade.tachiyomi.ui.player.loader.EpisodeLoader
 import eu.kanade.tachiyomi.ui.player.loader.HosterLoader
 import eu.kanade.tachiyomi.ui.player.settings.SubtitlePreferences
@@ -143,11 +186,16 @@ import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
+import java.awt.event.MouseMotionAdapter
+import java.awt.event.MouseWheelEvent
+import java.awt.event.MouseWheelListener
 import java.io.File
 import java.util.Date
 import javax.swing.JFileChooser
 import javax.swing.SwingUtilities
 import javax.swing.filechooser.FileNameExtensionFilter
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 private val EMPTY_ATTRS = object : AttributeSet {}
@@ -198,6 +246,14 @@ private data class PlayerSubtitleLookupUi(
     val anchorY: Float,
     val anchorWidth: Float,
     val anchorHeight: Float,
+    val geometry: List<NativeSubtitleRectangle> = emptyList(),
+    val matchedCharCount: Int = 0,
+    val matchOffset: Int = 0,
+)
+
+private data class PlayerChapter(
+    val start: Double,
+    val name: String,
 )
 
 /**
@@ -267,13 +323,25 @@ fun ensureMpvAssets(context: Context): File {
 /**
  * Heavyweight AWT [Canvas] forwarding its native window handle (`HWND` / X11 ID)
  * and size changes directly into [AniyomiMPVView]'s `SurfaceHolder`.
+ *
+ * Mouse behavior mirrors Android's `GestureHandler`: press+drag horizontally
+ * scrubs, a clean tap is delivered on release, double-click reports its zone,
+ * and the wheel drives volume.
  */
 private class MpvHostCanvas(
     private val mpvView: AniyomiMPVView,
-    private val onReadyChanged: (Boolean) -> Unit,
-    private val onClick: (Float, Float, Int, Int) -> Unit = { _, _, _, _ -> },
-    private val onDoubleClick: () -> Unit = {},
+    private val onReadyChanged: (Boolean) -> Unit = {},
+    private val onUserActivity: () -> Unit = {},
+    private val onTap: (Float, Float, Int, Int) -> Unit = { _, _, _, _ -> },
+    private val onDoubleTap: (Float, Float, Int, Int) -> Unit = { _, _, _, _ -> },
+    private val onDragSeek: (Float) -> Unit = {},
+    private val onDragEnd: (Float) -> Unit = {},
+    private val onWheel: (Int) -> Unit = {},
 ) : Canvas() {
+    private var downX = 0f
+    private var downY = 0f
+    private var dragged = false
+
     init {
         background = AwtColor.BLACK
         isFocusable = true
@@ -286,13 +354,55 @@ private class MpvHostCanvas(
         )
         addMouseListener(
             object : MouseAdapter() {
+                override fun mousePressed(e: MouseEvent) {
+                    onUserActivity()
+                    downX = e.x.toFloat()
+                    downY = e.y.toFloat()
+                    dragged = false
+                }
+
+                override fun mouseReleased(e: MouseEvent) {
+                    if (e.button != MouseEvent.BUTTON1) return
+                    val dx = e.x - downX
+                    val dy = e.y - downY
+                    if (dragged || abs(dx) > 12f || abs(dy) > 12f) {
+                        onDragEnd(dx)
+                    }
+                }
+
                 override fun mouseClicked(e: MouseEvent) {
                     if (e.button != MouseEvent.BUTTON1) return
+                    onUserActivity()
                     if (e.clickCount >= 2) {
-                        onDoubleClick()
-                    } else {
-                        onClick(e.x.toFloat(), e.y.toFloat(), width, height)
+                        onDoubleTap(e.x.toFloat(), e.y.toFloat(), width, height)
+                    } else if (!dragged && abs(e.x - downX) <= 12f && abs(e.y - downY) <= 12f) {
+                        onTap(e.x.toFloat(), e.y.toFloat(), width, height)
                     }
+                }
+            },
+        )
+        addMouseMotionListener(
+            object : MouseMotionAdapter() {
+                override fun mouseMoved(e: MouseEvent) {
+                    onUserActivity()
+                }
+
+                override fun mouseDragged(e: MouseEvent) {
+                    onUserActivity()
+                    val dx = e.x - downX
+                    val dy = e.y - downY
+                    if (abs(dx) > 8f && abs(dx) >= abs(dy)) {
+                        dragged = true
+                        onDragSeek(dx)
+                    }
+                }
+            },
+        )
+        addMouseWheelListener(
+            object : MouseWheelListener {
+                override fun mouseWheelMoved(e: MouseWheelEvent) {
+                    onUserActivity()
+                    onWheel(e.wheelRotation)
                 }
             },
         )
@@ -414,6 +524,9 @@ fun DesktopPlayerScreen(
     var activeSid by remember { mutableIntStateOf(-1) }
 
     var speedMenuOpen by remember { mutableStateOf(false) }
+    var showMoreSheet by remember { mutableStateOf(false) }
+    var showSpeedSheet by remember { mutableStateOf(false) }
+    var showChaptersDialog by remember { mutableStateOf(false) }
     var showSubtitleDialog by remember { mutableStateOf(false) }
     var showAudioDialog by remember { mutableStateOf(false) }
     var showEpisodesDialog by remember { mutableStateOf(false) }
@@ -424,6 +537,29 @@ fun DesktopPlayerScreen(
     var jimakuEditingApiKey by remember { mutableStateOf(false) }
     var lookupRequest by remember { mutableStateOf<PlayerSubtitleLookupUi?>(null) }
     var resumeAfterLookup by remember { mutableStateOf(false) }
+
+    // Android-style overlay controls: shown on activity, auto-hide while playing.
+    val playerPreferences = remember { runCatching { Injekt.get<PlayerPreferences>() }.getOrNull() }
+    var controlsShown by remember { mutableStateOf(true) }
+    var controlsLocked by remember { mutableStateOf(false) }
+    var userActivityTick by remember { mutableIntStateOf(0) }
+    var readAheadPos by remember { mutableDoubleStateOf(0.0) }
+    var chapters by remember { mutableStateOf<List<PlayerChapter>>(emptyList()) }
+    var aspectMode by remember { mutableStateOf(playerPreferences?.aspectState()?.get() ?: VideoAspect.Fit) }
+    var autoplayEnabled by remember { mutableStateOf(playerPreferences?.autoplayEnabled()?.get() ?: false) }
+    var invertDuration by remember { mutableStateOf(playerPreferences?.invertDuration()?.get() ?: false) }
+    var videoRotateDeg by remember { mutableIntStateOf(0) }
+    var volumePillTick by remember { mutableIntStateOf(0) }
+    var brightnessPillTick by remember { mutableIntStateOf(0) }
+    var seekFlashTick by remember { mutableIntStateOf(0) }
+    var seekFlashForward by remember { mutableStateOf(true) }
+    var gestureSeekPreview by remember { mutableStateOf<Double?>(null) }
+    var playerUpdateText by remember { mutableStateOf<String?>(null) }
+
+    fun pokeControls() {
+        controlsShown = true
+        userActivityTick++
+    }
 
     var mpvInitialized by remember { mutableStateOf(false) }
     var canvasReady by remember { mutableStateOf(false) }
@@ -527,6 +663,67 @@ fun DesktopPlayerScreen(
         val next = !isPaused
         MPVLib.setPropertyBoolean("pause", next)
         if (next) persistProgress()
+    }
+
+    fun cycleSpeed() {
+        if (!mpvInitialized) return
+        val next = if (speed >= 2.0) 0.25 else speed + 0.25
+        speed = next
+        MPVLib.setPropertyDouble("speed", next)
+        playerPreferences?.playerSpeed()?.set(next.toFloat())
+        playerUpdateText = "${trimSpeed(next)}x"
+        pokeControls()
+    }
+
+    fun applyAspect(aspect: VideoAspect) {
+        if (!mpvInitialized) return
+        val (ratio, pan) = when (aspect) {
+            VideoAspect.Crop -> -1.0 to 1.0
+            VideoAspect.Fit -> -1.0 to 0.0
+            VideoAspect.Stretch -> {
+                val w = videoSize.width.coerceAtLeast(1)
+                val h = videoSize.height.coerceAtLeast(1)
+                (w.toDouble() / h.toDouble()) to 0.0
+            }
+        }
+        MPVLib.setPropertyDouble("panscan", pan)
+        MPVLib.setPropertyDouble("video-aspect-override", ratio)
+        aspectMode = aspect
+        playerPreferences?.aspectState()?.set(aspect)
+        playerUpdateText = when (aspect) {
+            VideoAspect.Crop -> "Crop"
+            VideoAspect.Fit -> "Fit"
+            VideoAspect.Stretch -> "Stretch"
+        }
+        pokeControls()
+    }
+
+    fun cycleAspect() {
+        val next = when (aspectMode) {
+            VideoAspect.Fit -> VideoAspect.Stretch
+            VideoAspect.Stretch -> VideoAspect.Crop
+            VideoAspect.Crop -> VideoAspect.Fit
+        }
+        applyAspect(next)
+    }
+
+    fun cycleRotate() {
+        if (!mpvInitialized) return
+        videoRotateDeg = (videoRotateDeg + 90) % 360
+        MPVLib.setPropertyInt("video-rotate", videoRotateDeg)
+        pokeControls()
+    }
+
+    fun refreshChapters() {
+        if (!mpvInitialized) return
+        val count = MPVLib.getPropertyInt("chapter-list/count") ?: 0
+        val list = ArrayList<PlayerChapter>(count)
+        for (i in 0 until count) {
+            val t = MPVLib.getPropertyDouble("chapter-list/$i/time") ?: continue
+            val title = MPVLib.getPropertyString("chapter-list/$i/title").orEmpty()
+            list.add(PlayerChapter(start = t, name = title))
+        }
+        chapters = list
     }
 
     fun pickExternalSubtitle() {
@@ -761,6 +958,7 @@ fun DesktopPlayerScreen(
             anchorY = request.anchorY,
             anchorWidth = request.anchorWidth,
             anchorHeight = request.anchorHeight,
+            geometry = request.nativeRectangles,
         )
     }
 
@@ -1818,6 +2016,12 @@ fun DesktopPlayerScreen(
                 chapterName = currentEpisode?.name.orEmpty(),
             ),
             usePopup = false,
+            onTermMatched = { count, offset ->
+                lookupRequest = lookupRequest?.copy(
+                    matchedCharCount = count,
+                    matchOffset = offset,
+                )
+            },
             titleId = anime?.id?.toString(),
         )
     }
@@ -1866,72 +2070,4 @@ private fun DialogChoiceRow(
             .padding(horizontal = 8.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        RadioButton(selected = selected, onClick = null)
-        Spacer(Modifier.width(8.dp))
-        Text(
-            text = label,
-            color = MaterialTheme.colorScheme.onSurface,
-            style = MaterialTheme.typography.bodyMedium,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
-@Composable
-private fun DialogActionRow(
-    icon: ImageVector,
-    label: String,
-    enabled: Boolean = true,
-    onClick: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
-            modifier = Modifier.size(20.dp),
-        )
-        Spacer(Modifier.width(12.dp))
-        Text(
-            text = label,
-            color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
-            style = MaterialTheme.typography.bodyMedium,
-        )
-    }
-}
-
-@Composable
-private fun JimakuStatusRow(text: String) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        CircularProgressIndicator(
-            modifier = Modifier.size(16.dp),
-            strokeWidth = 2.dp,
-            color = MaterialTheme.colorScheme.primary,
-        )
-        Text(
-            text = text,
-            color = Color(0xFFD0D2DC),
-            style = MaterialTheme.typography.bodySmall,
-        )
-    }
-}
-
-private fun formatFileSize(bytes: Long): String {
-    return when {
-        bytes >= 1024L * 1024L -> "%.1f MB".format(bytes / (1024.0 * 1024.0))
-        bytes >= 1024L -> "%.1f KB".format(bytes / 1024.0)
-        else -> "$bytes B"
-    }
-}
+        RadioButton(selected = selected,
