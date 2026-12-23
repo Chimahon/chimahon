@@ -331,6 +331,74 @@ data class NovelDetailScreen(
             )
         }
 
+        eu.kanade.presentation.util.LocalDesktopUiOverrides.current.novelDetailScreen?.let { renderer ->
+            var showDesktopCoverDialog by remember { mutableStateOf(false) }
+            if (showDesktopCoverDialog) {
+                NovelCoverDialog(
+                    imageUrl = state.novel.thumbnail_url,
+                    title = state.novel.title,
+                    onDismiss = { showDesktopCoverDialog = false },
+                )
+            }
+            renderer(
+                eu.kanade.presentation.util.NovelDetailScreenParams(
+                    state = state,
+                    source = source,
+                    isLocalSource = isLocalSource,
+                    screenModel = screenModel,
+                    downloadManager = downloadManager,
+                    visibleChapters = visibleChapters,
+                    snackbarHostState = snackbarHostState,
+                    openingChapter = openingChapter,
+                    navigateUp = navigator::pop,
+                    onOpenChapter = ::openChapterWithFeedback,
+                    onContinueReading = {
+                        scope.launch {
+                            screenModel.getNextUnreadChapter()?.let { openChapterWithFeedback(it) }
+                        }
+                    },
+                    onShowChapterSettings = { showChapterSettings = true },
+                    onShare = { shareNovel(context, state.novel, source) },
+                    onEditCategory = if (state.isFavorite) {
+                        { navigator.push(CategoryScreen(CategoryScreen.Tab.NOVELS)) }
+                    } else {
+                        null
+                    },
+                    onOpenWebView = if (source is HttpNovelSource) {
+                        {
+                            runCatching { source.getNovelUrl(state.novel) }
+                                .getOrNull()
+                                ?.takeIf { it.isNotBlank() }
+                                ?.let { url ->
+                                    navigator.push(
+                                        NovelWebViewScreen(
+                                            url = url,
+                                            initialTitle = state.novel.title,
+                                        ),
+                                    )
+                                }
+                        }
+                    } else {
+                        null
+                    },
+                    onOpenCover = { showDesktopCoverDialog = true },
+                    onTagSearch = { tag ->
+                        navigator.push(
+                            BrowseNovelSourceScreen(
+                                null,
+                                sourceId,
+                                BrowseNovelSourceScreenModel.Listing.Search(tag),
+                            ),
+                        )
+                    },
+                    onCopyTag = { tag ->
+                        if (tag.isNotEmpty()) context.copyToClipboard(tag, tag)
+                    },
+                ),
+            )
+            return
+        }
+
         Scaffold(
             topBar = {
                 val isFirstItemVisible by remember {

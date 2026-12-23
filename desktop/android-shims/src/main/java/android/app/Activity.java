@@ -23,6 +23,8 @@ public class Activity extends Context {
         super();
     }
 
+    protected void attachBaseContext(Context newBase) { }
+
     public void onCreate(Bundle savedInstanceState) { }
 
     public void onStart() { }

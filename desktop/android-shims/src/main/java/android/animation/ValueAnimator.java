@@ -32,6 +32,12 @@ public class ValueAnimator extends Animator {
     private float animatedFraction;
     private long startTime;
 
+    public ValueAnimator() {
+        this.floatValues = new float[] { 0f };
+        this.intValues = null;
+        this.isFloat = true;
+    }
+
     private ValueAnimator(float[] values, boolean isFloat) {
         this.floatValues = values;
         this.intValues = null;

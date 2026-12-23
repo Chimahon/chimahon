@@ -11,6 +11,7 @@ public class TypedArray {
     public int getDimensionPixelSize(int index, int defValue) { return defValue; }
     public int getDimensionPixelOffset(int index, int defValue) { return defValue; }
     public android.graphics.drawable.Drawable getDrawable(int index) { return null; }
+    public ColorStateList getColorStateList(int index) { return null; }
     public int getResourceId(int index, int defValue) { return defValue; }
     public String getString(int index) { return null; }
     public boolean hasValue(int index) { return false; }

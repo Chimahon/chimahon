@@ -41,7 +41,9 @@ import androidx.navigationevent.compose.rememberNavigationEventDispatcherOwner
 import cafe.adriel.voyager.navigator.Navigator
 import cafe.adriel.voyager.navigator.NavigatorDisposeBehavior
 import chimahon.novel.ui.reader.NovelReaderActivity
+import desktop.anime.DesktopAnimeScreen
 import desktop.manga.DesktopMangaScreen
+import desktop.novel.DesktopNovelDetailScreen
 import desktop.oauth.DesktopOAuthLoopback
 import desktop.player.DesktopPlayerVoyagerScreen
 import desktop.reader.DesktopNovelVoyagerScreen
@@ -155,6 +157,8 @@ fun main(args: Array<String>) {
                     ),
                     LocalDesktopUiOverrides provides DesktopUiOverrides(
                         mangaScreen = { params -> DesktopMangaScreen(params) },
+                        animeScreen = { params -> DesktopAnimeScreen(params) },
+                        novelDetailScreen = { params -> DesktopNovelDetailScreen(params) },
                     ),
                 ) {
                     val uiPreferences = remember { Injekt.get<UiPreferences>() }
@@ -296,6 +300,10 @@ fun main(args: Array<String>) {
                             Box(modifier = Modifier.fillMaxSize()) {
                                 DefaultNavigatorScreenTransition(navigator, Modifier.fillMaxSize())
                                 DesktopToastOverlay(modifier = Modifier.align(Alignment.BottomCenter))
+                                desktop.ui.DesktopNotificationOverlay(
+                                    navigator = navigator,
+                                    modifier = Modifier.align(Alignment.TopEnd),
+                                )
                             }
                         }
                         }

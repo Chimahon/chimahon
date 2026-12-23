@@ -97,6 +97,10 @@ vmp3spi = "1.9.5.4"
 vvorbisspi = "1.0.3.3"
 vconcentus = "1.0.2"
 vasm = "9.8"
+vr8 = "8.13.25"
+vopencensus = "0.31.1"
+vgrpcContext = "1.68.2"
+vgoogleAuth = "1.30.0"
 vcomposeDesktop = "1.12.2"
 # Fork release tag of aniyomi-mpv-lib: the same tag as the Android AAR; the
 # release also carries mpv-desktop-<classifier>.zip (patched libmpv + libplayer).
@@ -181,6 +185,7 @@ comGithubKomikkuAppUniFile = { module = "com.github.komikku-app:UniFile", versio
 comGithubMihonappInjekt = { module = "com.github.mihonapp:injekt", version.ref = "v33" }
 comGithubRequerySqliteAndroid = { module = "com.github.requery:sqlite-android", version.ref = "v34" }
 comGithubSkydovesColorpickerComposeAndroid = { module = "com.github.skydoves:colorpicker-compose-android", version.ref = "v12" }
+comGithubSkydovesColorpickerComposeDesktop = { module = "com.github.skydoves:colorpicker-compose-desktop", version.ref = "v12" }
 comGithubSohilsayedAniyomiMpvLib = { module = "com.github.sohilsayed:aniyomi-mpv-lib", version.ref = "v35" }
 comGithubSohilsayedChimahonFfmpeg = { module = "com.github.sohilsayed:Chimahon-ffmpeg", version.ref = "v36" }
 comGithubTachiyomiorgDirectionalViewPager = { module = "com.github.tachiyomiorg:DirectionalViewPager", version.ref = "v5" }
@@ -269,6 +274,12 @@ mp3spi = { module = "com.googlecode.soundlibs:mp3spi", version.ref = "vmp3spi" }
 vorbisspi = { module = "com.googlecode.soundlibs:vorbisspi", version.ref = "vvorbisspi" }
 concentus = { module = "io.github.jaredmdobson:concentus", version.ref = "vconcentus" }
 asm = { module = "org.ow2.asm:asm", version.ref = "vasm" }
+r8 = { module = "com.android.tools:r8", version.ref = "vr8" }
+opencensusApi = { module = "io.opencensus:opencensus-api", version.ref = "vopencensus" }
+opencensusContribHttpUtil = { module = "io.opencensus:opencensus-contrib-http-util", version.ref = "vopencensus" }
+grpcContext = { module = "io.grpc:grpc-api", version.ref = "vgrpcContext" }
+googleAuthCredentials = { module = "com.google.auth:google-auth-library-credentials", version.ref = "vgoogleAuth" }
+googleAuthOauth2Http = { module = "com.google.auth:google-auth-library-oauth2-http", version.ref = "vgoogleAuth" }
 composeRuntimeDesktop = { module = "org.jetbrains.compose.runtime:runtime", version.ref = "vcomposeDesktop" }
 mpvDesktop = { module = "io.github.chimahon:mpv-desktop", version.ref = "vmpvDesktop" }
 
