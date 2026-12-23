@@ -67,6 +67,8 @@ public class Resources {
     public void updateConfiguration(Configuration config, DisplayMetrics metrics) { }
     public int getIdentifier(String name, String defType, String defPackage) { return 0; }
     public String getResourceName(int id) throws NotFoundException { return ""; }
+    public String getResourceEntryName(int id) throws NotFoundException { return ""; }
+    public String getResourceTypeName(int id) throws NotFoundException { return ""; }
     public String getQuantityString(int id, int quantity) { return ResourceTable.text(id); }
     public String getQuantityString(int id, int quantity, Object... args) { return getString(id, args); }
 

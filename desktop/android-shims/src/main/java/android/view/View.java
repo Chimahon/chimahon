@@ -713,6 +713,23 @@ public class View {
         outLocation[1] = y;
     }
 
+    public interface OnAttachStateChangeListener {
+        void onViewAttachedToWindow(View v);
+        void onViewDetachedFromWindow(View v);
+    }
+
+    private java.util.List<OnAttachStateChangeListener> attachStateChangeListeners;
+
+    public void addOnAttachStateChangeListener(OnAttachStateChangeListener listener) {
+        if (listener == null) return;
+        if (attachStateChangeListeners == null) attachStateChangeListeners = new java.util.ArrayList<>();
+        if (!attachStateChangeListeners.contains(listener)) attachStateChangeListeners.add(listener);
+    }
+
+    public void removeOnAttachStateChangeListener(OnAttachStateChangeListener listener) {
+        if (attachStateChangeListeners != null) attachStateChangeListeners.remove(listener);
+    }
+
     public interface OnLayoutChangeListener {
         void onLayoutChange(View v, int left, int top, int right, int bottom,
                 int oldLeft, int oldTop, int oldRight, int oldBottom);

@@ -38,5 +38,6 @@ public class ViewConfiguration {
     public static int getScrollBarSize() { return 8; }
     public static int getFadingEdgeLength() { return 12; }
     public static int getWindowTouchSlop() { return 8; }
+    public int getScaledWindowTouchSlop() { return 8; }
     public static int getMaximumDrawingCacheSize() { return 0; }
 }

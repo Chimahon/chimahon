@@ -70,6 +70,10 @@ public class TextView extends View {
         this.textColor = color;
     }
 
+    public int getCurrentTextColor() {
+        return textColor;
+    }
+
     public void setTextSize(float size) {
         this.textSize = size;
     }

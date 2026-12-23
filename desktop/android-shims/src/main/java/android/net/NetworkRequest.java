@@ -15,6 +15,7 @@ public class NetworkRequest {
 
     public boolean hasCapability(int capability) { return capabilities.contains(capability); }
     public boolean hasTransport(int transportType) { return transports.contains(transportType); }
+    public NetworkSpecifier getNetworkSpecifier() { return null; }
 
     public static class Builder {
         private final Set<Integer> capabilities = new HashSet<>();
