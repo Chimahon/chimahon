@@ -59,7 +59,10 @@ kotlin {
                     ),
                 )
                 srcDir(mihonDir().resolve("core/archive/src/main/kotlin")).exclude(
+                    "mihon/core/archive/ArchiveInputStream.kt",
+                    "mihon/core/archive/ArchiveReader.kt",
                     "mihon/core/archive/CbzCrypto.kt",
+                    "mihon/core/archive/ZipWriter.kt",
                 )
             }
             dependencies {
@@ -79,12 +82,15 @@ kotlin {
                 implementation(androidx.annotation)
                 implementation(libs.moko.core)
                 implementation(desktopLibs.jspecify)
+                implementation(desktopLibs.zip4j)
+                implementation(desktopLibs.junrar)
+                implementation(desktopLibs.commonsCompress)
+                implementation(desktopLibs.xz)
                 implementation(desktopLibs.pagingCommon)
                 implementation(kotlinx.immutables)
 
                 desktopJarImpl(desktopLibs.androidxExifinterfaceExifinterface, "aar")
                 desktopJarImpl(desktopLibs.comGithubYomihonImageDecoder, "aar")
-                desktopJarImpl(desktopLibs.meZhanghaiAndroidLibarchiveLibrary, "aar")
                 desktopJarImpl(desktopLibs.comSquareupLogcatLogcatAndroid, "aar")
                 desktopJarImpl(desktopLibs.androidxPreferencePreference, "aar")
                 desktopJarImpl(desktopLibs.androidxPreferencePreferenceKtx, "aar")
