@@ -189,7 +189,9 @@ public class View {
         requestLayout();
         invalidate();
     }
-    public boolean isShown() { return visibility == VISIBLE; }
+    public boolean isShown() {
+        return visibility == VISIBLE && (parentGroup == null || parentGroup.isShown());
+    }
     public boolean getKeepScreenOn() { return keepScreenOn; }
     public void setKeepScreenOn(boolean keepScreenOn) { this.keepScreenOn = keepScreenOn; }
     private int id = NO_ID;

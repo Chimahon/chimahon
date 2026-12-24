@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.CircularProgressIndicator
@@ -23,7 +24,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,11 +34,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.AbstractComposeView
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.view.descendants
@@ -44,6 +49,7 @@ import com.davemorrissey.labs.subscaleview.SubsamplingScaleImageView
 import desktop.input.DesktopReaderInput
 import desktop.view.DesktopViewHost
 import desktop.view.desktopTouchInput
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import eu.kanade.presentation.reader.ChapterListDialog
 import eu.kanade.presentation.reader.OcrRegionSelector
@@ -753,6 +759,7 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
                     host.render(canvas.nativeCanvas, w, h)
                 }
             }
+            HostedComposeViews(rootFrame) { frameTick }
             ReaderContentOverlay(
                 brightness = state.brightnessOverlayValue,
                 color = colorOverlay.takeIf { colorOverlayEnabled },
@@ -1152,6 +1159,32 @@ class DesktopReaderVoyagerScreen(
                 if (navigator.canPop) navigator.pop() else onExitAtRoot()
             },
         )
+    }
+}
+
+/**
+ * Draws the Compose views inside the viewers (chapter transitions, loading
+ * indicators) at their position in the Android hierarchy.
+ */
+@Composable
+private fun HostedComposeViews(root: ViewGroup, frameTick: () -> Int) {
+    val views by remember(root) {
+        derivedStateOf {
+            frameTick()
+            root.descendants.filterIsInstance<AbstractComposeView>().filter { it.isShown }
+                .map { view ->
+                    val location = IntArray(2).also(view::getLocationInWindow)
+                    view to IntOffset(location[0], location[1])
+                }
+                .toList()
+        }
+    }
+    Box(Modifier.fillMaxSize().clipToBounds()) {
+        views.forEach { (view, offset) ->
+            key(view) {
+                Box(Modifier.offset { offset }.onSizeChanged { view.contentSize = it }) { view.Content() }
+            }
+        }
     }
 }
 
