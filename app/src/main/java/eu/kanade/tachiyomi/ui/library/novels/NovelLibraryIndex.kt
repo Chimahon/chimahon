@@ -93,7 +93,11 @@ internal fun buildNovelLibraryIndex(input: NovelLibraryIndexInput): NovelLibrary
             }
             NovelLibraryScreenModel.SortMode.LastRead -> compareBy<NovelLibraryItem> { item ->
                 when (item) {
-                    is NovelLibraryItem.LocalBook -> item.metadata.lastAccess
+                    is NovelLibraryItem.LocalBook -> {
+                        val novelId = input.linkedSourceNovelIds[item.metadata.id]
+                            ?: input.localNovelIds[item.metadata.id]
+                        novelId?.let { input.lastReadTimestamps[it] } ?: 0L
+                    }
                     is NovelLibraryItem.SourceNovel -> input.lastReadTimestamps[item.novel.id] ?: 0L
                 }
             }

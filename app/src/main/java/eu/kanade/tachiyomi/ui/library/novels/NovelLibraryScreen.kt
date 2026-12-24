@@ -56,8 +56,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -487,9 +491,17 @@ fun Screen.NovelLibraryScreen(
         screenModel.clearImportResult()
     }
 
-    // Reload whenever the screen is (re-)entered — catches books imported via + button
-    LaunchedEffect(Unit) {
-        screenModel.loadLibrary()
+    // Reload on initial display, tab re-entry, and returning from NovelReaderActivity
+    // so updated reading history (e.g. LastRead sort) and imports reflect immediately.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                screenModel.loadLibrary()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     val onDismissRequest = screenModel::closeDialog

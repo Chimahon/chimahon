@@ -227,7 +227,7 @@ class NovelLibraryScreenModel(
         val unreadCounts = novelChapterRepository
             .getUnreadCountsByNovelIds(sourceNovels.map { it.id })
         val lastReadTimestamps = novelHistoryRepository
-            .getLatestLastReadByNovelIds(sourceNovels.map { it.id })
+            .getLatestLastReadByNovelIds((sourceNovels.map { it.id } + localNovelIds.values).distinct())
         val categoryMap = novelCategoryRepository
             .getCategoryIdsByNovelIds(sourceNovels.map { it.id } + localNovelIds.values)
         val downloadCounts = try {
