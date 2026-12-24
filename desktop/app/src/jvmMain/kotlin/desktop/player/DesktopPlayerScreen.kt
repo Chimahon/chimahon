@@ -136,6 +136,8 @@ import chimahon.novel.data.FontManager
 import chimahon.player.DownloadedSubtitleLoader
 import chimahon.player.DownloadedSubtitles
 import desktop.input.DesktopReaderInput
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import eu.kanade.domain.source.anime.interactor.GetAnimeIncognitoState
 import eu.kanade.presentation.util.Screen
 import eu.kanade.tachiyomi.animesource.AnimeSource
@@ -143,6 +145,7 @@ import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SerializableHoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
+import eu.kanade.tachiyomi.data.cache.AnimeCoverCache
 import eu.kanade.tachiyomi.network.NetworkHelper
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryNativeWarmup
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
@@ -2037,6 +2040,8 @@ fun DesktopPlayerScreen(
                     mangaTitle = anime?.title.orEmpty(),
                     chapterName = currentEpisode?.name.orEmpty(),
                 ),
+                onRequestScreenshot = { captureVideoFrame(context.cacheDir) },
+                onRequestCover = { anime?.let { loadCoverBytes(it) } },
                 usePopup = false,
                 onTermMatched = { count, offset ->
                     lookupRequest = lookupRequest?.copy(
@@ -2048,6 +2053,24 @@ fun DesktopPlayerScreen(
             )
         }
     }
+}
+
+/** Current frame without subtitles, as in Android's MediaCaptureService. */
+private suspend fun captureVideoFrame(cacheDir: File): Bitmap? = withContext(Dispatchers.IO) {
+    val frameFile = File(cacheDir, "${System.nanoTime()}_mpv_frame.png")
+    try {
+        MPVLib.command(arrayOf("screenshot-to-file", frameFile.absolutePath, "video"))
+        if (frameFile.isFile) BitmapFactory.decodeFile(frameFile.absolutePath) else null
+    } finally {
+        frameFile.delete()
+    }
+}
+
+private suspend fun loadCoverBytes(anime: Anime): ByteArray? = withContext(Dispatchers.IO) {
+    val coverCache = Injekt.get<AnimeCoverCache>()
+    val coverFile = coverCache.getCustomCoverFile(anime.id).takeIf { it.isFile }
+        ?: coverCache.getCoverFile(anime.thumbnailUrl)?.takeIf { it.isFile }
+    coverFile?.readBytes()
 }
 
 private fun formatTime(seconds: Double): String {
