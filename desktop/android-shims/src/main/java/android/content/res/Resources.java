@@ -10,6 +10,12 @@ public class Resources {
     private static final DisplayMetrics metrics = new DisplayMetrics();
     private static final Resources SYSTEM = new Resources();
 
+    private final Configuration override;
+
+    public Resources() { this(null); }
+    /** Resources of a context with its own configuration, e.g. another night mode. */
+    public Resources(Configuration override) { this.override = override; }
+
     public static Resources getSystem() { return SYSTEM; }
     public static String lookup(int id) { return ResourceTable.text(id); }
     public String getString(int id) {
@@ -63,7 +69,7 @@ public class Resources {
         return new TypedArray();
     }
     public android.content.res.AssetManager getAssets() { return new android.content.res.AssetManager(); }
-    public Configuration getConfiguration() { return configuration; }
+    public Configuration getConfiguration() { return override != null ? override : configuration; }
     public DisplayMetrics getDisplayMetrics() { return metrics; }
     public void updateConfiguration(Configuration config, DisplayMetrics metrics) { configuration.setTo(config); }
     public int getIdentifier(String name, String defType, String defPackage) { return 0; }

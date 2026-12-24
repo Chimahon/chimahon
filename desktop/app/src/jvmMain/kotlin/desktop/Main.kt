@@ -123,7 +123,16 @@ fun main(args: Array<String>) {
             state = windowState,
         ) {
             BoxWithConstraints(Modifier.fillMaxSize()) {
-            val liveConfig = remember(maxWidth, maxHeight) {
+            val uiPreferences = remember { Injekt.get<UiPreferences>() }
+            val themeMode by uiPreferences.themeMode().collectAsState()
+            @OptIn(InternalComposeUiApi::class)
+            val resolvedSystemTheme = when (themeMode) {
+                ThemeMode.LIGHT -> SystemTheme.Light
+                ThemeMode.DARK -> SystemTheme.Dark
+                ThemeMode.SYSTEM -> LocalSystemTheme.current
+            }
+            @OptIn(InternalComposeUiApi::class)
+            val liveConfig = remember(maxWidth, maxHeight, resolvedSystemTheme) {
                 android.content.res.Configuration().apply {
                     screenWidthDp = maxWidth.value.toInt().coerceAtLeast(1)
                     screenHeightDp = maxHeight.value.toInt().coerceAtLeast(1)
@@ -132,6 +141,11 @@ fun main(args: Array<String>) {
                         android.content.res.Configuration.ORIENTATION_LANDSCAPE
                     } else {
                         android.content.res.Configuration.ORIENTATION_PORTRAIT
+                    }
+                    uiMode = if (resolvedSystemTheme == SystemTheme.Dark) {
+                        android.content.res.Configuration.UI_MODE_NIGHT_YES
+                    } else {
+                        android.content.res.Configuration.UI_MODE_NIGHT_NO
                     }
                     app.resources.displayMetrics.widthPixels = constraints.maxWidth
                     app.resources.displayMetrics.heightPixels = constraints.maxHeight
@@ -164,18 +178,10 @@ fun main(args: Array<String>) {
                         novelDetailScreen = { params -> DesktopNovelDetailScreen(params) },
                     ),
                 ) {
-                    val uiPreferences = remember { Injekt.get<UiPreferences>() }
-                    val themeMode by uiPreferences.themeMode().collectAsState()
                     val appTheme by uiPreferences.appTheme().collectAsState()
                     val isAmoled by uiPreferences.themeDarkAmoled().collectAsState()
                     val customColor by uiPreferences.colorTheme().collectAsState()
                     val customStyle by uiPreferences.customThemeStyle().collectAsState()
-                    @OptIn(InternalComposeUiApi::class)
-                    val resolvedSystemTheme = when (themeMode) {
-                        ThemeMode.LIGHT -> SystemTheme.Light
-                        ThemeMode.DARK -> SystemTheme.Dark
-                        ThemeMode.SYSTEM -> LocalSystemTheme.current
-                    }
                     @OptIn(InternalComposeUiApi::class)
                     CompositionLocalProvider(LocalSystemTheme provides resolvedSystemTheme) {
                     key(themeMode, appTheme, isAmoled, customColor, customStyle) {

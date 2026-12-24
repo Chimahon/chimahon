@@ -21,6 +21,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -33,7 +34,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.InternalComposeUiApi
+import androidx.compose.ui.LocalSystemTheme
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.SystemTheme
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
@@ -93,6 +97,7 @@ import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.presentation.core.util.collectAsState
 import eu.kanade.presentation.reader.ReaderContentOverlay
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
+import eu.kanade.tachiyomi.util.system.isNightMode
 import eu.kanade.tachiyomi.util.system.toast
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableSet
@@ -725,6 +730,20 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
         ) { enabled, value -> if (enabled) value else 0 }
             .collect { vm.setBrightnessOverlayValue(it) }
     }
+    LaunchedEffect(rootFrame) {
+        // Same colors as ReaderActivity.
+        val gray = android.graphics.Color.rgb(0x20, 0x21, 0x25)
+        prefs.readerTheme().changes().collect { theme ->
+            rootFrame.setBackgroundColor(
+                when (theme) {
+                    0 -> android.graphics.Color.WHITE
+                    2 -> gray
+                    3 -> if (context.isNightMode()) gray else android.graphics.Color.WHITE
+                    else -> android.graphics.Color.BLACK
+                },
+            )
+        }
+    }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         if (initError != null) {
@@ -1166,6 +1185,7 @@ class DesktopReaderVoyagerScreen(
  * Draws the Compose views inside the viewers (chapter transitions, loading
  * indicators) at their position in the Android hierarchy.
  */
+@OptIn(InternalComposeUiApi::class)
 @Composable
 private fun HostedComposeViews(root: ViewGroup, frameTick: () -> Int) {
     val views by remember(root) {
@@ -1182,7 +1202,10 @@ private fun HostedComposeViews(root: ViewGroup, frameTick: () -> Int) {
     Box(Modifier.fillMaxSize().clipToBounds()) {
         views.forEach { (view, offset) ->
             key(view) {
-                Box(Modifier.offset { offset }.onSizeChanged { view.contentSize = it }) { view.Content() }
+                val systemTheme = if (view.context.isNightMode()) SystemTheme.Dark else SystemTheme.Light
+                CompositionLocalProvider(LocalSystemTheme provides systemTheme) {
+                    Box(Modifier.offset { offset }.onSizeChanged { view.contentSize = it }) { view.Content() }
+                }
             }
         }
     }

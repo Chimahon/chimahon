@@ -4,9 +4,15 @@ package android.content;
 public class ContextWrapper extends Context {
 
     private Context base;
+    private android.content.res.Resources configurationResources;
 
     public ContextWrapper(Context base) {
         this.base = base;
+    }
+
+    ContextWrapper(Context base, android.content.res.Configuration configuration) {
+        this.base = base;
+        configurationResources = new android.content.res.Resources(configuration);
     }
 
     protected ContextWrapper() { }
@@ -29,11 +35,12 @@ public class ContextWrapper extends Context {
         // Wrap the base context rather than this wrapper: AppCompat's
         // ContextThemeWrapper overrides getResources() and delegates through
         // this wrapper, so wrapping `this` would recurse forever.
-        return new ContextWrapper(base != null ? base : this);
+        return new ContextWrapper(base != null ? base : this, overrideConfiguration);
     }
 
     @Override
     public android.content.res.Resources getResources() {
+        if (configurationResources != null) return configurationResources;
         return base != null ? base.getResources() : super.getResources();
     }
 

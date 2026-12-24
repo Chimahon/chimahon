@@ -213,7 +213,6 @@ public class View {
         if (keyedTags == null) keyedTags = new java.util.HashMap<>();
         keyedTags.put(key, tag);
     }
-    public void setBackgroundColor(int color) { /* desktop host owns the background */ }
     public void setOnClickListener(OnClickListener listener) { this.clickListener = listener; }
     public boolean performClick() {
         if (clickListener != null) {
@@ -296,6 +295,11 @@ public class View {
 
     public void setBackground(android.graphics.drawable.Drawable drawable) {
         background = drawable;
+        invalidate();
+    }
+
+    public void setBackgroundColor(int color) {
+        setBackground(new android.graphics.drawable.ColorDrawable(color));
     }
 
     public android.graphics.drawable.Drawable getBackground() { return background; }
