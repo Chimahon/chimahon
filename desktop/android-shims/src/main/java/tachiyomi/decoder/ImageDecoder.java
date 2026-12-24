@@ -27,6 +27,8 @@ public final class ImageDecoder {
     private final int width;
     private final int height;
     private final org.jetbrains.skia.Image skiaImage;
+    /** Region left after cropping borders, or null for the whole image. */
+    private Rect crop;
     private boolean recycled;
 
     private ImageDecoder(byte[] bytes, int width, int height, org.jetbrains.skia.Image skiaImage) {
@@ -40,12 +42,12 @@ public final class ImageDecoder {
         this(bytes, width, height, null);
     }
 
-    public int getWidth() { return width; }
-    public int getHeight() { return height; }
+    public int getWidth() { return crop != null ? crop.width() : width; }
+    public int getHeight() { return crop != null ? crop.height() : height; }
     public int getOriginalWidth() { return width; }
     public int getOriginalHeight() { return height; }
-    public int getCropX() { return 0; }
-    public int getCropY() { return 0; }
+    public int getCropX() { return crop != null ? crop.left : 0; }
+    public int getCropY() { return crop != null ? crop.top : 0; }
     public boolean isRecycled() { return recycled; }
 
     public Bitmap decode() {
@@ -57,6 +59,10 @@ public final class ImageDecoder {
     }
 
     public Bitmap decode(Rect rect, int sampleSize) {
+        if (crop != null) {
+            rect = rect != null ? new Rect(rect) : new Rect(0, 0, crop.width(), crop.height());
+            rect.offset(crop.left, crop.top);
+        }
         if (skiaImage != null) {
             Bitmap decoded = decodeWithSkia(rect, sampleSize);
             if (decoded != null) return decoded;
@@ -131,7 +137,7 @@ public final class ImageDecoder {
     }
 
     public static Bitmap decode$default(ImageDecoder self, Rect rect, int sampleSize, int mask, Object marker) {
-        if ((mask & 1) != 0) rect = new Rect(0, 0, self.width, self.height);
+        if ((mask & 1) != 0) rect = null;
         if ((mask & 2) != 0) sampleSize = 1;
         return self.decode(rect, sampleSize);
     }
@@ -144,8 +150,53 @@ public final class ImageDecoder {
         }
     }
 
+    /**
+     * Finds the page inside its white or black border, like the native decoder on Android.
+     * Each side is border up to the first line with enough pixels of the opposite brightness.
+     */
+    private static Rect findBorders(org.jetbrains.skia.Image image) {
+        int w = image.getWidth();
+        int h = image.getHeight();
+        byte[] gray;
+        try (org.jetbrains.skia.Bitmap bitmap = new org.jetbrains.skia.Bitmap()) {
+            bitmap.allocPixels(new org.jetbrains.skia.ImageInfo(
+                    w, h, org.jetbrains.skia.ColorType.GRAY_8, org.jetbrains.skia.ColorAlphaType.OPAQUE));
+            if (!image.readPixels(bitmap, 0, 0)) return null;
+            gray = bitmap.readPixels(bitmap.getImageInfo(), w, 0, 0);
+        }
+        if (gray == null) return null;
+        int top = findBorder(gray, 0, w, 1, w, h);
+        int bottom = h - findBorder(gray, (h - 1) * w, -w, 1, w, h);
+        // Sides only between top and bottom, so that a dark top border does not hide them.
+        int rows = bottom - top;
+        int left = findBorder(gray, top * w, 1, w, rows, w);
+        int right = w - findBorder(gray, top * w + w - 1, -1, w, rows, w);
+        if (rows <= 0 || right <= left || (left == 0 && top == 0 && right == w && bottom == h)) return null;
+        return new Rect(left, top, right, bottom);
+    }
+
+    private static int findBorder(byte[] gray, int start, int lineStep, int pixelStep, int lineLength, int lines) {
+        long limit = Math.round(lineLength * 0.0025 / 2);
+        boolean dark = countPixels(gray, start, pixelStep, lineLength, true) > limit;
+        if (dark && countPixels(gray, start, pixelStep, lineLength, false) > limit) return 0;
+        for (int line = 1; line < lines; line++) {
+            if (countPixels(gray, start + line * lineStep, pixelStep, lineLength, !dark) > limit) return line;
+        }
+        return 0;
+    }
+
+    private static int countPixels(byte[] gray, int start, int pixelStep, int lineLength, boolean dark) {
+        int count = 0;
+        for (int i = 0; i < lineLength; i += 2) {
+            int value = gray[start + i * pixelStep] & 0xFF;
+            if (dark ? value < 191 : value > 63) count++;
+        }
+        return count;
+    }
+
     private static String detectFormatName(byte[] b) {
         ImageType t = sniff(b);
+        if (t == null) return "JPEG";
         switch (t.getFormat()) {
             case Jpeg: return "JPEG";
             case Png: return "PNG";
@@ -171,7 +222,10 @@ public final class ImageDecoder {
             if (brand.contains("avif")) return new ImageType(Format.Avif, false);
             return new ImageType(Format.Heif, false);
         }
-        return new ImageType(Format.Jpeg, false);
+        if (b.length >= 3 && (b[0] & 0xFF) == 0xFF && (b[1] & 0xFF) == 0xD8 && (b[2] & 0xFF) == 0xFF) {
+            return new ImageType(Format.Jpeg, false);
+        }
+        return null;
     }
 
     public static final class Companion {
@@ -193,7 +247,9 @@ public final class ImageDecoder {
                     skia = null;
                 }
                 if (skia != null) {
-                    return new ImageDecoder(null, skia.getWidth(), skia.getHeight(), skia);
+                    ImageDecoder decoder = new ImageDecoder(null, skia.getWidth(), skia.getHeight(), skia);
+                    if (cropBorders) decoder.crop = findBorders(skia);
+                    return decoder;
                 }
                 Iterator<ImageReader> readers = ImageIO.getImageReadersByFormatName(
                         new ImageDecoder(bytes, 1, 1).detectFormatName(bytes));
