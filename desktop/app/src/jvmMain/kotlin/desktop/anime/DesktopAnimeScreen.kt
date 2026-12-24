@@ -10,6 +10,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -25,6 +26,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -76,18 +80,23 @@ import androidx.compose.ui.util.fastAll
 import androidx.compose.ui.util.fastAny
 import androidx.compose.ui.util.fastMap
 import coil3.compose.AsyncImage
+import eu.kanade.presentation.entries.anime.components.AnimeSeasonListItem
 import eu.kanade.presentation.entries.anime.components.EpisodeDownloadAction
 import eu.kanade.presentation.entries.anime.components.EpisodeDownloadIndicator
 import eu.kanade.presentation.entries.components.EntryBottomActionMenu
 import eu.kanade.presentation.entries.components.EntryToolbar
+import eu.kanade.presentation.entries.components.ItemHeader
 import eu.kanade.presentation.entries.components.MissingItemCountListItem
 import eu.kanade.presentation.util.AnimeScreenParams
+import eu.kanade.tachiyomi.animesource.model.FetchType
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.data.animedownload.model.AnimeDownload
 import eu.kanade.tachiyomi.source.getNameForAnimeInfo
 import eu.kanade.tachiyomi.ui.entries.anime.EpisodeList
+import tachiyomi.domain.entries.anime.model.SeasonDisplayMode
 import tachiyomi.domain.entries.anime.model.asAnimeCover
 import tachiyomi.i18n.MR
+import tachiyomi.presentation.core.components.FastScrollLazyVerticalGrid
 import tachiyomi.presentation.core.components.VerticalFastScroller
 import tachiyomi.presentation.core.components.material.DISABLED_ALPHA
 import tachiyomi.presentation.core.components.material.PullRefresh
@@ -118,6 +127,7 @@ fun DesktopAnimeScreen(params: AnimeScreenParams) {
     val episodes = state.processedEpisodes
     val listItems = state.episodeListItems
     val isAnySelected = state.isAnySelected
+    val hasSeasons = anime.fetchType == FetchType.Seasons
 
     var quickFilter by remember { mutableStateOf(EpisodeQuickFilter.ALL) }
     var episodeQuery by remember { mutableStateOf("") }
@@ -312,29 +322,31 @@ fun DesktopAnimeScreen(params: AnimeScreenParams) {
 
                         Spacer(modifier = Modifier.height(14.dp))
 
-                        Button(
-                            onClick = params.onContinueWatching,
-                            enabled = hasUnwatched,
-                            shape = CircleShape,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(38.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.PlayArrow,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = stringResource(
-                                    if (isWatching) MR.strings.action_resume else MR.strings.action_start,
-                                ),
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                            )
-                        }
+                        if (!hasSeasons) {
+                            Button(
+                                onClick = params.onContinueWatching,
+                                enabled = hasUnwatched,
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(38.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.PlayArrow,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = stringResource(
+                                        if (isWatching) MR.strings.action_resume else MR.strings.action_start,
+                                    ),
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                )
+                            }
 
-                        Spacer(modifier = Modifier.height(8.dp))
+                            Spacer(modifier = Modifier.height(8.dp))
+                        }
 
                         AnimeRailActionButton(
                             icon = if (anime.favorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
@@ -407,10 +419,12 @@ fun DesktopAnimeScreen(params: AnimeScreenParams) {
                             value = sourceName,
                             suffix = sourceLang?.let { " ($it)" },
                         )
-                        AnimeMetadataRow(
-                            label = "Episodes",
-                            value = "$watchedEpisodes / $totalEpisodes watched",
-                        )
+                        if (!hasSeasons) {
+                            AnimeMetadataRow(
+                                label = "Episodes",
+                                value = "$watchedEpisodes / $totalEpisodes watched",
+                            )
+                        }
                         if (latestUpdateMs > 0L) {
                             AnimeMetadataRow(
                                 label = "Updated",
@@ -507,6 +521,11 @@ fun DesktopAnimeScreen(params: AnimeScreenParams) {
                         Spacer(modifier = Modifier.height(14.dp))
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                         Spacer(modifier = Modifier.height(10.dp))
+
+                        if (hasSeasons) {
+                            DesktopSeasonGrid(params, Modifier.weight(1f))
+                            return@Column
+                        }
 
                         // Search + quick filter bar
                         Row(
@@ -649,6 +668,45 @@ fun DesktopAnimeScreen(params: AnimeScreenParams) {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DesktopSeasonGrid(params: AnimeScreenParams, modifier: Modifier = Modifier) {
+    val anime = params.state.anime
+    val seasons = params.state.processedSeasons
+    val gridSize = anime.seasonDisplayGridSize
+
+    ItemHeader(
+        enabled = true,
+        itemCount = seasons.size,
+        missingItemsCount = 0,
+        onClick = params.onFilterButtonClicked,
+        isManga = false,
+        fetchType = anime.fetchType,
+    )
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val containerHeight = constraints.maxHeight
+        FastScrollLazyVerticalGrid(
+            columns = if (gridSize == 0) GridCells.Adaptive(128.dp) else GridCells.Fixed(gridSize),
+            contentPadding = PaddingValues(bottom = 16.dp),
+        ) {
+            items(
+                items = seasons,
+                key = { it.seasonAnime.anime.id },
+                span = {
+                    GridItemSpan(if (anime.seasonDisplayGridMode == SeasonDisplayMode.List) maxLineSpan else 1)
+                },
+            ) { item ->
+                AnimeSeasonListItem(
+                    anime = anime,
+                    item = item,
+                    containerHeight = containerHeight,
+                    onSeasonClicked = params.onSeasonClicked,
+                    onClickContinueWatching = params.onContinueWatchingClicked,
+                )
             }
         }
     }
