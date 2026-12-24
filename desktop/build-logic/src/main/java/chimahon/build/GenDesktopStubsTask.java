@@ -245,7 +245,7 @@ public abstract class GenDesktopStubsTask extends DefaultTask {
 
     private void writeBuildConfigs(Path out) throws IOException {
         String fields = """
-                const val APPLICATION_ID: String = ""
+                const val APPLICATION_ID: String = "app.chimahon.desktop"
                 const val BUILD_TIME: String = ""
                 const val BUILD_TYPE: String = ""
                 const val COMMIT_COUNT: String = ""

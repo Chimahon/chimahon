@@ -94,7 +94,7 @@ target_compile_definitions(desktop_sqlite_amalgamation PUBLIC
 )
 
 add_library(word_audio_jni SHARED "${CMAKE_CURRENT_SOURCE_DIR}/word_audio_desktop.cpp")
-target_include_directories(word_audio_jni PRIVATE ${JNI_INCLUDE_DIRS})
+target_include_directories(word_audio_jni PRIVATE ${JNI_INCLUDE_DIRS} "${CHIMAHON_CPP}")
 target_link_libraries(word_audio_jni PRIVATE desktop_sqlite_amalgamation)
 
 add_library(chimahon_screenai_jni SHARED "${CMAKE_CURRENT_SOURCE_DIR}/screenai_jni.cpp")

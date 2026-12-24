@@ -105,12 +105,7 @@ object CbzCrypto {
         return List(SecureRandom().nextInt(100) + 42) { charPool.random() }.joinToString("")
     }
 
-    fun getPreferredEncryptionAlgo(): ByteArray =
-        when (securityPreferences.encryptionType().get()) {
-            SecurityPreferences.EncryptionType.AES_256 -> "zip:encryption=aes256".toByteArray()
-            SecurityPreferences.EncryptionType.AES_128 -> "zip:encryption=aes128".toByteArray()
-            SecurityPreferences.EncryptionType.ZIP_STANDARD -> "zip:encryption=zipcrypt".toByteArray()
-        }
+    fun getEncryptionType(): SecurityPreferences.EncryptionType = securityPreferences.encryptionType().get()
 
     fun detectCoverImageArchive(stream: InputStream): Boolean {
         val bytes = ByteArray(128)

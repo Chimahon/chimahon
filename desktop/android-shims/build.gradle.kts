@@ -16,6 +16,7 @@ dependencies {
         exclude(group = "junit", module = "junit")
     }
     implementation(desktopLibs.concentus)
+    implementation(desktopLibs.pdfbox)
 }
 
 java {

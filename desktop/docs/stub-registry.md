@@ -28,6 +28,7 @@ Column “production replacement” is what the shipped fork does instead —
 | `View.isDragged` extension stub | `isDragged/setDragged` are `@hide` framework APIs absent from `android.jar`. | Real implementation in the desktop `View` shim (drag state flag). |
 | `dialog` stub members (`alertTitle`, `positive/negativeButton`, `textInputLayout`, `textInputEdit`) | Layout-generated accessors. | Same as ViewBinding row: shell layer. |
 | `i18n*`, `core:archive`, `core:metadata`, `source-local` | **Now compiled from source** as KMP `jvm("desktop")` modules in `settings.gradle.kts` (`libs-test/` jars deleted). | Already converted; `presentation-core/widget` and `flagkit` remain in `appdesktop` sources. |
+| `android.graphics.pdf.PdfRenderer` | Part of the Android framework. | Renders pages with PDFBox. |
 
 ## C. Rule going forward
 
