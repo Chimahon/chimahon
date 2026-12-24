@@ -58,36 +58,27 @@ public class FrameLayout extends ViewGroup {
     }
 
     @Override
+    protected LayoutParams generateDefaultLayoutParams() {
+        return new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT);
+    }
+
+    @Override
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
         int widthMode = MeasureSpec.getMode(widthMeasureSpec);
         int heightMode = MeasureSpec.getMode(heightMeasureSpec);
         int width = widthMode == MeasureSpec.UNSPECIFIED ? 0 : MeasureSpec.getSize(widthMeasureSpec);
         int height = heightMode == MeasureSpec.UNSPECIFIED ? 0 : MeasureSpec.getSize(heightMeasureSpec);
-        // Children get the available size first (AT_MOST for wrap_content),
-        // exact lp dimensions are honored, then wrap-content containers grow.
         for (int i = 0; i < getChildCount(); i++) {
             View child = getChildAt(i);
             if (child.getVisibility() == GONE) continue;
             ViewGroup.LayoutParams lp = child.getLayoutParams();
-            int specW;
-            int specH;
-            if (lp != null && lp.width >= 0) {
-                specW = MeasureSpec.makeMeasureSpec(lp.width, MeasureSpec.EXACTLY);
-            } else if (lp != null && lp.width == ViewGroup.LayoutParams.MATCH_PARENT) {
-                specW = MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY);
-            } else {
-                specW = MeasureSpec.makeMeasureSpec(width, MeasureSpec.AT_MOST);
-            }
-            if (lp != null && lp.height >= 0) {
-                specH = MeasureSpec.makeMeasureSpec(lp.height, MeasureSpec.EXACTLY);
-            } else if (lp != null && lp.height == ViewGroup.LayoutParams.MATCH_PARENT) {
-                specH = MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY);
-            } else {
-                specH = MeasureSpec.makeMeasureSpec(height, MeasureSpec.AT_MOST);
-            }
-            child.measure(specW, specH);
-            width = Math.max(width, child.getMeasuredWidth());
-            height = Math.max(height, child.getMeasuredHeight());
+            int marginW = lp instanceof MarginLayoutParams m ? m.leftMargin + m.rightMargin : 0;
+            int marginH = lp instanceof MarginLayoutParams m ? m.topMargin + m.bottomMargin : 0;
+            child.measure(
+                    getChildMeasureSpec(widthMeasureSpec, marginW, lp == null ? ViewGroup.LayoutParams.WRAP_CONTENT : lp.width),
+                    getChildMeasureSpec(heightMeasureSpec, marginH, lp == null ? ViewGroup.LayoutParams.WRAP_CONTENT : lp.height));
+            width = Math.max(width, child.getMeasuredWidth() + marginW);
+            height = Math.max(height, child.getMeasuredHeight() + marginH);
         }
         setMeasuredDimension(
                 widthMode == MeasureSpec.UNSPECIFIED ? width : MeasureSpec.getSize(widthMeasureSpec),

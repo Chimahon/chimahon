@@ -95,11 +95,16 @@ public class ViewGroup extends View implements ViewParent {
     }
 
     public void addView(View child) {
-        addView(child, children.size(), new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
+        addView(child, children.size());
     }
 
     public void addView(View child, int index) {
-        addView(child, index, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
+        LayoutParams params = child.getLayoutParams();
+        addView(child, index, params != null ? params : generateDefaultLayoutParams());
+    }
+
+    protected LayoutParams generateDefaultLayoutParams() {
+        return new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
     }
 
     public void addView(View child, int width, int height) {
@@ -187,7 +192,7 @@ public class ViewGroup extends View implements ViewParent {
             }
             return MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED);
         }
-        if (specMode == MeasureSpec.AT_MOST) {
+        if (specMode == MeasureSpec.EXACTLY || specMode == MeasureSpec.AT_MOST) {
             return MeasureSpec.makeMeasureSpec(size, MeasureSpec.AT_MOST);
         }
         return MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED);
