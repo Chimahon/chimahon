@@ -38,7 +38,9 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.view.descendants
 import chimahon.ocr.CropPresets
+import com.davemorrissey.labs.subscaleview.SubsamplingScaleImageView
 import desktop.input.DesktopReaderInput
 import desktop.view.DesktopViewHost
 import desktop.view.desktopTouchInput
@@ -1169,7 +1171,14 @@ private class ReaderHost(
 
     fun markLayout() = viewHost.markLayout()
 
-    fun layout(w: Int, h: Int) = viewHost.layout(w, h)
+    /** Pages that fill the window keep doing so after a resize, which Android gets by recreating the activity. */
+    fun layout(w: Int, h: Int) {
+        val fittedPages = root.descendants.filterIsInstance<SubsamplingScaleImageView>()
+            .filter { it.isReady && it.scale <= it.minScale }
+            .associateWith { it.center }
+        viewHost.layout(w, h)
+        fittedPages.forEach { (page, center) -> page.setScaleAndCenter(page.minScale, center) }
+    }
 
     fun relayout() = viewHost.relayout()
 
