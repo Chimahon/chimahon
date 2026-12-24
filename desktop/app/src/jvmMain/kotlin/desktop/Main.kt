@@ -133,6 +133,7 @@ fun main(args: Array<String>) {
                     } else {
                         android.content.res.Configuration.ORIENTATION_PORTRAIT
                     }
+                    app.resources.updateConfiguration(this, null)
                 }
             }
             CompositionLocalProvider(

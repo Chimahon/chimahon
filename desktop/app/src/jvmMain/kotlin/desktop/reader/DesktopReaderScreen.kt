@@ -1,6 +1,7 @@
 package desktop.reader
 
 import android.content.Context
+import android.content.res.Configuration
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -35,6 +36,7 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import chimahon.ocr.CropPresets
 import desktop.input.DesktopReaderInput
@@ -533,6 +535,7 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
             viewerContainer.removeAllViews()
             currentViewer = newViewer
             vm.onViewerLoaded(newViewer)
+            if (newViewer is PagerViewer) activity.setUpDoublePages(newViewer)
             if (vm.isOcrEnabled()) {
                 warmOcrResourcesAsync()
                 when (newViewer) {
@@ -545,6 +548,13 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
             frameTick++
         }
         onDispose { }
+    }
+
+    // Automatic page layout: follow the window between portrait and landscape.
+    val windowOrientation = LocalConfiguration.current.orientation
+    LaunchedEffect(windowOrientation) {
+        val config = (currentViewer as? PagerViewer)?.config ?: return@LaunchedEffect
+        if (config.autoDoublePages) activity.reloadChapters(windowOrientation == Configuration.ORIENTATION_LANDSCAPE)
     }
 
     // Collect ViewModel events continuously so rendezvous `eventChannel.send(...)`
@@ -827,7 +837,7 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
                 dualPageSplitEnabled = dualPageSplit,
                 doublePages = state.doublePages,
                 onClickChapterList = vm::openChapterListDialog,
-                onClickPageLayout = { vm.setDoublePages(!state.doublePages) },
+                onClickPageLayout = activity::togglePageLayout,
                 onClickShiftPage = activity::shiftDoublePages,
                 onCropReOcr = { startOcrRegionSelection() }.takeIf { vm.isOcrAllowedForCurrentManga() },
                 ocrEnabled = ocrEnabled,
