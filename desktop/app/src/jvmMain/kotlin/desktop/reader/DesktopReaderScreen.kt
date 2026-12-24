@@ -1176,7 +1176,10 @@ private class ReaderHost(
         val fittedPages = root.descendants.filterIsInstance<SubsamplingScaleImageView>()
             .filter { it.isReady && it.scale <= it.minScale }
             .associateWith { it.center }
+        val webtoon = getViewer() as? WebtoonViewer
+        webtoon?.recycler?.layoutParams?.height = ViewGroup.LayoutParams.MATCH_PARENT
         viewHost.layout(w, h)
+        webtoon?.config?.let { it.webtoonScaleTypeChangedListener?.invoke(it.webtoonScaleType) }
         fittedPages.forEach { (page, center) -> page.setScaleAndCenter(page.minScale, center) }
     }
 
