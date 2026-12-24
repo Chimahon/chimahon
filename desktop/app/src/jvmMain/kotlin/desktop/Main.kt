@@ -6,7 +6,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LocalContentColor
@@ -301,7 +303,15 @@ fun main(args: Array<String>) {
                                 ShowDesktopOnboarding(navigator)
                             }
                             Box(modifier = Modifier.fillMaxSize()) {
-                                DefaultNavigatorScreenTransition(navigator, Modifier.fillMaxSize())
+                                Column {
+                                    // Separate activities on Android, so without banners.
+                                    val isReaderOrPlayer = navigator.lastItem.let {
+                                        it is DesktopReaderVoyagerScreen || it is DesktopNovelVoyagerScreen ||
+                                            it is DesktopPlayerVoyagerScreen
+                                    }
+                                    if (!isReaderOrPlayer) desktop.ui.DesktopStateBanners(navigator)
+                                    DefaultNavigatorScreenTransition(navigator, Modifier.weight(1f).fillMaxWidth())
+                                }
                                 DesktopToastOverlay(modifier = Modifier.align(Alignment.BottomCenter))
                                 desktop.ui.DesktopNotificationOverlay(
                                     navigator = navigator,
