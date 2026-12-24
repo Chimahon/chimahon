@@ -36,8 +36,6 @@ import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
-import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
-import androidx.navigationevent.compose.rememberNavigationEventDispatcherOwner
 import cafe.adriel.voyager.navigator.Navigator
 import cafe.adriel.voyager.navigator.NavigatorDisposeBehavior
 import chimahon.novel.ui.reader.NovelReaderActivity
@@ -141,9 +139,7 @@ fun main(args: Array<String>) {
                 LocalResources provides app.resources,
                 LocalConfiguration provides liveConfig,
             ) {
-                val navigationEventOwner = rememberNavigationEventDispatcherOwner(parent = null)
                 CompositionLocalProvider(
-                    LocalNavigationEventDispatcherOwner provides navigationEventOwner,
                     // Desktop mouse targets: drop Material3's 48dp phone minimum
                     // a little, without touching density/font rasterization.
                     LocalMinimumInteractiveComponentSize provides 40.dp,
