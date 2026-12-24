@@ -63,11 +63,11 @@ class DesktopViewHost(val root: View) {
 
     private fun dispatchWheelRecursive(view: View, step: Int): Boolean {
         if (view.visibility != View.VISIBLE) return false
-        if (view is android.widget.ScrollView && view.canScrollVertically(0)) {
+        if (view is android.widget.ScrollView && view.canScrollVertically(step)) {
             view.scrollBy(0, step)
             return true
         }
-        if (view is android.widget.HorizontalScrollView && view.canScrollHorizontally(0)) {
+        if (view is android.widget.HorizontalScrollView && view.canScrollHorizontally(-step)) {
             view.scrollBy(-step, 0)
             return true
         }

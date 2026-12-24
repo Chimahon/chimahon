@@ -37,6 +37,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import eu.kanade.presentation.util.Screen
@@ -565,7 +567,20 @@ fun DesktopNovelReaderScreen(
         return
     }
 
-    Box(Modifier.fillMaxSize()) {
+    Box(
+        Modifier.fillMaxSize().pointerInput(Unit) {
+            awaitPointerEventScope {
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val change = event.changes.first()
+                    // Continuous mode consumes the event until the end of the chapter.
+                    if (event.type == PointerEventType.Scroll && !change.isConsumed && !isPopupActive) {
+                        readerViewModel?.bridge?.paginate(change.scrollDelta.y > 0)
+                    }
+                }
+            }
+        },
+    ) {
         ReaderScreen(
             book = currentBook,
             novelId = novelId,
