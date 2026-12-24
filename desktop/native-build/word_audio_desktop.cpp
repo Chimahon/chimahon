@@ -7,6 +7,8 @@
 #include <cstdio>
 #include <string>
 
+#include "jni_strings.hpp"
+
 namespace {
 
 struct DesktopAudioDb {
@@ -36,9 +38,7 @@ std::string takeDesktopPath(JNIEnv* env, jint fd) {
         return {};
     }
     if (!jPath) return {};
-    const char* utf = env->GetStringUTFChars(jPath, nullptr);
-    std::string out = utf ? std::string(utf) : std::string();
-    if (utf) env->ReleaseStringUTFChars(jPath, utf);
+    std::string out = jni_strings::to_utf8(env, jPath);
     env->DeleteLocalRef(jPath);
     return out;
 }
@@ -48,9 +48,8 @@ bool isSafeSourceChar(char c) {
            (c >= '0' && c <= '9') || c == '_' || c == '-';
 }
 
-std::string buildOrderClause(const char* order) {
+std::string buildOrderClause(const std::string& list) {
     std::string orderClause = "CASE source ";
-    std::string list(order ? order : "");
     int idx = 0;
     size_t start = 0;
     while (start <= list.size()) {
@@ -178,13 +177,13 @@ Java_chimahon_audio_WordAudioDatabase_nativeFindEntries(
         return nullptr;
     }
 
-    const char* term = jTerm ? env->GetStringUTFChars(jTerm, nullptr) : "";
-    const char* read = jReading ? env->GetStringUTFChars(jReading, nullptr) : "";
-    const char* order = jSourceOrder ? env->GetStringUTFChars(jSourceOrder, nullptr) : "";
+    const std::string term = jTerm ? jni_strings::to_utf8(env, jTerm) : "";
+    const std::string read = jReading ? jni_strings::to_utf8(env, jReading) : "";
+    const std::string order = jSourceOrder ? jni_strings::to_utf8(env, jSourceOrder) : "";
 
     std::string orderClause = buildOrderClause(order);
     std::string sql;
-    if (read[0] == '\0') {
+    if (read.empty()) {
         sql = "SELECT file, source, speaker, display, reading, expression "
               "FROM entries WHERE expression = ? "
               "ORDER BY " + orderClause + " LIMIT 1";
@@ -197,16 +196,16 @@ Java_chimahon_audio_WordAudioDatabase_nativeFindEntries(
     jobjectArray result = env->NewObjectArray(1, entryCls, nullptr);
     sqlite3_stmt* stmt = nullptr;
     if (result && sqlite3_prepare_v2(handle->db, sql.c_str(), -1, &stmt, nullptr) == SQLITE_OK) {
-        sqlite3_bind_text(stmt, 1, term, -1, SQLITE_TRANSIENT);
-        if (read[0] != '\0') {
-            sqlite3_bind_text(stmt, 2, read, -1, SQLITE_TRANSIENT);
-            sqlite3_bind_text(stmt, 3, read, -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 1, term.c_str(), -1, SQLITE_TRANSIENT);
+        if (!read.empty()) {
+            sqlite3_bind_text(stmt, 2, read.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(stmt, 3, read.c_str(), -1, SQLITE_TRANSIENT);
         }
         if (sqlite3_step(stmt) == SQLITE_ROW) {
             auto js = [&](int col, bool allowNull) -> jstring {
                 const unsigned char* v = sqlite3_column_text(stmt, col);
                 if (!v && allowNull) return nullptr;
-                return env->NewStringUTF(v ? reinterpret_cast<const char*>(v) : "");
+                return jni_strings::new_string(env, v ? reinterpret_cast<const char*>(v) : "");
             };
             jobject obj = env->NewObject(
                 entryCls,
@@ -226,9 +225,6 @@ Java_chimahon_audio_WordAudioDatabase_nativeFindEntries(
         sqlite3_finalize(stmt);
     }
 
-    if (jTerm && term) env->ReleaseStringUTFChars(jTerm, term);
-    if (jReading && read) env->ReleaseStringUTFChars(jReading, read);
-    if (jSourceOrder && order) env->ReleaseStringUTFChars(jSourceOrder, order);
     env->DeleteLocalRef(entryCls);
     return result;
 }
@@ -244,8 +240,8 @@ Java_chimahon_audio_WordAudioDatabase_nativeGetAudioData(
     DesktopAudioDb* handle = asHandle(h);
     if (!handle || !handle->db) return nullptr;
 
-    const char* file = jFile ? env->GetStringUTFChars(jFile, nullptr) : "";
-    const char* src = jSource ? env->GetStringUTFChars(jSource, nullptr) : "";
+    const std::string file = jFile ? jni_strings::to_utf8(env, jFile) : "";
+    const std::string src = jSource ? jni_strings::to_utf8(env, jSource) : "";
 
     jbyteArray out = nullptr;
     sqlite3_stmt* stmt = nullptr;
@@ -255,8 +251,8 @@ Java_chimahon_audio_WordAudioDatabase_nativeGetAudioData(
             -1,
             &stmt,
             nullptr) == SQLITE_OK) {
-        sqlite3_bind_text(stmt, 1, file, -1, SQLITE_TRANSIENT);
-        sqlite3_bind_text(stmt, 2, src, -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 1, file.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 2, src.c_str(), -1, SQLITE_TRANSIENT);
         if (sqlite3_step(stmt) == SQLITE_ROW) {
             const void* blob = sqlite3_column_blob(stmt, 0);
             int n = sqlite3_column_bytes(stmt, 0);
@@ -270,7 +266,5 @@ Java_chimahon_audio_WordAudioDatabase_nativeGetAudioData(
         sqlite3_finalize(stmt);
     }
 
-    if (jFile && file) env->ReleaseStringUTFChars(jFile, file);
-    if (jSource && src) env->ReleaseStringUTFChars(jSource, src);
     return out;
 }
