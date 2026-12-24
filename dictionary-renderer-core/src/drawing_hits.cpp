@@ -439,18 +439,25 @@ int dc_range_rects(dc_drawing_plan *plan, uint32_t source, uint32_t start_offset
 }
 
 int dc_body_characters(dc_drawing_plan *plan, uint32_t source, float **characters, size_t *count) {
+    constexpr size_t floats_per_character = 7;
     if (characters)
         *characters = nullptr;
     if (count)
         *count = 0;
     if (!plan || !characters || !count)
-        return 1;
+        return DC_BODY_ERROR;
     const auto view = dc_drawing_plan_view(plan);
     if (source >= view.source_count || !view.text)
-        return 0;
+        return DC_BODY_EMPTY;
     const auto &item = view.sources[source];
-    std::vector<float> out;
-    out.reserve(static_cast<size_t>(item.hit_count) * 7);
+    if (!item.hit_count)
+        return DC_BODY_EMPTY;
+    // Each hit produces at most one record. Write directly to the caller-owned buffer.
+    constexpr size_t bytes_per_character = floats_per_character * sizeof(float);
+    auto *storage = static_cast<float *>(std::calloc(item.hit_count, bytes_per_character));
+    if (!storage)
+        return DC_BODY_ERROR;
+    size_t written = 0;
     for (uint32_t i = item.first_hit; i < item.first_hit + item.hit_count; ++i) {
         const auto &hit = view.hits[i];
         const int64_t context = body_context(view, source, hit.offset);
@@ -459,18 +466,19 @@ int dc_body_characters(dc_drawing_plan *plan, uint32_t source, float **character
         uint32_t code_point = view.text[hit.offset];
         if (next_char_offset(view.text, view.text_count, hit.offset) == hit.offset + 2)
             code_point = 0x10000 + ((code_point - 0xD800) << 10) + (view.text[hit.offset + 1] - 0xDC00);
-        out.insert(out.end(), {static_cast<float>(hit.offset), static_cast<float>(code_point),
-                               static_cast<float>(context), hit.x, hit.y, hit.width, hit.height});
+        const float record[] = {static_cast<float>(hit.offset), static_cast<float>(code_point),
+                                static_cast<float>(context), hit.x, hit.y, hit.width, hit.height};
+        static_assert(sizeof(record) == bytes_per_character);
+        std::memcpy(storage + written, record, sizeof(record));
+        written += floats_per_character;
     }
-    if (out.empty())
-        return 0;
-    auto *storage = static_cast<float *>(std::malloc(out.size() * sizeof(float)));
-    if (!storage)
-        return 1;
-    std::memcpy(storage, out.data(), out.size() * sizeof(float));
+    if (!written) {
+        std::free(storage);
+        return DC_BODY_EMPTY;
+    }
     *characters = storage;
-    *count = out.size();
-    return 1;
+    *count = written;
+    return DC_BODY_OK;
 }
 
 int dc_range_text(dc_drawing_plan *plan, uint32_t source, uint32_t start_offset,

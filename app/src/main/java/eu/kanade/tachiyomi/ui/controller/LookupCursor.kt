@@ -11,6 +11,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.time.Duration.Companion.hours
 
 /** A surface whose text the cursor can walk through. */
 interface TextCursorTarget {
@@ -125,6 +126,9 @@ class LookupCursor(
     /** To be called when the popup is closed, which a lookup on its way would open again. */
     fun cancelLookup() {
         lookupJob?.cancel()
+        // A pending page turn can still land after the popup was closed.
+        val pending = landing ?: return
+        if (pending.lookup) landing = Landing(place = pending.place)
     }
 
     /** To be called when the reader itself turns a page without text, over which the cursor is waiting. */
@@ -237,9 +241,14 @@ class LookupCursor(
             CursorStart.FIRST_CHARACTER -> 0
             CursorStart.MIDDLE_CHARACTER -> onScreen.size / 2
             CursorStart.ESTIMATED -> {
-                val speed = charsPerHour().takeIf { it > 0 } ?: preferences.fallbackCharsPerHour().get()
-                val read = target()?.progress?.let { it * onScreen.size } ?: (speed * timer.elapsedMs / 3_600_000f)
-                read.toInt()
+                val progress = target()?.progress
+                if (progress != null) {
+                    (progress * onScreen.size).toInt()
+                } else {
+                    val speed = charsPerHour().takeIf { it > 0 } ?: preferences.fallbackCharsPerHour().get()
+                    val elapsedHours = timer.elapsedMs.toDouble() / 1.hours.inWholeMilliseconds
+                    (speed * elapsedHours).toInt()
+                }
             }
         }
         landing = null

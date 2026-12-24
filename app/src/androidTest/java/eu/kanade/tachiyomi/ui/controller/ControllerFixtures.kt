@@ -25,7 +25,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import org.junit.rules.ExternalResource
+import org.junit.rules.TestRule
+import org.junit.runner.Description
+import org.junit.runners.model.MultipleFailureException
+import org.junit.runners.model.Statement
 import tachiyomi.core.common.preference.Preference
 import tachiyomi.domain.chapter.model.Chapter
 import tachiyomi.domain.chapter.repository.ChapterRepository
@@ -44,7 +47,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 /** A small book, manga, video and dictionary. Afterwards, the app is as it was before the test. */
-class ControllerFixtures : ExternalResource() {
+class ControllerFixtures : TestRule {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val context = instrumentation.targetContext
     private val folder = File(context.getExternalFilesDir(null), NAME)
@@ -55,7 +58,24 @@ class ControllerFixtures : ExternalResource() {
     /** The fields of the cards that were sent to Anki. They do not get further than this. */
     val cards = CopyOnWriteArrayList<Map<String, String>>()
 
-    override fun before() {
+    // ExternalResource skips after() if setup fails, even if preferences were already changed.
+    override fun apply(base: Statement, description: Description) = object : Statement() {
+        override fun evaluate() {
+            val failures = mutableListOf<Throwable>()
+            runCatching {
+                setUp()
+                base.evaluate()
+            }.onFailure(failures::add)
+            while (undo.isNotEmpty()) {
+                runCatching(undo.removeFirst()).onFailure(failures::add)
+            }
+            MultipleFailureException.assertEmpty(failures)
+        }
+    }
+
+    private fun setUp() {
+        // Flush restored settings before instrumentation kills the process.
+        undo.addFirst { check(PreferenceManager.getDefaultSharedPreferences(context).edit().commit()) }
         folder.deleteRecursively()
         folder.mkdirs()
         undo.addFirst { folder.deleteRecursively() }
@@ -106,12 +126,6 @@ class ControllerFixtures : ExternalResource() {
         addDictionary(SECOND, "本を" to definition('三'))
     }
 
-    override fun after() {
-        undo.forEach { it() }
-        // The process is killed after the last test, with the settings not written yet.
-        PreferenceManager.getDefaultSharedPreferences(context).edit().commit()
-    }
-
     private fun <T> Preference<T>.use(value: T) {
         val old = if (isSet()) get() else null
         undo.addFirst { if (old == null) delete() else set(old) }
@@ -152,11 +166,11 @@ class ControllerFixtures : ExternalResource() {
         val dictionaries = File(context.getExternalFilesDir(null), "dictionaries").apply { mkdirs() }
         val report =
             DictionaryCommitter.commit(imported.listFiles()!!.single(), dictionaries, title, result.detectedTypes())
-        Injekt.get<DictionaryRepository>().invalidateSession()
         undo.addFirst {
             report.writtenDir.deleteRecursively()
             Injekt.get<DictionaryRepository>().invalidateSession()
         }
+        Injekt.get<DictionaryRepository>().invalidateSession()
     }
 
     /** Two chapters. Returns the folder it was imported to. */
@@ -201,9 +215,9 @@ class ControllerFixtures : ExternalResource() {
     fun manga(): Pair<Long, Long> = runBlocking {
         val storage = Injekt.get<StoragePreferences>().baseStorageDirectory()
         storage.use(folder.toUri().toString())
-        withTimeout(5_000) {
+        withTimeout(STORAGE_TIMEOUT_MS) {
             while (Injekt.get<StorageManager>().getLocalSourceDirectory()?.filePath?.startsWith(folder.path) != true) {
-                delay(50)
+                delay(STORAGE_POLL_INTERVAL_MS)
             }
         }
         val pages = listOf(
@@ -265,6 +279,8 @@ class ControllerFixtures : ExternalResource() {
     }
 
     private companion object {
+        const val STORAGE_TIMEOUT_MS = 5_000L
+        const val STORAGE_POLL_INTERVAL_MS = 50L
         const val NAME = "ControllerTest"
         const val SECOND = "$NAME 2"
     }

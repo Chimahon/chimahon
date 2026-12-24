@@ -313,7 +313,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
                     else -> Situation.READER_PLAYER
                 }
             },
-            perform = ::performControllerAction,
+            perform = { action, direction, _ -> performControllerAction(action, direction) },
         )
     }
 

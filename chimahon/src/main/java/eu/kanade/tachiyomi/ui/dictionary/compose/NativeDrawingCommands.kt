@@ -6,6 +6,18 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
 
+/** Float record from dc_body_characters. Offsets are UTF-16 units within the drawing. */
+private object BodyCharacter {
+    const val STRIDE = 7
+    const val OFFSET = 0
+    const val CODE_POINT = 1
+    const val CONTEXT = 2
+    const val X = 3
+    const val Y = 4
+    const val WIDTH = 5
+    const val HEIGHT = 6
+}
+
 /** Immutable native-generated commands; hit testing, selection and text are native too. */
 internal class NativeCommandSurface(
     private val drawing: NativePortableDrawing,
@@ -98,12 +110,19 @@ internal class NativeCommandSurface(
     /** The characters to stand on, as part of the [surface]th text of a document. */
     fun characters(surface: Int): List<NativeGlossaryCharacter> {
         val flat = drawing.bodyCharacters(source)
-        return (0 until flat.size / 7).map { index ->
-            fun value(at: Int) = flat[index * 7 + at]
-            val left = x + value(3) * scale
-            val top = y + value(4) * scale
-            NativeGlossaryCharacter(surface, offset = value(0).toInt(), codePoint = value(1).toInt(),
-                run = value(2).toInt(), bounds = RectF(left, top, left + value(5) * scale, top + value(6) * scale))
+        return List(flat.size / BodyCharacter.STRIDE) { index ->
+            val base = index * BodyCharacter.STRIDE
+            val left = x + flat[base + BodyCharacter.X] * scale
+            val top = y + flat[base + BodyCharacter.Y] * scale
+            val right = left + flat[base + BodyCharacter.WIDTH] * scale
+            val bottom = top + flat[base + BodyCharacter.HEIGHT] * scale
+            NativeGlossaryCharacter(
+                surface,
+                offset = flat[base + BodyCharacter.OFFSET].toInt(),
+                codePoint = flat[base + BodyCharacter.CODE_POINT].toInt(),
+                run = flat[base + BodyCharacter.CONTEXT].toInt(),
+                bounds = RectF(left, top, right, bottom),
+            )
         }.sortedBy { it.offset }
     }
 

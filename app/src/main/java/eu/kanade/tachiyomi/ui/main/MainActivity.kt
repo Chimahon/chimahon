@@ -191,7 +191,7 @@ class MainActivity : BaseActivity() {
         ControllerInput(
             preferences = Injekt.get(),
             situation = { Situation.APP.takeUnless { isTyping } },
-            perform = { action, _ ->
+            perform = { action, _, _ ->
                 when (action) {
                     ControllerAction.TAB_PREV -> HomeScreen.cycleTab(forward = false)
                     ControllerAction.TAB_NEXT -> HomeScreen.cycleTab(forward = true)

@@ -11,7 +11,8 @@ import androidx.core.os.postDelayed
  *
  * @param situation the current top situation, or null to leave keys alone
  * @param inMenu whether a menu is open over the page, so that buttons without another use navigate in it
- * @param perform runs an action. If it returns false because the action does not apply right now,
+ * @param perform runs an action with its direction and the original key code if it can still fall through.
+ * If it returns false because the action does not apply right now,
  * the button falls back to the next action it is bound to.
  */
 class ControllerInput(
@@ -19,7 +20,7 @@ class ControllerInput(
     private val host: Host = Host.READER,
     private val inMenu: () -> Boolean = { false },
     internal val situation: () -> Situation?,
-    private val perform: (ControllerAction, Direction?) -> Boolean,
+    private val perform: (action: ControllerAction, direction: Direction?, passThroughKeyCode: Int?) -> Boolean,
 ) {
     /** A button that is down, with the bindings from when it went down: its action may change the situation. */
     private class Held(val keyCode: Int, val downAt: Long, val situation: Situation, bound: List<BoundAction>) {
@@ -28,7 +29,8 @@ class ControllerInput(
         val hold = own.firstOrNull { it.trigger.type == TriggerType.HOLD }
 
         /** With a hold or combo too, a press has to wait for the release to know it was only a tap. */
-        val waits = taps.size < own.size || taps.firstOrNull()?.trigger?.type == TriggerType.RELEASE
+        val waits = hold != null || own.any { it.trigger.type == TriggerType.COMBO } ||
+            taps.firstOrNull()?.trigger?.type == TriggerType.RELEASE
 
         /** Set once the button has done its job, so that the release does nothing more. */
         var spent = false
@@ -76,7 +78,7 @@ class ControllerInput(
         if (combo != null) {
             combo.trigger.inputs.forEach { held[it]?.spent = true }
             key.spent = true
-            perform(combo.action, null)
+            perform(combo.action, null, null)
         } else if (key.waits) {
             key.hold?.takeIf { it.fireOn() == HoldFireOn.THRESHOLD }?.let { hold ->
                 handler.postDelayed(hold.holdMs()) {
@@ -104,14 +106,16 @@ class ControllerInput(
     private fun release(key: Held, time: Long): Boolean {
         val hold = key.hold?.takeIf { time - key.downAt >= it.holdMs() }
         val used = if (hold != null) run(hold, key) else key.taps.any { run(it, key) }
-        // The viewers turn pages when a D-pad key comes up.
         return used || KeyEvent.isGamepadButton(key.keyCode)
     }
 
     private fun run(bound: BoundAction, key: Held): Boolean {
         val (action, trigger) = bound
         val input = trigger.inputs.indexOf(key.keyCode)
-        return perform(action, if (action.directional) Direction.entries.getOrNull(input) else null)
+        val direction = if (action.directional) Direction.entries.getOrNull(input) else null
+        // Holds can fire on a timer, outside dispatch of the original event.
+        val consumed = trigger.type == TriggerType.HOLD || KeyEvent.isGamepadButton(key.keyCode)
+        return perform(action, direction, if (consumed) null else key.keyCode)
     }
 
     private fun BoundAction.holdMs() = (trigger.holdMs ?: preferences.holdMs().get()).toLong()

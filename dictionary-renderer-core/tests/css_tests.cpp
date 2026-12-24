@@ -1,4 +1,6 @@
 #include "styled_document.h"
+#include "drawing_plan.h"
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <memory>
@@ -78,6 +80,35 @@ struct Document {
             throw std::runtime_error(std::string(content) + " unexpected font size " + std::to_string(actual));
     }
 };
+
+void body_characters() {
+    float *characters = nullptr;
+    size_t count = 1;
+    if (dc_body_characters(nullptr, 0, &characters, &count) != DC_BODY_ERROR || characters || count)
+        throw std::runtime_error("Invalid plan must report an error and clear the output");
+
+    Document d("", {"ab"});
+    constexpr float width = 100;
+    dc_drawing_plan *raw = nullptr;
+    dc_error error{};
+    if (dc_drawing_begin(d.doc.get(), &width, 1, 0, 0, &raw, &error))
+        throw std::runtime_error(error.message);
+    std::unique_ptr<dc_drawing_plan, decltype(&dc_drawing_plan_destroy)> plan(raw, dc_drawing_plan_destroy);
+    const auto view = dc_drawing_plan_view(raw);
+    std::fill_n(view.metrics, view.request_count, dc_run_metrics{-12, 4, 12, 4});
+    std::fill_n(view.advances, view.text_count, 8.f);
+    if (dc_drawing_finish(raw, &error))
+        throw std::runtime_error(error.message);
+
+    if (dc_body_characters(raw, 1, &characters, &count) != DC_BODY_EMPTY || characters || count)
+        throw std::runtime_error("Absent source must yield an empty result");
+    const int status = dc_body_characters(raw, 0, &characters, &count);
+    std::unique_ptr<float, decltype(&dc_selection_rects_destroy)> buffer(characters, dc_selection_rects_destroy);
+    constexpr size_t stride = 7;
+    if (status != DC_BODY_OK || !characters || count != 2 * stride ||
+        characters[1] != 'a' || characters[stride + 1] != 'b')
+        throw std::runtime_error("Expected one record per character in reading order");
+}
 
 void media_and_reuse() {
     constexpr auto css = R"CSS(
@@ -239,6 +270,7 @@ void inline_box_whitespace() {
 }
 
 int main() try {
+    body_characters();
     media_and_reuse();
     spacing_and_borders();
     inheritance();

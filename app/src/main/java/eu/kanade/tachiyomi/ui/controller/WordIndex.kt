@@ -122,7 +122,10 @@ class WordIndex(private val glyphs: List<CursorGlyph>, private val finder: WordF
         part.filterTo(breaks) { breaker.isBoundary(offsets[it - start]) }
         fun isPunctuation(at: Int) = at in breaks && !isWord(at)
         val starts = part.filter { it == start || isPunctuation(it) || isPunctuation(it - 1) }
-        starts.zip(starts.drop(1) + end) { from, to -> (from until to).associateWithTo(runs) { from until to } }
+        for ((from, to) in (starts + end).zipWithNext()) {
+            val run = from until to
+            for (i in run) runs[i] = run
+        }
         runs.getValue(index)
     }
 

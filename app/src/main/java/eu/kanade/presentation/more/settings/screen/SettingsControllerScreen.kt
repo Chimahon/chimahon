@@ -19,6 +19,13 @@ import tachiyomi.presentation.core.util.collectAsState
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 
+private val POPUP_SCROLL_PERCENT = 10..100 step 5
+private val HOLD_RANGE_MS = 200..1_000 step 50
+private val READING_SPEED_CHARS_PER_HOUR = 1_000..30_000 step 1_000
+
+// Compose counts only the selectable positions between the endpoints.
+private val IntProgression.sliderSteps get() = count() - 2
+
 object SettingsControllerScreen : SearchableSettings {
 
     @ReadOnlyComposable
@@ -59,16 +66,16 @@ object SettingsControllerScreen : SearchableSettings {
                     title = stringResource(KMR.strings.pref_controller_popup_scroll),
                     subtitle = stringResource(KMR.strings.pref_controller_popup_scroll_summary),
                     valueString = "$scrollPercent%",
-                    valueRange = 10..100 step 5,
-                    steps = 17,
+                    valueRange = POPUP_SCROLL_PERCENT,
+                    steps = POPUP_SCROLL_PERCENT.sliderSteps,
                     onValueChanged = { preferences.popupScrollPercent().set(it) },
                 ),
                 Preference.PreferenceItem.SliderPreference(
                     value = holdMs,
                     title = stringResource(KMR.strings.pref_controller_hold_ms),
                     valueString = "$holdMs ms",
-                    valueRange = 200..1000 step 50,
-                    steps = 15,
+                    valueRange = HOLD_RANGE_MS,
+                    steps = HOLD_RANGE_MS.sliderSteps,
                     onValueChanged = { preferences.holdMs().set(it) },
                 ),
                 Preference.PreferenceItem.ListPreference(
@@ -122,8 +129,8 @@ object SettingsControllerScreen : SearchableSettings {
                     title = stringResource(KMR.strings.pref_controller_fallback_speed),
                     subtitle = stringResource(KMR.strings.pref_controller_fallback_speed_summary),
                     valueString = charsPerHour.toString(),
-                    valueRange = 1000..30000 step 1000,
-                    steps = 28,
+                    valueRange = READING_SPEED_CHARS_PER_HOUR,
+                    steps = READING_SPEED_CHARS_PER_HOUR.sliderSteps,
                     enabled = start == CursorStart.ESTIMATED,
                     onValueChanged = { preferences.fallbackCharsPerHour().set(it) },
                 ),

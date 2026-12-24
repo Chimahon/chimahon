@@ -1106,6 +1106,7 @@ Java_chimahon_nativeepub_NativeEpub_caretAt(JNIEnv*, jclass, jlong handle, jint 
 // previous one or 2 if a paragraph starts, then x, y, w, h.
 JNIEXPORT jfloatArray JNICALL
 Java_chimahon_nativeepub_NativeEpub_glyphs(JNIEnv* env, jclass, jlong handle, jint page) {
+  constexpr double kContinue = 0, kRunStart = 1, kParagraphStart = 2;
   try {
     auto* doc = from_doc(handle);
     if (page < 0 || page >= doc->pages) return env->NewFloatArray(0);
@@ -1122,8 +1123,8 @@ Java_chimahon_nativeepub_NativeEpub_glyphs(JNIEnv* env, jclass, jlong handle, ji
       const bool starts_run = !at_ruby && previous && previous->source_end != f.source_begin;
       std::size_t length = 1;
       const char32_t code_point = epub::decode_utf8_at(f.text, 0, length);
-      for (const double value : {double(f.source_begin), double(code_point),
-                                 starts_block ? 2.0 : starts_run ? 1.0 : 0.0,
+      const double boundary = starts_block ? kParagraphStart : starts_run ? kRunStart : kContinue;
+      for (const double value : {double(f.source_begin), double(code_point), boundary,
                                  f.bounds.x, f.bounds.y, f.bounds.width, f.bounds.height}) {
         values.push_back(jfloat(value));
       }

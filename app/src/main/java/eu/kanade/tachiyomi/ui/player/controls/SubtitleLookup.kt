@@ -10,11 +10,11 @@ import eu.kanade.tachiyomi.ui.player.PlayerViewModel
 import eu.kanade.tachiyomi.ui.player.Sheets
 
 /** The dictionary popup for subtitles. The video is paused while it is open. */
-class SubtitleLookup(private val viewModel: PlayerViewModel) {
+class SubtitleLookup(private val viewModel: PlayerViewModel, private val cancelLookup: () -> Unit) {
     var request by mutableStateOf<SubtitleLookupRequest?>(null)
         private set
     var popupControls: PopupControls? = null
-    private var wasPlayerAlreadyPause = false
+    private var wasAlreadyPaused = false
 
     /** Does nothing while something else than [panel] is open, or if it shows [new] already. */
     fun open(new: SubtitleLookupRequest, panel: Panels = Panels.None) {
@@ -26,7 +26,7 @@ class SubtitleLookup(private val viewModel: PlayerViewModel) {
         ) {
             return
         }
-        if (request == null) wasPlayerAlreadyPause = viewModel.paused.value
+        if (request == null) wasAlreadyPaused = viewModel.paused.value
         viewModel.pause()
         request = new
     }
@@ -41,8 +41,9 @@ class SubtitleLookup(private val viewModel: PlayerViewModel) {
     }
 
     fun dismiss() {
+        cancelLookup()
         request = null
-        if (!wasPlayerAlreadyPause) viewModel.unpause()
+        if (!wasAlreadyPaused) viewModel.unpause()
     }
 }
 

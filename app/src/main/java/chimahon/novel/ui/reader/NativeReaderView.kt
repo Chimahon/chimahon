@@ -61,6 +61,21 @@ import java.io.File
 import java.nio.ByteBuffer
 import kotlin.math.abs
 
+/** Float record returned by [NativeEpub.glyphs]. The boundary also marks paragraph starts. */
+private object EpubGlyph {
+    const val STRIDE = 7
+    const val SOURCE_OFFSET = 0
+    const val CODE_POINT = 1
+    const val BOUNDARY = 2
+    const val X = 3
+    const val Y = 4
+    const val WIDTH = 5
+    const val HEIGHT = 6
+
+    const val CONTINUATION = 0f
+    const val PARAGRAPH_START = 2f
+}
+
 // â”€â”€â”€ The native alternative to ReaderWebView â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 //
 // Callback surface of the reader bridge (commands in, lookup / image
@@ -2552,21 +2567,25 @@ private class NativeReaderSession(private val appContext: Context) {
             var afterSpace = false
             var startsParagraph = false
             return buildList {
-                for (i in raw.indices step 7) {
-                    val codePoint = raw[i + 1].toInt()
+                for (i in raw.indices step EpubGlyph.STRIDE) {
+                    val codePoint = raw[i + EpubGlyph.CODE_POINT].toInt()
+                    val boundary = raw[i + EpubGlyph.BOUNDARY]
                     // Often on the space that indents the paragraph.
-                    if (raw[i + 2] == 2f) startsParagraph = true
+                    if (boundary == EpubGlyph.PARAGRAPH_START) startsParagraph = true
                     if (Character.isWhitespace(codePoint)) {
                         afterSpace = true
                         continue
                     }
                     add(
                         CursorGlyph(
-                            id = loadedSpine to raw[i],
+                            id = loadedSpine to raw[i + EpubGlyph.SOURCE_OFFSET],
                             codePoint = codePoint,
-                            rect = Rect(Offset(raw[i + 3], raw[i + 4]), Size(raw[i + 5], raw[i + 6])),
+                            rect = Rect(
+                                Offset(raw[i + EpubGlyph.X], raw[i + EpubGlyph.Y]),
+                                Size(raw[i + EpubGlyph.WIDTH], raw[i + EpubGlyph.HEIGHT]),
+                            ),
                             vertical = vertical,
-                            startsRun = afterSpace || raw[i + 2] != 0f,
+                            startsRun = afterSpace || boundary != EpubGlyph.CONTINUATION,
                             startsParagraph = startsParagraph,
                         ),
                     )

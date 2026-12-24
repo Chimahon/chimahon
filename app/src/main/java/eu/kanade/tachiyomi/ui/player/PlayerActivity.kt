@@ -123,7 +123,6 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withContext
 import logcat.LogPriority
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.core.common.util.lang.launchIO
@@ -1259,7 +1258,7 @@ class PlayerActivity : BaseActivity() {
 
     private val controllerPreferences: ControllerPreferences by injectLazy()
 
-    private val subtitleLookup by lazy { SubtitleLookup(viewModel) }
+    private val subtitleLookup: SubtitleLookup by lazy { SubtitleLookup(viewModel) { cursor.cancelLookup() } }
 
     internal val cursor by lazy {
         val target = SubtitleCursorTarget(player, viewModel, subtitleLookup)
@@ -1284,11 +1283,6 @@ class PlayerActivity : BaseActivity() {
 
     @Composable
     private fun SubtitleCursor() {
-        val anime by viewModel.currentAnime.collectAsState()
-        LaunchedEffect(anime) {
-            // Opens the dictionaries, so that the first word does not have to wait for them.
-            if (controllerPreferences.enabled().get()) withContext(Dispatchers.IO) { wordFinder().matchLength("a", 1) }
-        }
         val paused by viewModel.paused.collectAsState()
         val subtitlesVisible by viewModel.subtitlesVisible.collectAsState()
         val sheet by viewModel.sheetShown.collectAsState()
@@ -1323,16 +1317,13 @@ class PlayerActivity : BaseActivity() {
                     else -> Situation.READER_PLAYER
                 }
             },
-            perform = ::performControllerAction,
+            perform = { action, direction, _ -> performControllerAction(action, direction) },
         )
     }
 
     private fun performControllerAction(action: ControllerAction, direction: Direction?): Boolean {
         val popupVisible = subtitleLookup.request != null
-        if (popupVisible && subtitleLookup.popupControls.performOrIgnore(action, direction)) {
-            if (subtitleLookup.request == null) cursor.cancelLookup()
-            return true
-        }
+        if (popupVisible && subtitleLookup.popupControls.performOrIgnore(action, direction)) return true
         if (!menuShown && cursor.perform(action, direction)) return true
         when (action) {
             ControllerAction.PLAYER_PLAY_PAUSE, ControllerAction.PLAYER_CLOSE_AND_RESUME -> {

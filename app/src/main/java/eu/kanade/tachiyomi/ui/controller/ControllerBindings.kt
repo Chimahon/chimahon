@@ -5,11 +5,11 @@ import dev.icerock.moko.resources.StringResource
 import kotlinx.serialization.Serializable
 import tachiyomi.i18n.kmk.KMR
 
-enum class Direction(val titleRes: StringResource) {
-    UP(KMR.strings.pref_controller_up),
-    DOWN(KMR.strings.pref_controller_down),
-    LEFT(KMR.strings.pref_controller_left),
-    RIGHT(KMR.strings.pref_controller_right),
+enum class Direction(val titleRes: StringResource, val dpadKeyCode: Int) {
+    UP(KMR.strings.pref_controller_up, KeyEvent.KEYCODE_DPAD_UP),
+    DOWN(KMR.strings.pref_controller_down, KeyEvent.KEYCODE_DPAD_DOWN),
+    LEFT(KMR.strings.pref_controller_left, KeyEvent.KEYCODE_DPAD_LEFT),
+    RIGHT(KMR.strings.pref_controller_right, KeyEvent.KEYCODE_DPAD_RIGHT),
     ;
 
     /** Whether it follows the reading order, which runs down and to one side. */
@@ -192,12 +192,7 @@ fun Situation.actions(): Map<Situation, List<ControllerAction>> {
 
 private fun press(vararg keys: Int) = Trigger(keys.toList())
 
-private val dpad = press(
-    KeyEvent.KEYCODE_DPAD_UP,
-    KeyEvent.KEYCODE_DPAD_DOWN,
-    KeyEvent.KEYCODE_DPAD_LEFT,
-    KeyEvent.KEYCODE_DPAD_RIGHT,
-)
+private val dpad = Trigger(Direction.entries.map { it.dpadKeyCode })
 
 /**
  * Laid out for the 8BitDo Micro: no sticks, and no holds on the keys used most. Of the parents' actions,

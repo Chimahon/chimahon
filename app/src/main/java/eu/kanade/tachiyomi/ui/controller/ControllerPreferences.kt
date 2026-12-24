@@ -6,6 +6,10 @@ import tachiyomi.core.common.preference.PreferenceStore
 import tachiyomi.core.common.preference.getEnum
 import tachiyomi.i18n.kmk.KMR
 
+private const val DEFAULT_CHARS_PER_HOUR = 6_000
+private const val DEFAULT_POPUP_SCROLL_PERCENT = 75
+private const val DEFAULT_HOLD_MS = 400
+
 enum class CursorStyle(val titleRes: StringResource) {
     HIGHLIGHT(KMR.strings.pref_controller_cursor_highlight),
     UNDERLINE(KMR.strings.pref_controller_cursor_underline),
@@ -35,13 +39,15 @@ class ControllerPreferences(private val preferenceStore: PreferenceStore) {
     fun cursorStart() = preferenceStore.getEnum("pref_controller_cursor_start", CursorStart.ESTIMATED)
 
     /** Reading speed for [CursorStart.ESTIMATED] until there are statistics to use. */
-    fun fallbackCharsPerHour() = preferenceStore.getInt("pref_controller_fallback_chars_per_hour", 6000)
+    fun fallbackCharsPerHour() =
+        preferenceStore.getInt("pref_controller_fallback_chars_per_hour", DEFAULT_CHARS_PER_HOUR)
 
     fun lookupWhileMoving() = preferenceStore.getBoolean("pref_controller_lookup_while_moving", true)
 
-    fun popupScrollPercent() = preferenceStore.getInt("pref_controller_popup_scroll_percent", 75)
+    fun popupScrollPercent() =
+        preferenceStore.getInt("pref_controller_popup_scroll_percent", DEFAULT_POPUP_SCROLL_PERCENT)
 
-    fun holdMs() = preferenceStore.getInt("pref_controller_hold_ms", 400)
+    fun holdMs() = preferenceStore.getInt("pref_controller_hold_ms", DEFAULT_HOLD_MS)
 
     fun holdFireOn() = preferenceStore.getEnum("pref_controller_hold_fire_on", HoldFireOn.THRESHOLD)
 

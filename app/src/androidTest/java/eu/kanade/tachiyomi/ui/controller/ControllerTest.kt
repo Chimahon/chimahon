@@ -74,7 +74,7 @@ class ControllerTest {
         eventually(second) { glyph() }
         fixtures.preferences.cursorTurnsPages().set(false)
         press(UP)
-        SystemClock.sleep(500)
+        SystemClock.sleep(PAGE_TURN_SETTLE_MS)
         assertEquals(second, onMain { glyph() })
 
         press(B)
@@ -110,7 +110,7 @@ class ControllerTest {
 
             // Back over the start of a page, which the popup survives.
             press(R1)
-            poll(200) { (onMain { cursor.glyph?.codePoint?.toChar() } == '図').also { if (!it) press(R2) } }
+            poll(INPUT_RETRY_MS) { (onMain { cursor.glyph?.codePoint?.toChar() } == '図').also { if (!it) press(R2) } }
             press(A)
             isIn(Situation.DICTIONARY_POPUP)
             repeat(20) { press(UP) }
@@ -224,7 +224,7 @@ class ControllerTest {
             eventually(true) { offset() > 5 }
             send(KeyEvent.ACTION_UP, DOWN)
             val stopped = onMain { offset() }
-            SystemClock.sleep(500)
+            SystemClock.sleep(REPEAT_SETTLE_MS)
             assertEquals(stopped, onMain { offset() })
 
             send(KeyEvent.ACTION_DOWN, R2)
@@ -252,7 +252,7 @@ class ControllerTest {
             }
             enter(Situation.LOOKUP_CURSOR, A)
             press(B)
-            SystemClock.sleep(1_000)
+            SystemClock.sleep(READING_SAMPLE_MS)
             val before = start()
             assertEquals(true, before >= 100)
             // The time on another page does not count.
@@ -316,6 +316,25 @@ class ControllerTest {
     }
 
     @Test
+    fun remappedDirectionTurnsPageWithoutText() = openManga {
+        enter(Situation.LOOKUP_CURSOR, A)
+        val reader = Situation.READER_PLAYER
+        val directions = Trigger(listOf(UP, X, LEFT, RIGHT))
+        val remapped = ControllerAction.CURSOR_SHOW_OR_PAGE_TURN to directions
+        fixtures.preferences.bindings().set(mapOf(reader to DefaultBindings.getValue(reader) + remapped))
+
+        press(R1)
+        isIn(Situation.READER_PLAYER)
+        // The viewer must still receive the original release for a direction that was not remapped.
+        onMain {
+            assertEquals(false, controller.dispatch(KeyEvent(KeyEvent.ACTION_DOWN, LEFT)))
+            assertEquals(false, controller.dispatch(KeyEvent(KeyEvent.ACTION_UP, LEFT)))
+        }
+        press(X)
+        isAt('外', Situation.LOOKUP_CURSOR)
+    }
+
+    @Test
     fun longStrip() {
         fixtures.longStrip()
         openManga {
@@ -350,6 +369,15 @@ class ControllerTest {
                 staysIn(Situation.DICTIONARY_POPUP)
                 press(B)
                 isIn(Situation.PLAYER_LOOKUP_CURSOR)
+
+                // Dismiss via Android Back before the second move can run its delayed lookup.
+                press(A)
+                popupLoads()
+                onMain {
+                    repeat(2) { cursor.perform(ControllerAction.CURSOR_MOVE_AND_RELOOKUP, Direction.RIGHT) }
+                    activity.onBackPressedDispatcher.onBackPressed()
+                }
+                staysIn(Situation.PLAYER_LOOKUP_CURSOR)
                 press(R1)
                 isAt('外', Situation.PLAYER_LOOKUP_CURSOR)
                 press(UP)
@@ -389,7 +417,7 @@ class ControllerTest {
             assertEquals("There is nothing to inherit", false, device.hasObject(By.text(inherit)))
             send(KeyEvent.ACTION_UP, X, opening)
             // The dialog names the button once it has it.
-            poll(200) { device.hasObject(By.text("Y")).also { if (!it) press(Y) } }
+            poll(INPUT_RETRY_MS) { device.hasObject(By.text("Y")).also { if (!it) press(Y) } }
             tap(MR.strings.action_save)
             eventually(listOf(Y)) {
                 val reader = fixtures.preferences.bindings().get().of(Situation.READER_PLAYER)
@@ -451,7 +479,7 @@ class ControllerTest {
 
         /** Presses [key] until the text it needs has loaded. */
         fun enter(situation: Situation, key: Int) {
-            poll(200) { (onMain(controller.situation) == situation).also { if (!it) press(key) } }
+            poll(INPUT_RETRY_MS) { (onMain(controller.situation) == situation).also { if (!it) press(key) } }
             isIn(situation)
         }
 
@@ -466,7 +494,7 @@ class ControllerTest {
 
         /** For what would only change it after a while. */
         fun staysIn(situation: Situation) {
-            SystemClock.sleep(1_000)
+            SystemClock.sleep(STABILITY_WINDOW_MS)
             assertEquals(situation, onMain(controller.situation))
         }
 
@@ -511,7 +539,7 @@ class ControllerTest {
         return value!!.getOrThrow()
     }
 
-    private fun poll(intervalMs: Long = 50, done: () -> Boolean): Boolean {
+    private fun poll(intervalMs: Long = POLL_INTERVAL_MS, done: () -> Boolean): Boolean {
         val end = SystemClock.uptimeMillis() + TIMEOUT_MS
         while (!done()) {
             if (SystemClock.uptimeMillis() > end) return false
@@ -524,7 +552,7 @@ class ControllerTest {
 
     private fun find(text: StringResource): UiObject2 {
         val node = By.text(context.stringResource(text))
-        return device.wait(Until.findObject(node), 2_000)
+        return device.wait(Until.findObject(node), ELEMENT_WAIT_MS)
             ?: checkNotNull(
                 device.findObjects(By.scrollable(true)).lastOrNull()
                     ?.scrollUntil(ScrollDirection.DOWN, Until.findObject(node)),
@@ -538,6 +566,13 @@ class ControllerTest {
 
     private companion object {
         const val TIMEOUT_MS = 5_000L
+        const val POLL_INTERVAL_MS = 50L
+        const val INPUT_RETRY_MS = 200L
+        const val PAGE_TURN_SETTLE_MS = 500L
+        const val REPEAT_SETTLE_MS = 500L
+        const val READING_SAMPLE_MS = 1_000L
+        const val STABILITY_WINDOW_MS = 1_000L
+        const val ELEMENT_WAIT_MS = 2_000L
         const val A = KeyEvent.KEYCODE_BUTTON_A
         const val B = KeyEvent.KEYCODE_BUTTON_B
         const val X = KeyEvent.KEYCODE_BUTTON_X

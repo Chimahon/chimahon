@@ -1361,7 +1361,11 @@ class ReaderActivity : BaseActivity() {
         )
     }
 
-    private fun performControllerAction(action: ControllerAction, direction: Direction?): Boolean {
+    private fun performControllerAction(
+        action: ControllerAction,
+        direction: Direction?,
+        passThroughKeyCode: Int?,
+    ): Boolean {
         if (ocrPopupVisible && popupControls.performOrIgnore(action, direction)) {
             if (!ocrPopupVisible) {
                 cursor.cancelLookup()
@@ -1375,10 +1379,12 @@ class ReaderActivity : BaseActivity() {
             ControllerAction.READER_MENU_TOGGLE -> toggleMenu()
             ControllerAction.NAV_BACK -> if (menuVisible) hideMenu() else return performNavigation(action)
             ControllerAction.CURSOR_SHOW_OR_PAGE_TURN -> {
-                val rightToLeft = viewModel.state.value.viewer is R2LPagerViewer
-                if (!menuVisible) cursor.onPassingPage(direction?.isForward(rightToLeft) == true)
-                // The viewer has its own use for the D-pad: it can also pan.
-                return false
+                if (menuVisible || direction == null) return false
+                val viewer = viewModel.state.value.viewer ?: return false
+                cursor.onPassingPage(direction.isForward(rightToLeft = viewer is R2LPagerViewer))
+                // Preserve the original D-pad release and its modifiers when it already matches.
+                if (passThroughKeyCode == direction.dpadKeyCode) return false
+                return viewer.handleKeyEvent(KeyEvent(KeyEvent.ACTION_UP, direction.dpadKeyCode))
             }
             ControllerAction.PAGE_PREV, ControllerAction.PAGE_NEXT -> {
                 val forward = action == ControllerAction.PAGE_NEXT
