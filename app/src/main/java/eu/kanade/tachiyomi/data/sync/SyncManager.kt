@@ -73,6 +73,17 @@ class SyncManager(
      * from the database using the BackupManager, then synchronizes the data with a sync service.
      */
     suspend fun syncData() {
+        // Standalone no-.bk Google Drive v2 delta sync (leaves legacy .bk/WebDAV/SyncYomi untouched)
+        if (SyncService.fromInt(syncPreferences.syncService().get()) == SyncService.GOOGLE_DRIVE && syncPreferences.driveV2Enabled().get()) {
+            val driveSyncEngine: chimahon.sync.drive.DriveSyncEngine = Injekt.get()
+            val result = driveSyncEngine.sync()
+            notifier.showSyncSuccess(
+                "Sync completed (pulled ${result.pulledFiles}" +
+                    (if (result.pushedDelta || result.pushedSnapshot) ", pushed" else "") + ")",
+            )
+            return
+        }
+
         // Reset isSyncing in case it was left over or failed syncing during restore.
         handler.await(inTransaction = true) {
             mangasQueries.resetIsSyncing()

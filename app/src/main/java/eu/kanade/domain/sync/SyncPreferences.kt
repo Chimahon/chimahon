@@ -36,6 +36,31 @@ class SyncPreferences(
         "",
     )
 
+    fun googleDriveAccessTokenExpiresAt() = preferenceStore.getLong(
+        Preference.appStateKey("connection_google_drive_access_token_expires_at"),
+        0L,
+    )
+
+    fun driveV2LastPullTime() = preferenceStore.getString(
+        Preference.appStateKey("drive_v2_last_pull_time"),
+        "",
+    )
+
+    fun driveV2NextSeq() = preferenceStore.getLong(
+        Preference.appStateKey("drive_v2_next_seq"),
+        0L,
+    )
+
+    fun driveV2Enabled() = preferenceStore.getBoolean(
+        "drive_v2_beta_enabled",
+        false,
+    )
+
+    fun driveV2AccountFingerprint() = preferenceStore.getString(
+        Preference.appStateKey("drive_v2_account_fingerprint"),
+        "",
+    )
+
     fun uniqueDeviceID(): String {
         val uniqueIDPreference = preferenceStore.getString(Preference.appStateKey("unique_device_id"), "")
 
