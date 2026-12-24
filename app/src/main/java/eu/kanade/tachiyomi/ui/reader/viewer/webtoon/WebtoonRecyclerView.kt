@@ -30,6 +30,7 @@ class WebtoonRecyclerView @JvmOverloads constructor(
     private var halfHeight = 0
     var originalHeight = 0
         private set
+    private var heightSet = false
     private var firstVisibleItemPosition = 0
     private var lastVisibleItemPosition = 0
     private var currentScale = DEFAULT_RATE
@@ -64,8 +65,9 @@ class WebtoonRecyclerView @JvmOverloads constructor(
     override fun onMeasure(widthSpec: Int, heightSpec: Int) {
         halfWidth = MeasureSpec.getSize(widthSpec) / 2
         halfHeight = MeasureSpec.getSize(heightSpec) / 2
-        if (layoutParams.height == LayoutParams.MATCH_PARENT) {
+        if (!heightSet) {
             originalHeight = MeasureSpec.getSize(heightSpec)
+            heightSet = true
         }
         super.onMeasure(widthSpec, heightSpec)
     }

@@ -37,6 +37,11 @@
 -keep class **.R { *; }
 -keep class **.R$* { *; }
 -keep class com.davemorrissey.labs.subscaleview.** { *; }
+-keepclassmembers class eu.kanade.tachiyomi.ui.reader.viewer.webtoon.WebtoonRecyclerView {
+    boolean heightSet;
+}
+-keep class androidx.preference.** { *; }
+-keep class androidx.fragment.** { *; }
 -keep class * extends androidx.datastore.preferences.protobuf.GeneratedMessageLite { *; }
 -keep class org.apache.batik.** { *; }
 
