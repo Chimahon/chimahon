@@ -344,6 +344,7 @@ class ReaderViewModel(
     private var bookmarkLastModified: Long = 0L
 
     lateinit var statisticsTracker: ReaderStatisticsTracker
+    private var needsInitialCharBaseline = false
     private var trackingLocked = false
     private var appBackgrounded = false
 
@@ -619,6 +620,8 @@ class ReaderViewModel(
         lastSavedChapterIndex = index
         lastSavedProgress = currentProgress
         lastSavedCharacterCount = totalExploredCharCount
+        needsInitialCharBaseline = openChapterIndex != null ||
+            (totalExploredCharCount == 0 && (index > 0 || currentProgress > 0.0))
 
         // Highlights (DB row id when registered; sidecar otherwise).
         scope.launch(Dispatchers.IO) {
@@ -706,6 +709,14 @@ class ReaderViewModel(
                     runningTotal += document.getChapterCharacters(i)
                 }
                 accumulatedCharCounts[document.linearSpineItems.size] = runningTotal
+                withContext(Dispatchers.Main) {
+                    if (needsInitialCharBaseline) {
+                        val resolved = calculateExploredCharCount(currentProgress)
+                        totalExploredCharCount = resolved
+                        statisticsTracker.syncBaseline(resolved)
+                        needsInitialCharBaseline = false
+                    }
+                }
             }
         }
 
@@ -1785,6 +1796,10 @@ class ReaderViewModel(
         if (isCurrentChapterImageOnly && progress < 1.0) return
         val characterCount = calculateExploredCharCount(progress)
         totalExploredCharCount = characterCount
+        if (needsInitialCharBaseline) {
+            statisticsTracker.syncBaseline(characterCount)
+            needsInitialCharBaseline = false
+        }
         if (incognitoMode) return
 
         val hasMoved = index != lastSavedChapterIndex ||
