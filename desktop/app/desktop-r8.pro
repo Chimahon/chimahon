@@ -42,6 +42,7 @@
 }
 -keep class androidx.preference.** { *; }
 -keep class androidx.fragment.** { *; }
+-keep class com.arthenica.ffmpegkit.** { *; }
 -keep class * extends androidx.datastore.preferences.protobuf.GeneratedMessageLite { *; }
 -keep class org.apache.batik.** { *; }
 
