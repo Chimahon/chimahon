@@ -2,6 +2,7 @@ package androidx.compose.ui.viewinterop
 
 import android.content.Context
 import android.view.View
+import android.view.ViewGroup
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -10,6 +11,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -17,8 +19,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.AbstractComposeView
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Constraints
+import androidx.fragment.app.DesktopFragmentManager
+import androidx.fragment.app.FragmentActivity
+import androidx.fragment.app.FragmentContainerView
 import desktop.view.DesktopViewHost
 import desktop.view.desktopTouchInput
 
@@ -51,6 +57,7 @@ fun <T : View> AndroidView(
     val host = remember(view) { DesktopViewHost(view) }
     var drawTick by remember { mutableIntStateOf(0) }
     var layoutTick by remember { mutableIntStateOf(0) }
+    var composeView by remember(view) { mutableStateOf(view.hostedComposeView()) }
 
     DisposableEffect(host) {
         val onInvalidate = Runnable { drawTick++ }
@@ -58,6 +65,7 @@ fun <T : View> AndroidView(
             host.markLayout()
             layoutTick++
             drawTick++
+            composeView = view.hostedComposeView()
         }
         desktopand.ViewHooks.addInvalidateListener(onInvalidate)
         desktopand.ViewHooks.addLayoutListener(onLayout)
@@ -67,8 +75,22 @@ fun <T : View> AndroidView(
         }
     }
 
+    if (view is FragmentContainerView) {
+        DisposableEffect(view) {
+            val fragmentManager = (context as? FragmentActivity)?.supportFragmentManager as? DesktopFragmentManager
+            fragmentManager?.attachContainer(view)
+            onDispose { fragmentManager?.detachContainer(view) }
+        }
+    }
+
     SideEffect {
         runCatching { currentUpdate(view) }
+            .onFailure { System.err.println("[AndroidView] update failed: ${it.stackTraceToString()}") }
+    }
+
+    composeView?.let {
+        Box(modifier) { it.Content() }
+        return
     }
 
     Layout(
@@ -110,6 +132,11 @@ fun <T : View> AndroidView(
         }
     }
 }
+
+/** Compose content hosted by the view itself or as a container's only child (e.g. a fragment's view). */
+private fun View.hostedComposeView(): AbstractComposeView? =
+    this as? AbstractComposeView
+        ?: (this as? ViewGroup)?.takeIf { it.childCount == 1 }?.getChildAt(0) as? AbstractComposeView
 
 private fun Constraints.toAndroidMeasureSpec(isWidth: Boolean): Int {
     val min = if (isWidth) minWidth else minHeight

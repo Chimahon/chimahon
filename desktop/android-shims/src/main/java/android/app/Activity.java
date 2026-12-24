@@ -9,7 +9,7 @@ import android.os.Bundle;
  * references (type signatures, lifecycle owners). Real screens are hosted by
  * Compose Desktop; no Android activity lifecycle runs.
  */
-public class Activity extends Context {
+public class Activity extends android.view.ContextThemeWrapper {
 
     public static final int RESULT_CANCELED = 0;
     public static final int RESULT_OK = -1;
@@ -22,8 +22,6 @@ public class Activity extends Context {
     public Activity() {
         super();
     }
-
-    protected void attachBaseContext(Context newBase) { }
 
     public void onCreate(Bundle savedInstanceState) { }
 
