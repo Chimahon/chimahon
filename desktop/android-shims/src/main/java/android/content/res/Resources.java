@@ -5,10 +5,10 @@ import desktopand.ResourceTable;
 
 /** Minimal Resources for the desktop runtime, string-table backed. */
 public class Resources {
-    /** One window, so one configuration for every Context. */
+    /** One window, so every Context shares its configuration and metrics. */
     private static final Configuration configuration = new Configuration();
+    private static final DisplayMetrics metrics = new DisplayMetrics();
     private static final Resources SYSTEM = new Resources();
-    private final DisplayMetrics metrics = new DisplayMetrics();
 
     public static Resources getSystem() { return SYSTEM; }
     public static String lookup(int id) { return ResourceTable.text(id); }

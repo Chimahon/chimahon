@@ -1169,27 +1169,7 @@ private class ReaderHost(
 
     fun markLayout() = viewHost.markLayout()
 
-    fun layout(w: Int, h: Int) {
-        if (w <= 0 || h <= 0) return
-        val syncResources: (android.content.res.Resources) -> Unit = { resources ->
-            val metrics = resources.displayMetrics
-            metrics.widthPixels = w
-            metrics.heightPixels = h
-            resources.configuration.apply {
-                orientation = if (w > h) {
-                    android.content.res.Configuration.ORIENTATION_LANDSCAPE
-                } else {
-                    android.content.res.Configuration.ORIENTATION_PORTRAIT
-                }
-                screenWidthDp = (w / metrics.density).toInt()
-                screenHeightDp = (h / metrics.density).toInt()
-                smallestScreenWidthDp = minOf(screenWidthDp, screenHeightDp)
-            }
-        }
-        root.context?.resources?.let(syncResources)
-        syncResources(android.content.res.Resources.getSystem())
-        viewHost.layout(w, h)
-    }
+    fun layout(w: Int, h: Int) = viewHost.layout(w, h)
 
     fun relayout() = viewHost.relayout()
 

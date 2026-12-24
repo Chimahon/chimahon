@@ -133,6 +133,8 @@ fun main(args: Array<String>) {
                     } else {
                         android.content.res.Configuration.ORIENTATION_PORTRAIT
                     }
+                    app.resources.displayMetrics.widthPixels = constraints.maxWidth
+                    app.resources.displayMetrics.heightPixels = constraints.maxHeight
                     app.resources.updateConfiguration(this, null)
                 }
             }
