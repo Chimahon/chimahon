@@ -43,7 +43,9 @@
 -keep class androidx.preference.** { *; }
 -keep class androidx.fragment.** { *; }
 -keep class * extends androidx.datastore.preferences.protobuf.GeneratedMessageLite { *; }
+-keep class * extends com.google.protobuf.GeneratedMessageLite { *; }
 -keep class org.apache.batik.** { *; }
+-keep class org.mozilla.javascript.** { *; }
 -keep class org.cef.** { *; }
 -keep class me.friwi.jcefmaven.** { *; }
 

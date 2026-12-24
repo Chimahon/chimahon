@@ -265,7 +265,7 @@ kotlin {
                 desktopJarCompileOnly(desktopLibs.androidxNavigationNavigationComposeAndroid, "aar")
                 desktopJarImpl(desktopLibs.androidxNavigationeventNavigationeventAndroid, "aar")
                 desktopJarImpl(desktopLibs.androidxNavigationeventNavigationeventComposeAndroid, "aar")
-                desktopJarImpl(desktopLibs.comGithubTeamNewPipeNewPipeExtractor)
+                implementation(desktopLibs.comGithubTeamNewPipeNewPipeExtractor)
                 // okhttp-android intentionally not used: the JVM variant
                 // (desktopLibs.okhttpJvm above) provides the desktop platform.
                 desktopJarImpl(desktopLibs.androidxPagingPagingCommonAndroid, "aar")

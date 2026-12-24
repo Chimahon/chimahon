@@ -48,6 +48,7 @@ import desktop.manga.DesktopMangaScreen
 import desktop.novel.DesktopNovelDetailScreen
 import desktop.oauth.DesktopOAuthLoopback
 import desktop.player.DesktopPlayerVoyagerScreen
+import desktop.player.DesktopYouTubePlayer
 import desktop.reader.DesktopNovelVoyagerScreen
 import desktop.reader.DesktopReaderVoyagerScreen
 import desktopand.ResourceTable
@@ -229,6 +230,7 @@ fun main(args: Array<String>) {
                                 disposeSteps = true,
                             ),
                         ) { navigator ->
+                            var youtubeVideoUrl by remember { mutableStateOf<String?>(null) }
                             // Upstream code opens readers via ReaderActivity/NovelReaderActivity
                             // + startActivity; push a Voyager screen so exit pops back cleanly.
                             DisposableEffect(navigator) {
@@ -249,7 +251,10 @@ fun main(args: Array<String>) {
                                             intent.getBooleanExtra("standaloneVideo", false) ||
                                                 intent.component?.className?.endsWith(".PlayerActivity") == true
                                         }
-                                    if (intent.component?.className == WebViewActivity::class.java.name) {
+                                    val videoUrl = intent.getStringExtra("youtubeVideoUrl")
+                                    if (videoUrl != null) {
+                                        youtubeVideoUrl = videoUrl
+                                    } else if (intent.component?.className == WebViewActivity::class.java.name) {
                                         intent.getStringExtra("url_key")?.let { url ->
                                             val sourceId = intent.getLongExtra("source_key", -1L).takeIf { it >= 0 }
                                             navigator.push(
@@ -332,6 +337,15 @@ fun main(args: Array<String>) {
                                     }
                                     if (!isReaderOrPlayer) desktop.ui.DesktopStateBanners(navigator)
                                     DefaultNavigatorScreenTransition(navigator, Modifier.weight(1f).fillMaxWidth())
+                                }
+                                // Above the YouTube page, which stays open as below the player activity.
+                                youtubeVideoUrl?.let { url ->
+                                    DesktopYouTubePlayer(
+                                        videoUrl = url,
+                                        onToggleFullscreen = toggleFullscreen,
+                                        isFullscreen = windowState.placement == WindowPlacement.Fullscreen,
+                                        onBack = { youtubeVideoUrl = null },
+                                    )
                                 }
                                 DesktopToastOverlay(modifier = Modifier.align(Alignment.BottomCenter))
                                 desktop.ui.DesktopNotificationOverlay(

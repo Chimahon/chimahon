@@ -1052,6 +1052,16 @@ fun DesktopPlayerScreen(
     // Initialize libmpv once and attach event observer.
     DisposableEffect(mpvView) {
         val observer = object : MPVLib.EventObserver {
+            private fun addTrack(command: String, track: Track, playback: ResolvedPlayback, flag: String = "auto") {
+                val useProxy = System.getProperty("os.name").lowercase().contains("win")
+                val target = if (useProxy && track.url.startsWith("https://", true)) {
+                    streamProxy.wrap(track.url, playback.headers)
+                } else {
+                    track.url
+                }
+                MPVLib.command(arrayOf(command, target, flag, track.lang))
+            }
+
             override fun eventProperty(property: String) {
                 if (property == "track-list") {
                     SwingUtilities.invokeLater { refreshTracks() }
@@ -1097,24 +1107,12 @@ fun DesktopPlayerScreen(
             override fun event(eventId: Int) {
                 if (eventId == MPVLib.mpvEventId.MPV_EVENT_FILE_LOADED) {
                     val loaded = currentPlayback
+                    val separateAudio = !loaded?.externalAudio.isNullOrEmpty() &&
+                        MPVLib.getPropertyString("aid")?.toIntOrNull() == null
                     if (loaded != null) {
-                        val useProxy = System.getProperty("os.name").lowercase().contains("win")
-                        loaded.externalAudio.forEach { audio ->
-                            val target = if (useProxy && audio.url.startsWith("https://", true)) {
-                                streamProxy.wrap(audio.url, loaded.headers)
-                            } else {
-                                audio.url
-                            }
-                            MPVLib.command(arrayOf("audio-add", target, "auto", audio.lang))
-                        }
-                        loaded.externalSubs.forEach { sub ->
-                            val target = if (useProxy && sub.url.startsWith("https://", true)) {
-                                streamProxy.wrap(sub.url, loaded.headers)
-                            } else {
-                                sub.url
-                            }
-                            MPVLib.command(arrayOf("sub-add", target, "auto", sub.lang))
-                        }
+                        // Streams without sound of their own come with it as a separate file.
+                        if (separateAudio) addTrack("audio-add", loaded.externalAudio.first(), loaded, "select")
+                        loaded.externalSubs.forEach { addTrack("sub-add", it, loaded) }
                         loaded.localSubs.forEach { sub ->
                             MPVLib.command(arrayOf("sub-add", sub.path, "auto", sub.title))
                         }
@@ -1140,6 +1138,9 @@ fun DesktopPlayerScreen(
                         duration = MPVLib.getPropertyDouble("duration") ?: duration
                         refreshTracks()
                     }
+                    // Opening them takes a while, so the remaining ones don't hold up the playback.
+                    loaded?.externalAudio?.drop(if (separateAudio) 1 else 0)
+                        ?.forEach { addTrack("audio-add", it, loaded) }
                 } else if (eventId == MPVLib.mpvEventId.MPV_EVENT_END_FILE) {
                     SwingUtilities.invokeLater {
                         persistProgress()
