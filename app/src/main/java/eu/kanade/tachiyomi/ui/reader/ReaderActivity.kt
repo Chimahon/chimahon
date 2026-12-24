@@ -805,6 +805,7 @@ class ReaderActivity : BaseActivity() {
         )
 
         BackHandler(enabled = ocrPopupVisible) {
+            cursor.cancelLookup()
             ocrPopupVisible = false
             // Also clear the visual highlight on whichever webtoon page has an active block.
             val viewer = viewModel.state.value.viewer
@@ -836,6 +837,7 @@ class ReaderActivity : BaseActivity() {
                 fullText = popupState?.fullText ?: "",
                 charOffset = popupState?.charOffset ?: 0,
                 onDismiss = {
+                    cursor.cancelLookup()
                     ocrPopupVisible = false
                 },
                 repository = popupState?.repository ?: defaultRepo,
@@ -1121,6 +1123,8 @@ class ReaderActivity : BaseActivity() {
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        // It can close the popup, which a pending lookup of the cursor would open again.
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) cursor.cancelLookup()
         if (!ocrRegionSelecting &&
             (readerPreferences.ocrTwoFingerGestureEnabled().get() || readerPreferences.ocrTwoFingerRegionEnabled().get()) &&
             observeTwoFingerOcrTap(ev)
@@ -1367,10 +1371,7 @@ class ReaderActivity : BaseActivity() {
         passThroughKeyCode: Int?,
     ): Boolean {
         if (ocrPopupVisible && popupControls.performOrIgnore(action, direction)) {
-            if (!ocrPopupVisible) {
-                cursor.cancelLookup()
-                clearActiveOcrBlock()
-            }
+            if (!ocrPopupVisible) clearActiveOcrBlock()
             return true
         }
         val menuVisible = viewModel.state.value.menuVisible

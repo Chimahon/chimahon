@@ -221,7 +221,7 @@ class ControllerFixtures : TestRule {
             }
         }
         val pages = listOf(
-            listOf(Triple(800, 200, "猫は静かな"), Triple(300, 200, "図書館で")),
+            listOf(Triple(800, 200, "猫、静かな"), Triple(300, 200, "図書館で")),
             emptyList(),
             listOf(Triple(800, 200, "外では雨")),
         )

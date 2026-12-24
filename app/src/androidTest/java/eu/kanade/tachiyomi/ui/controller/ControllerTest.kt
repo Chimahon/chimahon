@@ -6,6 +6,8 @@ import android.os.SystemClock
 import android.view.InputDevice
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
+import android.view.MotionEvent
+import androidx.activity.ComponentActivity
 import androidx.core.net.toUri
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -152,11 +154,8 @@ class ControllerTest {
         staysIn(Situation.DICTIONARY_POPUP)
         sends("な", "", SELECT)
         fixtures.preferences.lookupWhileMoving().set(true)
-        press(UP)
-        isAt('な')
-        // Closed before it has looked up the last of two quick steps.
-        press(UP, UP, B)
-        staysIn(Situation.LOOKUP_CURSOR)
+        press(B)
+        popupStaysClosed()
         press(B)
         isIn(Situation.READER_PLAYER)
     }
@@ -278,6 +277,7 @@ class ControllerTest {
     fun manga() = openManga {
         enter(Situation.LOOKUP_CURSOR, A)
         isAt('猫')
+        popupStaysClosed()
         eventually(true) { cursor.nextBox(forward = true) != null }
         press(LEFT)
         isAt('図')
@@ -285,10 +285,6 @@ class ControllerTest {
         isAt('猫')
         press(START)
         isAt('図')
-        press(A)
-        isIn(Situation.DICTIONARY_POPUP)
-        press(B)
-        isIn(Situation.LOOKUP_CURSOR)
         // Over the page without text.
         press(R1)
         press(R1)
@@ -358,7 +354,7 @@ class ControllerTest {
     fun player() {
         val intent = PlayerActivity.newStandaloneIntent(context, fixtures.video().toUri())
         open<PlayerActivity>(intent) { activity ->
-            Screen(activity.cursor, activity.controller).apply {
+            Screen(activity, activity.cursor, activity.controller).apply {
                 enter(Situation.PLAYER_LOOKUP_CURSOR, Y)
                 isAt('猫')
                 eventually(true) { activity.player.paused }
@@ -442,13 +438,13 @@ class ControllerTest {
     private fun openNovel(test: Screen.() -> Unit) {
         val intent = Intent(context, ChimaReaderActivity::class.java)
             .putExtra("extra_book_dir", fixtures.book().path)
-        open<ChimaReaderActivity>(intent) { Screen(it.cursor, it.controller).test() }
+        open<ChimaReaderActivity>(intent) { Screen(it, it.cursor, it.controller).test() }
     }
 
     private fun openManga(test: Screen.() -> Unit) {
         val (manga, chapter) = fixtures.manga()
         open<ReaderActivity>(ReaderActivity.newIntent(context, manga, chapter)) {
-            Screen(it.cursor, it.controller).test()
+            Screen(it, it.cursor, it.controller).test()
         }
     }
 
@@ -471,7 +467,11 @@ class ControllerTest {
         }
     }
 
-    private inner class Screen(val cursor: LookupCursor, val controller: ControllerInput) {
+    private inner class Screen(
+        val activity: ComponentActivity,
+        val cursor: LookupCursor,
+        val controller: ControllerInput,
+    ) {
         fun glyph() = cursor.glyph?.id
 
         /** How many characters into the chapter of a novel it is. They take three bytes each. */
@@ -496,6 +496,32 @@ class ControllerTest {
         fun staysIn(situation: Situation) {
             SystemClock.sleep(STABILITY_WINDOW_MS)
             assertEquals(situation, onMain(controller.situation))
+        }
+
+        /** Closes the popup in every way while the cursor waits to look up where it is. */
+        fun popupStaysClosed() {
+            fun closedBy(close: () -> Unit) {
+                press(A)
+                popupLoads()
+                onMain {
+                    // There is nothing to look up at the first step, and the second one has to wait.
+                    cursor.perform(ControllerAction.CURSOR_MOVE_AND_RELOOKUP, Direction.DOWN)
+                    cursor.perform(ControllerAction.CURSOR_MOVE_AND_RELOOKUP, Direction.UP)
+                    close()
+                }
+                staysIn(Situation.LOOKUP_CURSOR)
+            }
+            fun touch(action: Int) {
+                val time = SystemClock.uptimeMillis()
+                // Beside the popup and the text.
+                activity.dispatchTouchEvent(MotionEvent.obtain(time, time, action, 1f, device.displayHeight / 2f, 0))
+            }
+            closedBy { controller.dispatch(KeyEvent(KeyEvent.ACTION_DOWN, B)) }
+            closedBy { activity.onBackPressedDispatcher.onBackPressed() }
+            closedBy {
+                touch(MotionEvent.ACTION_DOWN)
+                touch(MotionEvent.ACTION_UP)
+            }
         }
 
         fun isAt(char: Char, situation: Situation? = null) {

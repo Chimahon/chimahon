@@ -282,7 +282,6 @@ class ChimaReaderActivity : NovelReaderActivity() {
             }
 
             if (pendingShowByRects) {
-                pendingShowByRects = false
                 cancelActiveLookup()
                 popupVisible = true
                 isPopupActive = true
@@ -323,10 +322,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
 
     private fun performControllerAction(action: ControllerAction, direction: Direction?): Boolean {
         val viewModel = readerViewModel ?: return performNavigation(action)
-        if (popupVisible && popupControls.performOrIgnore(action, direction)) {
-            if (!popupVisible) cursor.cancelLookup()
-            return true
-        }
+        if (popupVisible && popupControls.performOrIgnore(action, direction)) return true
         if (!inMenu && cursor.perform(action, direction)) return true
         if (viewModel.tappedImageUri != null) {
             // The page behind the picture stays as it is.
@@ -384,6 +380,12 @@ class ChimaReaderActivity : NovelReaderActivity() {
             }
         }
         return super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        // It can close the popup, which a pending lookup of the cursor would open again.
+        if (ev.actionMasked == android.view.MotionEvent.ACTION_DOWN) cursor.cancelLookup()
+        return super.dispatchTouchEvent(ev)
     }
 
     override fun handleVolumeKey(forward: Boolean): Boolean {
@@ -516,7 +518,6 @@ class ChimaReaderActivity : NovelReaderActivity() {
     ) {
         val (profile, termPaths) = getOrRefreshLookupPaths()
         cancelActiveLookup()
-        pendingShowByRects = false
         selectionRects.clear()
         lookupStartTime = SystemClock.elapsedRealtime()
         pendingLookupRects.clear()
@@ -591,9 +592,16 @@ class ChimaReaderActivity : NovelReaderActivity() {
         isPopupActive = false
     }
 
+    /** When the user closes the popup. [onDismissPopupRequested] is also called when the page scrolls. */
+    private fun closePopup() {
+        cursor.cancelLookup()
+        onDismissPopupRequested()
+    }
+
     private fun cancelActiveLookup() {
         lookupDeferred?.cancel()
         lookupDeferred = null
+        pendingShowByRects = false
     }
 
     /** Apply pending rects to highlight only when popup content is ready. */
@@ -616,13 +624,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
     override fun PopupOverlay() {
         val repo = remember { Injekt.get<DictionaryRepository>() }
 
-        BackHandler(enabled = popupVisible) {
-            popupVisible = false
-            selectionRects.clear()
-            pendingLookupRects.clear()
-            cancelActiveLookup()
-            isPopupActive = false
-        }
+        BackHandler(enabled = popupVisible, onBack = ::closePopup)
 
         val mediaInfo = readerViewModel?.let { vm ->
             chimahon.MediaInfo(
@@ -641,13 +643,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
                     lookupString = if (popupVisible) popupState.word else "",
                     fullText = popupState.sentence,
                     charOffset = popupState.sentenceOffset,
-                    onDismiss = {
-                        popupVisible = false
-                        selectionRects.clear()
-                        pendingLookupRects.clear()
-                        cancelActiveLookup()
-                        isPopupActive = false
-                    },
+                    onDismiss = ::closePopup,
                     repository = repo,
                     anchorX = popupState.anchorX,
                     anchorY = popupState.anchorY,

@@ -123,7 +123,7 @@ class LookupCursor(
         cancelLookup()
     }
 
-    /** To be called when the popup is closed, which a lookup on its way would open again. */
+    /** To be called when the user closes the popup, which a lookup on its way would open again. */
     fun cancelLookup() {
         lookupJob?.cancel()
         // A pending page turn can still land after the popup was closed.
