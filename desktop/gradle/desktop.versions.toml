@@ -94,6 +94,7 @@ vsqliteJdbc = "3.51.0.0"
 vkxml2 = "2.3.0"
 vzip4j = "2.12.0"
 vjunrar = "8.1.2"
+vpdfbox = "3.0.8"
 vcommonsCompress = "1.28.0"
 vxz = "1.13"
 vmp3spi = "1.9.5.4"
@@ -273,6 +274,7 @@ skikoAwt = { module = "org.jetbrains.skiko:skiko-awt", version.ref = "vskiko" }
 kxml2 = { module = "net.sf.kxml:kxml2", version.ref = "vkxml2" }
 zip4j = { module = "net.lingala.zip4j:zip4j", version.ref = "vzip4j" }
 junrar = { module = "com.github.junrar:junrar", version.ref = "vjunrar" }
+pdfbox = { module = "org.apache.pdfbox:pdfbox", version.ref = "vpdfbox" }
 commonsCompress = { module = "org.apache.commons:commons-compress", version.ref = "vcommonsCompress" }
 xz = { module = "org.tukaani:xz", version.ref = "vxz" }
 pagingCommon = { module = "androidx.paging:paging-common", version.ref = "v19" }
