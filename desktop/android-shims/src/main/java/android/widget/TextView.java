@@ -142,8 +142,10 @@ public class TextView extends View {
     @Override
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
         String s = text != null ? text.toString() : "";
+        paint.setTextSize(textSize);
+        Paint.FontMetrics metrics = paint.getFontMetrics();
         int width = (int) Math.ceil(paint.measureText(s)) + getPaddingLeft() + getPaddingRight();
-        int height = (int) Math.ceil(textSize) + getPaddingTop() + getPaddingBottom();
+        int height = (int) Math.ceil(metrics.descent - metrics.ascent) + getPaddingTop() + getPaddingBottom();
         setMeasuredDimension(resolveSize(width, widthMeasureSpec), resolveSize(height, heightMeasureSpec));
     }
 
@@ -153,6 +155,6 @@ public class TextView extends View {
         if (text == null || text.length() == 0) return;
         paint.setColor(textColor);
         paint.setTextSize(textSize);
-        canvas.drawText(text.toString(), getPaddingLeft(), getPaddingTop() + textSize, paint);
+        canvas.drawText(text.toString(), getPaddingLeft(), getPaddingTop() - paint.getFontMetrics().ascent, paint);
     }
 }

@@ -252,9 +252,7 @@ public class Canvas {
     }
 
     private static org.jetbrains.skia.Font defaultFont() {
-        org.jetbrains.skia.Font font = new org.jetbrains.skia.Font();
-        font.setSize(12f);
-        return font;
+        return new Paint().skiaFont();
     }
 
     public void drawLine(float x1, float y1, float x2, float y2, Paint paint) {
