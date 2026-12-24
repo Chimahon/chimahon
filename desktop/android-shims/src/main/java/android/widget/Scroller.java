@@ -5,6 +5,11 @@ import android.view.animation.Interpolator;
 
 /** Desktop shim for android.widget.Scroller (time-based, AndroidX-compatible surface). */
 public class Scroller {
+    private static final double INFLEXION = 0.35;
+    private static final double FRICTION = 0.015;
+    private static final double DECELERATION_RATE = Math.log(0.78) / Math.log(0.9);
+
+    private final double physicalCoeff;
     private int startX, startY, dx, dy, finalX, finalY, currX, currY;
     private long startTime;
     private int duration;
@@ -12,11 +17,12 @@ public class Scroller {
     private final Interpolator interpolator;
 
     public Scroller(Context context) {
-        this.interpolator = null;
+        this(context, null);
     }
 
     public Scroller(Context context, Interpolator interpolator) {
         this.interpolator = interpolator;
+        physicalCoeff = 9.80665 * 39.37 * context.getResources().getDisplayMetrics().density * 160 * 0.84;
     }
 
     public boolean isFinished() { return finished; }
@@ -57,17 +63,20 @@ public class Scroller {
     public void fling(int startX, int startY, int velocityX, int velocityY,
                       int minX, int maxX, int minY, int maxY,
                       int overX, int overY, int overAngleX, int overAngleY) {
-        // Simplified fling: target is the bound in velocity direction.
-        int targetX = velocityX > 0 ? maxX : velocityX < 0 ? minX : startX;
-        int targetY = velocityY > 0 ? maxY : velocityY < 0 ? minY : startY;
-        if (overX > 0) targetX = Math.max(minX, Math.min(maxX, targetX));
-        if (overY > 0) targetY = Math.max(minY, Math.min(maxY, targetY));
-        int distX = targetX - startX;
-        int distY = targetY - startY;
-        double dist = Math.hypot(distX, distY);
-        double vel = Math.hypot(velocityX, velocityY);
-        int dur = vel > 0 ? (int) Math.min(800, Math.max(120, dist / vel * 1000.0)) : 250;
-        startScroll(startX, startY, distX, distY, dur);
+        // Same distance and duration as AOSP's OverScroller spline.
+        double velocity = Math.hypot(velocityX, velocityY);
+        if (velocity == 0) {
+            startScroll(startX, startY, 0, 0, 0);
+            return;
+        }
+        double l = Math.log(INFLEXION * velocity / (FRICTION * physicalCoeff));
+        double distance = FRICTION * physicalCoeff * Math.exp(DECELERATION_RATE / (DECELERATION_RATE - 1) * l);
+        int targetX = startX + (int) Math.round(distance * velocityX / velocity);
+        int targetY = startY + (int) Math.round(distance * velocityY / velocity);
+        targetX = Math.max(minX, Math.min(maxX, targetX));
+        targetY = Math.max(minY, Math.min(maxY, targetY));
+        int duration = (int) (1000 * Math.exp(l / (DECELERATION_RATE - 1)));
+        startScroll(startX, startY, targetX - startX, targetY - startY, duration);
     }
 
     public boolean computeScrollOffset() {

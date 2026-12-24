@@ -189,7 +189,9 @@ public class View {
         requestLayout();
         invalidate();
     }
-    public boolean isShown() { return visibility == VISIBLE; }
+    public boolean isShown() {
+        return visibility == VISIBLE && (parentGroup == null || parentGroup.isShown());
+    }
     public boolean getKeepScreenOn() { return keepScreenOn; }
     public void setKeepScreenOn(boolean keepScreenOn) { this.keepScreenOn = keepScreenOn; }
     private int id = NO_ID;
@@ -217,7 +219,6 @@ public class View {
         if (keyedTags == null) keyedTags = new java.util.HashMap<>();
         keyedTags.put(key, tag);
     }
-    public void setBackgroundColor(int color) { /* desktop host owns the background */ }
     public void setOnClickListener(OnClickListener listener) { this.clickListener = listener; }
     public boolean performClick() {
         if (clickListener != null) {
@@ -300,6 +301,11 @@ public class View {
 
     public void setBackground(android.graphics.drawable.Drawable drawable) {
         background = drawable;
+        invalidate();
+    }
+
+    public void setBackgroundColor(int color) {
+        setBackground(new android.graphics.drawable.ColorDrawable(color));
     }
 
     public android.graphics.drawable.Drawable getBackground() { return background; }
@@ -391,7 +397,13 @@ public class View {
     }
 
     public boolean onTouchEvent(MotionEvent event) {
-        return false;
+        if (clickListener == null) return false;
+        if (event.getActionMasked() == MotionEvent.ACTION_UP
+                && event.getX() >= 0 && event.getX() < getWidth()
+                && event.getY() >= 0 && event.getY() < getHeight()) {
+            performClick();
+        }
+        return true;
     }
 
     public boolean dispatchTouchEvent(MotionEvent event) {

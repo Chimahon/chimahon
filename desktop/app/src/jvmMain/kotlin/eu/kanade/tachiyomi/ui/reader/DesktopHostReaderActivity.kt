@@ -3,10 +3,12 @@ package eu.kanade.tachiyomi.ui.reader
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.view.View
 import eu.kanade.tachiyomi.databinding.ReaderActivityBinding
 import eu.kanade.tachiyomi.ui.reader.model.ReaderChapter
 import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
+import eu.kanade.tachiyomi.ui.reader.viewer.pager.PagerConfig
 import eu.kanade.tachiyomi.ui.reader.viewer.pager.PagerViewer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -80,6 +82,31 @@ class ReaderActivity : Activity() {
         }
     }
 
+    /** Mirrors the real activity's double-page setup of a newly created pager. */
+    fun setUpDoublePages(viewer: PagerViewer) {
+        if (viewer.config.autoDoublePages) setDoublePageMode(viewer)
+        val savedShift = viewModel.manga?.id?.let { mangaId ->
+            getSharedPreferences("reader_prefs", MODE_PRIVATE).getBoolean("shift_doublepage$mangaId", false)
+        } ?: false
+        viewer.config.shiftDoublePage = viewModel.state.value.lastShiftDoubleState ?: savedShift
+    }
+
+    private fun setDoublePageMode(viewer: PagerViewer) {
+        viewer.config.doublePages = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        viewModel.setDoublePages(viewer.config.doublePages)
+    }
+
+    fun togglePageLayout() {
+        val pageLayout = viewModel.readerPreferences.pageLayout()
+        if (pageLayout.get() == PagerConfig.PageLayout.AUTOMATIC) {
+            (viewModel.state.value.viewer as? PagerViewer)?.config?.let { config ->
+                reloadChapters(!config.doublePages, true)
+            }
+        } else {
+            pageLayout.set(1 - pageLayout.get())
+        }
+    }
+
     /**
      * Mirrors the real ReaderActivity reload path: update the existing pager's
      * double-page config and re-apply the current chapters. It must not rebuild
@@ -88,21 +115,20 @@ class ReaderActivity : Activity() {
      */
     fun reloadChapters(doublePages: Boolean, force: Boolean = false) {
         val viewer = viewModel.state.value.viewer as? PagerViewer ?: return
+        val wasDoublePages = viewer.config.doublePages
         viewer.updateShifting()
         if (!force && viewer.config.autoDoublePages) {
-            viewer.config.doublePages =
-                resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
-            viewModel.setDoublePages(viewer.config.doublePages)
+            setDoublePageMode(viewer)
         } else {
             viewer.config.doublePages = doublePages
             viewModel.setDoublePages(viewer.config.doublePages)
         }
-        val currentChapter = viewModel.state.value.currentChapter
-        if (doublePages) {
-            val currentPage = viewModel.state.value.currentPage
-            viewer.config.shiftDoublePage = (
-                currentPage + (currentChapter?.pages?.take(currentPage)?.count { it.fullPage || it.isolatedPage } ?: 0)
-                ) % 2 != 0
+        if (viewer.config.doublePages && !wasDoublePages) {
+            // The current page becomes the first of a pair.
+            val pageIndex = (viewModel.state.value.currentPage - 1).coerceAtLeast(0)
+            val singlePages = viewModel.state.value.currentChapter?.pages?.take(pageIndex)
+                ?.count { it.fullPage || it.isolatedPage } ?: 0
+            viewer.config.shiftDoublePage = (pageIndex + singlePages) % 2 != 0
         }
         viewModel.state.value.viewerChapters?.let {
             viewer.setChaptersInternal(it)

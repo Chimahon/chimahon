@@ -26,6 +26,7 @@ Column “production replacement” is what the shipped fork does instead —
 | `markdown` — **removed** file-jars, replaced by real `com.mikepenz:multiplatform-markdown-renderer(-coil3):0.39.2` + IntelliJ markdown parser | — | None — real dependency. |
 | AndroidX / Coil / Voyager / Kotlin-Android AARs in `desktopLibs` | Resolved from Maven/Google/JitPack via `gradle/desktop.versions.toml` and extracted from `.aar` to `classes.jar` by `buildSrc` `AarToJar` (`libs-test/` and `apprun/libs*` deleted). | **Gradle dependency declarations only** — no jar files in the repo; long-term fork swaps Android-only AARs for pure KMP/Desktop variants where needed. |
 | `View.isDragged` extension stub | `isDragged/setDragged` are `@hide` framework APIs absent from `android.jar`. | Real implementation in the desktop `View` shim (drag state flag). |
+| `com.google.android.material.button.MaterialButton` | The AAR class reads its shape and colours from Material styles, which have no desktop resources. | Outlined button leaf in the text colour, used by the reader's page error view. |
 | `dialog` stub members (`alertTitle`, `positive/negativeButton`, `textInputLayout`, `textInputEdit`) | Layout-generated accessors. | Same as ViewBinding row: shell layer. |
 | `i18n*`, `core:archive`, `core:metadata`, `source-local` | **Now compiled from source** as KMP `jvm("desktop")` modules in `settings.gradle.kts` (`libs-test/` jars deleted). | Already converted; `presentation-core/widget` and `flagkit` remain in `appdesktop` sources. |
 | `android.graphics.pdf.PdfRenderer` | Part of the Android framework. | Renders pages with PDFBox. |
@@ -98,6 +99,6 @@ Completed cleanup:
 - Gated all `android.*`/`dalvik.*`/`javax.microedition.*` calls via `:apprun:checkAndroidLinkage` (`18,141` classes verified, `0` gaps).
 
 Remaining minor items:
-1. Third-party AndroidX/Material internal resource lookups (e.g., `com.google.android.material.R$style` if `ReaderErrorBinding` inflates `MaterialButton` on a network retry) sit outside the `android.*` linkage gate and can be extended in `GenDesktopStubsTask.EXTRA_R_FIELDS` if hit.
+1. Third-party AndroidX/Material internal resource lookups sit outside the `android.*` linkage gate and can be extended in `GenDesktopStubsTask.EXTRA_R_FIELDS` if hit.
 2. Desktop Anime video playback (`aniyomi-mpv-lib` replacement via external `mpv`/IPC or `libmpv`) remains open (`handoff.md`).
-6. **Inert `desktopand` leaves & AndroidX AAR internals:** inert `Drawable` (`draw` no-op), no-op `NotificationManager`, minimal `PackageManager`/`TypedArray`/`Resources` returns, immediate-apply `ViewPropertyAnimator`, and third-party AndroidX/Material AAR internals not covered by the `android.*` ASM gate (e.g., `com.google.android.material.R$style` if `ReaderErrorBinding` inflates `MaterialButton` on a reader page load error).
+6. **Inert `desktopand` leaves & AndroidX AAR internals:** inert `Drawable` (`draw` no-op), no-op `NotificationManager`, minimal `PackageManager`/`TypedArray`/`Resources` returns, immediate-apply `ViewPropertyAnimator`, and third-party AndroidX/Material AAR internals not covered by the `android.*` ASM gate.

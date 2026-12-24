@@ -1,6 +1,7 @@
 package desktop.reader
 
 import android.content.Context
+import android.content.res.Configuration
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.CircularProgressIndicator
@@ -19,27 +21,39 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.InternalComposeUiApi
+import androidx.compose.ui.LocalSystemTheme
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.SystemTheme
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.AbstractComposeView
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.view.descendants
 import chimahon.ocr.CropPresets
+import com.davemorrissey.labs.subscaleview.SubsamplingScaleImageView
 import desktop.input.DesktopReaderInput
 import desktop.view.DesktopViewHost
 import desktop.view.desktopTouchInput
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import eu.kanade.presentation.reader.ChapterListDialog
 import eu.kanade.presentation.reader.OcrRegionSelector
@@ -83,6 +97,7 @@ import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.presentation.core.util.collectAsState
 import eu.kanade.presentation.reader.ReaderContentOverlay
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
+import eu.kanade.tachiyomi.util.system.isNightMode
 import eu.kanade.tachiyomi.util.system.toast
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableSet
@@ -521,6 +536,7 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
             viewerContainer.removeAllViews()
             currentViewer = newViewer
             vm.onViewerLoaded(newViewer)
+            if (newViewer is PagerViewer) activity.setUpDoublePages(newViewer)
             if (vm.isOcrEnabled()) {
                 warmOcrResourcesAsync()
                 when (newViewer) {
@@ -533,6 +549,13 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
             frameTick++
         }
         onDispose { }
+    }
+
+    // Automatic page layout: follow the window between portrait and landscape.
+    val windowOrientation = LocalConfiguration.current.orientation
+    LaunchedEffect(windowOrientation) {
+        val config = (currentViewer as? PagerViewer)?.config ?: return@LaunchedEffect
+        if (config.autoDoublePages) activity.reloadChapters(windowOrientation == Configuration.ORIENTATION_LANDSCAPE)
     }
 
     // Collect ViewModel events continuously so rendezvous `eventChannel.send(...)`
@@ -695,6 +718,20 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
         ) { enabled, value -> if (enabled) value else 0 }
             .collect { vm.setBrightnessOverlayValue(it) }
     }
+    LaunchedEffect(rootFrame) {
+        // Same colors as ReaderActivity.
+        val gray = android.graphics.Color.rgb(0x20, 0x21, 0x25)
+        prefs.readerTheme().changes().collect { theme ->
+            rootFrame.setBackgroundColor(
+                when (theme) {
+                    0 -> android.graphics.Color.WHITE
+                    2 -> gray
+                    3 -> if (context.isNightMode()) gray else android.graphics.Color.WHITE
+                    else -> android.graphics.Color.BLACK
+                },
+            )
+        }
+    }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         if (initError != null) {
@@ -729,6 +766,7 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
                     host.render(canvas.nativeCanvas, w, h)
                 }
             }
+            HostedComposeViews(rootFrame) { frameTick }
             ReaderContentOverlay(
                 brightness = state.brightnessOverlayValue,
                 color = colorOverlay.takeIf { colorOverlayEnabled },
@@ -815,7 +853,7 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
                 dualPageSplitEnabled = dualPageSplit,
                 doublePages = state.doublePages,
                 onClickChapterList = vm::openChapterListDialog,
-                onClickPageLayout = { vm.setDoublePages(!state.doublePages) },
+                onClickPageLayout = activity::togglePageLayout,
                 onClickShiftPage = activity::shiftDoublePages,
                 onCropReOcr = { startOcrRegionSelection() }.takeIf { vm.isOcrAllowedForCurrentManga() },
                 ocrEnabled = ocrEnabled,
@@ -1132,6 +1170,36 @@ class DesktopReaderVoyagerScreen(
 }
 
 /**
+ * Draws the Compose views inside the viewers (chapter transitions, loading
+ * indicators) at their position in the Android hierarchy.
+ */
+@OptIn(InternalComposeUiApi::class)
+@Composable
+private fun HostedComposeViews(root: ViewGroup, frameTick: () -> Int) {
+    val views by remember(root) {
+        derivedStateOf {
+            frameTick()
+            root.descendants.filterIsInstance<AbstractComposeView>().filter { it.isShown }
+                .map { view ->
+                    val location = IntArray(2).also(view::getLocationInWindow)
+                    view to IntOffset(location[0], location[1])
+                }
+                .toList()
+        }
+    }
+    Box(Modifier.fillMaxSize().clipToBounds()) {
+        views.forEach { (view, offset) ->
+            key(view) {
+                val systemTheme = if (view.context.isNightMode()) SystemTheme.Dark else SystemTheme.Light
+                CompositionLocalProvider(LocalSystemTheme provides systemTheme) {
+                    Box(Modifier.offset { offset }.onSizeChanged { view.contentSize = it }) { view.Content() }
+                }
+            }
+        }
+    }
+}
+
+/**
  * Android view hierarchy host: measures/lays out on demand and renders the
  * real pager/webtoon views into a Skia raster image that Compose draws on its
  * own Skia canvas (no Swing/AWT compositing or pixel readback).
@@ -1147,26 +1215,16 @@ private class ReaderHost(
 
     fun markLayout() = viewHost.markLayout()
 
+    /** Pages that fill the window keep doing so after a resize, which Android gets by recreating the activity. */
     fun layout(w: Int, h: Int) {
-        if (w <= 0 || h <= 0) return
-        val syncResources: (android.content.res.Resources) -> Unit = { resources ->
-            val metrics = resources.displayMetrics
-            metrics.widthPixels = w
-            metrics.heightPixels = h
-            resources.configuration.apply {
-                orientation = if (w > h) {
-                    android.content.res.Configuration.ORIENTATION_LANDSCAPE
-                } else {
-                    android.content.res.Configuration.ORIENTATION_PORTRAIT
-                }
-                screenWidthDp = (w / metrics.density).toInt()
-                screenHeightDp = (h / metrics.density).toInt()
-                smallestScreenWidthDp = minOf(screenWidthDp, screenHeightDp)
-            }
-        }
-        root.context?.resources?.let(syncResources)
-        syncResources(android.content.res.Resources.getSystem())
+        val fittedPages = root.descendants.filterIsInstance<SubsamplingScaleImageView>()
+            .filter { it.isReady && it.scale <= it.minScale }
+            .associateWith { it.center }
+        val webtoon = getViewer() as? WebtoonViewer
+        webtoon?.recycler?.layoutParams?.height = ViewGroup.LayoutParams.MATCH_PARENT
         viewHost.layout(w, h)
+        webtoon?.config?.let { it.webtoonScaleTypeChangedListener?.invoke(it.webtoonScaleType) }
+        fittedPages.forEach { (page, center) -> page.setScaleAndCenter(page.minScale, center) }
     }
 
     fun relayout() = viewHost.relayout()

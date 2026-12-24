@@ -60,7 +60,7 @@ public class HorizontalScrollView extends FrameLayout {
             int rightM = lp instanceof MarginLayoutParams ? ((MarginLayoutParams) lp).rightMargin : 0;
             maxRight = Math.max(maxRight, leftM + child.getMeasuredWidth() + rightM);
         }
-        return maxRight;
+        return maxRight + getPaddingLeft() + getPaddingRight();
     }
 
     public int getMaxScrollX() {

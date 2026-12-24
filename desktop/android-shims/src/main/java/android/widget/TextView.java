@@ -1,6 +1,7 @@
 package android.widget;
 
 import android.content.Context;
+import android.content.res.Configuration;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.util.AttributeSet;
@@ -15,7 +16,7 @@ public class TextView extends View {
     }
 
     private CharSequence text = "";
-    private int textColor = 0xFF000000;
+    private int textColor = isNightMode() ? 0xFFFFFFFF : 0xFF000000;
     private float textSize = 16f;
     private int gravity;
     private final Paint paint = new Paint();
@@ -34,6 +35,11 @@ public class TextView extends View {
 
     public TextView(Context context, AttributeSet attrs, int defStyleAttr, int defStyleRes) {
         super(context, attrs);
+    }
+
+    private boolean isNightMode() {
+        int uiMode = getContext().getResources().getConfiguration().uiMode;
+        return (uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
     }
 
     public void setText(CharSequence text) {
@@ -173,8 +179,10 @@ public class TextView extends View {
     @Override
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
         String s = text != null ? text.toString() : "";
+        paint.setTextSize(textSize);
+        Paint.FontMetrics metrics = paint.getFontMetrics();
         int width = (int) Math.ceil(paint.measureText(s)) + getPaddingLeft() + getPaddingRight();
-        int height = (int) Math.ceil(textSize) + getPaddingTop() + getPaddingBottom();
+        int height = (int) Math.ceil(metrics.descent - metrics.ascent) + getPaddingTop() + getPaddingBottom();
         setMeasuredDimension(resolveSize(width, widthMeasureSpec), resolveSize(height, heightMeasureSpec));
     }
 
@@ -184,6 +192,6 @@ public class TextView extends View {
         if (text == null || text.length() == 0) return;
         paint.setColor(textColor);
         paint.setTextSize(textSize);
-        canvas.drawText(text.toString(), getPaddingLeft(), getPaddingTop() + textSize, paint);
+        canvas.drawText(text.toString(), getPaddingLeft(), getPaddingTop() - paint.getFontMetrics().ascent, paint);
     }
 }
