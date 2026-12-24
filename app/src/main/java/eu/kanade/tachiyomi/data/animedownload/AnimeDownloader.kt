@@ -49,6 +49,7 @@ import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import logcat.LogPriority
+import okhttp3.Dns
 import okhttp3.Headers
 import okhttp3.Request
 import tachiyomi.core.common.i18n.stringResource
@@ -64,6 +65,7 @@ import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.File
 import java.io.RandomAccessFile
+import java.net.UnknownHostException
 import java.util.Collections
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -80,7 +82,16 @@ class AnimeDownloader(
     private val store = AnimeDownloadStore(context)
     private val notifier by lazy { AnimeDownloadNotifier(context) }
     private val downloadClient by lazy {
+        val dns = networkHelper.client.dns
         networkHelper.client.newBuilder()
+            // DNS over HTTPS doesn't know servers of the local network
+            .dns { host ->
+                try {
+                    dns.lookup(host)
+                } catch (_: UnknownHostException) {
+                    Dns.SYSTEM.lookup(host)
+                }
+            }
             .callTimeout(java.time.Duration.ofMinutes(10))
             .readTimeout(java.time.Duration.ofMinutes(5))
             .build()
@@ -910,7 +921,7 @@ class AnimeDownloader(
                 .headers(headers)
                 .build()
 
-            networkHelper.client.newCall(request).execute().use { response ->
+            downloadClient.newCall(request).execute().use { response ->
                 if (response.isSuccessful) {
                     response.body.byteStream().use { input ->
                         localFile.outputStream().use { output ->
