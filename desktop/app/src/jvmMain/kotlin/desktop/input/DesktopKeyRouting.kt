@@ -1,6 +1,5 @@
 package desktop.input
 
-import androidx.activity.compose.DesktopBackDispatcher
 import androidx.compose.ui.input.key.Key
 import java.awt.KeyboardFocusManager
 import java.awt.KeyEventDispatcher
@@ -16,9 +15,8 @@ object DesktopReaderInput {
 
 /**
  * AWT-level key router: Compose key preview needs a focused node, so a
- * KeyEventDispatcher catches window keys first. Escape is offered to
- * [DesktopBackDispatcher] (modal/selection back handling), then everything
- * maps to the reader viewer when one is active.
+ * KeyEventDispatcher catches window keys first and maps them to the reader
+ * viewer when one is active.
  */
 object DesktopKeyRouting {
     private var dispatcher: KeyEventDispatcher? = null
@@ -32,8 +30,6 @@ object DesktopKeyRouting {
                 val key = mapKey(event.keyCode)
                 if (key == null) {
                     false
-                } else if (key == Key.Escape && DesktopBackDispatcher.dispatch()) {
-                    true
                 } else {
                     DesktopReaderInput.dispatch(key)
                 }
@@ -61,7 +57,6 @@ object DesktopKeyRouting {
         AwtKeyEvent.VK_SPACE -> Key.Spacebar
         AwtKeyEvent.VK_HOME -> Key.MoveHome
         AwtKeyEvent.VK_END -> Key.MoveEnd
-        AwtKeyEvent.VK_ESCAPE -> Key.Escape
         AwtKeyEvent.VK_M -> Key.M
         AwtKeyEvent.VK_F -> Key.F
         AwtKeyEvent.VK_F11 -> Key.F11
