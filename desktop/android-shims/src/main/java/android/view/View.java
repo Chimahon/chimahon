@@ -387,7 +387,13 @@ public class View {
     }
 
     public boolean onTouchEvent(MotionEvent event) {
-        return false;
+        if (clickListener == null) return false;
+        if (event.getActionMasked() == MotionEvent.ACTION_UP
+                && event.getX() >= 0 && event.getX() < getWidth()
+                && event.getY() >= 0 && event.getY() < getHeight()) {
+            performClick();
+        }
+        return true;
     }
 
     public boolean dispatchTouchEvent(MotionEvent event) {

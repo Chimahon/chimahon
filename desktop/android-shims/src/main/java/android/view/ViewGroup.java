@@ -289,7 +289,7 @@ public class ViewGroup extends View implements ViewParent {
     }
 
     // --- Android-faithful touch dispatch ---
-    // DOWN: hit-test topmost child, forward with child-local coordinates.
+    // DOWN: offer to the children under the pointer from the top, with child-local coordinates.
     // MOVE: parent may intercept (beyond slop) -> CANCEL to child, parent takes over.
     // Without this layer containers swallowed every touch in their own
     // onTouchEvent and child views (SSIV) never saw gestures at all.
@@ -300,14 +300,16 @@ public class ViewGroup extends View implements ViewParent {
         float py = y + getScrollY();
         for (int i = children.size() - 1; i >= 0; i--) {
             View child = children.get(i);
-            if (child.getVisibility() != VISIBLE) continue;
-            float lx = px - child.getX();
-            float ly = py - child.getY();
-            if (lx >= 0 && lx < child.getWidth() && ly >= 0 && ly < child.getHeight()) {
-                return child;
-            }
+            if (isHit(child, px, py)) return child;
         }
         return null;
+    }
+
+    private static boolean isHit(View child, float px, float py) {
+        float lx = px - child.getX();
+        float ly = py - child.getY();
+        return child.getVisibility() == VISIBLE
+                && lx >= 0 && lx < child.getWidth() && ly >= 0 && ly < child.getHeight();
     }
 
     protected MotionEvent translateForChild(MotionEvent ev, View child) {
@@ -344,10 +346,13 @@ public class ViewGroup extends View implements ViewParent {
             if (onInterceptTouchEvent(ev)) {
                 return super.dispatchTouchEvent(ev);
             }
-            View hit = hitChild(ev.getX(), ev.getY());
-            if (hit != null && hit.dispatchTouchEvent(translateForChild(ev, hit))) {
-                touchTarget = hit;
-                return true;
+            for (int i = children.size() - 1; i >= 0; i--) {
+                View child = children.get(i);
+                if (isHit(child, ev.getX() + getScrollX(), ev.getY() + getScrollY())
+                        && child.dispatchTouchEvent(translateForChild(ev, child))) {
+                    touchTarget = child;
+                    return true;
+                }
             }
             return super.dispatchTouchEvent(ev);
         }
