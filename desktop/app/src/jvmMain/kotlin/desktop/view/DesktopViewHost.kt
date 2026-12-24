@@ -41,32 +41,11 @@ class DesktopViewHost(val root: View) {
         if (width <= 0 || height <= 0) return
         lastWidth = width
         lastHeight = height
-        syncDisplayMetrics(width, height)
         root.measure(
             View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY),
         )
         root.layout(0, 0, width, height)
-    }
-
-    private fun syncDisplayMetrics(w: Int, h: Int) {
-        val syncResources: (android.content.res.Resources) -> Unit = { resources ->
-            val metrics = resources.displayMetrics
-            metrics.widthPixels = w
-            metrics.heightPixels = h
-            resources.configuration.apply {
-                orientation = if (w > h) {
-                    android.content.res.Configuration.ORIENTATION_LANDSCAPE
-                } else {
-                    android.content.res.Configuration.ORIENTATION_PORTRAIT
-                }
-                screenWidthDp = (w / metrics.density).toInt()
-                screenHeightDp = (h / metrics.density).toInt()
-                smallestScreenWidthDp = minOf(screenWidthDp, screenHeightDp)
-            }
-        }
-        root.context?.resources?.let(syncResources)
-        syncResources(android.content.res.Resources.getSystem())
     }
 
     fun relayout() {
@@ -84,11 +63,11 @@ class DesktopViewHost(val root: View) {
 
     private fun dispatchWheelRecursive(view: View, step: Int): Boolean {
         if (view.visibility != View.VISIBLE) return false
-        if (view is android.widget.ScrollView && view.canScrollVertically(0)) {
+        if (view is android.widget.ScrollView && view.canScrollVertically(step)) {
             view.scrollBy(0, step)
             return true
         }
-        if (view is android.widget.HorizontalScrollView && view.canScrollHorizontally(0)) {
+        if (view is android.widget.HorizontalScrollView && view.canScrollHorizontally(-step)) {
             view.scrollBy(-step, 0)
             return true
         }

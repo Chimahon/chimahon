@@ -195,6 +195,7 @@ public class Paint {
                 else if ("zh".equals(lang)) tf = typefaceForCodePoint(0x6F22); // 漢
                 else if ("ko".equals(lang)) tf = typefaceForCodePoint(0xD55C); // 한
             }
+            if (tf == null) tf = typefaceForCodePoint('A'); // an empty Font has no glyphs
             cachedFont = tf != null
                     ? new org.jetbrains.skia.Font(tf, Math.max(1f, textSize))
                     : new org.jetbrains.skia.Font();

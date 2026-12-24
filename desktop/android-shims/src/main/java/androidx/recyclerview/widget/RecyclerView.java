@@ -244,6 +244,8 @@ public class RecyclerView extends ViewGroup {
     private final State mState = new State();
     private int mScrollState = SCROLL_STATE_IDLE;
     private Scroller mScroller;
+    private int mLastFlingX;
+    private int mLastFlingY;
     private VelocityTracker mVelocityTracker;
     private boolean mIsBeingDragged;
     private float mLastTouchX;
@@ -456,7 +458,8 @@ public class RecyclerView extends ViewGroup {
     void smoothScrollInternal(int dx, int dy) {
         if (mScroller == null) mScroller = new Scroller(getContext());
         removeCallbacks(mFlingTick);
-        mScroller.startScroll(getScrollX(), getScrollY(), dx, dy, 300);
+        mLastFlingX = mLastFlingY = 0;
+        mScroller.startScroll(0, 0, dx, dy, 300);
         setScrollState(SCROLL_STATE_SETTLING);
         postDelayed(mFlingTick, 16);
     }
@@ -467,8 +470,10 @@ public class RecyclerView extends ViewGroup {
             return;
         }
         if (mScroller.computeScrollOffset()) {
-            int dx = mScroller.getCurrX() - getScrollX();
-            int dy = mScroller.getCurrY() - getScrollY();
+            int dx = mScroller.getCurrX() - mLastFlingX;
+            int dy = mScroller.getCurrY() - mLastFlingY;
+            mLastFlingX += dx;
+            mLastFlingY += dy;
             if (dx != 0 || dy != 0) scrollBy(dx, dy);
             invalidate();
             if (mScroller.isFinished()) {
@@ -492,7 +497,9 @@ public class RecyclerView extends ViewGroup {
         int maxOffset = 0;
         if (mLayoutManager instanceof LinearLayoutManager llm) maxOffset = llm.getMaxScrollOffset();
         removeCallbacks(mFlingTick);
-        mScroller.fling(getScrollX(), getScrollY(), velocityX, velocityY, 0, 0, 0, maxOffset);
+        mLastFlingX = mLastFlingY = 0;
+        mScroller.fling(0, 0, velocityX, velocityY,
+                Integer.MIN_VALUE, Integer.MAX_VALUE, Integer.MIN_VALUE, Integer.MAX_VALUE);
         setScrollState(SCROLL_STATE_SETTLING);
         postDelayed(mFlingTick, 16);
         return maxOffset > 0;
@@ -602,7 +609,7 @@ public class RecyclerView extends ViewGroup {
                     int vx = (int) mVelocityTracker.getXVelocity();
                     int vy = (int) mVelocityTracker.getYVelocity();
                     mVelocityTracker = null;
-                    if (wasDragging && fling(vx, vy)) return true;
+                    if (wasDragging && fling(-vx, -vy)) return true;
                 }
                 setScrollState(SCROLL_STATE_IDLE);
                 return wasDragging;

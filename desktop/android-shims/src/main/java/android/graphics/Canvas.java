@@ -180,19 +180,14 @@ public class Canvas {
     }
 
     public void drawBitmap(Bitmap bitmap, Rect src, Rect dst, Paint paint) {
-        if (bitmap == null || bitmap.isRecycled()) return;
-        org.jetbrains.skia.Image img = bitmap.retainedSkiaImage();
-        if (img == null) return;
-        sk.drawImageRect(img,
-                org.jetbrains.skia.Rect.makeLTRB(src.left, src.top, src.right, src.bottom),
-                org.jetbrains.skia.Rect.makeLTRB(dst.left, dst.top, dst.right, dst.bottom),
-                sampling(paint), skPaint(paint), false);
+        drawBitmap(bitmap, src, new RectF(dst), paint);
     }
 
     public void drawBitmap(Bitmap bitmap, Rect src, RectF dst, Paint paint) {
         if (bitmap == null || bitmap.isRecycled()) return;
         org.jetbrains.skia.Image img = bitmap.retainedSkiaImage();
         if (img == null) return;
+        if (src == null) src = new Rect(0, 0, bitmap.getWidth(), bitmap.getHeight());
         sk.drawImageRect(img,
                 org.jetbrains.skia.Rect.makeLTRB(src.left, src.top, src.right, src.bottom),
                 org.jetbrains.skia.Rect.makeLTRB(dst.left, dst.top, dst.right, dst.bottom),
@@ -257,9 +252,7 @@ public class Canvas {
     }
 
     private static org.jetbrains.skia.Font defaultFont() {
-        org.jetbrains.skia.Font font = new org.jetbrains.skia.Font();
-        font.setSize(12f);
-        return font;
+        return new Paint().skiaFont();
     }
 
     public void drawLine(float x1, float y1, float x2, float y2, Paint paint) {

@@ -185,7 +185,7 @@ public class Context {
     public Context createConfigurationContext(android.content.res.Configuration overrideConfiguration) {
         // Must be a distinct instance: AppCompat's ContextThemeWrapper calls
         // createConfigurationContext(...).getResources() and would recurse on itself.
-        return new ContextWrapper(this);
+        return new ContextWrapper(this, overrideConfiguration);
     }
     public Context createDisplayContext(android.view.Display display) {
         return this;

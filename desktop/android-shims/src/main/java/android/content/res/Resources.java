@@ -5,9 +5,16 @@ import desktopand.ResourceTable;
 
 /** Minimal Resources for the desktop runtime, string-table backed. */
 public class Resources {
+    /** One window, so every Context shares its configuration and metrics. */
+    private static final Configuration configuration = new Configuration();
+    private static final DisplayMetrics metrics = new DisplayMetrics();
     private static final Resources SYSTEM = new Resources();
-    private final Configuration configuration = new Configuration();
-    private final DisplayMetrics metrics = new DisplayMetrics();
+
+    private final Configuration override;
+
+    public Resources() { this(null); }
+    /** Resources of a context with its own configuration, e.g. another night mode. */
+    public Resources(Configuration override) { this.override = override; }
 
     public static Resources getSystem() { return SYSTEM; }
     public static String lookup(int id) { return ResourceTable.text(id); }
@@ -62,9 +69,9 @@ public class Resources {
         return new TypedArray();
     }
     public android.content.res.AssetManager getAssets() { return new android.content.res.AssetManager(); }
-    public Configuration getConfiguration() { return configuration; }
+    public Configuration getConfiguration() { return override != null ? override : configuration; }
     public DisplayMetrics getDisplayMetrics() { return metrics; }
-    public void updateConfiguration(Configuration config, DisplayMetrics metrics) { }
+    public void updateConfiguration(Configuration config, DisplayMetrics metrics) { configuration.setTo(config); }
     public int getIdentifier(String name, String defType, String defPackage) { return 0; }
     public String getResourceName(int id) throws NotFoundException { return ""; }
     public String getResourceEntryName(int id) throws NotFoundException { return ""; }

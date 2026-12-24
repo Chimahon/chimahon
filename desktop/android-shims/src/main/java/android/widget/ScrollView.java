@@ -60,7 +60,7 @@ public class ScrollView extends FrameLayout {
             int bottomM = lp instanceof MarginLayoutParams ? ((MarginLayoutParams) lp).bottomMargin : 0;
             maxBottom = Math.max(maxBottom, topM + child.getMeasuredHeight() + bottomM);
         }
-        return maxBottom;
+        return maxBottom + getPaddingTop() + getPaddingBottom();
     }
 
     public int getMaxScrollY() {
