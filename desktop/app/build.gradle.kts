@@ -197,7 +197,8 @@ kotlin {
                 desktopJarImpl(desktopLibs.androidxBiometricBiometric, "aar")
                 desktopJarImpl(desktopLibs.androidxBiometricBiometricKtx, "aar")
                 desktopJarImpl(desktopLibs.androidxCardviewCardview, "aar")
-                desktopJarImpl(desktopLibs.comGithubSohilsayedChimahonFfmpeg, "aar")
+                // com.arthenica.ffmpegkit is implemented on desktop in DesktopFFmpegKit.kt
+                // using the bundled ffmpeg/ffprobe sharing libmpv's FFmpeg libraries.
                 desktopJarImpl(desktopLibs.ioCoilKtCoil3CoilGif, "aar")
                 desktopJarImpl(desktopLibs.androidxCollectionCollectionJvm)
                 desktopJarImpl(desktopLibs.comGithubSkydovesColorpickerComposeDesktop)
@@ -1072,7 +1073,7 @@ tasks.register<Sync>("prepareRelease") {
     }
     from(mpvDesktopDir) {
         into("native")
-        include("*.dll", "*.so", "*.so.*", "*.dylib")
+        include("*.dll", "*.so", "*.so.*", "*.dylib", "ffmpeg.exe", "ffprobe.exe", "ffmpeg", "ffprobe")
     }
     from(mpvAssetsDir) {
         into("res/mpv")
