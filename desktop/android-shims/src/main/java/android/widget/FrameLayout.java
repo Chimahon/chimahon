@@ -68,12 +68,14 @@ public class FrameLayout extends ViewGroup {
         int heightMode = MeasureSpec.getMode(heightMeasureSpec);
         int width = widthMode == MeasureSpec.UNSPECIFIED ? 0 : MeasureSpec.getSize(widthMeasureSpec);
         int height = heightMode == MeasureSpec.UNSPECIFIED ? 0 : MeasureSpec.getSize(heightMeasureSpec);
+        int paddingW = getPaddingLeft() + getPaddingRight();
+        int paddingH = getPaddingTop() + getPaddingBottom();
         for (int i = 0; i < getChildCount(); i++) {
             View child = getChildAt(i);
             if (child.getVisibility() == GONE) continue;
             ViewGroup.LayoutParams lp = child.getLayoutParams();
-            int marginW = lp instanceof MarginLayoutParams m ? m.leftMargin + m.rightMargin : 0;
-            int marginH = lp instanceof MarginLayoutParams m ? m.topMargin + m.bottomMargin : 0;
+            int marginW = paddingW + (lp instanceof MarginLayoutParams m ? m.leftMargin + m.rightMargin : 0);
+            int marginH = paddingH + (lp instanceof MarginLayoutParams m ? m.topMargin + m.bottomMargin : 0);
             child.measure(
                     getChildMeasureSpec(widthMeasureSpec, marginW, lp == null ? ViewGroup.LayoutParams.WRAP_CONTENT : lp.width),
                     getChildMeasureSpec(heightMeasureSpec, marginH, lp == null ? ViewGroup.LayoutParams.WRAP_CONTENT : lp.height));
@@ -87,8 +89,8 @@ public class FrameLayout extends ViewGroup {
 
     @Override
     protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
-        int w = right - left;
-        int h = bottom - top;
+        int w = right - left - getPaddingLeft() - getPaddingRight();
+        int h = bottom - top - getPaddingTop() - getPaddingBottom();
         for (int i = 0; i < getChildCount(); i++) {
             View child = getChildAt(i);
             if (child.getVisibility() == GONE) continue;
@@ -116,6 +118,8 @@ public class FrameLayout extends ViewGroup {
                     else if ((g & 0x70) == 0x10) t = topMargin + (availH - height) / 2; // CENTER_VERTICAL
                 }
             }
+            l += getPaddingLeft();
+            t += getPaddingTop();
             child.layout(l, t, l + width, t + height);
         }
     }
