@@ -56,6 +56,7 @@ import eu.kanade.presentation.theme.TachiyomiTheme
 import eu.kanade.presentation.util.DefaultNavigatorScreenTransition
 import eu.kanade.presentation.util.DesktopUiOverrides
 import eu.kanade.presentation.util.LocalDesktopUiOverrides
+import tachiyomi.core.common.util.lang.launchIO
 import tachiyomi.presentation.core.util.LayoutTokens
 import tachiyomi.presentation.core.util.LocalIsDesktop
 import tachiyomi.presentation.core.util.LocalLayoutTokens
@@ -301,6 +302,7 @@ fun main(args: Array<String>) {
                             // Verification routes skip the gate.
                             if (!startExtensions && startMangaId == null && favoriteMangaId == null && startSourceId == null && initialReaderRoute == null && initialNovelDir == null && initialVideoUrl == null) {
                                 ShowDesktopOnboarding(navigator)
+                                LaunchedEffect(Unit) { launchIO { runStartupTasks(app) } }
                             }
                             Box(modifier = Modifier.fillMaxSize()) {
                                 Column {
