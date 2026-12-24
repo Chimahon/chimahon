@@ -40,9 +40,26 @@ set(DC_BUILD_BENCHMARK OFF CACHE BOOL "" FORCE)
 add_subdirectory("${MIHON_DIR}/dictionary-renderer-core" dictionary-renderer-core)
 add_subdirectory("${CHIMAHON_CPP}/hoshidicts" hoshidicts)
 
+# Generate a desktop-only wrapper copy of upstream hoshidicts_jni.cpp that routes
+# JNI strings through Modified UTF-8 (HotSpot requires it for supplementary kanji/emoji)
+# without editing chimahon/src/main/cpp/hoshidicts_jni.cpp.
+set(_HOSHIDICTS_JNI_DESKTOP "${CMAKE_CURRENT_BINARY_DIR}/hoshidicts_jni_desktop.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CHIMAHON_CPP}/hoshidicts_jni.cpp")
+file(READ "${CHIMAHON_CPP}/hoshidicts_jni.cpp" _HOSHIDICTS_JNI_SRC)
+string(REPLACE "#include \"hoshidicts_profile.hpp\""
+    "#include \"hoshidicts_profile.hpp\"\n#include \"jni_strings.hpp\""
+    _HOSHIDICTS_JNI_SRC "${_HOSHIDICTS_JNI_SRC}")
+string(REPLACE "        const char *chars = env->GetStringUTFChars(input, nullptr);\n        std::string output(chars);\n        env->ReleaseStringUTFChars(input, chars);\n        return output;"
+    "        return jni_strings::to_utf8(env, input);"
+    _HOSHIDICTS_JNI_SRC "${_HOSHIDICTS_JNI_SRC}")
+string(REPLACE "        return env->NewStringUTF(value.c_str());"
+    "        return jni_strings::new_string(env, value);"
+    _HOSHIDICTS_JNI_SRC "${_HOSHIDICTS_JNI_SRC}")
+file(WRITE "${_HOSHIDICTS_JNI_DESKTOP}" "${_HOSHIDICTS_JNI_SRC}")
+
 target_sources(dictionary_core PRIVATE
     "${CHIMAHON_CPP}/dictionary_core_jni.cpp"
-    "${CHIMAHON_CPP}/hoshidicts_jni.cpp"
+    "${_HOSHIDICTS_JNI_DESKTOP}"
     "${CHIMAHON_CPP}/native_epub_jni.cpp"
     "${CHIMAHON_CPP}/native_epub/src/epub.cpp"
     "${CHIMAHON_CPP}/native_epub/src/xhtml.cpp"
@@ -62,6 +79,7 @@ target_sources(dictionary_core PRIVATE
 set_property(SOURCE "${CHIMAHON_CPP}/native_epub_jni.cpp" TARGET_DIRECTORY dictionary_core PROPERTY
     COMPILE_DEFINITIONS "Java_chimahon_nativeepub_NativeEpub_openDocument=Java_chimahon_nativeepub_NativeEpub_openDocumentNative")
 target_include_directories(dictionary_core PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/shim"
     ${JNI_INCLUDE_DIRS}
     "${CHIMAHON_CPP}"
