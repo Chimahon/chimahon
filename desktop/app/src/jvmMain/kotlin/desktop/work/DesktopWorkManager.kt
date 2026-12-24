@@ -3,6 +3,7 @@ package desktop.work
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import androidx.core.content.edit
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.MutableLiveData
 import androidx.work.Configuration
@@ -32,6 +33,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
@@ -41,6 +44,7 @@ import tachiyomi.core.common.util.system.logcat
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import kotlin.time.Duration.Companion.minutes
 
 /**
  * In-process JVM [WorkManager] runtime so real Mihon jobs (`DownloadJob`,
@@ -91,6 +95,9 @@ class DesktopWorkManager private constructor(
     private val stateVersion = MutableStateFlow(0L)
     private val lastCancelAll = MutableLiveData(0L)
 
+    /** Last run of each unique periodic work, so that intervals continue after a restart. */
+    private val periodicRuns = appContext.getSharedPreferences("periodic_work", Context.MODE_PRIVATE)
+
     private fun notifyChanged() {
         stateVersion.value = stateVersion.value + 1L
     }
@@ -131,7 +138,30 @@ class DesktopWorkManager private constructor(
         uniqueWorkName: String,
         existingPeriodicWorkPolicy: ExistingPeriodicWorkPolicy,
         request: PeriodicWorkRequest,
-    ): Operation = completedOperation()
+    ): Operation {
+        if (existingPeriodicWorkPolicy == ExistingPeriodicWorkPolicy.KEEP &&
+            entries.values.any { it.uniqueName == uniqueWorkName && !it.state.isFinished }
+        ) {
+            return completedOperation()
+        }
+        cancelUniqueInternal(uniqueWorkName)
+        launchWork(request, uniqueWorkName, WorkInfo.State.ENQUEUED) {
+            if (uniqueWorkName !in periodicRuns) {
+                periodicRuns.edit { putLong(uniqueWorkName, System.currentTimeMillis()) }
+            }
+            while (true) {
+                val nextRun = periodicRuns.getLong(uniqueWorkName, 0L) + request.workSpec.intervalDuration
+                // By wall clock, since a delay does not advance while the computer sleeps.
+                while (System.currentTimeMillis() < nextRun) delay(1.minutes)
+                periodicRuns.edit { putLong(uniqueWorkName, System.currentTimeMillis()) }
+                setState(request.id, WorkInfo.State.RUNNING)
+                runWorker(request)
+                ensureActive()
+                setState(request.id, WorkInfo.State.ENQUEUED)
+            }
+        }
+        return completedOperation()
+    }
 
     override fun cancelWorkById(id: UUID): Operation {
         entries[id]?.let { entry ->
@@ -155,6 +185,7 @@ class DesktopWorkManager private constructor(
 
     override fun cancelUniqueWork(uniqueWorkName: String): Operation {
         cancelUniqueInternal(uniqueWorkName)
+        periodicRuns.edit { remove(uniqueWorkName) }
         return completedOperation()
     }
 
@@ -234,87 +265,102 @@ class DesktopWorkManager private constructor(
         if (changed) notifyChanged()
     }
 
-    private fun launchRequest(request: WorkRequest, uniqueName: String?) {
+    private fun setState(id: UUID, state: WorkInfo.State) {
+        entries[id]?.let { entries[id] = it.copy(state = state) }
+        notifyChanged()
+    }
+
+    private fun launchRequest(request: WorkRequest, uniqueName: String?) =
+        launchWork(request, uniqueName, WorkInfo.State.RUNNING) { runWorker(request) }
+
+    private fun launchWork(
+        request: WorkRequest,
+        uniqueName: String?,
+        state: WorkInfo.State,
+        block: suspend CoroutineScope.() -> Unit,
+    ) {
         val spec = request.workSpec
         val id = request.id
-        val initial = WorkEntry(
+        entries[id] = WorkEntry(
             id = id,
             workerClassName = spec.workerClassName,
             uniqueName = uniqueName,
             tags = request.tags,
             input = spec.input,
             constraints = spec.constraints,
-            state = WorkInfo.State.RUNNING,
+            state = state,
         )
-        entries[id] = initial
         notifyChanged()
 
-        val job = scope.launch {
-            val progressUpdater = ProgressUpdater { _, workId, data ->
-                entries[workId]?.let { cur ->
-                    entries[workId] = cur.copy(progress = data)
-                    notifyChanged()
-                }
-                Futures.immediateFuture<Void?>(null)
-            }
-            val foregroundUpdater = ForegroundUpdater { _, _, _: ForegroundInfo ->
-                Futures.immediateFuture<Void?>(null)
-            }
-            val params = WorkerParameters(
-                id,
-                spec.input,
-                request.tags,
-                WorkerParameters.RuntimeExtras(),
-                0,
-                0,
-                bgExecutor,
-                Dispatchers.IO,
-                taskExecutor,
-                workerFactory,
-                progressUpdater,
-                foregroundUpdater,
-            )
-            var worker: ListenableWorker? = null
-            try {
-                worker = workerFactory.createWorkerWithDefaultFallback(appContext, spec.workerClassName, params)
-                val result = if (worker is androidx.work.CoroutineWorker) {
-                    worker.doWork()
-                } else {
-                    worker.startWork().get()
-                }
-                val current = entries[id] ?: return@launch
-                if (!current.state.isFinished) {
-                    val finalState = when (result) {
-                        is ListenableWorker.Result.Success -> WorkInfo.State.SUCCEEDED
-                        is ListenableWorker.Result.Failure -> WorkInfo.State.FAILED
-                        else -> WorkInfo.State.CANCELLED
-                    }
-                    entries[id] = current.copy(
-                        state = finalState,
-                        output = result.outputData,
-                        job = null,
-                    )
-                    notifyChanged()
-                }
-            } catch (_: CancellationException) {
-                worker?.stop(WorkInfo.STOP_REASON_CANCELLED_BY_APP)
-                entries[id]?.let { cur ->
-                    if (!cur.state.isFinished) {
-                        entries[id] = cur.copy(state = WorkInfo.State.CANCELLED, job = null)
-                        notifyChanged()
-                    }
-                }
-            } catch (t: Throwable) {
-                logcat(LogPriority.ERROR, t) { "DesktopWorkManager worker failed: ${spec.workerClassName}" }
-                entries[id]?.let { cur ->
-                    entries[id] = cur.copy(state = WorkInfo.State.FAILED, job = null)
-                    notifyChanged()
-                }
-            }
-        }
+        val job = scope.launch(block = block)
         entries[id]?.let { cur ->
             if (!cur.state.isFinished) {
                 entries[id] = cur.copy(job = job)
+            }
+        }
+    }
+
+    private suspend fun runWorker(request: WorkRequest) {
+        val spec = request.workSpec
+        val id = request.id
+        val progressUpdater = ProgressUpdater { _, workId, data ->
+            entries[workId]?.let { cur ->
+                entries[workId] = cur.copy(progress = data)
+                notifyChanged()
+            }
+            Futures.immediateFuture<Void?>(null)
+        }
+        val foregroundUpdater = ForegroundUpdater { _, _, _: ForegroundInfo ->
+            Futures.immediateFuture<Void?>(null)
+        }
+        val params = WorkerParameters(
+            id,
+            spec.input,
+            request.tags,
+            WorkerParameters.RuntimeExtras(),
+            0,
+            0,
+            bgExecutor,
+            Dispatchers.IO,
+            taskExecutor,
+            workerFactory,
+            progressUpdater,
+            foregroundUpdater,
+        )
+        var worker: ListenableWorker? = null
+        try {
+            worker = workerFactory.createWorkerWithDefaultFallback(appContext, spec.workerClassName, params)
+            val result = if (worker is androidx.work.CoroutineWorker) {
+                worker.doWork()
+            } else {
+                worker.startWork().get()
+            }
+            val current = entries[id] ?: return
+            if (!current.state.isFinished) {
+                val finalState = when (result) {
+                    is ListenableWorker.Result.Success -> WorkInfo.State.SUCCEEDED
+                    is ListenableWorker.Result.Failure -> WorkInfo.State.FAILED
+                    else -> WorkInfo.State.CANCELLED
+                }
+                entries[id] = current.copy(
+                    state = finalState,
+                    output = result.outputData,
+                )
+                notifyChanged()
+            }
+        } catch (_: CancellationException) {
+            worker?.stop(WorkInfo.STOP_REASON_CANCELLED_BY_APP)
+            entries[id]?.let { cur ->
+                if (!cur.state.isFinished) {
+                    entries[id] = cur.copy(state = WorkInfo.State.CANCELLED, job = null)
+                    notifyChanged()
+                }
+            }
+        } catch (t: Throwable) {
+            logcat(LogPriority.ERROR, t) { "DesktopWorkManager worker failed: ${spec.workerClassName}" }
+            entries[id]?.let { cur ->
+                entries[id] = cur.copy(state = WorkInfo.State.FAILED)
+                notifyChanged()
             }
         }
     }
