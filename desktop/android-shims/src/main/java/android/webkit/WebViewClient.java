@@ -4,9 +4,13 @@ import android.graphics.Bitmap;
 
 /** Desktop Android runtime leaf: WebViewClient. */
 public class WebViewClient {
+    public static final int ERROR_UNKNOWN = -1;
+
     public WebViewClient() { }
 
-    public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) { return false; }
+    public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+        return shouldOverrideUrlLoading(view, request.getUrl().toString());
+    }
     public boolean shouldOverrideUrlLoading(WebView view, String url) { return false; }
     public void onPageStarted(WebView view, String url, Bitmap favicon) { }
     public void onPageFinished(WebView view, String url) { }

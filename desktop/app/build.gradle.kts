@@ -69,8 +69,6 @@ kotlin {
                     // the JNI openDocument call; upstream /system/fonts paths do
                     // not exist on desktop (same FQCN in src/jvmMain).
                     "chimahon/nativeepub/NativeEpub.kt",
-                    // No embedded WebView engine on PC: leaf opens the default browser.
-                    "eu/kanade/tachiyomi/ui/webview/WebViewScreen.kt",
                     // Desktop AnkiConnect settings card (replaces Android AnkiDroid/kuma3 app picker).
                     "eu/kanade/presentation/more/settings/screen/SettingsAnkiScreen.kt",
                     "mihon/app/shizuku/ShellInterface.kt",

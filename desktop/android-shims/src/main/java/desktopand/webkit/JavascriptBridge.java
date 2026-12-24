@@ -1,0 +1,87 @@
+package desktopand.webkit;
+
+import android.util.Log;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebResourceResponse;
+import java.io.ByteArrayInputStream;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/**
+ * Objects added with addJavascriptInterface. Calls have to return their result
+ * right away as on Android, so pages make them as synchronous requests to
+ * {@link #url}, which never reach the network.
+ */
+public final class JavascriptBridge {
+    public final String url = "https://" + UUID.randomUUID() + ".invalid/";
+    private final Map<String, Object> objects = new ConcurrentHashMap<>();
+
+    /** @return the script that defines the object in a page */
+    public String add(String name, Object object) {
+        objects.put(name, object);
+        JSONArray methods = new JSONArray();
+        for (Method method : object.getClass().getMethods()) {
+            if (method.isAnnotationPresent(JavascriptInterface.class)) methods.put(method.getName());
+        }
+        return "(() => { const object = {}; for (const method of " + methods + ") object[method] = (...args) => {"
+                + "const request = new XMLHttpRequest(); request.open('POST', '" + url + "', false);"
+                + "request.send(JSON.stringify([" + JSONObject.quote(name) + ", method, args]));"
+                + "return request.responseText ? JSON.parse(request.responseText) : undefined; };"
+                + "window[" + JSONObject.quote(name) + "] = object; })()";
+    }
+
+    public void remove(String name) { objects.remove(name); }
+
+    public WebResourceResponse call(String request) {
+        String result = "";
+        try {
+            JSONArray call = new JSONArray(request);
+            Object object = objects.get(call.getString(0));
+            if (object != null) result = invoke(object, call.getString(1), call.getJSONArray(2));
+        } catch (InvocationTargetException e) {
+            Log.e("WebView", "Javascript interface failed", e.getCause());
+        } catch (Exception e) {
+            Log.e("WebView", "Javascript interface failed", e);
+        }
+        return new WebResourceResponse("text/plain", "utf-8", 200, "OK", Map.of("Access-Control-Allow-Origin", "*"),
+                new ByteArrayInputStream(result.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    private static String invoke(Object object, String name, JSONArray args) throws Exception {
+        for (Method method : object.getClass().getMethods()) {
+            if (!method.getName().equals(name) || method.getParameterCount() != args.length()
+                    || !method.isAnnotationPresent(JavascriptInterface.class)) {
+                continue;
+            }
+            Class<?>[] types = method.getParameterTypes();
+            Object[] values = new Object[types.length];
+            for (int i = 0; i < types.length; i++) values[i] = convert(args.opt(i), types[i]);
+            method.setAccessible(true);
+            Object result = method.invoke(object, values);
+            if (result == null) return "";
+            return result instanceof Number || result instanceof Boolean
+                    ? result.toString()
+                    : JSONObject.quote(result.toString());
+        }
+        return "";
+    }
+
+    private static Object convert(Object value, Class<?> type) {
+        boolean missing = value == null || value == JSONObject.NULL;
+        if (type == boolean.class) return Boolean.TRUE.equals(value);
+        if (type.isPrimitive()) {
+            Number number = value instanceof Number ? (Number) value : 0;
+            if (type == int.class) return number.intValue();
+            if (type == long.class) return number.longValue();
+            if (type == float.class) return number.floatValue();
+            return number.doubleValue();
+        }
+        return missing ? null : value.toString();
+    }
+}

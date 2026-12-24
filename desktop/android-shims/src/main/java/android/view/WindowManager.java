@@ -38,6 +38,7 @@ public interface WindowManager {
         public static final int SOFT_INPUT_STATE_VISIBLE = 4;
         public static final int SOFT_INPUT_STATE_ALWAYS_VISIBLE = 5;
 
+        public float alpha = 1.0f;
         public int x;
         public int y;
         public int type = TYPE_APPLICATION;

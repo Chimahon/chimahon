@@ -17,6 +17,12 @@ dependencies {
     }
     implementation(desktopLibs.concentus)
     implementation(desktopLibs.pdfbox)
+    implementation(desktopLibs.okhttpJvm)
+    // Pages are drawn by OffscreenBrowser instead of JCEF's OpenGL canvas.
+    implementation(desktopLibs.jcef) {
+        exclude(module = "jogl-all")
+        exclude(module = "gluegen-rt")
+    }
 }
 
 java {

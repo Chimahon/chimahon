@@ -68,6 +68,8 @@ import eu.kanade.tachiyomi.ui.browse.source.browse.BrowseSourceScreen
 import eu.kanade.tachiyomi.ui.home.HomeScreen
 import eu.kanade.tachiyomi.ui.manga.MangaScreen
 import eu.kanade.tachiyomi.ui.more.OnboardingScreen
+import eu.kanade.tachiyomi.ui.webview.WebViewActivity
+import eu.kanade.tachiyomi.ui.webview.WebViewScreen
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import tachiyomi.domain.source.interactor.GetRemoteManga
@@ -247,7 +249,14 @@ fun main(args: Array<String>) {
                                             intent.getBooleanExtra("standaloneVideo", false) ||
                                                 intent.component?.className?.endsWith(".PlayerActivity") == true
                                         }
-                                    if (animeId >= 0 && episodeId >= 0) {
+                                    if (intent.component?.className == WebViewActivity::class.java.name) {
+                                        intent.getStringExtra("url_key")?.let { url ->
+                                            val sourceId = intent.getLongExtra("source_key", -1L).takeIf { it >= 0 }
+                                            navigator.push(
+                                                WebViewScreen(url, intent.getStringExtra("title_key"), sourceId),
+                                            )
+                                        }
+                                    } else if (animeId >= 0 && episodeId >= 0) {
                                         val hostIndex = intent.getIntExtra("hostIndex", -1).takeIf { it >= 0 }
                                         val vidIndex = intent.getIntExtra("vidIndex", -1).takeIf { it >= 0 }
                                         val hostListJson = intent.getStringExtra("hostList")

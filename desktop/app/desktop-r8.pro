@@ -44,6 +44,8 @@
 -keep class androidx.fragment.** { *; }
 -keep class * extends androidx.datastore.preferences.protobuf.GeneratedMessageLite { *; }
 -keep class org.apache.batik.** { *; }
+-keep class org.cef.** { *; }
+-keep class me.friwi.jcefmaven.** { *; }
 
 # Google Drive sync transitives & WorkManager workers (reflective constructors)
 -keep class com.google.auth.** { *; }

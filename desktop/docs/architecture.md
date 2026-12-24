@@ -33,7 +33,7 @@ This page records the desktop architecture **as it stands now (2026-12-23)**, re
      - `novel/DesktopNovelDetailScreen.kt`
    - Each reuses upstream `ScreenModel`s, state, and dialogs verbatim while rendering a wide two-column desktop layout.
 3. **Tier 3 — `appExcludes` (non-portable Android OS/IPC boundaries only):**
-   - Reserved in `desktop/app/build.gradle.kts` for Android-only OS/Activity/IPC files (`WebViewScreen`, `ReaderActivity`, `ExtensionLoader`, `ExtensionInstaller`, `ShizukuInstaller`, `ModelDownloader`, `NativeEpub`, `AnkiApp`, `AnkiDroidBridge`, `SettingsAnkiScreen`).
+   - Reserved in `desktop/app/build.gradle.kts` for Android-only OS/Activity/IPC files (`ReaderActivity`, `ExtensionLoader`, `ExtensionInstaller`, `ShizukuInstaller`, `ModelDownloader`, `NativeEpub`, `AnkiApp`, `AnkiDroidBridge`, `SettingsAnkiScreen`).
    - Because Gradle's `srcDir(...).exclude(...)` applies across the entire `SourceDirectorySet`, replacement files under `desktop/app/src/jvmMain/` MUST use a distinct filename (e.g., `DesktopAnkiDroidBridge.kt`, `DesktopSettingsAnkiScreen.kt`) with the same package and class/object names as the excluded upstream file.
 
 ## Images / Coil, MOKO, & Background Jobs

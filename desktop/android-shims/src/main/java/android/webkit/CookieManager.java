@@ -1,27 +1,41 @@
 package android.webkit;
 
-import java.net.HttpCookie;
-import java.net.URI;
-import java.util.ArrayList;
-import java.util.Iterator;
+import desktopand.webkit.Chromium;
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
+import okhttp3.Cookie;
+import okhttp3.HttpUrl;
 
 /**
- * Desktop Android runtime leaf: an in-process cookie store with the
- * android.webkit.CookieManager surface Chimahon's AndroidCookieJar uses.
- * Cookies are keyed by domain/path like a browser cookie jar.
- *
- * Production replacement: a persistent desktop cookie store wired to the
- * desktop WebView/browser, or the app's own CookieJar implementation.
+ * Desktop Android runtime leaf: the cookies shared by the HTTP client and the
+ * embedded browser. They are kept in a file, and changes are passed on to the
+ * browser with the next call to a {@link WebView}, which reports the cookies of its pages.
  */
 public final class CookieManager {
 
     private static final CookieManager INSTANCE = new CookieManager();
+    private static final ScheduledExecutorService WRITER = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread thread = new Thread(r, "CookieManager");
+        thread.setDaemon(true);
+        return thread;
+    });
 
-    private final Map<String, List<HttpCookie>> cookies = new ConcurrentHashMap<>();
+    private final Map<String, Cookie> cookies = new LinkedHashMap<>();
+    /** Cookies the browser has not received yet, including expired ones that delete its own. */
+    private final Map<String, Cookie> changes = new LinkedHashMap<>();
+    private Path file;
+    private boolean savePending;
     private volatile boolean acceptCookies = true;
+    private volatile boolean acceptThirdParty = true;
 
     private CookieManager() { }
 
@@ -29,134 +43,124 @@ public final class CookieManager {
         return INSTANCE;
     }
 
-    public void setAcceptCookie(boolean accept) {
-        this.acceptCookies = accept;
+    /** Desktop only: loads the stored cookies and keeps later changes in {@code file}. */
+    public synchronized void attach(File file) {
+        if (file.toPath().equals(this.file)) return;
+        this.file = file.toPath();
+        if (!file.isFile()) return;
+        try {
+            for (String line : Files.readAllLines(this.file)) {
+                String[] cookie = line.split("\t", 2);
+                if (cookie.length == 2) setCookie(cookie[0], cookie[1]);
+            }
+        } catch (IOException e) {
+            android.util.Log.e("CookieManager", "Cannot read " + file, e);
+        }
     }
 
-    public boolean acceptCookie() {
-        return acceptCookies;
-    }
+    public void setAcceptCookie(boolean accept) { acceptCookies = accept; }
 
-    private volatile boolean acceptThirdParty = true;
+    public boolean acceptCookie() { return acceptCookies; }
 
-    public void setAcceptThirdPartyCookies(WebView webview, boolean accept) {
-        this.acceptThirdParty = accept;
-    }
+    public void setAcceptThirdPartyCookies(WebView webview, boolean accept) { acceptThirdParty = accept; }
 
-    public boolean acceptThirdPartyCookies(WebView webview) {
-        return acceptThirdParty;
-    }
+    public boolean acceptThirdPartyCookies(WebView webview) { return acceptThirdParty; }
 
     public void setCookie(String url, String value) {
         setCookie(url, value, null);
     }
 
     public void setCookie(String url, String value, ValueCallback<Boolean> callback) {
-        boolean ok = false;
-        try {
-            if (acceptCookies && url != null && value != null) {
-                URI uri = URI.create(url);
-                List<HttpCookie> parsed = HttpCookie.parse(value);
-                if (!parsed.isEmpty()) {
-                    HttpCookie cookie = parsed.get(0);
-                    if (cookie.getDomain() == null) cookie.setDomain(uri.getHost());
-                    if (cookie.getPath() == null) {
-                        String path = uri.getPath();
-                        cookie.setPath(path == null || path.isEmpty() ? "/" : path);
-                    }
-                    String key = key(cookie);
-                    List<HttpCookie> list = cookies.computeIfAbsent(key, k -> new ArrayList<>());
-                    synchronized (list) {
-                        list.removeIf(c -> c.getName().equals(cookie.getName())
-                            && eq(c.getPath(), cookie.getPath()));
-                        if (cookie.getMaxAge() != 0) list.add(cookie);
-                    }
-                    ok = true;
-                }
+        HttpUrl httpUrl = url == null || value == null || !acceptCookies ? null : HttpUrl.parse(url);
+        Cookie cookie = httpUrl == null ? null : Cookie.parse(httpUrl, value);
+        if (cookie != null) {
+            synchronized (this) {
+                store(cookie);
+                changes.put(key(cookie), cookie);
             }
-        } catch (RuntimeException ignored) {
         }
-        if (callback != null) callback.onReceiveValue(ok);
+        if (callback != null) callback.onReceiveValue(cookie != null);
     }
 
-    public String getCookie(String url) {
-        if (!acceptCookies || url == null) return null;
-        try {
-            URI uri = URI.create(url);
-            String host = uri.getHost();
-            String path = uri.getPath();
-            if (path == null || path.isEmpty()) path = "/";
-            List<String> pairs = new ArrayList<>();
-            for (Map.Entry<String, List<HttpCookie>> entry : cookies.entrySet()) {
-                List<HttpCookie> list = entry.getValue();
-                synchronized (list) {
-                    Iterator<HttpCookie> it = list.iterator();
-                    while (it.hasNext()) {
-                        HttpCookie cookie = it.next();
-                        if (cookie.hasExpired()) {
-                            it.remove();
-                            continue;
-                        }
-                        if (domainMatches(host, cookie.getDomain()) && pathMatches(path, cookie.getPath())) {
-                            pairs.add(cookie.getName() + "=" + cookie.getValue());
-                        }
-                    }
-                }
-            }
-            return pairs.isEmpty() ? null : String.join("; ", pairs);
-        } catch (RuntimeException e) {
-            return null;
-        }
+    public synchronized String getCookie(String url) {
+        HttpUrl httpUrl = url == null || !acceptCookies ? null : HttpUrl.parse(url);
+        if (httpUrl == null) return null;
+        cookies.values().removeIf(CookieManager::expired);
+        String header = cookies.values().stream()
+                .filter(cookie -> cookie.matches(httpUrl))
+                .map(cookie -> cookie.name() + "=" + cookie.value())
+                .collect(Collectors.joining("; "));
+        return header.isEmpty() ? null : header;
     }
 
     public void removeAllCookies(ValueCallback<Boolean> callback) {
-        cookies.clear();
-        if (callback != null) callback.onReceiveValue(true);
-    }
-
-    public void removeSessionCookies(ValueCallback<Boolean> callback) {
-        for (List<HttpCookie> list : cookies.values()) {
-            synchronized (list) {
-                list.removeIf(c -> c.getMaxAge() == -1);
-            }
+        boolean removed;
+        synchronized (this) {
+            removed = !cookies.isEmpty();
+            cookies.clear();
+            changes.clear();
+            save();
         }
-        if (callback != null) callback.onReceiveValue(true);
+        Chromium.removeCookies();
+        if (callback != null) callback.onReceiveValue(removed);
     }
 
-    public void flush() {
-        // In-memory store has nothing to flush.
+    public synchronized void removeSessionCookies(ValueCallback<Boolean> callback) {
+        boolean removed = cookies.values().removeIf(cookie -> !cookie.persistent());
+        save();
+        if (callback != null) callback.onReceiveValue(removed);
     }
 
-    public boolean hasCookies() {
-        for (List<HttpCookie> list : cookies.values()) {
-            synchronized (list) {
-                if (!list.isEmpty()) return true;
-            }
+    public void removeExpiredCookie() { }
+
+    public synchronized boolean hasCookies() { return !cookies.isEmpty(); }
+
+    /** Desktop only: the cookies to pass on to the browser. */
+    synchronized List<Cookie> takeChanges() {
+        List<Cookie> taken = List.copyOf(changes.values());
+        changes.clear();
+        return taken;
+    }
+
+    /** Desktop only: replaces the cookies for {@code url} with those of the browser. */
+    synchronized void update(HttpUrl url, List<Cookie> current) {
+        cookies.values().removeIf(cookie -> cookie.matches(url) && !changes.containsKey(key(cookie)));
+        current.stream().filter(cookie -> !changes.containsKey(key(cookie))).forEach(this::store);
+        save();
+    }
+
+    private void store(Cookie cookie) {
+        cookies.put(key(cookie), cookie);
+        save();
+    }
+
+    private static String key(Cookie cookie) {
+        return cookie.name() + "\t" + cookie.domain() + "\t" + cookie.path() + "\t" + cookie.hostOnly();
+    }
+
+    private static boolean expired(Cookie cookie) { return cookie.expiresAt() <= System.currentTimeMillis(); }
+
+    /** An address the cookie belongs to. */
+    static String url(Cookie cookie) {
+        return (cookie.secure() ? "https://" : "http://") + cookie.domain() + cookie.path();
+    }
+
+    private void save() {
+        if (file == null || savePending) return;
+        savePending = true;
+        WRITER.schedule(this::flush, 1, TimeUnit.SECONDS);
+    }
+
+    public synchronized void flush() {
+        savePending = false;
+        if (file == null) return;
+        cookies.values().removeIf(CookieManager::expired);
+        try {
+            Files.write(file, cookies.values().stream()
+                    .map(cookie -> url(cookie) + "\t" + cookie)
+                    .collect(Collectors.toList()));
+        } catch (IOException e) {
+            android.util.Log.e("CookieManager", "Cannot write " + file, e);
         }
-        return false;
-    }
-
-    private static String key(HttpCookie cookie) {
-        return (cookie.getDomain() == null ? "" : cookie.getDomain().toLowerCase())
-            + "|" + (cookie.getPath() == null ? "/" : cookie.getPath());
-    }
-
-    private static boolean eq(String a, String b) {
-        return a == null ? b == null : a.equals(b);
-    }
-
-    private static boolean domainMatches(String host, String domain) {
-        if (host == null || domain == null) return false;
-        String h = host.toLowerCase();
-        String d = domain.toLowerCase();
-        if (d.startsWith(".")) d = d.substring(1);
-        return h.equals(d) || h.endsWith("." + d);
-    }
-
-    private static boolean pathMatches(String requestPath, String cookiePath) {
-        if (cookiePath == null || cookiePath.isEmpty()) cookiePath = "/";
-        return requestPath.equals(cookiePath)
-            || (requestPath.startsWith(cookiePath)
-                && (cookiePath.endsWith("/") || requestPath.charAt(cookiePath.length()) == '/'));
     }
 }

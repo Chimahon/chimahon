@@ -1,6 +1,7 @@
 package android.webkit;
 
 import android.content.Context;
+import desktopand.webkit.Chromium;
 
 /** Desktop Android runtime leaf: WebSettings state holder. */
 public class WebSettings {
@@ -13,7 +14,7 @@ public class WebSettings {
     public static final int MIXED_CONTENT_NEVER_ALLOW = 1;
     public static final int MIXED_CONTENT_COMPATIBILITY_MODE = 2;
 
-    private String userAgent = "Mihon/0.19.0";
+    private String userAgent = Chromium.userAgent();
     private boolean javaScriptEnabled;
     private boolean domStorageEnabled;
     private boolean databaseEnabled;
@@ -23,6 +24,7 @@ public class WebSettings {
     private boolean builtInZoomControls;
     private boolean displayZoomControls = true;
     private boolean loadsImagesAutomatically = true;
+    private boolean blockNetworkImage;
     private boolean allowFileAccess = true;
     private boolean allowContentAccess = true;
     private boolean allowFileAccessFromFileURLs;
@@ -34,11 +36,13 @@ public class WebSettings {
     private int mixedContentMode = MIXED_CONTENT_NEVER_ALLOW;
 
     public static String getDefaultUserAgent(Context context) {
-        return "Mihon/0.19.0";
+        return Chromium.userAgent();
     }
 
     public String getUserAgentString() { return userAgent; }
-    public void setUserAgentString(String ua) { if (ua != null) this.userAgent = ua; }
+    public void setUserAgentString(String ua) {
+        userAgent = ua == null || ua.isEmpty() ? Chromium.userAgent() : ua;
+    }
     public void setJavaScriptEnabled(boolean flag) { this.javaScriptEnabled = flag; }
     public boolean getJavaScriptEnabled() { return javaScriptEnabled; }
     public void setDomStorageEnabled(boolean flag) { this.domStorageEnabled = flag; }
@@ -56,6 +60,8 @@ public class WebSettings {
     public boolean getDisplayZoomControls() { return displayZoomControls; }
     public void setLoadsImagesAutomatically(boolean flag) { this.loadsImagesAutomatically = flag; }
     public boolean getLoadsImagesAutomatically() { return loadsImagesAutomatically; }
+    public void setBlockNetworkImage(boolean flag) { this.blockNetworkImage = flag; }
+    public boolean getBlockNetworkImage() { return blockNetworkImage; }
     public void setAllowFileAccess(boolean allow) { this.allowFileAccess = allow; }
     public boolean getAllowFileAccess() { return allowFileAccess; }
     public void setAllowContentAccess(boolean allow) { this.allowContentAccess = allow; }

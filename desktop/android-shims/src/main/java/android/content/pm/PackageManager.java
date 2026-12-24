@@ -22,7 +22,7 @@ public class PackageManager {
     public ResolveInfo resolveActivity(android.content.Intent intent, ResolveInfoFlags flags) { return null; }
     public ProviderInfo resolveContentProvider(String authority, int flags) { return null; }
     public PackageInstaller getPackageInstaller() { return packageInstaller; }
-    public boolean hasSystemFeature(String featureName) { return false; }
+    public boolean hasSystemFeature(String featureName) { return FEATURE_WEBVIEW.equals(featureName); }
     public boolean canRequestPackageInstalls() { return true; }
     public android.content.Intent getLaunchIntentForPackage(String packageName) { return null; }
     public String getInstallerPackageName(String packageName) { return null; }

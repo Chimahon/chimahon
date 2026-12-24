@@ -1310,5 +1310,14 @@ Live runs on Windows 11 against an isolated profile, with mock AnkiConnect, Sync
 - **Novel reader:** vertical, paged and continuous modes, mouse wheel, lookup, chapter list, statistics, appearance.
 - **Player:** playback, seek, resume, seasons, subtitle selection, dialogs and lookup above the video, Anki card with video frame, episode download and offline playback.
 - **Background work:** scheduled sync and backup run at start when overdue.
-- **Known gaps:** sentence audio and animated clips for player cards need FFmpeg, which isn't shipped; the prebuilt `player.dll` garbles supplementary characters in subtitles; the embedded WebView is inert, so extensions that depend on it can fail; retrying a failed network page is untested.
+- **Known gaps:** sentence audio and animated clips for player cards need FFmpeg, which isn't shipped; the prebuilt `player.dll` garbles supplementary characters in subtitles; retrying a failed network page is untested.
 - **Build:** `checkAndroidLinkage` reports 0 gaps.
+
+## 64. Windows: embedded WebView and YouTube (2026-12-24)
+
+- **Harness** against a local server: engine download and start, page callbacks on the main thread, script results, JavaScript interfaces (also on the first page), request headers, user agent, redirects, interception, popups, history, HTTP and load errors, cookies in both directions and across restarts, wheel and keyboard input.
+- **Cloudflare:** a managed challenge passed without interaction and its clearance cookie reached `CookieManager`; challenges that ask for a click are untested.
+- **WebView screen:** drawing, links, text input, wheel, resize, menus above the page, back, forward, Escape, 150% display scaling; closing the app ends the engine processes.
+- **Extensions using WebView:** MangaFire, Mangaraw.best, Zebrack and DM5 return popular entries, chapters and pages.
+- **YouTube:** search, playback with separate audio track, resume, return to the search results.
+- **Known gaps:** see `WebView` in `stub-registry.md`; the first use waits for a download of about 170 MB; login activities of E-Hentai are not hosted.

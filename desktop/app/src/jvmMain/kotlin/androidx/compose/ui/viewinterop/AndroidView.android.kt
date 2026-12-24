@@ -3,6 +3,7 @@ package androidx.compose.ui.viewinterop
 import android.content.Context
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.WebView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -27,6 +28,7 @@ import androidx.fragment.app.FragmentActivity
 import androidx.fragment.app.FragmentContainerView
 import desktop.view.DesktopViewHost
 import desktop.view.desktopTouchInput
+import desktop.view.webViewInput
 
 /**
  * Desktop AndroidView host: creates the Android view, measures it with the
@@ -41,6 +43,15 @@ fun <T : View> AndroidView(
     factory: (Context) -> T,
     modifier: Modifier = Modifier,
     update: (T) -> Unit = NoOpUpdate,
+) = AndroidView(factory, modifier, onReset = null, update = update)
+
+@Composable
+fun <T : View> AndroidView(
+    factory: (Context) -> T,
+    modifier: Modifier = Modifier,
+    @Suppress("UNUSED_PARAMETER") onReset: ((T) -> Unit)? = null,
+    onRelease: (T) -> Unit = NoOpUpdate,
+    update: (T) -> Unit = NoOpUpdate,
 ) {
     val context = LocalContext.current
     val view = remember {
@@ -54,6 +65,10 @@ fun <T : View> AndroidView(
     }
 
     val currentUpdate by rememberUpdatedState(update)
+    val currentOnRelease by rememberUpdatedState(onRelease)
+    DisposableEffect(view) {
+        onDispose { currentOnRelease(view) }
+    }
     val host = remember(view) { DesktopViewHost(view) }
     var drawTick by remember { mutableIntStateOf(0) }
     var layoutTick by remember { mutableIntStateOf(0) }
@@ -93,8 +108,9 @@ fun <T : View> AndroidView(
         return
     }
 
+    val webView = remember(view) { view.hostedWebView() }
     Layout(
-        modifier = modifier.desktopTouchInput(
+        modifier = if (webView != null) modifier.webViewInput(webView) else modifier.desktopTouchInput(
             host = host,
             onEvent = { drawTick++ },
             onScroll = { deltaY ->
@@ -120,7 +136,11 @@ fun <T : View> AndroidView(
         // Reading this state re-runs measurement when the hosted view calls
         // requestLayout() (e.g. NativeGlossaryView.bind changes document height).
         @Suppress("UNUSED_EXPRESSION") layoutTick
-        view.measure(constraints.toAndroidMeasureSpec(isWidth = true), constraints.toAndroidMeasureSpec(isWidth = false))
+        val params = view.layoutParams
+        view.measure(
+            constraints.toAndroidMeasureSpec(isWidth = true, params?.width),
+            constraints.toAndroidMeasureSpec(isWidth = false, params?.height),
+        )
         val maxWidth = if (constraints.hasBoundedWidth) constraints.maxWidth else Int.MAX_VALUE
         val maxHeight = if (constraints.hasBoundedHeight) constraints.maxHeight else Int.MAX_VALUE
         val measuredWidth = view.measuredWidth.coerceIn(constraints.minWidth, maxWidth)
@@ -138,12 +158,18 @@ private fun View.hostedComposeView(): AbstractComposeView? =
     this as? AbstractComposeView
         ?: (this as? ViewGroup)?.takeIf { it.childCount == 1 }?.getChildAt(0) as? AbstractComposeView
 
-private fun Constraints.toAndroidMeasureSpec(isWidth: Boolean): Int {
+private fun View.hostedWebView(): WebView? =
+    this as? WebView ?: (this as? ViewGroup)?.takeIf { it.childCount == 1 }?.getChildAt(0)?.hostedWebView()
+
+private fun Constraints.toAndroidMeasureSpec(isWidth: Boolean, preferred: Int?): Int {
     val min = if (isWidth) minWidth else minHeight
     val max = if (isWidth) maxWidth else maxHeight
     val bounded = if (isWidth) hasBoundedWidth else hasBoundedHeight
     return when {
-        bounded && min == max -> View.MeasureSpec.makeMeasureSpec(max, View.MeasureSpec.EXACTLY)
+        preferred != null && preferred >= 0 ->
+            View.MeasureSpec.makeMeasureSpec(preferred.coerceIn(min, max), View.MeasureSpec.EXACTLY)
+        bounded && (min == max || preferred == ViewGroup.LayoutParams.MATCH_PARENT) ->
+            View.MeasureSpec.makeMeasureSpec(max, View.MeasureSpec.EXACTLY)
         bounded -> View.MeasureSpec.makeMeasureSpec(max, View.MeasureSpec.AT_MOST)
         else -> View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
     }

@@ -34,4 +34,5 @@ public class WebResourceResponse {
     public String getReasonPhrase() { return reasonPhrase; }
     public Map<String, String> getResponseHeaders() { return responseHeaders; }
     public InputStream getData() { return data; }
+    public void setData(InputStream data) { this.data = data; }
 }

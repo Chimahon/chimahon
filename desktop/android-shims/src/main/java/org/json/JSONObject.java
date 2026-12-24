@@ -153,4 +153,6 @@ public class JSONObject {
         if (value instanceof Number) return ((Number) value).doubleValue();
         try { return Double.parseDouble(String.valueOf(value)); } catch (Exception e) { throw new JSONException("Not a double"); }
     }
+
+    public static String quote(String data) { return JsonSupport.quote(data == null ? "" : data); }
 }
