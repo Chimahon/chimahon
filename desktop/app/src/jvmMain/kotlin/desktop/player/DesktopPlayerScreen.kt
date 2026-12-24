@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -104,6 +105,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size as ComposeSize
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -112,9 +114,11 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
@@ -122,6 +126,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.round
 import kotlinx.coroutines.delay
 import tachiyomi.presentation.core.components.material.padding as materialPadding
 import cafe.adriel.voyager.navigator.LocalNavigator
@@ -131,6 +136,8 @@ import chimahon.novel.data.FontManager
 import chimahon.player.DownloadedSubtitleLoader
 import chimahon.player.DownloadedSubtitles
 import desktop.input.DesktopReaderInput
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import eu.kanade.domain.source.anime.interactor.GetAnimeIncognitoState
 import eu.kanade.presentation.util.Screen
 import eu.kanade.tachiyomi.animesource.AnimeSource
@@ -138,6 +145,7 @@ import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SerializableHoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
+import eu.kanade.tachiyomi.data.cache.AnimeCoverCache
 import eu.kanade.tachiyomi.network.NetworkHelper
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryNativeWarmup
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
@@ -192,6 +200,7 @@ import java.awt.event.MouseWheelListener
 import java.io.File
 import java.util.Date
 import javax.swing.JFileChooser
+import javax.swing.JFrame
 import javax.swing.SwingUtilities
 import javax.swing.filechooser.FileNameExtensionFilter
 import kotlin.math.abs
@@ -524,6 +533,8 @@ fun DesktopPlayerScreen(
     var activeSid by remember { mutableIntStateOf(-1) }
 
     var speedMenuOpen by remember { mutableStateOf(false) }
+    var speedButtonBounds by remember { mutableStateOf(Rect.Zero) }
+    var playerWindow by remember { mutableStateOf<JFrame?>(null) }
     var showMoreSheet by remember { mutableStateOf(false) }
     var showSpeedSheet by remember { mutableStateOf(false) }
     var showChaptersDialog by remember { mutableStateOf(false) }
@@ -1177,11 +1188,13 @@ fun DesktopPlayerScreen(
         }
     }
 
+    val dialogOpen = showEpisodesDialog || showSubtitleDialog || showAudioDialog || jimakuDialogOpen
+
     // Keyboard shortcuts while player is active.
-    DisposableEffect(mpvInitialized, isPaused, volume, isMuted) {
+    DisposableEffect(mpvInitialized, isPaused, volume, isMuted, dialogOpen) {
         val prev = DesktopReaderInput.keyHandler
         DesktopReaderInput.keyHandler = { key ->
-            when (key) {
+            if (dialogOpen) false else when (key) {
                 Key.Spacebar -> { togglePause(); true }
                 Key.DirectionLeft -> { seekBy(-5.0); true }
                 Key.DirectionRight -> { seekBy(5.0); true }
@@ -1412,7 +1425,11 @@ fun DesktopPlayerScreen(
                             }
                         },
                         onDoubleTap = { _, _, _, _ -> onToggleFullscreen() },
-                    )
+                    ).also { canvas ->
+                        canvas.addHierarchyListener {
+                            playerWindow = SwingUtilities.getWindowAncestor(canvas) as? JFrame
+                        }
+                    }
                 },
             )
         }
@@ -1504,7 +1521,7 @@ fun DesktopPlayerScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 // Left: playback speed (Android bottom-left control).
-                Box {
+                Box(Modifier.onGloballyPositioned { speedButtonBounds = it.boundsInRoot() }) {
                     TextButton(
                         onClick = { speedMenuOpen = true },
                         enabled = mpvInitialized,
@@ -1516,25 +1533,6 @@ fun DesktopPlayerScreen(
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold,
                         )
-                    }
-                    DropdownMenu(
-                        expanded = speedMenuOpen,
-                        onDismissRequest = { speedMenuOpen = false },
-                    ) {
-                        PLAYBACK_SPEEDS.forEach { option ->
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        "${trimSpeed(option)}x" + if (option == speed) "  ✓" else "",
-                                    )
-                                },
-                                onClick = {
-                                    speedMenuOpen = false
-                                    speed = option
-                                    MPVLib.setPropertyDouble("speed", option)
-                                },
-                            )
-                        }
                     }
                 }
 
@@ -1665,363 +1663,415 @@ fun DesktopPlayerScreen(
         }
     }
 
-    if (showEpisodesDialog) {
-        AlertDialog(
-            onDismissRequest = { showEpisodesDialog = false },
-            title = { Text("Episodes") },
-            text = {
-                Column(
-                    modifier = Modifier
-                        .widthIn(min = 280.dp)
-                        .heightIn(max = 380.dp)
-                        .verticalScroll(rememberScrollState()),
-                ) {
-                    episodeList.forEach { ep ->
-                        val selected = ep.id == activeEpisodeId
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable {
-                                    showEpisodesDialog = false
-                                    if (!selected) {
-                                        persistProgress()
-                                        activeEpisodeId = ep.id
-                                    }
-                                }
-                                .padding(horizontal = 8.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            RadioButton(selected = selected, onClick = null)
-                            Spacer(Modifier.width(8.dp))
+    val overlayOwner = playerWindow
+    if (overlayOwner == null || !(dialogOpen || speedMenuOpen || lookupRequest != null)) return
+    PlayerOverlayWindow(overlayOwner, focusable = dialogOpen) {
+        val density = LocalDensity.current
+        Box(
+            Modifier
+                .offset { speedButtonBounds.topLeft.round() }
+                .size(with(density) { speedButtonBounds.size.toDpSize() }),
+        ) {
+            DropdownMenu(
+                expanded = speedMenuOpen,
+                onDismissRequest = { speedMenuOpen = false },
+            ) {
+                PLAYBACK_SPEEDS.forEach { option ->
+                    DropdownMenuItem(
+                        text = {
                             Text(
-                                text = ep.name,
-                                color = if (selected) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                },
-                                style = MaterialTheme.typography.bodyMedium,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
+                                "${trimSpeed(option)}x" + if (option == speed) "  ✓" else "",
                             )
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showEpisodesDialog = false }) { Text("Close") }
-            },
-        )
-    }
-
-    if (showSubtitleDialog) {
-        AlertDialog(
-            onDismissRequest = { showSubtitleDialog = false },
-            title = { Text("Subtitles") },
-            text = {
-                Column(
-                    modifier = Modifier
-                        .widthIn(min = 300.dp)
-                        .heightIn(max = 420.dp)
-                        .verticalScroll(rememberScrollState()),
-                ) {
-                    DialogChoiceRow(
-                        label = "Off",
-                        selected = activeSid == -1,
+                        },
                         onClick = {
-                            selectSubtitleById(-1)
-                            refreshTracks()
-                            showSubtitleDialog = false
+                            speedMenuOpen = false
+                            speed = option
+                            MPVLib.setPropertyDouble("speed", option)
                         },
                     )
-                    if (subTracks.isEmpty()) {
-                        Text(
-                            text = "No subtitle tracks yet",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                        )
+                }
+            }
+        }
+
+        if (showEpisodesDialog) {
+            AlertDialog(
+                onDismissRequest = { showEpisodesDialog = false },
+                title = { Text("Episodes") },
+                text = {
+                    Column(
+                        modifier = Modifier
+                            .widthIn(min = 280.dp)
+                            .heightIn(max = 380.dp)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        episodeList.forEach { ep ->
+                            val selected = ep.id == activeEpisodeId
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        showEpisodesDialog = false
+                                        if (!selected) {
+                                            persistProgress()
+                                            activeEpisodeId = ep.id
+                                        }
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                RadioButton(selected = selected, onClick = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = ep.name,
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                     }
-                    subTracks.forEach { track ->
+                },
+                confirmButton = {
+                    TextButton(onClick = { showEpisodesDialog = false }) { Text("Close") }
+                },
+            )
+        }
+
+        if (showSubtitleDialog) {
+            AlertDialog(
+                onDismissRequest = { showSubtitleDialog = false },
+                title = { Text("Subtitles") },
+                text = {
+                    Column(
+                        modifier = Modifier
+                            .widthIn(min = 300.dp)
+                            .heightIn(max = 420.dp)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
                         DialogChoiceRow(
-                            label = track.label,
-                            selected = track.id == activeSid,
+                            label = "Off",
+                            selected = activeSid == -1,
                             onClick = {
-                                selectSubtitleById(track.id)
+                                selectSubtitleById(-1)
                                 refreshTracks()
                                 showSubtitleDialog = false
                             },
                         )
-                    }
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-                    DialogActionRow(
-                        icon = Icons.Default.Subtitles,
-                        label = "Add subtitle file…",
-                    ) {
-                        showSubtitleDialog = false
-                        pickExternalSubtitle()
-                    }
-                    DialogActionRow(
-                        icon = Icons.Default.Search,
-                        label = "Look up current subtitle line",
-                        enabled = subTracks.isNotEmpty(),
-                    ) {
-                        showSubtitleDialog = false
-                        lookupCurrentSubtitle()
-                    }
-                    DialogActionRow(
-                        icon = Icons.Default.Download,
-                        label = "Search Jimaku subtitles…",
-                    ) {
-                        showSubtitleDialog = false
-                        val storedKey = subtitlePreferences.jimakuApiKey().get()
-                        jimakuApiKeyInput = ""
-                        jimakuTitleInput = currentJimakuGuess().title
-                        jimakuEditingApiKey = storedKey.isBlank()
-                        jimakuState = if (storedKey.isBlank()) JimakuUiState.ApiKeyRequired else JimakuUiState.Idle
-                        jimakuDialogOpen = true
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showSubtitleDialog = false }) { Text("Close") }
-            },
-        )
-    }
-
-    if (showAudioDialog) {
-        AlertDialog(
-            onDismissRequest = { showAudioDialog = false },
-            title = { Text("Audio") },
-            text = {
-                Column(
-                    modifier = Modifier
-                        .widthIn(min = 280.dp)
-                        .heightIn(max = 380.dp)
-                        .verticalScroll(rememberScrollState()),
-                ) {
-                    audioTracks.forEach { track ->
-                        DialogChoiceRow(
-                            label = track.label,
-                            selected = track.id == activeAid,
-                            onClick = {
-                                mpvView.aid = track.id
-                                activeAid = track.id
-                                refreshTracks()
-                                showAudioDialog = false
-                            },
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showAudioDialog = false }) { Text("Close") }
-            },
-        )
-    }
-
-    if (jimakuDialogOpen) {
-        val storedKey = subtitlePreferences.jimakuApiKey().get().trim()
-        AlertDialog(
-            onDismissRequest = {
-                jimakuDialogOpen = false
-                jimakuState = JimakuUiState.Idle
-            },
-            title = { Text("Jimaku subtitles") },
-            text = {
-                Column(
-                    modifier = Modifier
-                        .widthIn(min = 340.dp)
-                        .heightIn(max = 460.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    if (storedKey.isBlank() || jimakuEditingApiKey || jimakuState is JimakuUiState.ApiKeyRequired) {
-                        OutlinedTextField(
-                            value = jimakuApiKeyInput,
-                            onValueChange = { jimakuApiKeyInput = it },
-                            label = { Text("Jimaku API key") },
-                            singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Button(
-                            onClick = { saveJimakuApiKeyAndSearch(jimakuApiKeyInput) },
-                            enabled = jimakuApiKeyInput.isNotBlank(),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text("Save key & search")
+                        if (subTracks.isEmpty()) {
+                            Text(
+                                text = "No subtitle tracks yet",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                            )
                         }
-                        if (storedKey.isNotBlank()) {
-                            TextButton(onClick = {
-                                jimakuEditingApiKey = false
-                                jimakuState = JimakuUiState.Idle
-                            }) {
-                                Text("Cancel key change")
-                            }
-                        }
-                    } else {
-                        OutlinedTextField(
-                            value = jimakuTitleInput,
-                            onValueChange = {
-                                jimakuTitleInput = it
-                                subtitlePreferences.jimakuTitleForAnime(anime?.id).set(it)
-                            },
-                            label = { Text("Jimaku title") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Button(
+                        subTracks.forEach { track ->
+                            DialogChoiceRow(
+                                label = track.label,
+                                selected = track.id == activeSid,
                                 onClick = {
-                                    subtitlePreferences.jimakuTitleForAnime(anime?.id).set(jimakuTitleInput)
-                                    searchJimakuSubtitles()
+                                    selectSubtitleById(track.id)
+                                    refreshTracks()
+                                    showSubtitleDialog = false
                                 },
-                                enabled = jimakuState !is JimakuUiState.Searching &&
-                                    jimakuState !is JimakuUiState.LoadingFiles &&
-                                    jimakuState !is JimakuUiState.Downloading,
-                            ) {
-                                Text("Search")
-                            }
-                            TextButton(onClick = {
-                                jimakuEditingApiKey = true
-                                jimakuApiKeyInput = ""
-                            }) {
-                                Text("Change API key")
-                            }
+                            )
+                        }
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                        DialogActionRow(
+                            icon = Icons.Default.Subtitles,
+                            label = "Add subtitle file…",
+                        ) {
+                            showSubtitleDialog = false
+                            pickExternalSubtitle()
+                        }
+                        DialogActionRow(
+                            icon = Icons.Default.Search,
+                            label = "Look up current subtitle line",
+                            enabled = subTracks.isNotEmpty(),
+                        ) {
+                            showSubtitleDialog = false
+                            lookupCurrentSubtitle()
+                        }
+                        DialogActionRow(
+                            icon = Icons.Default.Download,
+                            label = "Search Jimaku subtitles…",
+                        ) {
+                            showSubtitleDialog = false
+                            val storedKey = subtitlePreferences.jimakuApiKey().get()
+                            jimakuApiKeyInput = ""
+                            jimakuTitleInput = currentJimakuGuess().title
+                            jimakuEditingApiKey = storedKey.isBlank()
+                            jimakuState = if (storedKey.isBlank()) JimakuUiState.ApiKeyRequired else JimakuUiState.Idle
+                            jimakuDialogOpen = true
                         }
                     }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showSubtitleDialog = false }) { Text("Close") }
+                },
+            )
+        }
 
-                    when (val st = jimakuState) {
-                        JimakuUiState.Idle -> {
-                            Text(
-                                text = "Search Jimaku for subtitles matching this anime/episode. " +
-                                    "Downloaded subtitles are reused automatically next time.",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.bodySmall,
+        if (showAudioDialog) {
+            AlertDialog(
+                onDismissRequest = { showAudioDialog = false },
+                title = { Text("Audio") },
+                text = {
+                    Column(
+                        modifier = Modifier
+                            .widthIn(min = 280.dp)
+                            .heightIn(max = 380.dp)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        audioTracks.forEach { track ->
+                            DialogChoiceRow(
+                                label = track.label,
+                                selected = track.id == activeAid,
+                                onClick = {
+                                    mpvView.aid = track.id
+                                    activeAid = track.id
+                                    refreshTracks()
+                                    showAudioDialog = false
+                                },
                             )
                         }
-                        JimakuUiState.ApiKeyRequired -> {
-                            Text(
-                                text = "Enter your Jimaku API key (jimaku.cc account) to search.",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.bodySmall,
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showAudioDialog = false }) { Text("Close") }
+                },
+            )
+        }
+
+        if (jimakuDialogOpen) {
+            val storedKey = subtitlePreferences.jimakuApiKey().get().trim()
+            AlertDialog(
+                onDismissRequest = {
+                    jimakuDialogOpen = false
+                    jimakuState = JimakuUiState.Idle
+                },
+                title = { Text("Jimaku subtitles") },
+                text = {
+                    Column(
+                        modifier = Modifier
+                            .widthIn(min = 340.dp)
+                            .heightIn(max = 460.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (storedKey.isBlank() || jimakuEditingApiKey || jimakuState is JimakuUiState.ApiKeyRequired) {
+                            OutlinedTextField(
+                                value = jimakuApiKeyInput,
+                                onValueChange = { jimakuApiKeyInput = it },
+                                label = { Text("Jimaku API key") },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                modifier = Modifier.fillMaxWidth(),
                             )
-                        }
-                        is JimakuUiState.Searching -> JimakuStatusRow("Searching entries for ${st.title}…")
-                        is JimakuUiState.LoadingFiles -> JimakuStatusRow("Loading subtitle files for ${st.entry.name}…")
-                        is JimakuUiState.Downloading -> JimakuStatusRow("Downloading ${st.file.name}…")
-                        is JimakuUiState.EntryResults -> {
-                            Text("Pick the matching entry:", style = MaterialTheme.typography.labelLarge)
-                            st.entries.forEach { entry ->
-                                val label = listOfNotNull(
-                                    entry.name,
-                                    entry.englishName?.takeIf { it.isNotBlank() && it != entry.name },
-                                ).joinToString(" / ")
-                                DialogActionRow(
-                                    icon = Icons.Default.Subtitles,
-                                    label = label,
-                                ) { loadJimakuEntryFiles(entry) }
+                            Button(
+                                onClick = { saveJimakuApiKeyAndSearch(jimakuApiKeyInput) },
+                                enabled = jimakuApiKeyInput.isNotBlank(),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Save key & search")
                             }
-                        }
-                        is JimakuUiState.FileResults -> {
-                            Text(
-                                "${st.entry.name} — pick a subtitle file:",
-                                style = MaterialTheme.typography.labelLarge,
-                            )
-                            st.files.forEach { file ->
-                                DialogActionRow(
-                                    icon = Icons.Default.Download,
-                                    label = "${file.name} (${formatFileSize(file.size)})",
-                                ) { downloadJimakuFile(file) }
+                            if (storedKey.isNotBlank()) {
+                                TextButton(onClick = {
+                                    jimakuEditingApiKey = false
+                                    jimakuState = JimakuUiState.Idle
+                                }) {
+                                    Text("Cancel key change")
+                                }
                             }
-                        }
-                        is JimakuUiState.Done -> {
-                            Text(
-                                text = st.message,
-                                color = MaterialTheme.colorScheme.primary,
-                                style = MaterialTheme.typography.bodyMedium,
+                        } else {
+                            OutlinedTextField(
+                                value = jimakuTitleInput,
+                                onValueChange = {
+                                    jimakuTitleInput = it
+                                    subtitlePreferences.jimakuTitleForAnime(anime?.id).set(it)
+                                },
+                                label = { Text("Jimaku title") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
                             )
-                        }
-                        is JimakuUiState.Error -> {
-                            Text(
-                                text = st.message,
-                                color = MaterialTheme.colorScheme.error,
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
-                            if (storedKey.isNotBlank() && jimakuTitleInput.isNotBlank()) {
-                                DialogActionRow(
-                                    icon = Icons.Default.Search,
-                                    label = "Retry search",
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Button(
+                                    onClick = {
+                                        subtitlePreferences.jimakuTitleForAnime(anime?.id).set(jimakuTitleInput)
+                                        searchJimakuSubtitles()
+                                    },
+                                    enabled = jimakuState !is JimakuUiState.Searching &&
+                                        jimakuState !is JimakuUiState.LoadingFiles &&
+                                        jimakuState !is JimakuUiState.Downloading,
                                 ) {
-                                    subtitlePreferences.jimakuTitleForAnime(anime?.id).set(jimakuTitleInput)
-                                    searchJimakuSubtitles()
+                                    Text("Search")
+                                }
+                                TextButton(onClick = {
+                                    jimakuEditingApiKey = true
+                                    jimakuApiKeyInput = ""
+                                }) {
+                                    Text("Change API key")
+                                }
+                            }
+                        }
+
+                        when (val st = jimakuState) {
+                            JimakuUiState.Idle -> {
+                                Text(
+                                    text = "Search Jimaku for subtitles matching this anime/episode. " +
+                                        "Downloaded subtitles are reused automatically next time.",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                            JimakuUiState.ApiKeyRequired -> {
+                                Text(
+                                    text = "Enter your Jimaku API key (jimaku.cc account) to search.",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                            is JimakuUiState.Searching -> JimakuStatusRow("Searching entries for ${st.title}…")
+                            is JimakuUiState.LoadingFiles -> JimakuStatusRow("Loading subtitle files for ${st.entry.name}…")
+                            is JimakuUiState.Downloading -> JimakuStatusRow("Downloading ${st.file.name}…")
+                            is JimakuUiState.EntryResults -> {
+                                Text("Pick the matching entry:", style = MaterialTheme.typography.labelLarge)
+                                st.entries.forEach { entry ->
+                                    val label = listOfNotNull(
+                                        entry.name,
+                                        entry.englishName?.takeIf { it.isNotBlank() && it != entry.name },
+                                    ).joinToString(" / ")
+                                    DialogActionRow(
+                                        icon = Icons.Default.Subtitles,
+                                        label = label,
+                                    ) { loadJimakuEntryFiles(entry) }
+                                }
+                            }
+                            is JimakuUiState.FileResults -> {
+                                Text(
+                                    "${st.entry.name} — pick a subtitle file:",
+                                    style = MaterialTheme.typography.labelLarge,
+                                )
+                                st.files.forEach { file ->
+                                    DialogActionRow(
+                                        icon = Icons.Default.Download,
+                                        label = "${file.name} (${formatFileSize(file.size)})",
+                                    ) { downloadJimakuFile(file) }
+                                }
+                            }
+                            is JimakuUiState.Done -> {
+                                Text(
+                                    text = st.message,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                            }
+                            is JimakuUiState.Error -> {
+                                Text(
+                                    text = st.message,
+                                    color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                if (storedKey.isNotBlank() && jimakuTitleInput.isNotBlank()) {
+                                    DialogActionRow(
+                                        icon = Icons.Default.Search,
+                                        label = "Retry search",
+                                    ) {
+                                        subtitlePreferences.jimakuTitleForAnime(anime?.id).set(jimakuTitleInput)
+                                        searchJimakuSubtitles()
+                                    }
                                 }
                             }
                         }
                     }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    jimakuDialogOpen = false
-                    jimakuState = JimakuUiState.Idle
-                }) {
-                    Text("Close")
-                }
-            },
-        )
-    }
-
-    val lookup = lookupRequest
-    if (lookup != null) {
-        val activeProfile = remember(anime?.id, anime?.source, currentSourceLang) {
-            dictionaryPreferences.profileResolver.resolve(
-                animeId = anime?.id ?: 0L,
-                sourceId = anime?.source ?: 0L,
-                sourceLang = currentSourceLang,
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        jimakuDialogOpen = false
+                        jimakuState = JimakuUiState.Idle
+                    }) {
+                        Text("Close")
+                    }
+                },
             )
         }
-        LaunchedEffect(activeProfile) {
-            DictionaryNativeWarmup.warm(context)
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    dictionaryRepository.warmUp(getDictionaryPaths(context, activeProfile), activeProfile.id)
+
+        val lookup = lookupRequest
+        if (lookup != null) {
+            val activeProfile = remember(anime?.id, anime?.source, currentSourceLang) {
+                dictionaryPreferences.profileResolver.resolve(
+                    animeId = anime?.id ?: 0L,
+                    sourceId = anime?.source ?: 0L,
+                    sourceLang = currentSourceLang,
+                )
+            }
+            LaunchedEffect(activeProfile) {
+                DictionaryNativeWarmup.warm(context)
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        dictionaryRepository.warmUp(getDictionaryPaths(context, activeProfile), activeProfile.id)
+                    }
                 }
             }
+            Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { closeSubtitleLookup() } })
+            OcrLookupPopup(
+                visible = true,
+                lookupString = lookup.lookupString,
+                fullText = lookup.fullText,
+                charOffset = lookup.charOffset,
+                onDismiss = { closeSubtitleLookup() },
+                repository = dictionaryRepository,
+                anchorX = lookup.anchorX,
+                anchorY = lookup.anchorY,
+                anchorWidth = lookup.anchorWidth,
+                anchorHeight = lookup.anchorHeight,
+                isVertical = false,
+                activeProfile = activeProfile,
+                type = "anime",
+                mediaInfo = chimahon.MediaInfo(
+                    mangaTitle = anime?.title.orEmpty(),
+                    chapterName = currentEpisode?.name.orEmpty(),
+                ),
+                onRequestScreenshot = { captureVideoFrame(context.cacheDir) },
+                onRequestCover = { anime?.let { loadCoverBytes(it) } },
+                usePopup = false,
+                onTermMatched = { count, offset ->
+                    lookupRequest = lookupRequest?.copy(
+                        matchedCharCount = count,
+                        matchOffset = offset,
+                    )
+                },
+                titleId = anime?.id?.toString(),
+            )
         }
-        OcrLookupPopup(
-            visible = true,
-            lookupString = lookup.lookupString,
-            fullText = lookup.fullText,
-            charOffset = lookup.charOffset,
-            onDismiss = { closeSubtitleLookup() },
-            repository = dictionaryRepository,
-            anchorX = lookup.anchorX,
-            anchorY = lookup.anchorY,
-            anchorWidth = lookup.anchorWidth,
-            anchorHeight = lookup.anchorHeight,
-            isVertical = false,
-            activeProfile = activeProfile,
-            type = "anime",
-            mediaInfo = chimahon.MediaInfo(
-                mangaTitle = anime?.title.orEmpty(),
-                chapterName = currentEpisode?.name.orEmpty(),
-            ),
-            usePopup = false,
-            onTermMatched = { count, offset ->
-                lookupRequest = lookupRequest?.copy(
-                    matchedCharCount = count,
-                    matchOffset = offset,
-                )
-            },
-            titleId = anime?.id?.toString(),
-        )
     }
+}
+
+/** Current frame without subtitles, as in Android's MediaCaptureService. */
+private suspend fun captureVideoFrame(cacheDir: File): Bitmap? = withContext(Dispatchers.IO) {
+    val frameFile = File(cacheDir, "${System.nanoTime()}_mpv_frame.png")
+    try {
+        MPVLib.command(arrayOf("screenshot-to-file", frameFile.absolutePath, "video"))
+        if (frameFile.isFile) BitmapFactory.decodeFile(frameFile.absolutePath) else null
+    } finally {
+        frameFile.delete()
+    }
+}
+
+private suspend fun loadCoverBytes(anime: Anime): ByteArray? = withContext(Dispatchers.IO) {
+    val coverCache = Injekt.get<AnimeCoverCache>()
+    val coverFile = coverCache.getCustomCoverFile(anime.id).takeIf { it.isFile }
+        ?: coverCache.getCoverFile(anime.thumbnailUrl)?.takeIf { it.isFile }
+    coverFile?.readBytes()
 }
 
 private fun formatTime(seconds: Double): String {
