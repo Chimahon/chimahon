@@ -9,7 +9,9 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -173,6 +175,11 @@ fun main(args: Array<String>) {
                     CompositionLocalProvider(LocalSystemTheme provides resolvedSystemTheme) {
                     key(themeMode, appTheme, isAmoled, customColor, customStyle) {
                         TachiyomiTheme(appTheme = appTheme, amoled = isAmoled) {
+                        // Same defaults as upstream setComposeContent().
+                        CompositionLocalProvider(
+                            LocalTextStyle provides MaterialTheme.typography.bodySmall,
+                            LocalContentColor provides MaterialTheme.colorScheme.onBackground,
+                        ) {
                         DisposableEffect(Unit) {
                             desktop.input.DesktopKeyRouting.install()
                             onDispose {
@@ -301,6 +308,7 @@ fun main(args: Array<String>) {
                                     modifier = Modifier.align(Alignment.TopEnd),
                                 )
                             }
+                        }
                         }
                         }
                     }
