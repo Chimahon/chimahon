@@ -16,6 +16,7 @@ import chimahon.dictionary.detectedTypes
 import chimahon.novel.data.BookImporter
 import chimahon.novel.data.BookStorage
 import chimahon.novel.data.NovelReaderSettings
+import chimahon.novel.data.novelReaderDataStore
 import eu.kanade.domain.base.BasePreferences
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderOrientation
@@ -201,11 +202,11 @@ class ControllerFixtures : TestRule {
 
     /** Books scroll instead of turning pages. */
     fun scrollNovels() = runBlocking {
+        val store = context.novelReaderDataStore
+        val old = store.data.first()
+        undo.addFirst { runBlocking { store.updateData { old } } }
         val profile = Injekt.get<DictionaryPreferences>().profileStore.getActiveProfile()
-        val settings = NovelReaderSettings(context, profile.id)
-        val old = settings.continuousMode.first()
-        undo.addFirst { runBlocking { settings.setContinuousMode(old) } }
-        settings.setContinuousMode(true)
+        NovelReaderSettings(context, profile.id).setContinuousMode(true)
     }
 
     /** Manga is a long strip instead of separate pages. */
@@ -213,6 +214,8 @@ class ControllerFixtures : TestRule {
 
     /** A page with two text boxes, one without text, and one with a single box. Returns the manga and chapter. */
     fun manga(): Pair<Long, Long> = runBlocking {
+        // Or it would stay in the reading statistics.
+        Injekt.get<BasePreferences>().incognitoMode().use(true)
         val storage = Injekt.get<StoragePreferences>().baseStorageDirectory()
         storage.use(folder.toUri().toString())
         withTimeout(STORAGE_TIMEOUT_MS) {
