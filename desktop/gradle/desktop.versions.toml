@@ -106,9 +106,9 @@ vopencensus = "0.31.1"
 vgrpcContext = "1.68.2"
 vgoogleAuth = "1.30.0"
 vcomposeDesktop = "1.12.2"
-# Fork release tag of aniyomi-mpv-lib: the same tag as the Android AAR; the
-# release also carries mpv-desktop-<classifier>.zip (patched libmpv + libplayer).
-vmpvDesktop = "8.1.2.mpv4"
+# Fork release tag for the desktop natives (patched libmpv + player + shared
+# FFmpeg/svt-av1); separate from the Android AAR tag so PC can pin a build.
+vmpvDesktop = "8.1.2.mpv5"
 
 [libraries]
 androidxActivityActivity = { module = "androidx.activity:activity", version.ref = "v0" }
