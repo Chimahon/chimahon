@@ -4,6 +4,32 @@ All notable changes to Chimahon are documented here.
 
 The format follows a Keep a Changelog style and uses Semantic Versioning.
 
+## [Unreleased]
+
+### Added
+
+- Native EPUB reader (replacing the WebView novel reader)
+- In-book search in the novel reader
+- Highlights in the novel reader
+- Material 3 redesign for the novel reader interface
+- Per-field Anki update behavior (**Field update behavior**) when **When duplicate found** is set to **Update existing**, with `Skip`, `Prepend`, `Append`, `Fill if empty`, `Overwrite if available`, and `Overwrite` modes in a dedicated screen
+
+### Changed
+
+- Native dictionary performance and styling improvements
+
+### Fixed
+
+- Escaped line breaks (`\n`) showing literally in kanji definitions
+- Local `.mokuro` OCR files not being used automatically or failing to load in the manga reader
+- Downloaded anime episodes showing as not downloaded after an extension updates episode names or scanlator labels, and **Reindex downloads** not refreshing anime downloads
+- Swiping the dictionary popup horizontally to dismiss getting intercepted by vertical scrolling
+- Crashes when opening dictionaries with many styles (such as 漢字林)
+- Screen OCR using outdated dictionary profile settings until the service was restarted
+- Frequency and term tags keeping tinted/colored backgrounds in e-ink mode
+- Cancel button in the app update notification not stopping the download or dismissing the notification
+- Text-selection actions (e.g. Translate, Share, and other apps) missing from the dictionary popup and OCR sentence selection panel
+
 ## [v2.5.8]
 
 ### Changed
