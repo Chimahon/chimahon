@@ -219,7 +219,14 @@ public class ViewGroup extends View implements ViewParent {
     public void setDescendantFocusability(int focusability) { }
     public int getDescendantFocusability() { return 0x00060000; }
 
-    public View findViewById(int id) { return null; }
+    @Override
+    public <T extends View> T findViewById(int id) {
+        T found = super.findViewById(id);
+        for (int i = 0; found == null && i < children.size(); i++) {
+            found = children.get(i).findViewById(id);
+        }
+        return found;
+    }
 
     @Override
     public void paint(Graphics g) {

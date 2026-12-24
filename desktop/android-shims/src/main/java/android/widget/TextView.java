@@ -37,10 +37,29 @@ public class TextView extends View {
     }
 
     public void setText(CharSequence text) {
+        CharSequence before = getText();
         this.text = text != null ? text : "";
+        java.util.List<android.text.TextWatcher> watchers = new java.util.ArrayList<>(textWatchers);
+        for (android.text.TextWatcher watcher : watchers) {
+            watcher.beforeTextChanged(before, 0, before.length(), this.text.length());
+        }
+        onTextReplaced(this.text);
+        for (android.text.TextWatcher watcher : watchers) {
+            watcher.onTextChanged(getText(), 0, before.length(), this.text.length());
+        }
+        if (!watchers.isEmpty()) {
+            CharSequence current = getText();
+            android.text.Editable editable = current instanceof android.text.Editable
+                ? (android.text.Editable) current
+                : new android.text.Editable.SimpleEditable(current);
+            for (android.text.TextWatcher watcher : watchers) watcher.afterTextChanged(editable);
+        }
         requestLayout();
         invalidate();
     }
+
+    /** Lets EditText swap its Editable between the before/after watcher callbacks. */
+    void onTextReplaced(CharSequence text) { }
 
     public void setText(CharSequence text, BufferType type) {
         setText(text);
@@ -132,6 +151,24 @@ public class TextView extends View {
     public android.graphics.drawable.Drawable getTextSelectHandleRight() { return textSelectHandleRight; }
     public void setTextSelectHandleRight(android.graphics.drawable.Drawable d) { this.textSelectHandleRight = d; }
     public void setTextSelectHandleRight(int resId) { }
+
+    private final java.util.List<android.text.TextWatcher> textWatchers = new java.util.ArrayList<>();
+    private CharSequence hint;
+    private CharSequence error;
+    private int inputType;
+    private int imeOptions;
+
+    public void addTextChangedListener(android.text.TextWatcher watcher) { textWatchers.add(watcher); }
+    public void removeTextChangedListener(android.text.TextWatcher watcher) { textWatchers.remove(watcher); }
+    public void setHint(CharSequence hint) { this.hint = hint; }
+    public CharSequence getHint() { return hint; }
+    public void setError(CharSequence error) { this.error = error; }
+    public CharSequence getError() { return error; }
+    public void setInputType(int type) { this.inputType = type; }
+    public int getInputType() { return inputType; }
+    public void setImeOptions(int imeOptions) { this.imeOptions = imeOptions; }
+    public int getImeOptions() { return imeOptions; }
+    public void setHorizontallyScrolling(boolean whether) { }
 
     @Override
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
