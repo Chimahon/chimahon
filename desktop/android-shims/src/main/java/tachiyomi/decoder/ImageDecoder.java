@@ -146,6 +146,7 @@ public final class ImageDecoder {
 
     private static String detectFormatName(byte[] b) {
         ImageType t = sniff(b);
+        if (t == null) return "JPEG";
         switch (t.getFormat()) {
             case Jpeg: return "JPEG";
             case Png: return "PNG";
@@ -171,7 +172,10 @@ public final class ImageDecoder {
             if (brand.contains("avif")) return new ImageType(Format.Avif, false);
             return new ImageType(Format.Heif, false);
         }
-        return new ImageType(Format.Jpeg, false);
+        if (b.length >= 3 && (b[0] & 0xFF) == 0xFF && (b[1] & 0xFF) == 0xD8 && (b[2] & 0xFF) == 0xFF) {
+            return new ImageType(Format.Jpeg, false);
+        }
+        return null;
     }
 
     public static final class Companion {
