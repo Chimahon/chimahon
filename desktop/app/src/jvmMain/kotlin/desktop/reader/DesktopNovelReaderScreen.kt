@@ -495,10 +495,6 @@ fun DesktopNovelReaderScreen(
         DesktopReaderInput.keyHandler = { key ->
             if (isPopupActive) {
                 when (key) {
-                    Key.Escape -> {
-                        dismissPopup(clearReaderSelection = true)
-                        true
-                    }
                     Key.DirectionUp, Key.PageUp -> {
                         popupNativeNavigate?.invoke(-1)
                         true
@@ -517,10 +513,6 @@ fun DesktopNovelReaderScreen(
                     }
                     Key.DirectionRight, Key.DirectionDown, Key.PageDown, Key.Spacebar -> {
                         readerViewModel?.bridge?.paginate(true)
-                        true
-                    }
-                    Key.Escape -> {
-                        if (showHud) showHud = false else onBack()
                         true
                     }
                     else -> false

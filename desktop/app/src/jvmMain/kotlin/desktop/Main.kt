@@ -6,10 +6,14 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -36,8 +40,6 @@ import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
-import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
-import androidx.navigationevent.compose.rememberNavigationEventDispatcherOwner
 import cafe.adriel.voyager.navigator.Navigator
 import cafe.adriel.voyager.navigator.NavigatorDisposeBehavior
 import chimahon.novel.ui.reader.NovelReaderActivity
@@ -54,6 +56,7 @@ import eu.kanade.presentation.theme.TachiyomiTheme
 import eu.kanade.presentation.util.DefaultNavigatorScreenTransition
 import eu.kanade.presentation.util.DesktopUiOverrides
 import eu.kanade.presentation.util.LocalDesktopUiOverrides
+import tachiyomi.core.common.util.lang.launchIO
 import tachiyomi.presentation.core.util.LayoutTokens
 import tachiyomi.presentation.core.util.LocalIsDesktop
 import tachiyomi.presentation.core.util.LocalLayoutTokens
@@ -142,9 +145,7 @@ fun main(args: Array<String>) {
                 LocalResources provides app.resources,
                 LocalConfiguration provides liveConfig,
             ) {
-                val navigationEventOwner = rememberNavigationEventDispatcherOwner(parent = null)
                 CompositionLocalProvider(
-                    LocalNavigationEventDispatcherOwner provides navigationEventOwner,
                     // Desktop mouse targets: drop Material3's 48dp phone minimum
                     // a little, without touching density/font rasterization.
                     LocalMinimumInteractiveComponentSize provides 40.dp,
@@ -178,6 +179,11 @@ fun main(args: Array<String>) {
                     CompositionLocalProvider(LocalSystemTheme provides resolvedSystemTheme) {
                     key(themeMode, appTheme, isAmoled, customColor, customStyle) {
                         TachiyomiTheme(appTheme = appTheme, amoled = isAmoled) {
+                        // Same defaults as upstream setComposeContent().
+                        CompositionLocalProvider(
+                            LocalTextStyle provides MaterialTheme.typography.bodySmall,
+                            LocalContentColor provides MaterialTheme.colorScheme.onBackground,
+                        ) {
                         DisposableEffect(Unit) {
                             desktop.input.DesktopKeyRouting.install()
                             onDispose {
@@ -297,15 +303,25 @@ fun main(args: Array<String>) {
                             // Verification routes skip the gate.
                             if (!startExtensions && startMangaId == null && favoriteMangaId == null && startSourceId == null && initialReaderRoute == null && initialNovelDir == null && initialVideoUrl == null) {
                                 ShowDesktopOnboarding(navigator)
+                                LaunchedEffect(Unit) { launchIO { runStartupTasks(app) } }
                             }
                             Box(modifier = Modifier.fillMaxSize()) {
-                                DefaultNavigatorScreenTransition(navigator, Modifier.fillMaxSize())
+                                Column {
+                                    // Separate activities on Android, so without banners.
+                                    val isReaderOrPlayer = navigator.lastItem.let {
+                                        it is DesktopReaderVoyagerScreen || it is DesktopNovelVoyagerScreen ||
+                                            it is DesktopPlayerVoyagerScreen
+                                    }
+                                    if (!isReaderOrPlayer) desktop.ui.DesktopStateBanners(navigator)
+                                    DefaultNavigatorScreenTransition(navigator, Modifier.weight(1f).fillMaxWidth())
+                                }
                                 DesktopToastOverlay(modifier = Modifier.align(Alignment.BottomCenter))
                                 desktop.ui.DesktopNotificationOverlay(
                                     navigator = navigator,
                                     modifier = Modifier.align(Alignment.TopEnd),
                                 )
                             }
+                        }
                         }
                         }
                     }

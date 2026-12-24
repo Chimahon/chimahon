@@ -465,18 +465,6 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
     DisposableEffect(host) {
         DesktopReaderInput.keyHandler = { key ->
             when {
-                ocrRegionSelecting && key == Key.Escape -> {
-                    cancelOcrRegion()
-                    true
-                }
-                ocrSelectionPanelState != null && key == Key.Escape -> {
-                    dismissOcrSelectionPanel()
-                    true
-                }
-                ocrPopupVisible && key == Key.Escape -> {
-                    ocrPopupVisible = false
-                    true
-                }
                 ocrPopupVisible && (key == Key.DirectionUp || key == Key.PageUp) -> {
                     ocrNativeNavigate?.invoke(-1)
                     true
@@ -1228,7 +1216,6 @@ private class ReaderHost(
                 if (currentIndex > 0) activity.moveToPageIndex(currentIndex - 1)
             Key.MoveHome -> activity.moveToPageIndex(0)
             Key.MoveEnd -> activity.moveToPageIndex(total - 1)
-            Key.Escape -> activity.toggleMenu()
             else -> return false
         }
         relayout()
@@ -1245,7 +1232,6 @@ private class ReaderHost(
         Key.VolumeDown -> android.view.KeyEvent.KEYCODE_VOLUME_DOWN
         Key.VolumeUp -> android.view.KeyEvent.KEYCODE_VOLUME_UP
         Key.Spacebar -> android.view.KeyEvent.KEYCODE_SPACE
-        Key.Escape -> android.view.KeyEvent.KEYCODE_ESCAPE
         Key.MoveHome -> android.view.KeyEvent.KEYCODE_MOVE_HOME
         Key.MoveEnd -> android.view.KeyEvent.KEYCODE_MOVE_END
         else -> 0

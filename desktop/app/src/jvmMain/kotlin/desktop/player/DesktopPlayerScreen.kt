@@ -344,7 +344,7 @@ private class MpvHostCanvas(
 
     init {
         background = AwtColor.BLACK
-        isFocusable = true
+        isFocusable = false
         addComponentListener(
             object : ComponentAdapter() {
                 override fun componentResized(e: ComponentEvent?) {
@@ -1033,6 +1033,7 @@ fun DesktopPlayerScreen(
             showSubtitleDialog -> showSubtitleDialog = false
             showAudioDialog -> showAudioDialog = false
             speedMenuOpen -> speedMenuOpen = false
+            isFullscreen -> onToggleFullscreen()
             else -> exitPlayer()
         }
     }
@@ -1189,10 +1190,6 @@ fun DesktopPlayerScreen(
                 Key.M -> { toggleMute(); true }
                 Key.L -> { lookupCurrentSubtitle(); true }
                 Key.F, Key.F11 -> { onToggleFullscreen(); true }
-                Key.Escape -> {
-                    if (isFullscreen) onToggleFullscreen() else exitPlayer()
-                    true
-                }
                 else -> false
             }
         }
