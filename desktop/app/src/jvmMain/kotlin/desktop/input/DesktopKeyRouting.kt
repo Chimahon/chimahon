@@ -59,6 +59,7 @@ object DesktopKeyRouting {
         AwtKeyEvent.VK_END -> Key.MoveEnd
         AwtKeyEvent.VK_M -> Key.M
         AwtKeyEvent.VK_F -> Key.F
+        AwtKeyEvent.VK_L -> Key.L
         AwtKeyEvent.VK_F11 -> Key.F11
         // PC has no volume keys: [ and ] turn pages like Android volume keys
         // (volume-down = previous, volume-up = next in both viewers).

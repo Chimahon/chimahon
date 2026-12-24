@@ -1188,11 +1188,13 @@ fun DesktopPlayerScreen(
         }
     }
 
+    val dialogOpen = showEpisodesDialog || showSubtitleDialog || showAudioDialog || jimakuDialogOpen
+
     // Keyboard shortcuts while player is active.
-    DisposableEffect(mpvInitialized, isPaused, volume, isMuted) {
+    DisposableEffect(mpvInitialized, isPaused, volume, isMuted, dialogOpen) {
         val prev = DesktopReaderInput.keyHandler
         DesktopReaderInput.keyHandler = { key ->
-            when (key) {
+            if (dialogOpen) false else when (key) {
                 Key.Spacebar -> { togglePause(); true }
                 Key.DirectionLeft -> { seekBy(-5.0); true }
                 Key.DirectionRight -> { seekBy(5.0); true }
@@ -1661,7 +1663,6 @@ fun DesktopPlayerScreen(
         }
     }
 
-    val dialogOpen = showEpisodesDialog || showSubtitleDialog || showAudioDialog || jimakuDialogOpen
     val overlayOwner = playerWindow
     if (overlayOwner == null || !(dialogOpen || speedMenuOpen || lookupRequest != null)) return
     PlayerOverlayWindow(overlayOwner, focusable = dialogOpen) {
