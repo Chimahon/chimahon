@@ -1221,7 +1221,16 @@ private class ReaderHost(
             .filter { it.isReady && it.scale <= it.minScale }
             .associateWith { it.center }
         val webtoon = getViewer() as? WebtoonViewer
-        webtoon?.recycler?.layoutParams?.height = ViewGroup.LayoutParams.MATCH_PARENT
+        webtoon?.recycler?.let { recycler ->
+            recycler.layoutParams?.height = ViewGroup.LayoutParams.MATCH_PARENT
+            // Upstream WebtoonRecyclerView locks originalHeight on its first measure;
+            // reset heightSet on desktop window resize without editing upstream.
+            runCatching {
+                recycler.javaClass.getDeclaredField("heightSet")
+                    .apply { isAccessible = true }
+                    .setBoolean(recycler, false)
+            }
+        }
         viewHost.layout(w, h)
         webtoon?.config?.let { it.webtoonScaleTypeChangedListener?.invoke(it.webtoonScaleType) }
         fittedPages.forEach { (page, center) -> page.setScaleAndCenter(page.minScale, center) }

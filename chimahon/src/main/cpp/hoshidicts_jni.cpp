@@ -13,7 +13,6 @@
 
 #include "hoshidicts/include/hoshidicts.h"
 #include "hoshidicts_profile.hpp"
-#include "jni_strings.hpp"
 
 namespace {
     struct LegacySlot {
@@ -60,7 +59,10 @@ namespace {
     }
 
     std::string jstring_to_std_string(JNIEnv *env, jstring input) {
-        return jni_strings::to_utf8(env, input);
+        const char *chars = env->GetStringUTFChars(input, nullptr);
+        std::string output(chars);
+        env->ReleaseStringUTFChars(input, chars);
+        return output;
     }
 
     template<typename Fn>
@@ -74,7 +76,7 @@ namespace {
     }
 
     jstring new_string(JNIEnv *env, const std::string &value) {
-        return jni_strings::new_string(env, value);
+        return env->NewStringUTF(value.c_str());
     }
 
     jobject new_import_result(JNIEnv *env, bool success, const std::string &title,
