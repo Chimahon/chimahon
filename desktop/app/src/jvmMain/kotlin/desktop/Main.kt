@@ -109,6 +109,7 @@ fun main(args: Array<String>) {
         }
     }
     application {
+        val activity = remember { DesktopActivity(app) }
         val windowState = rememberWindowState(width = 1100.dp, height = 800.dp)
         val toggleFullscreen = {
             windowState.placement = if (windowState.placement == WindowPlacement.Fullscreen) {
@@ -136,8 +137,8 @@ fun main(args: Array<String>) {
                 }
             }
             CompositionLocalProvider(
-                LocalContext provides app,
-                LocalView provides View(app),
+                LocalContext provides activity,
+                LocalView provides View(activity),
                 LocalResources provides app.resources,
                 LocalConfiguration provides liveConfig,
             ) {

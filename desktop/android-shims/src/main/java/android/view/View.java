@@ -200,7 +200,13 @@ public class View {
 
     @SuppressWarnings("unchecked")
     public <T extends View> T findViewById(int id) {
-        return null;
+        return id != NO_ID && id == this.id ? (T) this : null;
+    }
+
+    public View getRootView() {
+        View root = this;
+        while (root.parentGroup != null) root = root.parentGroup;
+        return root;
     }
 
     private java.util.Map<Integer, Object> keyedTags;

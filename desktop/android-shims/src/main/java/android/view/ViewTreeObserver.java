@@ -13,6 +13,10 @@ public final class ViewTreeObserver {
         void onGlobalLayout();
     }
 
+    public interface OnDrawListener {
+        void onDraw();
+    }
+
     private final List<OnPreDrawListener> preDrawListeners = new ArrayList<>();
     private final List<OnGlobalLayoutListener> globalLayoutListeners = new ArrayList<>();
 
@@ -33,6 +37,10 @@ public final class ViewTreeObserver {
     public void removeOnGlobalLayoutListener(OnGlobalLayoutListener listener) {
         globalLayoutListeners.remove(listener);
     }
+
+    public void addOnDrawListener(OnDrawListener listener) { }
+
+    public void removeOnDrawListener(OnDrawListener listener) { }
 
     public void registerFrameCommitCallback(Runnable callback) {
         if (callback != null) {

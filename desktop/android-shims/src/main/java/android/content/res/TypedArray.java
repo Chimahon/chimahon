@@ -14,6 +14,8 @@ public class TypedArray {
     public ColorStateList getColorStateList(int index) { return null; }
     public int getResourceId(int index, int defValue) { return defValue; }
     public String getString(int index) { return null; }
+    public CharSequence getText(int index) { return null; }
+    public CharSequence[] getTextArray(int index) { return null; }
     public boolean hasValue(int index) { return false; }
     public int getIndexCount() { return 0; }
     public int getIndex(int at) { return -1; }
