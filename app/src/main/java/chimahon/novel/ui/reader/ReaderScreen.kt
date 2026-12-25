@@ -309,14 +309,29 @@ fun ReaderScreen(
     }
 
     val bgColor = Color(currentSettings.backgroundColor)
+    val wallpaper by settings.wallpaper.collectAsState(initial = "")
+    val opacity by settings.wallpaperOpacity.collectAsState(initial = 30)
+    val customTheme = currentTheme == chimahon.novel.data.Theme.CUSTOM
+    // Paint the background exactly once, below both paged and scrolling native surfaces.
+    val pageBackground = if (wallpaper.isNotEmpty() || bgColor.alpha < 1f) 0 else currentSettings.backgroundColor
 
     ReaderThemedArea(currentSettings) {
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .onGloballyPositioned { rootPosInWindow = it.positionInWindow() }
-                .background(bgColor),
+                .background(bgColor.copy(alpha = 1f)),
         ) {
+            if (wallpaper.isNotBlank()) {
+                coil3.compose.AsyncImage(
+                    model = android.net.Uri.parse(wallpaper),
+                    contentDescription = null,
+                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                    alpha = (opacity / 100f).coerceIn(0f, 1f),
+                )
+                if (customTheme) Box(Modifier.fillMaxSize().background(bgColor))
+            }
             Log.d("ReaderScreen", "BoxWithConstraints: maxHeight=$maxHeight, maxWidth=$maxWidth")
 
             // The native reader sizes itself from the viewport; no fixed-height
@@ -389,7 +404,7 @@ fun ReaderScreen(
                         NativeImageChapterView(
                             modifier = Modifier.fillMaxWidth(),
                             imageUrl = viewModel.currentImageUrl,
-                            backgroundColor = viewModel.getReaderSettings(context).backgroundColor,
+                            backgroundColor = pageBackground,
                             verticalWriting = viewModel.verticalWriting,
                             swipeThresholdPx = chapterSwipeDistance,
                             tapZonePercent = viewModel.tapZonePercent,
@@ -412,7 +427,7 @@ fun ReaderScreen(
                             modifier = Modifier.fillMaxWidth(),
                             bridge = viewModel.bridge,
                             viewModel = viewModel,
-                            readerSettings = viewModel.getReaderSettings(context),
+                            readerSettings = viewModel.getReaderSettings(context).copy(backgroundColor = pageBackground),
                             onNextChapter = {
                                 viewModel.onChapterEdge(NovelTurnDirection.NEXT)
                             },

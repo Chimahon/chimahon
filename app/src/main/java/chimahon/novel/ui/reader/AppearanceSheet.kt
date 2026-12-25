@@ -419,6 +419,8 @@ private fun AppearanceTab(
             )
         }
 
+        ReaderWallpaperControls(viewModel.settings)
+
         HeadingItem(KMR.strings.novel_typography)
 
         val selectedFontIndex = allFonts.indexOf(viewModel.selectedFont).coerceAtLeast(0)
@@ -917,7 +919,7 @@ private val readerThemeOptions = listOf(
     ),
 )
 
-private fun colorToHex(color: Int): String = "#%06X".format(color and 0x00FFFFFF)
+internal fun colorToHex(color: Int): String = "#%08X".format(color)
 
 private fun parseColorInput(value: String): Int? {
     val input = value.trim()
@@ -925,7 +927,7 @@ private fun parseColorInput(value: String): Int? {
     return parseHexColor(input) ?: parseRgbColor(input)
 }
 
-private fun parseHexColor(input: String): Int? {
+internal fun parseHexColor(input: String): Int? {
     val rawHex = input.removePrefix("#")
     val hex = when (rawHex.length) {
         3 -> rawHex.map { "$it$it" }.joinToString("")
@@ -1291,7 +1293,7 @@ private fun CustomThemeDialog(
                         initialColor = Color(activeColorInt),
                         onColorChanged = { envelope ->
                             if (envelope.fromUser && !syncingFromInput) {
-                                onActiveInput(colorToHex(envelope.color.toArgb()))
+                                onActiveInput(colorToHex(envelope.color.copy(alpha = Color(activeColorInt).alpha).toArgb()))
                             }
                         },
                     )
@@ -1327,9 +1329,9 @@ private fun CustomThemeDialog(
                                 syncingFromInput = false
                             }
                         },
-                        modifier = Modifier.width(124.dp),
+                        modifier = Modifier.width(146.dp),
                         singleLine = true,
-                        label = { Text(stringResource(KMR.strings.novel_theme_hex)) },
+                        label = { Text("#AARRGGBB") },
                         isError = !activeValid,
                     )
                 }
