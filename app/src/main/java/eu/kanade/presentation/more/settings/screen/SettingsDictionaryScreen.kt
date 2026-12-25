@@ -3385,7 +3385,9 @@ object SettingsDictionaryScreen : SearchableSettings {
         val localUri by prefs.wordAudioLocalUri().collectAsState()
         val rawSources by prefs.wordAudioSources().collectAsState()
 
-        val sources = remember(rawSources) {
+        val language = prefs.wordAudioLanguage()
+        val sources = remember(rawSources, language, prefs.wordAudioSources().isSet()) {
+            if (!prefs.wordAudioSources().isSet()) return@remember chimahon.audio.PronunciationSources.defaults(language)
             try {
                 json.decodeFromString<List<chimahon.audio.WordAudioSource>>(rawSources)
             } catch (e: Exception) {
@@ -3499,6 +3501,10 @@ object SettingsDictionaryScreen : SearchableSettings {
                         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                             Text("Online Sources", style = MaterialTheme.typography.titleMedium)
 
+                            Text("Playing a word sends it to the enabled providers in order.", style = MaterialTheme.typography.bodySmall)
+                            TextButton(onClick = { prefs.wordAudioSources().delete() }) {
+                                Text("Restore defaults for $language")
+                            }
                             // Sources List
                             sources.forEachIndexed { index, source ->
                                 Row(
