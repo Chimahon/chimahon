@@ -14,6 +14,7 @@ import tachiyomi.data.MemoColumnAdapter
 import tachiyomi.data.UpdateStrategyColumnAdapter
 import tachiyomi.core.common.preference.PreferenceStore
 import tachiyomi.data.handlers.anime.AnimeDatabaseHandler
+import tachiyomi.domain.source.anime.service.AnimeSourceManager
 import tachiyomi.domain.source.service.SourceManager
 import tachiyomi.domain.manga.repository.CustomMangaRepository
 import java.util.Date
@@ -59,6 +60,7 @@ class DriveSyncLocalStore(
     private val animeHandler: AnimeDatabaseHandler,
     private val preferenceStore: PreferenceStore,
     private val sourceManager: SourceManager,
+    private val animeSourceManager: AnimeSourceManager,
     private val customMangaRepository: CustomMangaRepository,
 ) : DriveSyncStore {
     private val auxiliaryStore = DriveSyncAuxiliaryStore(
@@ -67,6 +69,7 @@ class DriveSyncLocalStore(
         animeHandler = animeHandler,
         preferenceStore = preferenceStore,
         sourceManager = sourceManager,
+        animeSourceManager = animeSourceManager,
         customMangaRepository = customMangaRepository,
     )
     data class ExportedDelta(

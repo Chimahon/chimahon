@@ -8,6 +8,9 @@ import com.canopus.chimareader.data.AnkiStatsStorage
 import com.canopus.chimareader.data.MangaStats
 import com.canopus.chimareader.data.MangaStatsStorage
 import eu.kanade.domain.sync.models.SyncSettings
+import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
+import eu.kanade.tachiyomi.animesource.preferenceKey as animePreferenceKey
+import eu.kanade.tachiyomi.animesource.sourcePreferences as animeSourcePreferences
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.preferenceKey
 import eu.kanade.tachiyomi.source.sourcePreferences
@@ -17,6 +20,7 @@ import tachiyomi.core.common.preference.AndroidPreferenceStore
 import tachiyomi.core.common.preference.PreferenceStore
 import tachiyomi.data.DatabaseHandler
 import tachiyomi.data.handlers.anime.AnimeDatabaseHandler
+import tachiyomi.domain.source.anime.service.AnimeSourceManager
 import tachiyomi.domain.source.service.SourceManager
 import tachiyomi.domain.manga.model.CustomMangaInfo
 import tachiyomi.domain.manga.repository.CustomMangaRepository
@@ -40,6 +44,7 @@ internal class DriveSyncAuxiliaryStore(
     private val animeHandler: AnimeDatabaseHandler,
     private val preferenceStore: PreferenceStore,
     private val sourceManager: SourceManager,
+    private val animeSourceManager: AnimeSourceManager,
     private val customMangaRepository: CustomMangaRepository,
 ) {
     private val json = Json {
@@ -175,10 +180,15 @@ internal class DriveSyncAuxiliaryStore(
         if (settings.sourceSettings) {
             val baselineMap = decodeStringMap(getKv(KV_SOURCE_PREFS)).toMutableMap()
             var baselineChanged = false
-            sourceManager.getAll().filterIsInstance<ConfigurableSource>().forEach { src ->
-                val srcKey = src.preferenceKey()
+            val allConfigurableSources = sourceManager.getAll()
+                .filterIsInstance<ConfigurableSource>()
+                .map { it.preferenceKey() to it.sourcePreferences() } +
+                animeSourceManager.getCatalogueSources()
+                    .filterIsInstance<ConfigurableAnimeSource>()
+                    .map { it.animePreferenceKey() to it.animeSourcePreferences() }
+            allConfigurableSources.forEach { (srcKey, prefs) ->
                 val cur = DriveSyncPreferencesAndProfiles.snapshotPrefsMap(
-                    allPrefs = src.sourcePreferences().all,
+                    allPrefs = prefs.all,
                     predicate = { DriveSyncPreferencesAndProfiles.isSyncableSourcePref(it, settings.privateSettings) },
                 )
                 val prevRaw = baselineMap[srcKey]
