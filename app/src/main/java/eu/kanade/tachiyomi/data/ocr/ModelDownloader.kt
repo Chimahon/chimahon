@@ -119,6 +119,7 @@ class ModelDownloader(
     /** Removes the Paddle OCR models and forgets the recorded version. */
     fun deletePaddleModels(): Boolean = deleteDir(File(context.filesDir, PADDLE_DIR)) {
         installedPaddleVersion.delete()
+        charspot.delete()
     }
 
     private fun deleteDir(dir: File, onDeleted: () -> Unit): Boolean = synchronized(ModelBundleInstaller) {
@@ -174,6 +175,26 @@ class ModelDownloader(
                 successText = "Chrome AI OCR models downloaded successfully",
             ) {
                 downloadAndExtract()
+            }
+        }
+    }
+
+    internal val charspot by lazy { CharspotModels(context.noBackupFilesDir) }
+    private val charspotInstalling = java.util.concurrent.atomic.AtomicBoolean()
+
+    fun triggerCharspotDownload() {
+        if (isPaddleDownloaded && charspot.installed) return
+        if (!charspotInstalling.compareAndSet(false, true)) return
+        scope.launch {
+            try {
+                downloadWithNotifications("Downloading Paddle OCR and CharSpot Nano", "CharSpot Nano is ready") {
+                    runCatching {
+                        if (!isPaddleDownloaded) downloadPaddleAndExtract().getOrThrow()
+                        charspot.install(httpClient)
+                    }
+                }
+            } finally {
+                charspotInstalling.set(false)
             }
         }
     }
