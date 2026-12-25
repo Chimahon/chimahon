@@ -76,7 +76,10 @@ kotlin {
                     "mihon/app/shizuku/ShellInterface.kt",
                 )
                 srcDir(mihon.resolve("app/src/main/java")).exclude(*appExcludes)
-                srcDir(mihon.resolve("presentation-core/src/main/java"))
+                srcDir(mihon.resolve("presentation-core/src/main/java")).exclude(
+                    // Desktop leaf refreshes with F5 and the mouse wheel.
+                    "tachiyomi/presentation/core/components/material/PullRefresh.kt",
+                )
                 srcDir(mihon.resolve("presentation-widget/src/main/java"))
                 srcDir(mihon.resolve("flagkit/src/main/java"))
                 srcDir(mihon.resolve("chimahon/src/main/java")).exclude(
