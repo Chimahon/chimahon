@@ -17,6 +17,9 @@ SELECT
     coalesce(C.lastRead, 0) AS lastRead,
     coalesce(C.bookmarkCount, 0) AS bookmarkCount,
     coalesce(C.bookmarkedReadCount, 0) AS bookmarkedReadCount,
+    coalesce(C.totalCharacters, 0) AS totalCharacters,
+    coalesce(C.exploredCharacters, 0) AS exploredCharacters,
+    coalesce(C.startedCount, 0) AS startedCount,
     coalesce(NC.categories, '') AS categories
 FROM novels N
 LEFT JOIN (
@@ -33,7 +36,23 @@ LEFT JOIN (
                 WHEN novel_chapters.bookmark = 1 AND novel_chapters.read = 1 THEN 1
                 ELSE 0
             END
-        ) AS bookmarkedReadCount
+        ) AS bookmarkedReadCount,
+        coalesce(sum(novel_chapters.total_characters), 0) AS totalCharacters,
+        coalesce(
+            sum(
+                CASE
+                    WHEN novel_chapters.read = 1 AND novel_chapters.total_characters > 0 THEN novel_chapters.total_characters
+                    ELSE novel_chapters.last_page_read
+                END
+            ),
+            0
+        ) AS exploredCharacters,
+        sum(
+            CASE
+                WHEN novel_chapters.read = 1 OR novel_chapters.last_page_read > 0 OR novel_chapters.progress > 0.0 THEN 1
+                ELSE 0
+            END
+        ) AS startedCount
     FROM novel_chapters
     LEFT JOIN novel_history
     ON novel_chapters._id = novel_history.novel_chapter_id
