@@ -19,6 +19,7 @@ import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
 import eu.kanade.tachiyomi.ui.reader.viewer.OcrCoordinateMapper
 import eu.kanade.tachiyomi.ui.reader.viewer.OcrPageRegion
+import eu.kanade.tachiyomi.ui.reader.viewer.OcrTapLookup
 import eu.kanade.tachiyomi.ui.reader.viewer.ReaderPageImageView
 import eu.kanade.tachiyomi.ui.reader.viewer.ReaderProgressIndicator
 import eu.kanade.tachiyomi.ui.webview.WebViewActivity
@@ -105,14 +106,14 @@ class WebtoonPageHolder(
         frame.onImageLoadError = { error -> setError(error) }
         frame.onScaleChanged = { viewer.activity.hideMenu() }
         frame.onShowOcrPopup = { lookupString, fullText, charOffset, anchorX, anchorY, anchorWidth, anchorHeight, isVertical, mediaInfo, block ->
-            viewer.syncOcrSelection(this, block?.sharedId, frame.activeOcrCharOffset)
+            viewer.syncOcrSelection(this, block?.sharedId, frame.activeOcrLookup)
             viewer.onShowOcrPopup?.invoke(lookupString, fullText, charOffset, anchorX, anchorY, anchorWidth, anchorHeight, isVertical, mediaInfo, page)
         }
         frame.onShowOcrSelectionPanel = { text, anchorX, anchorY, anchorWidth, anchorHeight ->
             viewer.onShowOcrSelectionPanel?.invoke(text, anchorX, anchorY, anchorWidth, anchorHeight)
         }
         frame.onDismissOcrPopup = {
-            viewer.syncOcrSelection(this, null, 0)
+            viewer.syncOcrSelection(this, null, null)
             viewer.onDismissOcrPopup?.invoke()
         }
     }
@@ -230,7 +231,9 @@ class WebtoonPageHolder(
                     (viewer.config.continuousCropBorders && !viewer.isContinuous)
                 val cropRect = if (!isAnimated && cropBorders) {
                     OcrCoordinateMapper.detectCropRect(source)
-                } else null
+                } else {
+                    null
+                }
 
                 Triple(source, isAnimated, cropRect)
             }
@@ -362,7 +365,9 @@ class WebtoonPageHolder(
         val target = page ?: return
         if (!frame.ocrEnabled || target.chapter.chapter.id != chapterId ||
             (target.index != index && target.index != index + 1)
-        ) return
+        ) {
+            return
+        }
         ocrLoadJob?.cancel()
         ocrLoadJob = scope.launch { loadOcrWithTransform(target) }
     }
@@ -521,11 +526,9 @@ class WebtoonPageHolder(
     val hasActiveOcrBlock: Boolean
         get() = frame.activeOcrBlock != null
 
-    fun syncOcrSelection(sharedId: String?, charOffset: Int) {
+    internal fun syncOcrSelection(sharedId: String?, lookup: OcrTapLookup?) {
         frame.activeOcrBlock = sharedId?.let { id -> frame.ocrBlocks.firstOrNull { it.sharedId == id } }
-        frame.activeOcrCharOffset = charOffset
-        frame.activeOcrMatchedCount = 0
-        frame.ocrLayoutCache = null
+        if (frame.activeOcrBlock != null) frame.activeOcrLookup = lookup
         frame.pageView?.invalidate()
     }
 

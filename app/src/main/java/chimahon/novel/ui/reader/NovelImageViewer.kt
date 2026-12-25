@@ -54,8 +54,7 @@ import chimahon.ocr.OcrHitTester
 import chimahon.ocr.OcrLanguage
 import chimahon.ocr.OcrResult
 import chimahon.ocr.extractOcrLookupText
-import chimahon.ocr.extractWholeWord
-import chimahon.ocr.isOcrLookupStartChar
+import chimahon.ocr.ocrWordRange
 import chimahon.ocr.shouldScanWholeWord
 import coil3.asDrawable
 import coil3.imageLoader
@@ -174,8 +173,11 @@ fun NovelImageViewer(
                     clipToPadding = false
                     clipChildren = false
                     onLoadComplete = { success ->
-                        loadState = if (success) ImageViewerLoadState.Ready
-                        else ImageViewerLoadState.Failed
+                        loadState = if (success) {
+                            ImageViewerLoadState.Ready
+                        } else {
+                            ImageViewerLoadState.Failed
+                        }
                     }
                 }
             },
@@ -190,8 +192,11 @@ fun NovelImageViewer(
                 view.isPopupActive = isPopupActive
                 view.onDismissPopup = onDismissPopupRequested
                 view.onLoadComplete = { success ->
-                    loadState = if (success) ImageViewerLoadState.Ready
-                    else ImageViewerLoadState.Failed
+                    loadState = if (success) {
+                        ImageViewerLoadState.Ready
+                    } else {
+                        ImageViewerLoadState.Failed
+                    }
                 }
                 view.loadImage(context, imageUri)
             },
@@ -554,12 +559,10 @@ private class NovelSubsamplingImageView(context: Context) : SubsamplingScaleImag
         val hit = OcrHitTester.hitLines(lines, viewX, viewY) ?: return null
 
         val target = hit.value
-        if (hit.lineOffset !in target.line.text.indices ||
-            !isOcrLookupStartChar(target.line.text[hit.lineOffset])
-        ) return null
-        val lookupText = if (scanWholeWord) {
-            val line = target.line.text
-            extractWholeWord(line, hit.lineOffset, 0, line.length)
+        val sentence = target.block.displayText
+        val range = if (scanWholeWord) ocrWordRange(sentence, hit.textOffset) ?: return null else null
+        val lookupText = if (range != null) {
+            sentence.substring(range)
         } else {
             extractOcrLookupText(target.line.text, hit.lineOffset)
         }
@@ -570,8 +573,8 @@ private class NovelSubsamplingImageView(context: Context) : SubsamplingScaleImag
 
         return NovelOcrLookup(
             lookupText = lookupText,
-            sentence = target.block.displayText,
-            sentenceOffset = hit.textOffset,
+            sentence = sentence,
+            sentenceOffset = range?.first ?: hit.textOffset,
             x = rect.left + location[0],
             y = rect.top + location[1],
             width = rect.width(),
@@ -701,4 +704,3 @@ private fun saveImage(context: Context, bitmap: Bitmap) {
         MediaScannerConnection.scanFile(context, arrayOf(image.absolutePath), arrayOf("image/png"), null)
     }
 }
-

@@ -1,8 +1,8 @@
 package eu.kanade.tachiyomi.ui.reader.viewer
 
 import chimahon.ocr.extractOcrLookupText
-import chimahon.ocr.extractWholeWord
 import chimahon.ocr.isOcrLookupStartChar
+import chimahon.ocr.ocrWordRange
 
 /**
  * Represents an OCR-detected text block (normalized coordinates, pre-processed offline).
@@ -68,30 +68,39 @@ val OcrTextBlock.orderedFullText: String
  * Adjacent-line word overlap from OCR boundary duplication is trimmed.
  */
 val OcrTextBlock.displayText: String
-    get() {
-        if (vertical) return lines.joinToString("")
-        val out = mutableListOf(lines.firstOrNull() ?: return "")
-        for (i in 1 until lines.size) {
-            out.add(trimLineOverlap(out.last(), lines[i]))
-        }
-        return out.joinToString(" ")
-    }
+    get() = displayLines(lines.indices).text
 
-/**
- * Returns display text in reading order with a space separator between lines
- * for horizontal text.
- */
 val OcrTextBlock.orderedDisplayText: String
-    get() {
-        val indices = orderedLineIndices()
-        if (vertical) return indices.joinToString("") { lines[it] }
-        val ordered = indices.map { lines[it] }
-        val out = mutableListOf(ordered.firstOrNull() ?: return "")
-        for (i in 1 until ordered.size) {
-            out.add(trimLineOverlap(out.last(), ordered[i]))
+    get() = displayLines(orderedLineIndices()).text
+
+/** Display text can be reordered, de-duplicated and separated by spaces absent from the OCR boxes. */
+private class DisplayLines(val text: String, val rawOffsets: IntArray)
+
+private fun OcrTextBlock.displayLines(
+    indices: Iterable<Int>,
+    tap: Int = -1,
+    separateLines: Boolean = !vertical,
+): DisplayLines {
+    val rawStarts = lines.runningFold(0) { total, line -> total + line.length }
+    val text = StringBuilder()
+    val offsets = IntArray(rawStarts.last() + lines.size) { -1 }
+    var previous: String? = null
+    for (index in indices) {
+        val line = lines[index]
+        var visible = line
+        if (separateLines && previous != null) {
+            text.append(' ')
+            visible = trimLineOverlap(previous, line)
+            // A duplicated word is still tappable in either of its physical boxes.
+            if (tap - rawStarts[index] in 0 until line.length - visible.length) visible = line
         }
-        return out.joinToString(" ")
+        val start = rawStarts[index] + line.length - visible.length
+        for (i in visible.indices) offsets[text.length + i] = start + i
+        text.append(visible)
+        previous = visible
     }
+    return DisplayLines(text.toString(), offsets)
+}
 
 /**
  * Converts an offset based on [fullText] to the equivalent offset in
@@ -158,19 +167,54 @@ internal fun extractOcrLookupString(text: String, start: Int): String {
     return extractOcrLookupText(text, start)
 }
 
-/**
- * Lookup string for the tap at [global] offset of the block. When [wholeWord]
- * is true the tap position expands to the full surrounding word, clamped so it
- * never crosses into a neighboring OCR line (block text concatenates lines
- * without a separator).
- */
-internal fun OcrTextBlock.extractLookupString(global: Int, wholeWord: Boolean): String {
-    val tappedChar = fullText.getOrNull(global)
-    if (!wholeWord || (tappedChar != null && isCjkOrKanaChar(tappedChar))) {
-        return extractOcrLookupText(fullText, global)
+internal class OcrTapLookup(
+    val tapOffset: Int,
+    val query: String,
+    val sentence: String,
+    val sentenceOffset: Int,
+    private val rawOffsets: IntArray,
+) {
+    /** Popup lengths count code points. The overlay uses UTF-16 offsets in the original boxes. */
+    fun highlightRanges(charCount: Int): List<IntRange> = buildList {
+        val count = charCount.coerceIn(0, query.codePointCount(0, query.length))
+        val end = query.offsetByCodePoints(0, count)
+        var start = -1
+        var last = -1
+        for (i in 0 until end) {
+            val offset = rawOffsets[i]
+            if (offset < 0) continue // space inserted between lines
+            if (start < 0 || offset != last + 1) {
+                if (start >= 0) add(start..last)
+                start = offset
+            }
+            last = offset
+        }
+        if (start >= 0) add(start..last)
     }
-    val (lineStart, lineEnd) = lineBoundariesFor(global)
-    return extractWholeWord(fullText, global, lineStart, lineEnd)
+}
+
+internal fun OcrTextBlock.lookupAt(tap: Int, wholeWord: Boolean): OcrTapLookup? {
+    val raw = fullText
+    val char = raw.getOrNull(tap) ?: return null
+    if (char.isWhitespace()) return null
+    val start = if (char.isLowSurrogate() && tap > 0 && raw[tap - 1].isHighSurrogate()) tap - 1 else tap
+    val scanWords = wholeWord && !isCjkOrKanaChar(raw[start])
+    val display = displayLines(orderedLineIndices(), start, separateLines = !vertical || scanWords)
+    val position = display.rawOffsets.indexOf(start)
+    if (position < 0) return null
+    if (!scanWords) {
+        val query = extractOcrLookupText(raw, start).ifEmpty { return null }
+        return OcrTapLookup(tap, query, display.text, position, IntArray(query.length) { start + it })
+    }
+
+    val range = ocrWordRange(display.text, position) ?: return null
+    return OcrTapLookup(
+        tap,
+        display.text.substring(range),
+        display.text,
+        range.first,
+        display.rawOffsets.sliceArray(range),
+    )
 }
 
 private fun isCjkOrKanaChar(ch: Char): Boolean {
@@ -182,18 +226,6 @@ private fun isCjkOrKanaChar(ch: Char): Boolean {
         code in 0x4E00..0x9FFF ||
         code in 0xF900..0xFAFF ||
         code in 0xFF66..0xFF9F
-}
-
-/** [start, end) range of the line containing [offset] within [fullText]. */
-internal fun OcrTextBlock.lineBoundariesFor(offset: Int): Pair<Int, Int> {
-    if (lines.isEmpty()) return 0 to 0
-    var lineStart = 0
-    for (line in lines) {
-        val lineEnd = lineStart + line.length
-        if (offset < lineEnd) return lineStart to lineEnd
-        lineStart = lineEnd
-    }
-    return lineStart to fullText.length
 }
 
 internal fun uniformCharOffset(

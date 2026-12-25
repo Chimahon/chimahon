@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PointF
 import android.graphics.RectF
 import android.text.Layout
@@ -14,12 +15,12 @@ import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
-import java.util.Locale
-import com.davemorrissey.labs.subscaleview.SubsamplingScaleImageView
-import chimahon.ocr.OcrTextOverlayPainter
 import chimahon.ocr.OcrHitTester
 import chimahon.ocr.OcrNormalizedBounds
+import chimahon.ocr.OcrTextOverlayPainter
+import com.davemorrissey.labs.subscaleview.SubsamplingScaleImageView
 import eu.kanade.tachiyomi.ui.reader.viewer.pager.Pager
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -260,6 +261,13 @@ class OcrSubsamplingImageView(
                         host.ocrLayoutCache = Pair(block, layout)
                     }
                     canvas.translate(tlScreen.x, tlScreen.y)
+                    if (highlightMatches && host.ocrHighlightRanges.isNotEmpty()) {
+                        val path = Path()
+                        for (range in host.ocrHighlightRanges) {
+                            layout.getSelectionPath(range.first, range.last + 1, path)
+                            canvas.drawPath(path, highlightPaint)
+                        }
+                    }
                     layout.draw(canvas)
                 }
             }
@@ -287,8 +295,9 @@ class OcrSubsamplingImageView(
 
         val rect = getLineRect(geo, host.ocrBoxScaleX, host.ocrBoxScaleY) ?: return
         val lineIsVertical = OcrHitTester.isLineVertical(isVertical, rect.left, rect.top, rect.right, rect.bottom)
-        val matchedStart = host.activeOcrCharOffset - lineStartOffset
-        val matchedEnd = matchedStart + host.activeOcrMatchedCount
+        val match = host.ocrHighlightRanges.firstOrNull {
+            it.first < lineStartOffset + text.length && it.last >= lineStartOffset
+        }
         OcrTextOverlayPainter.drawLine(
             canvas = canvas,
             text = text,
@@ -300,8 +309,8 @@ class OcrSubsamplingImageView(
             textPaint = textPaint,
             backgroundPaint = backgroundPaint,
             borderPaint = borderPaint.takeIf { host.ocrOutlineVisible },
-            highlightPaint = if (highlightMatches && host.activeOcrMatchedCount > 0) highlightPaint else null,
-            highlightRange = if (highlightMatches && host.activeOcrMatchedCount > 0) matchedStart until matchedEnd else null,
+            highlightPaint = if (highlightMatches && match != null) highlightPaint else null,
+            highlightRange = match?.let { (it.first - lineStartOffset)..(it.last - lineStartOffset) },
             charSpans = geo.charSpans,
             drawVerticalCharacter = ::drawVerticalChar,
             verticalCenter = ::verticalCenter,
@@ -421,8 +430,11 @@ class OcrSubsamplingImageView(
     }
 
     private fun verticalCenter(rowTop: Float, i: Int, rowStep: Float, ch: Char): Float =
-        if (ch in JP_VERTICAL_PUNCT) rowTop + rowStep * (i + 1f) - rowStep * 0.15f
-        else rowTop + rowStep * (i + 0.5f)
+        if (ch in JP_VERTICAL_PUNCT) {
+            rowTop + rowStep * (i + 1f) - rowStep * 0.15f
+        } else {
+            rowTop + rowStep * (i + 0.5f)
+        }
 
     private fun drawVerticalOcrText(
         canvas: Canvas,
@@ -456,19 +468,17 @@ class OcrSubsamplingImageView(
         columns.forEachIndexed { columnIndex, text ->
             // Japanese vertical text convention: first column starts at right edge.
             val x = tlScreen.x + screenW - columnWidth * (columnIndex + 0.5f)
-            val matchedStart = host.activeOcrCharOffset - currentOffset
-            val matchedEnd = matchedStart + host.activeOcrMatchedCount
 
             text.forEachIndexed { charIndex, ch ->
                 val yCenter = verticalCenter(contentTop, charIndex, rowStep, ch)
 
-                if (highlightMatches && host.activeOcrMatchedCount > 0 && charIndex in matchedStart until matchedEnd) {
+                if (highlightMatches && host.ocrHighlightRanges.any { currentOffset + charIndex in it }) {
                     canvas.drawRect(
                         x - columnWidth / 2f,
                         contentTop + rowStep * charIndex,
                         x + columnWidth / 2f,
                         contentTop + rowStep * (charIndex + 1),
-                        highlightPaint
+                        highlightPaint,
                     )
                 }
 
@@ -595,7 +605,7 @@ class OcrSubsamplingImageView(
             downX = event.x
             downY = event.y
             downOnOcrBox = cachedHitBlock != null
-            
+
             // Dismiss active block immediately when touching outside it.
             if (cachedHitBlock == null && host?.activeOcrBlock != null) {
                 host.dismissActiveOcrBlock()
