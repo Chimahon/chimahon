@@ -102,6 +102,7 @@ import eu.kanade.tachiyomi.ui.player.utils.SubtitleRegexFilterOptions
 import eu.kanade.tachiyomi.ui.player.utils.TrackSelect
 import eu.kanade.tachiyomi.ui.player.utils.appendLiveSubtitleCue
 import eu.kanade.tachiyomi.ui.player.utils.computeCueSeekTargetSeconds
+import eu.kanade.tachiyomi.ui.player.utils.delayToAlignCue
 import eu.kanade.tachiyomi.ui.player.utils.decodeSubtitleCues
 import eu.kanade.tachiyomi.ui.player.utils.findActiveSubtitleCueMatch
 import eu.kanade.tachiyomi.ui.player.utils.isImageSubtitleCodec
@@ -1207,6 +1208,16 @@ class PlayerViewModel @JvmOverloads constructor(
         }
         _selectedSubtitles.update { Pair(sid, secondarySid) }
         refreshSubtitleCues()
+    }
+
+    fun syncSubtitleCue(index: Int) {
+        val cue = subtitleCues.value.firstOrNull { it.index == index } ?: return
+        val track = _subtitleListTrack.value
+        val now = activity.player.timePosSeconds ?: return
+        val delay = currentSubtitleListTiming(track).delayToAlignCue(cue.positionSeconds, now) ?: return
+        val property = if (track == SubtitleListTrack.Secondary) "secondary-sub-delay" else "sub-delay"
+        MPVLib.setPropertyDouble(property, delay)
+        updateActiveSubtitleCue()
     }
 
     fun selectSubtitleCue(index: Int) {
