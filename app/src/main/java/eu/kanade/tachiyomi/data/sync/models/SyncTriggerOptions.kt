@@ -10,6 +10,8 @@ data class SyncTriggerOptions(
     val syncOnEpisodeSeen: Boolean = false,
     val syncOnAppStart: Boolean = false,
     val syncOnAppResume: Boolean = false,
+    val syncOnPageChange: Boolean = false,
+    val syncOnLibraryChange: Boolean = false,
 ) {
     fun asBooleanArray() = booleanArrayOf(
         syncOnChapterRead,
@@ -17,13 +19,17 @@ data class SyncTriggerOptions(
         syncOnEpisodeSeen,
         syncOnAppStart,
         syncOnAppResume,
+        syncOnPageChange,
+        syncOnLibraryChange,
     )
 
     fun anyEnabled() = syncOnChapterRead ||
         syncOnChapterOpen ||
         syncOnEpisodeSeen ||
         syncOnAppStart ||
-        syncOnAppResume
+        syncOnAppResume ||
+        syncOnPageChange ||
+        syncOnLibraryChange
 
     companion object {
         val mainOptions = persistentListOf(
@@ -52,6 +58,16 @@ data class SyncTriggerOptions(
                 getter = SyncTriggerOptions::syncOnAppResume,
                 setter = { options, enabled -> options.copy(syncOnAppResume = enabled) },
             ),
+            Entry(
+                label = SYMR.strings.sync_on_page_change,
+                getter = SyncTriggerOptions::syncOnPageChange,
+                setter = { options, enabled -> options.copy(syncOnPageChange = enabled) },
+            ),
+            Entry(
+                label = SYMR.strings.sync_on_library_change,
+                getter = SyncTriggerOptions::syncOnLibraryChange,
+                setter = { options, enabled -> options.copy(syncOnLibraryChange = enabled) },
+            ),
         )
 
         fun fromBooleanArray(array: BooleanArray) = SyncTriggerOptions(
@@ -60,6 +76,8 @@ data class SyncTriggerOptions(
             syncOnEpisodeSeen = if (array.size > 4) array[2] else false,
             syncOnAppStart = if (array.size > 4) array[3] else array.getOrElse(2) { false },
             syncOnAppResume = if (array.size > 4) array[4] else array.getOrElse(3) { false },
+            syncOnPageChange = array.getOrElse(5) { false },
+            syncOnLibraryChange = array.getOrElse(6) { false },
         )
     }
 

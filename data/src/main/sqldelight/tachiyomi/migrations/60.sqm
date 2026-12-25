@@ -1,0 +1,480 @@
+CREATE TABLE IF NOT EXISTS drive_sync_state(
+    id INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
+    is_applying_remote INTEGER NOT NULL DEFAULT 0,
+    manga_categories_order_updated_at INTEGER NOT NULL DEFAULT 0,
+    novel_categories_order_updated_at INTEGER NOT NULL DEFAULT 0
+);
+
+INSERT OR IGNORE INTO drive_sync_state(
+    id,
+    is_applying_remote,
+    manga_categories_order_updated_at,
+    novel_categories_order_updated_at
+) VALUES (1, 0, 0, 0);
+
+CREATE TABLE IF NOT EXISTS drive_applied_deltas(
+    device_id TEXT NOT NULL PRIMARY KEY,
+    last_seq INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS drive_category_sync(
+    domain TEXT NOT NULL,
+    sync_id TEXT NOT NULL,
+    category_id INTEGER,
+    name TEXT NOT NULL,
+    updated_at INTEGER NOT NULL DEFAULT 0,
+    deleted_at INTEGER,
+    PRIMARY KEY (domain, sync_id)
+);
+
+CREATE INDEX IF NOT EXISTS drive_category_sync_local_idx
+    ON drive_category_sync(domain, category_id);
+
+CREATE TABLE IF NOT EXISTS drive_sync_outbox(
+    entity_type TEXT NOT NULL,
+    local_id INTEGER NOT NULL,
+    op TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (entity_type, local_id)
+);
+
+CREATE TABLE IF NOT EXISTS drive_entity_timestamps(
+    entity_type TEXT NOT NULL,
+    local_id INTEGER NOT NULL,
+    field_group TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (entity_type, local_id, field_group)
+);
+
+CREATE TRIGGER IF NOT EXISTS drive_sync_categories_insert
+AFTER INSERT ON categories
+WHEN new._id > 0 AND (SELECT is_applying_remote FROM drive_sync_state WHERE id = 1) = 0
+BEGIN
+    INSERT OR REPLACE INTO drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('manga_category', new._id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+    INSERT OR REPLACE INTO drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('manga_category_order', 0, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+    UPDATE drive_sync_state
+    SET manga_categories_order_updated_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000
+    WHERE id = 1;
+END;
+
+CREATE TRIGGER IF NOT EXISTS drive_sync_categories_update
+AFTER UPDATE ON categories
+WHEN new._id > 0 AND (SELECT is_applying_remote FROM drive_sync_state WHERE id = 1) = 0
+BEGIN
+    INSERT OR REPLACE INTO drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('manga_category', new._id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+    INSERT OR REPLACE INTO drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('manga_category_order', 0, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+    UPDATE drive_category_sync
+    SET name = new.name,
+        updated_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000,
+        deleted_at = NULL
+    WHERE domain = 'manga' AND category_id = new._id;
+    UPDATE drive_sync_state
+    SET manga_categories_order_updated_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000
+    WHERE id = 1 AND new.sort != old.sort;
+END;
+
+CREATE TRIGGER IF NOT EXISTS drive_sync_categories_delete
+AFTER DELETE ON categories
+WHEN old._id > 0 AND (SELECT is_applying_remote FROM drive_sync_state WHERE id = 1) = 0
+BEGIN
+    UPDATE drive_category_sync
+    SET category_id = NULL,
+        deleted_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000,
+        updated_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000
+    WHERE domain = 'manga' AND category_id = old._id;
+    INSERT OR REPLACE INTO drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('manga_category', old._id, 'delete', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+    INSERT OR REPLACE INTO drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('manga_category_order', 0, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+    UPDATE drive_sync_state
+    SET manga_categories_order_updated_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000
+    WHERE id = 1;
+END;
+
+CREATE TRIGGER IF NOT EXISTS drive_sync_mangas_insert
+AFTER INSERT ON mangas
+WHEN new.favorite = 1 AND (SELECT is_applying_remote FROM drive_sync_state WHERE id = 1) = 0
+BEGIN
+    INSERT OR REPLACE INTO drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('manga', new._id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
+
+CREATE TRIGGER IF NOT EXISTS drive_sync_mangas_update
+AFTER UPDATE ON mangas
+WHEN (SELECT is_applying_remote FROM drive_sync_state WHERE id = 1) = 0
+    AND (
+        new.favorite != old.favorite OR
+        new.viewer != old.viewer OR
+        new.chapter_flags != old.chapter_flags OR
+        coalesce(new.notes, '') != coalesce(old.notes, '') OR
+        coalesce(new.memo, '') != coalesce(old.memo, '')
+    )
+BEGIN
+    INSERT OR REPLACE INTO drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('manga', new._id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+    INSERT OR REPLACE INTO drive_entity_timestamps(entity_type, local_id, field_group, updated_at)
+    VALUES ('manga', new._id, 'meta', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
+
+CREATE TRIGGER IF NOT EXISTS drive_sync_mangas_categories_insert
+AFTER INSERT ON mangas_categories
+WHEN (SELECT is_applying_remote FROM drive_sync_state WHERE id = 1) = 0
+BEGIN
+    INSERT OR REPLACE INTO drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('manga_categories_link', new.manga_id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+    INSERT OR REPLACE INTO drive_entity_timestamps(entity_type, local_id, field_group, updated_at)
+    VALUES ('manga', new.manga_id, 'categories', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
+
+CREATE TRIGGER IF NOT EXISTS drive_sync_mangas_categories_delete
+AFTER DELETE ON mangas_categories
+WHEN (SELECT is_applying_remote FROM drive_sync_state WHERE id = 1) = 0
+BEGIN
+    INSERT OR REPLACE INTO drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('manga_categories_link', old.manga_id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+    INSERT OR REPLACE INTO drive_entity_timestamps(entity_type, local_id, field_group, updated_at)
+    VALUES ('manga', old.manga_id, 'categories', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
+
+CREATE TRIGGER IF NOT EXISTS drive_sync_chapters_update
+AFTER UPDATE ON chapters
+WHEN (SELECT is_applying_remote FROM drive_sync_state WHERE id = 1) = 0
+    AND (
+        new.read != old.read OR
+        new.bookmark != old.bookmark OR
+        new.last_page_read != old.last_page_read OR
+        coalesce(new.memo, '') != coalesce(old.memo, '')
+    )
+BEGIN
+    INSERT OR REPLACE INTO drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('chapter', new._id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+    INSERT OR REPLACE INTO drive_entity_timestamps(entity_type, local_id, field_group, updated_at)
+    VALUES ('chapter', new._id, 'progress', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
+
+CREATE TRIGGER IF NOT EXISTS drive_sync_history_insert
+AFTER INSERT ON history
+WHEN (SELECT is_applying_remote FROM drive_sync_state WHERE id = 1) = 0
+BEGIN
+    INSERT OR REPLACE INTO drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('history', new.chapter_id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
+
+CREATE TRIGGER IF NOT EXISTS drive_sync_history_update
+AFTER UPDATE ON history
+WHEN (SELECT is_applying_remote FROM drive_sync_state WHERE id = 1) = 0
+    AND (coalesce(new.last_read, 0) != coalesce(old.last_read, 0) OR new.time_read != old.time_read)
+BEGIN
+    INSERT OR REPLACE INTO drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('history', new.chapter_id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
+
+CREATE TRIGGER IF NOT EXISTS drive_sync_novel_categories_insert
+AFTER INSERT ON novel_categories
+WHEN new._id > 0 AND (SELECT is_applying_remote FROM drive_sync_state WHERE id = 1) = 0
+BEGIN
+    INSERT OR REPLACE INTO drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('novel_category', new._id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+    INSERT OR REPLACE INTO drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('novel_category_order', 0, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+    UPDATE drive_sync_state
+    SET novel_categories_order_updated_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000
+    WHERE id = 1;
+END;
+
+CREATE TRIGGER IF NOT EXISTS drive_sync_novel_categories_update
+AFTER UPDATE ON novel_categories
+WHEN new._id > 0 AND (SELECT is_applying_remote FROM drive_sync_state WHERE id = 1) = 0
+BEGIN
+    INSERT OR REPLACE INTO drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('novel_category', new._id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+    INSERT OR REPLACE INTO drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('novel_category_order', 0, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+    UPDATE drive_category_sync
+    SET name = new.name,
+        updated_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000,
+        deleted_at = NULL
+    WHERE domain = 'novel' AND category_id = new._id;
+    UPDATE drive_sync_state
+    SET novel_categories_order_updated_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000
+    WHERE id = 1 AND new.sort != old.sort;
+END;
+
+CREATE TRIGGER IF NOT EXISTS drive_sync_novel_categories_delete
+AFTER DELETE ON novel_categories
+WHEN old._id > 0 AND (SELECT is_applying_remote FROM drive_sync_state WHERE id = 1) = 0
+BEGIN
+    UPDATE drive_category_sync
+    SET category_id = NULL,
+        deleted_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000,
+        updated_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000
+    WHERE domain = 'novel' AND category_id = old._id;
+    INSERT OR REPLACE INTO drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('novel_category', old._id, 'delete', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+    INSERT OR REPLACE INTO drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('novel_category_order', 0, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+    UPDATE drive_sync_state
+    SET novel_categories_order_updated_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000
+    WHERE id = 1;
+END;
+
+CREATE TRIGGER IF NOT EXISTS drive_sync_novels_update
+AFTER UPDATE ON novels
+WHEN (SELECT is_applying_remote FROM drive_sync_state WHERE id = 1) = 0
+    AND (
+        new.favorite != old.favorite OR
+        coalesce(new.notes, '') != coalesce(old.notes, '') OR
+        new.chapter_sort_mode != old.chapter_sort_mode OR
+        new.chapter_sort_descending != old.chapter_sort_descending
+    )
+BEGIN
+    INSERT OR REPLACE INTO drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('novel', new._id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
+
+CREATE TRIGGER IF NOT EXISTS drive_sync_novels_categories_insert
+AFTER INSERT ON novels_categories
+WHEN (SELECT is_applying_remote FROM drive_sync_state WHERE id = 1) = 0
+BEGIN
+    INSERT OR REPLACE INTO drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('novel_categories_link', new.novel_id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+    INSERT OR REPLACE INTO drive_entity_timestamps(entity_type, local_id, field_group, updated_at)
+    VALUES ('novel', new.novel_id, 'categories', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
+
+CREATE TRIGGER IF NOT EXISTS drive_sync_novels_categories_delete
+AFTER DELETE ON novels_categories
+WHEN (SELECT is_applying_remote FROM drive_sync_state WHERE id = 1) = 0
+BEGIN
+    INSERT OR REPLACE INTO drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('novel_categories_link', old.novel_id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+    INSERT OR REPLACE INTO drive_entity_timestamps(entity_type, local_id, field_group, updated_at)
+    VALUES ('novel', old.novel_id, 'categories', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
+
+CREATE TRIGGER IF NOT EXISTS drive_sync_novel_chapters_update
+AFTER UPDATE ON novel_chapters
+WHEN (SELECT is_applying_remote FROM drive_sync_state WHERE id = 1) = 0
+    AND (
+        new.read != old.read OR
+        new.bookmark != old.bookmark OR
+        new.last_page_read != old.last_page_read OR
+        new.progress != old.progress OR
+        new.spine_index != old.spine_index OR
+        new.total_characters != old.total_characters
+    )
+BEGIN
+    INSERT OR REPLACE INTO drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('novel_chapter', new._id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
+
+CREATE TRIGGER IF NOT EXISTS drive_sync_novel_highlights_insert
+AFTER INSERT ON novel_highlights
+WHEN (SELECT is_applying_remote FROM drive_sync_state WHERE id = 1) = 0
+BEGIN
+    INSERT OR REPLACE INTO drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('novel_highlight', new._id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
+
+CREATE TRIGGER IF NOT EXISTS drive_sync_novel_highlights_update
+AFTER UPDATE ON novel_highlights
+WHEN (SELECT is_applying_remote FROM drive_sync_state WHERE id = 1) = 0
+BEGIN
+    INSERT OR REPLACE INTO drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('novel_highlight', new._id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
+
+CREATE TRIGGER IF NOT EXISTS drive_sync_novel_stats_insert
+AFTER INSERT ON novel_reading_stats
+WHEN (SELECT is_applying_remote FROM drive_sync_state WHERE id = 1) = 0
+BEGIN
+    INSERT OR REPLACE INTO drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('novel_reading_stats', new._id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
+
+CREATE TRIGGER IF NOT EXISTS drive_sync_novel_stats_update
+AFTER UPDATE ON novel_reading_stats
+WHEN (SELECT is_applying_remote FROM drive_sync_state WHERE id = 1) = 0
+BEGIN
+    INSERT OR REPLACE INTO drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('novel_reading_stats', new._id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
+
+CREATE TABLE IF NOT EXISTS drive_sync_kv(
+    key TEXT NOT NULL PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TRIGGER IF NOT EXISTS drive_sync_manga_sync_insert
+AFTER INSERT ON manga_sync
+WHEN (SELECT is_applying_remote FROM drive_sync_state WHERE id = 1) = 0
+BEGIN
+    INSERT OR REPLACE INTO drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('manga_track', new.manga_id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
+
+CREATE TRIGGER IF NOT EXISTS drive_sync_manga_sync_update
+AFTER UPDATE ON manga_sync
+WHEN (SELECT is_applying_remote FROM drive_sync_state WHERE id = 1) = 0
+BEGIN
+    INSERT OR REPLACE INTO drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('manga_track', new.manga_id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
+
+CREATE TRIGGER IF NOT EXISTS drive_sync_manga_sync_delete
+AFTER DELETE ON manga_sync
+WHEN (SELECT is_applying_remote FROM drive_sync_state WHERE id = 1) = 0
+BEGIN
+    INSERT OR REPLACE INTO drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('manga_track', old.manga_id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
+
+CREATE TRIGGER IF NOT EXISTS drive_sync_excluded_scanlators_insert
+AFTER INSERT ON excluded_scanlators
+WHEN (SELECT is_applying_remote FROM drive_sync_state WHERE id = 1) = 0
+BEGIN
+    INSERT OR REPLACE INTO drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('manga_excluded_scanlators', new.manga_id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+    INSERT OR REPLACE INTO drive_entity_timestamps(entity_type, local_id, field_group, updated_at)
+    VALUES ('manga', new.manga_id, 'excluded_scanlators', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
+
+CREATE TRIGGER IF NOT EXISTS drive_sync_excluded_scanlators_delete
+AFTER DELETE ON excluded_scanlators
+WHEN (SELECT is_applying_remote FROM drive_sync_state WHERE id = 1) = 0
+BEGIN
+    INSERT OR REPLACE INTO drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('manga_excluded_scanlators', old.manga_id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+    INSERT OR REPLACE INTO drive_entity_timestamps(entity_type, local_id, field_group, updated_at)
+    VALUES ('manga', old.manga_id, 'excluded_scanlators', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
+
+CREATE TRIGGER IF NOT EXISTS drive_sync_merged_insert
+AFTER INSERT ON merged
+WHEN (SELECT is_applying_remote FROM drive_sync_state WHERE id = 1) = 0
+BEGIN
+    INSERT OR REPLACE INTO drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('merged_manga', new.merge_id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+    INSERT OR REPLACE INTO drive_entity_timestamps(entity_type, local_id, field_group, updated_at)
+    VALUES ('manga', new.merge_id, 'merged', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
+
+CREATE TRIGGER IF NOT EXISTS drive_sync_merged_update
+AFTER UPDATE ON merged
+WHEN (SELECT is_applying_remote FROM drive_sync_state WHERE id = 1) = 0
+BEGIN
+    INSERT OR REPLACE INTO drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('merged_manga', new.merge_id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+    INSERT OR REPLACE INTO drive_entity_timestamps(entity_type, local_id, field_group, updated_at)
+    VALUES ('manga', new.merge_id, 'merged', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
+
+CREATE TRIGGER IF NOT EXISTS drive_sync_merged_delete
+AFTER DELETE ON merged
+WHEN (SELECT is_applying_remote FROM drive_sync_state WHERE id = 1) = 0
+BEGIN
+    INSERT OR REPLACE INTO drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('merged_manga', old.merge_id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+    INSERT OR REPLACE INTO drive_entity_timestamps(entity_type, local_id, field_group, updated_at)
+    VALUES ('manga', old.merge_id, 'merged', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
+
+CREATE TRIGGER IF NOT EXISTS drive_sync_search_metadata_insert
+AFTER INSERT ON search_metadata
+WHEN (SELECT is_applying_remote FROM drive_sync_state WHERE id = 1) = 0
+BEGIN
+    INSERT OR REPLACE INTO drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('flat_metadata', new.manga_id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+    INSERT OR REPLACE INTO drive_entity_timestamps(entity_type, local_id, field_group, updated_at)
+    VALUES ('manga', new.manga_id, 'flat_metadata', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
+
+CREATE TRIGGER IF NOT EXISTS drive_sync_search_metadata_update
+AFTER UPDATE ON search_metadata
+WHEN (SELECT is_applying_remote FROM drive_sync_state WHERE id = 1) = 0
+BEGIN
+    INSERT OR REPLACE INTO drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('flat_metadata', new.manga_id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+    INSERT OR REPLACE INTO drive_entity_timestamps(entity_type, local_id, field_group, updated_at)
+    VALUES ('manga', new.manga_id, 'flat_metadata', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
+
+CREATE TRIGGER IF NOT EXISTS drive_sync_search_metadata_delete
+AFTER DELETE ON search_metadata
+WHEN (SELECT is_applying_remote FROM drive_sync_state WHERE id = 1) = 0
+BEGIN
+    INSERT OR REPLACE INTO drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('flat_metadata', old.manga_id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+    INSERT OR REPLACE INTO drive_entity_timestamps(entity_type, local_id, field_group, updated_at)
+    VALUES ('manga', old.manga_id, 'flat_metadata', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
+
+CREATE TRIGGER IF NOT EXISTS drive_sync_search_tags_insert
+AFTER INSERT ON search_tags
+WHEN (SELECT is_applying_remote FROM drive_sync_state WHERE id = 1) = 0
+BEGIN
+    INSERT OR REPLACE INTO drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('flat_metadata', new.manga_id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
+
+CREATE TRIGGER IF NOT EXISTS drive_sync_search_tags_delete
+AFTER DELETE ON search_tags
+WHEN (SELECT is_applying_remote FROM drive_sync_state WHERE id = 1) = 0
+BEGIN
+    INSERT OR REPLACE INTO drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('flat_metadata', old.manga_id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
+
+CREATE TRIGGER IF NOT EXISTS drive_sync_search_titles_insert
+AFTER INSERT ON search_titles
+WHEN (SELECT is_applying_remote FROM drive_sync_state WHERE id = 1) = 0
+BEGIN
+    INSERT OR REPLACE INTO drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('flat_metadata', new.manga_id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
+
+CREATE TRIGGER IF NOT EXISTS drive_sync_search_titles_delete
+AFTER DELETE ON search_titles
+WHEN (SELECT is_applying_remote FROM drive_sync_state WHERE id = 1) = 0
+BEGIN
+    INSERT OR REPLACE INTO drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('flat_metadata', old.manga_id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
+
+CREATE TRIGGER IF NOT EXISTS drive_sync_novel_history_insert
+AFTER INSERT ON novel_history
+WHEN (SELECT is_applying_remote FROM drive_sync_state WHERE id = 1) = 0
+BEGIN
+    INSERT OR REPLACE INTO drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('novel_history', new.novel_chapter_id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
+
+CREATE TRIGGER IF NOT EXISTS drive_sync_novel_history_update
+AFTER UPDATE ON novel_history
+WHEN (SELECT is_applying_remote FROM drive_sync_state WHERE id = 1) = 0
+BEGIN
+    INSERT OR REPLACE INTO drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('novel_history', new.novel_chapter_id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
+
+CREATE TRIGGER IF NOT EXISTS drive_sync_novel_history_delete
+AFTER DELETE ON novel_history
+WHEN (SELECT is_applying_remote FROM drive_sync_state WHERE id = 1) = 0
+BEGIN
+    INSERT OR REPLACE INTO drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('novel_history', old.novel_chapter_id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
+
+CREATE TRIGGER IF NOT EXISTS drive_sync_novels_insert
+AFTER INSERT ON novels
+WHEN new.favorite = 1 AND (SELECT is_applying_remote FROM drive_sync_state WHERE id = 1) = 0
+BEGIN
+    INSERT OR REPLACE INTO drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('novel', new._id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
