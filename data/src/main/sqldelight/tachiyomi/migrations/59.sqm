@@ -1,0 +1,2 @@
+ALTER TABLE novel_chapters ADD COLUMN spine_index INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE novel_chapters ADD COLUMN total_characters INTEGER NOT NULL DEFAULT 0;

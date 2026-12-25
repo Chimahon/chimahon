@@ -50,17 +50,87 @@ object LocalNovelFiles {
         File(extractedCacheDir(context, stableId), EXTRACT_MARKER).isFile
 
     /**
-     * The book's top-level `.epub` in the public tree, any scheme. Public
-     * books are epub-only; extraction always lives in the private cache, so
-     * even file-scheme books extract from here.
+     * A discovered `.epub` volume inside a local novel series folder.
+     * Either [uniFile] (public SAF/file tree) or [privateFile] (private storage) is non-null.
      */
-    fun findSourceEpub(context: Context, stableId: String): UniFile? {
+    data class LocalVolumeFile(
+        val fileName: String,
+        val uniFile: UniFile? = null,
+        val privateFile: File? = null,
+    ) {
+        val length: Long get() = uniFile?.length() ?: privateFile?.length() ?: 0L
+        val lastModified: Long get() = uniFile?.lastModified() ?: privateFile?.lastModified() ?: 0L
+    }
+
+    /**
+     * Ordered list of `.epub` volume files inside [stableId], checking the
+     * public localnovel folder first and falling back to private storage.
+     */
+    fun listVolumeFiles(context: Context, stableId: String): List<LocalVolumeFile> {
+        if (stableId.isBlank()) return emptyList()
+        val publicFiles = publicRootUni(context)?.findFile(stableId)
+            ?.takeIf { it.isDirectory }
+            ?.let { dir -> runCatching { dir.listFiles() }.getOrNull() }
+            ?.filter { it.isFile && it.name?.endsWith(".epub", ignoreCase = true) == true }
+            ?.mapNotNull { file -> file.name?.let { LocalVolumeFile(fileName = it, uniFile = file) } }
+            .orEmpty()
+        if (publicFiles.isNotEmpty()) {
+            return publicFiles.sortedWith(compareBy(LocalVolumeOrder.comparator) { it.fileName })
+        }
+        val privateDir = BookStorage.getBookDirectory(context, stableId)
+        val privateFiles = if (privateDir.isDirectory) {
+            privateDir.listFiles()
+                ?.filter { it.isFile && it.extension.equals("epub", ignoreCase = true) }
+                ?.map { LocalVolumeFile(fileName = it.name, privateFile = it) }
+                .orEmpty()
+        } else {
+            emptyList()
+        }
+        return privateFiles.sortedWith(compareBy(LocalVolumeOrder.comparator) { it.fileName })
+    }
+
+    /**
+     * Custom series cover (`cover.{jpg,jpeg,png,webp}`) inside [stableId], if present.
+     */
+    fun findCustomCoverUri(context: Context, stableId: String): String? {
+        if (stableId.isBlank()) return null
+        val publicCover = publicRootUni(context)?.findFile(stableId)
+            ?.takeIf { it.isDirectory }
+            ?.let { dir -> runCatching { dir.listFiles() }.getOrNull() }
+            ?.firstOrNull { it.isFile && it.name?.lowercase() in CUSTOM_COVER_NAMES }
+        if (publicCover != null) return publicCover.uri.toString()
+
+        val privateDir = BookStorage.getBookDirectory(context, stableId)
+        val privateCover = if (privateDir.isDirectory) {
+            privateDir.listFiles()
+                ?.firstOrNull { it.isFile && it.name.lowercase() in CUSTOM_COVER_NAMES }
+        } else {
+            null
+        }
+        return privateCover?.let { "file://${it.absolutePath}" }
+    }
+
+    fun volumeCacheDir(context: Context, stableId: String, volumeFileName: String): File {
+        val hash = java.util.UUID.nameUUIDFromBytes(volumeFileName.toByteArray()).toString()
+        return File(File(extractedCacheDir(context, stableId), "volumes"), hash)
+    }
+
+    /**
+     * The book's `.epub` in the public tree, any scheme. When [volumeFileName]
+     * is omitted, returns the first volume in [LocalVolumeOrder].
+     */
+    fun findSourceEpub(context: Context, stableId: String, volumeFileName: String? = null): UniFile? {
         if (stableId.isBlank()) return null
         val bookUni = publicRootUni(context)?.findFile(stableId)
             ?.takeIf { it.isDirectory } ?: return null
+        if (!volumeFileName.isNullOrBlank()) {
+            return bookUni.findFile(volumeFileName)
+                ?.takeIf { it.isFile && it.name?.endsWith(".epub", ignoreCase = true) == true }
+        }
         return bookUni.listFiles()
             ?.filter { it.isFile && it.name?.endsWith(".epub", ignoreCase = true) == true }
-            ?.maxByOrNull { it.length() }
+            ?.sortedWith(compareBy(LocalVolumeOrder.comparator) { it.name.orEmpty() })
+            ?.firstOrNull()
     }
 
     /** A public book folder exists (any scheme) — light check, never extracts. */
@@ -79,12 +149,18 @@ object LocalNovelFiles {
 
     /**
      * Deletes everything inside a document-tree book dir except top-level
-     * `.epub` files. Best-effort per entry; true when anything was removed.
+     * `.epub` files and custom `cover.*` images. Best-effort per entry; true
+     * when anything was removed.
      */
     fun pruneUniDirToEpubs(dir: UniFile): Boolean = runCatching {
         var pruned = false
         dir.listFiles()
-            ?.filterNot { it.isFile && it.name?.endsWith(".epub", ignoreCase = true) == true }
+            ?.filterNot {
+                it.isFile && (
+                    it.name?.endsWith(".epub", ignoreCase = true) == true ||
+                        it.name?.lowercase() in CUSTOM_COVER_NAMES
+                    )
+            }
             ?.forEach {
                 if (runCatching { it.delete() }.getOrDefault(false)) pruned = true
             }
@@ -92,17 +168,99 @@ object LocalNovelFiles {
     }.getOrDefault(false)
 
     /**
-     * Readable File dir for a book: directly-readable extracted content wins
-     * (private imports, legacy extracted trees), otherwise the public `.epub`
-     * extracts into the private cache on first call (marker-skipped after).
-     * Null unless real extracted content is in hand — never a bare or
-     * epub-only dir, so callers can trust the result to parse.
+     * Readable File dir for a book or specific volume: directly-readable
+     * extracted content wins for legacy single-book dirs, otherwise the
+     * target `.epub` extracts into the private cache on first call.
      */
-    fun ensureReadableDir(context: Context, stableId: String): File? {
+    fun ensureReadableDir(context: Context, stableId: String, volumeFileName: String? = null): File? {
         if (stableId.isBlank()) return null
+        if (!volumeFileName.isNullOrBlank() && volumeFileName != LEGACY_EXTRACTED_VOLUME) {
+            return ensureVolumeExtracted(context, stableId, volumeFileName)
+        }
+        val volumes = listVolumeFiles(context, stableId)
+        if (volumes.size > 1) {
+            return ensureVolumeExtracted(context, stableId, volumes.first().fileName)
+        }
         val direct = BookStorage.getBookDirectory(context, stableId)
         if (BookStorage.hasImportedBookContent(direct)) return direct
         return ensureExtracted(context, stableId)
+    }
+
+    /**
+     * Extraction cache for a specific volume `.epub` inside [stableId].
+     * Reuses the legacy root cache dir when the folder has only one `.epub`
+     * whose fingerprint matches, avoiding redundant re-extraction on upgrade.
+     */
+    fun ensureVolumeExtracted(context: Context, stableId: String, volumeFileName: String): File? = runCatching {
+        if (stableId.isBlank() || volumeFileName.isBlank()) return null
+        val volumes = listVolumeFiles(context, stableId)
+        val volume = volumes.firstOrNull { it.fileName == volumeFileName } ?: return null
+        val fingerprint = "${volume.length}:${volume.lastModified}"
+
+        // Reuse existing legacy cache if this is a single-EPUB folder already staged there.
+        if (volumes.size == 1) {
+            val legacyExtracted = extractedCacheDir(context, stableId)
+            val legacyMarker = File(legacyExtracted, EXTRACT_MARKER)
+            if (legacyMarker.isFile &&
+                runCatching { legacyMarker.readText() }.getOrNull() == fingerprint &&
+                BookStorage.hasImportedBookContent(legacyExtracted)
+            ) {
+                return@runCatching legacyExtracted
+            }
+        }
+
+        val extracted = if (volumes.size == 1) {
+            extractedCacheDir(context, stableId)
+        } else {
+            volumeCacheDir(context, stableId, volumeFileName)
+        }
+        val epubDest = File(extracted, "book.epub")
+        val marker = File(extracted, EXTRACT_MARKER)
+        val extractedOk = marker.isFile &&
+            runCatching { marker.readText() }.getOrNull() == fingerprint &&
+            BookStorage.hasImportedBookContent(extracted)
+        if (!extractedOk) {
+            extracted.mkdirs()
+            when {
+                volume.uniFile != null -> {
+                    context.contentResolver.openInputStream(volume.uniFile.uri)?.use { input ->
+                        epubDest.outputStream().use { output -> input.copyTo(output) }
+                    } ?: return@runCatching null
+                }
+                volume.privateFile != null -> {
+                    volume.privateFile.inputStream().use { input ->
+                        epubDest.outputStream().use { output -> input.copyTo(output) }
+                    }
+                }
+                else -> return@runCatching null
+            }
+            extracted.listFiles()
+                ?.filter { it.name != "book.epub" && it.name != EXTRACT_MARKER && it.name != "volumes" }
+                ?.forEach { runCatching { if (it.isDirectory) it.deleteRecursively() else it.delete() } }
+            BookImporter.extractZip(epubDest, extracted)
+            BookImporter.normaliseTree(extracted)
+            marker.writeText(fingerprint)
+        }
+        extracted.takeIf { BookStorage.hasImportedBookContent(it) }
+    }.getOrNull()
+
+    /**
+     * Deletes a single volume `.epub` from public/private storage and removes
+     * its extracted cache directory.
+     */
+    fun deleteVolumeFile(context: Context, stableId: String, volumeFileName: String): Boolean {
+        if (stableId.isBlank() || volumeFileName.isBlank()) return false
+        var deleted = false
+        runCatching {
+            publicRootUni(context)?.findFile(stableId)?.findFile(volumeFileName)?.let { uni ->
+                if (uni.isFile && uni.delete()) deleted = true
+            }
+        }
+        val privateFile = File(BookStorage.getBookDirectory(context, stableId), volumeFileName)
+        if (privateFile.isFile && privateFile.delete()) deleted = true
+        val volCache = volumeCacheDir(context, stableId, volumeFileName)
+        if (volCache.exists()) volCache.deleteRecursively()
+        return deleted
     }
 
     /**
@@ -172,4 +330,6 @@ object LocalNovelFiles {
 
     // Marker filename keeps its legacy value so existing caches stay valid.
     private const val EXTRACT_MARKER = ".staged"
+    const val LEGACY_EXTRACTED_VOLUME = "__book__"
+    val CUSTOM_COVER_NAMES = setOf("cover.jpg", "cover.jpeg", "cover.png", "cover.webp")
 }

@@ -3,7 +3,9 @@ package eu.kanade.tachiyomi.ui.library.novels
 import androidx.compose.runtime.Immutable
 import chimahon.novel.data.BookMetadata
 import chimahon.novel.data.NovelCategory
+import tachiyomi.core.common.preference.TriState
 import tachiyomi.domain.novel.model.Novel
+import kotlin.random.Random
 
 /**
  * Precomputed library contents: one ordered list per category instead of
@@ -28,6 +30,23 @@ data class NovelLibraryIndex(
     }
 }
 
+data class NovelLibraryFilters(
+    val downloaded: TriState = TriState.DISABLED,
+    val unread: TriState = TriState.DISABLED,
+    val started: TriState = TriState.DISABLED,
+    val bookmarked: TriState = TriState.DISABLED,
+    val completed: TriState = TriState.DISABLED,
+    val local: TriState = TriState.DISABLED,
+) {
+    val hasActiveFilters: Boolean
+        get() = downloaded != TriState.DISABLED ||
+            unread != TriState.DISABLED ||
+            started != TriState.DISABLED ||
+            bookmarked != TriState.DISABLED ||
+            completed != TriState.DISABLED ||
+            local != TriState.DISABLED
+}
+
 internal data class NovelLibraryIndexInput(
     val categories: List<NovelCategory>,
     val books: List<BookMetadata>,
@@ -35,10 +54,15 @@ internal data class NovelLibraryIndexInput(
     val searchQuery: String?,
     val sortMode: NovelLibraryScreenModel.SortMode,
     val sortDescending: Boolean,
+    val categorySortOverrides: Map<String, Pair<NovelLibraryScreenModel.SortMode, Boolean>> = emptyMap(),
+    val filters: NovelLibraryFilters = NovelLibraryFilters(),
+    val randomSeed: Long = 0L,
     val showHiddenCategories: Boolean,
     val unreadCounts: Map<Long, Long>,
     val downloadCounts: Map<Long, Long>,
     val lastReadTimestamps: Map<Long, Long>,
+    val chapterStats: Map<Long, NovelChapterStats> = emptyMap(),
+    val booksWithoutContent: Set<String> = emptySet(),
     val novelCategoryIds: Map<Long, List<Long>>,
     val localNovelIds: Map<String, Long>,
     val linkedSourceNovelIds: Map<String, Long>,
@@ -64,7 +88,24 @@ internal fun buildNovelLibraryIndex(input: NovelLibraryIndexInput): NovelLibrary
 
     val knownCategoryIds = input.categories.map { it.id }.toSet()
     val unfilteredItems = allLocalItems + allSourceItems
-    val allItems = if (query == null) {
+
+    fun novelIdOf(item: NovelLibraryItem): Long? = when (item) {
+        is NovelLibraryItem.LocalBook -> input.linkedSourceNovelIds[item.metadata.id]
+            ?: input.localNovelIds[item.metadata.id]
+        is NovelLibraryItem.SourceNovel -> item.novel.id
+    }
+
+    fun statsOf(item: NovelLibraryItem): NovelChapterStats {
+        return novelIdOf(item)?.let { input.chapterStats[it] } ?: NovelChapterStats()
+    }
+
+    fun matchesTriState(state: TriState, predicate: Boolean): Boolean = when (state) {
+        TriState.DISABLED -> true
+        TriState.ENABLED_IS -> predicate
+        TriState.ENABLED_NOT -> !predicate
+    }
+
+    val searchedItems = if (query == null) {
         unfilteredItems
     } else {
         unfilteredItems.filter { item ->
@@ -82,41 +123,91 @@ internal fun buildNovelLibraryIndex(input: NovelLibraryIndexInput): NovelLibrary
         }
     }
 
-    val itemsByCategoryId = input.categories.associate { category ->
-        val comparator: Comparator<NovelLibraryItem> = when (input.sortMode) {
-            NovelLibraryScreenModel.SortMode.Alphabetical -> compareBy({ it.title.lowercase() }, { it.id })
-            NovelLibraryScreenModel.SortMode.DateAdded -> compareBy<NovelLibraryItem> { item ->
-                when (item) {
-                    is NovelLibraryItem.LocalBook -> item.metadata.dateAdded
-                    is NovelLibraryItem.SourceNovel -> item.novel.dateAdded
-                }
+    val allItems = if (!input.filters.hasActiveFilters) {
+        searchedItems
+    } else {
+        searchedItems.filter { item ->
+            val stats = statsOf(item)
+            val isLocal = item is NovelLibraryItem.LocalBook && item.metadata.id !in input.linkedSourceNovelIds
+            val isDownloaded = when (item) {
+                is NovelLibraryItem.LocalBook -> item.metadata.id !in input.booksWithoutContent
+                is NovelLibraryItem.SourceNovel -> item.downloadCount > 0
             }
-            NovelLibraryScreenModel.SortMode.LastRead -> compareBy<NovelLibraryItem> { item ->
-                when (item) {
-                    is NovelLibraryItem.LocalBook -> {
-                        val novelId = input.linkedSourceNovelIds[item.metadata.id]
-                            ?: input.localNovelIds[item.metadata.id]
-                        novelId?.let { input.lastReadTimestamps[it] } ?: 0L
-                    }
-                    is NovelLibraryItem.SourceNovel -> input.lastReadTimestamps[item.novel.id] ?: 0L
-                }
+            val hasUnread = when (item) {
+                is NovelLibraryItem.LocalBook -> if (stats.totalCount > 0) stats.unreadCount > 0 else true
+                is NovelLibraryItem.SourceNovel -> item.unreadCount > 0 || stats.unreadCount > 0
             }
-        }
-        val tieBreaker = compareBy<NovelLibraryItem>({ it.title.lowercase() }, { it.id })
-        val filtered = allItems.filter { it.isInCategory(category, input, knownCategoryIds) }
-        category.id to if (input.sortDescending) {
-            filtered.sortedWith(comparator.reversed().then(tieBreaker))
-        } else {
-            filtered.sortedWith(comparator.then(tieBreaker))
+            matchesTriState(input.filters.downloaded, isDownloaded) &&
+                matchesTriState(input.filters.unread, hasUnread) &&
+                matchesTriState(input.filters.started, stats.hasStarted) &&
+                matchesTriState(input.filters.bookmarked, stats.bookmarkCount > 0) &&
+                matchesTriState(input.filters.completed, stats.isCompleted) &&
+                matchesTriState(input.filters.local, isLocal)
         }
     }
 
-    // Keep system (Default) category tab visible during active searches if it owns any
+    val tieBreaker = compareBy<NovelLibraryItem>({ it.title.lowercase() }, { it.id })
+
+    val itemsByCategoryId = input.categories.associate { category ->
+        val (catSortMode, catSortDescending) = input.categorySortOverrides[category.id]
+            ?: (input.sortMode to input.sortDescending)
+
+        val filtered = allItems.filter { it.isInCategory(category, input, knownCategoryIds) }
+        val sorted = if (catSortMode == NovelLibraryScreenModel.SortMode.Random) {
+            filtered.shuffled(Random(input.randomSeed + category.id.hashCode()))
+        } else {
+            val comparator: Comparator<NovelLibraryItem> = when (catSortMode) {
+                NovelLibraryScreenModel.SortMode.Alphabetical -> compareBy({ it.title.lowercase() }, { it.id })
+                NovelLibraryScreenModel.SortMode.DateAdded -> compareBy { item ->
+                    when (item) {
+                        is NovelLibraryItem.LocalBook -> item.metadata.dateAdded
+                        is NovelLibraryItem.SourceNovel -> item.novel.dateAdded
+                    }
+                }
+                NovelLibraryScreenModel.SortMode.LastRead -> compareBy { item ->
+                    novelIdOf(item)?.let { input.lastReadTimestamps[it] } ?: 0L
+                }
+                NovelLibraryScreenModel.SortMode.UnreadCount -> Comparator { a, b ->
+                    val aUnread = statsOf(a).unreadCount
+                    val bUnread = statsOf(b).unreadCount
+                    when {
+                        aUnread == bUnread -> 0
+                        aUnread == 0 -> if (catSortDescending) -1 else 1
+                        bUnread == 0 -> if (catSortDescending) 1 else -1
+                        else -> aUnread.compareTo(bUnread)
+                    }
+                }
+                NovelLibraryScreenModel.SortMode.TotalChapters -> compareBy { statsOf(it).totalCount }
+                NovelLibraryScreenModel.SortMode.ReadingProgress -> compareBy { statsOf(it).readingProgress }
+                NovelLibraryScreenModel.SortMode.CharacterCount -> compareBy { item ->
+                    val chars = statsOf(item).totalCharacters
+                    // Unknown (0) always sorts last in both ascending and descending order.
+                    if (chars > 0L) chars else if (catSortDescending) Long.MIN_VALUE else Long.MAX_VALUE
+                }
+                NovelLibraryScreenModel.SortMode.LastUpdate -> compareBy { item ->
+                    val latest = statsOf(item).latestUpload
+                    when (item) {
+                        is NovelLibraryItem.LocalBook -> maxOf(latest, item.metadata.dateAdded)
+                        is NovelLibraryItem.SourceNovel -> maxOf(latest, item.novel.lastUpdate)
+                    }
+                }
+                NovelLibraryScreenModel.SortMode.Random -> tieBreaker
+            }
+            if (catSortDescending) {
+                filtered.sortedWith(comparator.reversed().then(tieBreaker))
+            } else {
+                filtered.sortedWith(comparator.then(tieBreaker))
+            }
+        }
+        category.id to sorted
+    }
+
+    // Keep system (Default) category tab visible during active searches/filters if it owns any
     // unfiltered items, so a zero-match query shows "No results found" instead of a blank screen.
     val displayedCategories = input.categories
         .filterNot { category ->
             category.isSystemCategory &&
-                if (query == null) {
+                if (query == null && !input.filters.hasActiveFilters) {
                     itemsByCategoryId[category.id].isNullOrEmpty()
                 } else {
                     unfilteredItems.none { it.isInCategory(category, input, knownCategoryIds) }

@@ -19,6 +19,8 @@ object NovelChapterMapper {
         last_modified_at: Long,
         version: Long,
         progress: Double,
+        spine_index: Long,
+        total_characters: Long,
     ): NovelChapter = NovelChapter(
         id = _id,
         novelId = novel_id,
@@ -35,5 +37,7 @@ object NovelChapterMapper {
         lastModifiedAt = last_modified_at,
         version = version,
         progress = progress,
+        spineIndex = spine_index.toInt(),
+        totalCharacters = total_characters,
     )
 }

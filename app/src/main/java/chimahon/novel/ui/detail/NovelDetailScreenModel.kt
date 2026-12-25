@@ -831,12 +831,60 @@ class NovelDetailScreenModel(
         val dbNovel = cachedDbNovel ?: return
         val selected = mutableState.value.selectedChapters
         screenModelScope.launch {
-            mutableState.value.chapters
+            val targets = mutableState.value.chapters
                 .filter { it.id in selected }
                 .mapNotNull { it.novelChapter }
-                .forEach { dbCh ->
-                    downloadManager.deleteChapter(dbNovel, dbCh, source)
+            if (source.id == Novel.LOCAL_SOURCE_ID || dbNovel.isLocal) {
+                withContext(Dispatchers.IO) {
+                    targets.forEach { dbCh ->
+                        if (chimahon.novel.source.NovelLocalSource.isVolumeChapterUrl(dbCh.url)) {
+                            val (stableId, volumeFileName) = chimahon.novel.source.NovelLocalSource.splitChapterUrl(dbCh.url)
+                            LocalNovelFiles.deleteVolumeFile(app, stableId, volumeFileName)
+                        }
+                        novelChapterRepository.deleteChapterById(dbCh.id)
+                    }
+                    // Re-register so remaining volumes re-index and fallback cover
+                    // re-derives from the new first volume (bumping coverLastModified).
+                    val folder = dbNovel.localFolder
+                    if (!folder.isNullOrBlank()) {
+                        RegisterLocalNovelHome().register(folder)
+                        val refreshed = runCatching { novelRepository.getNovelById(dbNovel.id) }.getOrNull()
+                        if (refreshed != null) {
+                            cachedDbNovel = refreshed
+                            val refreshedChapters = novelChapterRepository.getChaptersByNovelId(refreshed.id)
+                                .sortedBy { it.chapterNumber }
+                            val items = refreshedChapters.mapIndexed { idx, ch ->
+                                NovelChapterItem(
+                                    index = idx,
+                                    snChapter = SNChapter(
+                                        url = ch.url,
+                                        name = ch.name,
+                                        date_upload = ch.dateUpload,
+                                        chapter_number = ch.chapterNumber,
+                                        scanlator = ch.scanlator,
+                                    ),
+                                    novelChapter = ch,
+                                )
+                            }
+                            mutableState.update { s ->
+                                s.copy(
+                                    novel = refreshed.toSNNovel(),
+                                    dbNovel = refreshed,
+                                    chapters = items,
+                                    selectedChapters = emptySet(),
+                                    selectionMode = false,
+                                )
+                            }
+                            return@withContext
+                        }
+                    }
                 }
+                clearSelection()
+                return@launch
+            }
+            targets.forEach { dbCh ->
+                downloadManager.deleteChapter(dbNovel, dbCh, source)
+            }
             clearSelection()
         }
     }
