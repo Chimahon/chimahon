@@ -530,6 +530,9 @@ class ReaderViewModel @JvmOverloads constructor(
     fun onActivityFinish() {
         trackMangaStats(null)
         deletePendingChapters()
+        if (!incognitoMode && syncPreferences.isSyncEnabled() && syncPreferences.getSyncTriggerOptions().syncOnReaderExit) {
+            SyncDataJob.startNow(Injekt.get<Application>())
+        }
     }
 
     /**

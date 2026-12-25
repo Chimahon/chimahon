@@ -12,6 +12,7 @@ data class SyncTriggerOptions(
     val syncOnAppResume: Boolean = false,
     val syncOnPageChange: Boolean = false,
     val syncOnLibraryChange: Boolean = false,
+    val syncOnReaderExit: Boolean = false,
 ) {
     fun asBooleanArray() = booleanArrayOf(
         syncOnChapterRead,
@@ -21,6 +22,7 @@ data class SyncTriggerOptions(
         syncOnAppResume,
         syncOnPageChange,
         syncOnLibraryChange,
+        syncOnReaderExit,
     )
 
     fun anyEnabled() = syncOnChapterRead ||
@@ -29,7 +31,8 @@ data class SyncTriggerOptions(
         syncOnAppStart ||
         syncOnAppResume ||
         syncOnPageChange ||
-        syncOnLibraryChange
+        syncOnLibraryChange ||
+        syncOnReaderExit
 
     companion object {
         val mainOptions = persistentListOf(
@@ -68,6 +71,11 @@ data class SyncTriggerOptions(
                 getter = SyncTriggerOptions::syncOnLibraryChange,
                 setter = { options, enabled -> options.copy(syncOnLibraryChange = enabled) },
             ),
+            Entry(
+                label = SYMR.strings.sync_on_reader_exit,
+                getter = SyncTriggerOptions::syncOnReaderExit,
+                setter = { options, enabled -> options.copy(syncOnReaderExit = enabled) },
+            ),
         )
 
         fun fromBooleanArray(array: BooleanArray) = SyncTriggerOptions(
@@ -78,6 +86,7 @@ data class SyncTriggerOptions(
             syncOnAppResume = if (array.size > 4) array[4] else array.getOrElse(3) { false },
             syncOnPageChange = array.getOrElse(5) { false },
             syncOnLibraryChange = array.getOrElse(6) { false },
+            syncOnReaderExit = array.getOrElse(7) { false },
         )
     }
 

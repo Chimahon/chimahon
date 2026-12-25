@@ -1851,6 +1851,9 @@ class PlayerViewModel @JvmOverloads constructor(
         }
         // Static MPVLib has no close(); stop decoding so no orphan audio survives the VM.
         MPVLib.command(arrayOf("stop"))
+        if (!incognitoMode && syncPreferences.isSyncEnabled() && syncPreferences.getSyncTriggerOptions().syncOnReaderExit) {
+            SyncDataJob.startNow(Injekt.get<Application>())
+        }
     }
 
     fun updateCastProgress(position: Float) {

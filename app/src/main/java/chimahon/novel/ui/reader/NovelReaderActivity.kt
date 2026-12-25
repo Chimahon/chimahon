@@ -305,6 +305,9 @@ open class NovelReaderActivity : ComponentActivity() {
         readerViewModel?.let { vm ->
             vm.flushReaderState()
             vm.flushSyncExport()
+            if (isFinishing) {
+                vm.triggerSyncOnReaderExit(applicationContext)
+            }
         }
     }
 

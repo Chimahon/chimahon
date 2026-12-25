@@ -1367,6 +1367,15 @@ class ReaderViewModel(
         }
     }
 
+    fun triggerSyncOnReaderExit(context: Context) {
+        if (incognitoMode) return
+        val syncPreferences = runCatching { Injekt.get<eu.kanade.domain.sync.SyncPreferences>() }.getOrNull() ?: return
+        if (!syncPreferences.isSyncEnabled()) return
+        if (syncPreferences.getSyncTriggerOptions().syncOnReaderExit) {
+            eu.kanade.tachiyomi.data.sync.SyncDataJob.startNow(context.applicationContext)
+        }
+    }
+
     /** Manga per-visit `updateHistory`: when + how-long only, never position. */
     private suspend fun persistHistoryVisit(chapterIndex: Int, durationMs: Long) {
         if (incognitoMode) return

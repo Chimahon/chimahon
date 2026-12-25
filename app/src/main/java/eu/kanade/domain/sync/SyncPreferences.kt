@@ -136,6 +136,7 @@ class SyncPreferences(
             syncOnAppResume = preferenceStore.getBoolean("sync_on_app_resume", false).get(),
             syncOnPageChange = preferenceStore.getBoolean("sync_on_page_change", false).get(),
             syncOnLibraryChange = preferenceStore.getBoolean("sync_on_library_change", false).get(),
+            syncOnReaderExit = preferenceStore.getBoolean("sync_on_reader_exit", false).get(),
         )
     }
 
@@ -154,6 +155,8 @@ class SyncPreferences(
             .set(syncTriggerOptions.syncOnPageChange)
         preferenceStore.getBoolean("sync_on_library_change", false)
             .set(syncTriggerOptions.syncOnLibraryChange)
+        preferenceStore.getBoolean("sync_on_reader_exit", false)
+            .set(syncTriggerOptions.syncOnReaderExit)
     }
 
     // KMK -->
