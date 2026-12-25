@@ -325,6 +325,7 @@ fun main(args: Array<String>) {
                                     DefaultNavigatorScreenTransition(navigator, Modifier.weight(1f).fillMaxWidth())
                                 }
                                 DesktopToastOverlay(modifier = Modifier.align(Alignment.BottomCenter))
+                                desktop.ui.HoverTooltips(window)
                                 desktop.ui.DesktopNotificationOverlay(
                                     navigator = navigator,
                                     modifier = Modifier.align(Alignment.TopEnd),
