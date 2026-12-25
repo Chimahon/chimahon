@@ -61,6 +61,7 @@ internal class ExtensionInstaller(
 
                 step.value = InstallStep.Installing
                 bundleDir.mkdirs()
+                ExtensionLoader.unload(basePkgName)
                 jarFile.copyTo(File(bundleDir, "source.jar"), overwrite = true)
                 File(bundleDir, "classes.js").delete()
                 extractResources(jarFile, File(bundleDir, "resources"))

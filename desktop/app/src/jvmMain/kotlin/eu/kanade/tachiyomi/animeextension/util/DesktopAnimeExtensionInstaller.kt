@@ -76,6 +76,7 @@ internal class AnimeExtensionInstaller(
 
                 step.value = InstallStep.Installing
                 bundleDir.mkdirs()
+                AnimeExtensionLoader.unload(basePkgName)
                 jarFile.copyTo(File(bundleDir, "source.jar"), overwrite = true)
                 extractResources(jarFile, File(bundleDir, "resources"))
                 val iconUrl = when (extension) {
@@ -123,7 +124,7 @@ internal class AnimeExtensionInstaller(
 
     fun uninstallApk(pkgName: String) {
         val basePkgName = stripSourceIdSuffix(pkgName)
-        File(File(context.filesDir, "exts-anime"), basePkgName).deleteRecursively()
+        AnimeExtensionLoader.uninstallPrivateExtension(context, basePkgName)
         activeJobs.remove(pkgName)?.cancel()
         AnimeExtensionInstallReceiver.notifyRemoved(context, basePkgName)
     }

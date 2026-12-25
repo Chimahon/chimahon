@@ -59,7 +59,7 @@ internal object AnimeExtensionLoader {
     }
 
     fun uninstallPrivateExtension(context: Context, pkgName: String) {
-        loaders.remove(pkgName)?.close()
+        unload(pkgName)
         getBundleDir(context, pkgName).deleteRecursively()
     }
 
@@ -111,6 +111,11 @@ internal object AnimeExtensionLoader {
                 icon = if (iconFile != null) 1 else 0
             }
         }
+    }
+
+    /** Closes the loaded jar, which Windows can't replace or delete while it is open. */
+    fun unload(pkgName: String) {
+        synchronized(loaders) { loaders.remove(pkgName) }?.close()
     }
 
     private fun classLoaderFor(bundleDir: File, jarFile: File): URLClassLoader =
