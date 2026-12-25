@@ -20,9 +20,11 @@ class ReaderStatisticsTracker(
     private val title: String,
     initialStatistics: List<Statistics>,
     private val enabled: Boolean,
+    private val bounds: () -> IntRange? = { null },
+    private val clock: () -> Long = { android.os.SystemClock.elapsedRealtime() },
 ) {
     private var statistics = initialStatistics.toMutableList()
-    private var lastTimestampMillis: Long = System.currentTimeMillis()
+    private var lastTimestampMillis: Long = clock()
     private var lastCharacterCount: Int = 0
     val frozenPosition: Int get() = lastCharacterCount
     private var hasUpdated = false
@@ -71,11 +73,21 @@ class ReaderStatisticsTracker(
     fun update(currentCharacter: Int) {
         if (!enabled || !state.isTracking) return
         rollTodayIfNeeded()
-        val now = System.currentTimeMillis()
+        val now = clock()
         val timeDiff = (now - lastTimestampMillis).toDouble() / 1000.0
         if (timeDiff <= 0.0) return
 
         val charDiff = currentCharacter - lastCharacterCount
+        bounds()?.let { range ->
+            // The one-second persistence tick must not shorten a page sample.
+            if (charDiff == 0) return
+            val speed = charDiff * 3600.0 / timeDiff
+            if (speed < range.first || speed > range.last) {
+                lastCharacterCount = currentCharacter
+                lastTimestampMillis = now
+                return
+            }
+        }
         val finalCharDiff = if (charDiff < 0 && abs(charDiff) > state.session.charactersRead) {
             -state.session.charactersRead
         } else {
@@ -94,7 +106,7 @@ class ReaderStatisticsTracker(
 
     fun resetBaseline(currentCharacter: Int) {
         lastCharacterCount = currentCharacter
-        lastTimestampMillis = System.currentTimeMillis()
+        lastTimestampMillis = clock()
     }
 
     /**

@@ -205,6 +205,23 @@ class NovelReaderSettings(private val context: Context, private val namespace: S
         prefs[keys.SHOW_PROGRESS_PERCENTAGE] ?: false
     }
 
+    val speedRange = dataStore.data.map { prefs ->
+        val min = (prefs[keys.MIN_CPH] ?: 3000).coerceIn(0, 10000)
+        min..(prefs[keys.MAX_CPH] ?: 12000).coerceIn(min + 500, 50000)
+    }
+    val pauseOnLookup = dataStore.data.map { it[keys.PAUSE_ON_LOOKUP] ?: false }
+
+    suspend fun setSpeedRange(min: Int, max: Int) {
+        dataStore.edit {
+            it[keys.MIN_CPH] = min
+            it[keys.MAX_CPH] = max
+        }
+    }
+
+    suspend fun setPauseOnLookup(value: Boolean) {
+        dataStore.edit { it[keys.PAUSE_ON_LOOKUP] = value }
+    }
+
     val showProgressSpeed: Flow<Boolean> = dataStore.data.map { prefs ->
         prefs[keys.SHOW_PROGRESS_SPEED] ?: false
     }
@@ -618,6 +635,9 @@ class NovelReaderSettings(private val context: Context, private val namespace: S
         val SHOW_PAGE_NUMBER = booleanKey("show_page_number")
         val PROGRESS_FORMAT = stringKey("progress_format")
         val SHOW_PROGRESS_PERCENTAGE = booleanKey("show_progress_percentage")
+        val MIN_CPH = intKey("min_reading_speed_cph")
+        val MAX_CPH = intKey("max_reading_speed_cph")
+        val PAUSE_ON_LOOKUP = booleanKey("pause_on_dictionary_lookup")
         val SHOW_PROGRESS_SPEED = booleanKey("show_progress_speed")
         val SHOW_PROGRESS_TIME_LEFT = booleanKey("show_progress_time_left")
         val HORIZONTAL_PADDING = doubleKey("horizontal_padding")

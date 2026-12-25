@@ -291,6 +291,13 @@ class ReaderViewModel(
     var showPageNumber by mutableStateOf(true)
     var progressFormat by mutableStateOf(chimahon.novel.data.NovelProgressFormat.PAGES)
     var showProgressPercentage by mutableStateOf(false)
+    var speedRange by mutableStateOf(3000..12000)
+        private set
+    var pauseOnLookup by mutableStateOf(false)
+        private set
+    fun updateSpeedRange(min: Int, max: Int) = scope.launch { settings.setSpeedRange(min, max) }
+    fun updatePauseOnLookup(value: Boolean) = scope.launch { settings.setPauseOnLookup(value) }
+
     var showProgressSpeed by mutableStateOf(false)
     var showProgressTimeLeft by mutableStateOf(false)
     var keepScreenOn by mutableStateOf(false)
@@ -695,6 +702,7 @@ class ReaderViewModel(
         statisticsTracker = ReaderStatisticsTracker(
             title = document.title ?: "Unknown",
             initialStatistics = fullStatistics,
+            bounds = { speedRange },
             enabled = true,
         )
 
@@ -835,6 +843,12 @@ class ReaderViewModel(
         }
         scope.launch {
             settings.showProgressPercentage.collect { showProgressPercentage = it }
+        }
+        scope.launch {
+            settings.speedRange.collect { speedRange = it }
+        }
+        scope.launch {
+            settings.pauseOnLookup.collect { pauseOnLookup = it }
         }
         scope.launch {
             settings.showProgressSpeed.collect { showProgressSpeed = it }
