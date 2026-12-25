@@ -81,8 +81,9 @@ class NovelLibraryScreenModel(
                 randomSeed = System.currentTimeMillis(),
             )
         }
-        // The screen's lifecycle ON_RESUME owns the first load and re-entry
-        // refresh; also react to DB favorite/novel mutations automatically.
+        // The screen's LaunchedEffect(Unit) owns the first load and re-entry
+        // refresh, while subsequent ON_RESUME refreshes only last-read timestamps;
+        // also react to DB favorite/novel mutations automatically.
         @OptIn(FlowPreview::class)
         novelRepository.getFavoritesAsFlow()
             .drop(1)
@@ -127,6 +128,40 @@ class NovelLibraryScreenModel(
     /** Row id for a local folder (reader identity threading); null when unregistered. */
     suspend fun getLocalNovelId(folder: String): Long? {
         return runCatching { novelRepository.getNovelByLocalFolder(folder)?.id }.getOrNull()
+    }
+
+    /**
+     * Lightweight refresh for returning from the reader activity: queries only
+     * latest last-read timestamps and rebuilds the index if anything changed,
+     * avoiding a full disk scan, preference writes, and per-novel queries.
+     */
+    fun refreshLastReadTimestamps() {
+        if (loadJob?.isActive == true) return
+        val current = mutableState.value
+        if (current.isLoading) return
+        val novelIds = (
+            current.sourceNovels.map { it.id } +
+                current.localNovelIds.values +
+                current.linkedSourceNovelIds.values
+            ).distinct()
+        if (novelIds.isEmpty()) return
+        screenModelScope.launch {
+            val freshTimestamps = withContext(Dispatchers.IO) {
+                novelHistoryRepository.getLatestLastReadByNovelIds(novelIds)
+            }
+            indexMutex.withLock {
+                val live = mutableState.value
+                if (live.lastReadTimestamps == freshTimestamps) return@withLock
+                val updated = live.copy(lastReadTimestamps = freshTimestamps.toImmutableMap())
+                val index = withContext(Dispatchers.Default) { updated.buildIndex() }
+                mutableState.update { state ->
+                    state.copy(
+                        lastReadTimestamps = updated.lastReadTimestamps,
+                        index = index,
+                    )
+                }
+            }
+        }
     }
 
     /** Resolves or registers the DB [Novel] row for a local folder so it can open [NovelDetailScreen]. */
@@ -263,12 +298,16 @@ class NovelLibraryScreenModel(
             }.groupBy({ it.first }, { it.second })
             .mapNotNull { (folder, ids) -> ids.singleOrNull()?.let { folder to it } }.toMap()
         linkedSourceNovelIds.forEach { (folder, novelId) ->
-            libraryPreferences.downloadedBookFolder(novelId).set(folder)
+            val pref = libraryPreferences.downloadedBookFolder(novelId)
+            if (pref.get() != folder) {
+                pref.set(folder)
+            }
         }
         val localRows = novelRepository.getNovelsBySourceId(Novel.LOCAL_SOURCE_ID)
         val localNovelIds = localRows
             .mapNotNull { row -> row.localFolder?.takeIf { it.isNotBlank() }?.let { it to row.id } }
-            .toMap()
+            .groupBy({ it.first }, { it.second })
+            .mapValues { (_, ids) -> ids.max() }
         val allNovelIds = (sourceNovels.map { it.id } + localNovelIds.values).distinct()
         val unreadCounts = novelChapterRepository
             .getUnreadCountsByNovelIds(allNovelIds)

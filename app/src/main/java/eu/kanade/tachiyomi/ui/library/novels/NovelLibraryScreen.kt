@@ -496,13 +496,24 @@ fun Screen.NovelLibraryScreen(
         screenModel.clearImportResult()
     }
 
-    // Reload on initial display, tab re-entry, and returning from NovelReaderActivity
-    // so updated reading history (e.g. LastRead sort) and imports reflect immediately.
+    // Reload whenever the screen is (re-)entered — catches books imported via + button
+    LaunchedEffect(Unit) {
+        screenModel.loadLibrary()
+    }
+
+    // Refresh only last-read timestamps on subsequent resumes (e.g. returning
+    // from the reader activity) to avoid repeating the full disk scan on every
+    // app foreground or dialog dismissal.
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
+        var skipInitialResume = true
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                screenModel.loadLibrary()
+                if (skipInitialResume) {
+                    skipInitialResume = false
+                } else {
+                    screenModel.refreshLastReadTimestamps()
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)

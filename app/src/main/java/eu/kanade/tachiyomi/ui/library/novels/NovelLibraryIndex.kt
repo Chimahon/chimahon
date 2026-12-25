@@ -165,7 +165,18 @@ internal fun buildNovelLibraryIndex(input: NovelLibraryIndexInput): NovelLibrary
                     }
                 }
                 NovelLibraryScreenModel.SortMode.LastRead -> compareBy { item ->
-                    novelIdOf(item)?.let { input.lastReadTimestamps[it] } ?: 0L
+                    when (item) {
+                        is NovelLibraryItem.LocalBook -> {
+                            // Use the newest timestamp across both linked and local rows
+                            // so history read before linking is not masked.
+                            val linkedTs = input.linkedSourceNovelIds[item.metadata.id]
+                                ?.let { input.lastReadTimestamps[it] } ?: 0L
+                            val localTs = input.localNovelIds[item.metadata.id]
+                                ?.let { input.lastReadTimestamps[it] } ?: 0L
+                            maxOf(linkedTs, localTs)
+                        }
+                        is NovelLibraryItem.SourceNovel -> input.lastReadTimestamps[item.novel.id] ?: 0L
+                    }
                 }
                 NovelLibraryScreenModel.SortMode.UnreadCount -> Comparator { a, b ->
                     val aUnread = statsOf(a).unreadCount

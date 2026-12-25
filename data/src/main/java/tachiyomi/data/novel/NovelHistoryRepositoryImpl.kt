@@ -74,15 +74,20 @@ class NovelHistoryRepositoryImpl(
     }
 
     override suspend fun getLatestLastReadByNovelIds(novelIds: List<Long>): Map<Long, Long> {
-        return if (novelIds.isEmpty()) {
-            emptyMap()
-        } else {
-            handler.awaitList {
-                novel_historyQueries.getLatestLastReadByNovelIds(novelIds) { novel_id, lastRead ->
+        if (novelIds.isEmpty()) return emptyMap()
+        // Chunk IN-clause lists to stay safely below SQLite's bind-parameter limit (999).
+        val result = HashMap<Long, Long>()
+        for (chunk in novelIds.distinct().chunked(500)) {
+            val rows = handler.awaitList {
+                novel_historyQueries.getLatestLastReadByNovelIds(chunk) { novel_id, lastRead ->
                     novel_id to lastRead
                 }
-            }.toMap()
+            }
+            for ((novelId, lastRead) in rows) {
+                result[novelId] = lastRead
+            }
         }
+        return result
     }
 
     override suspend fun upsertHistory(
