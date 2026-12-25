@@ -4,6 +4,49 @@ All notable changes to Chimahon are documented here.
 
 The format follows a Keep a Changelog style and uses Semantic Versioning.
 
+## [v2.6.0]
+
+### Added
+
+- Native EPUB reader (replacing the WebView novel reader)
+- In-book search in the novel reader
+- Highlights in the novel reader
+- Material 3 redesign for the novel reader interface
+- Multi-volume local novel series support with natural volume ordering and custom folder covers
+- Detail page for local novels showing volumes, reading progress, and character counts
+- Filter tab, expanded per-category sort modes (including character count and reading progress), and display badge toggles in the novel library
+- Optional **Continue reading** button and single-volume reading progress bar on novel library cards
+- Option to open single-volume local novels directly in the reader
+- Per-field Anki update behavior (**Field update behavior**) when **When duplicate found** is set to **Update existing**, with `Skip`, `Prepend`, `Append`, `Fill if empty`, `Overwrite if available`, and `Overwrite` modes in a dedicated screen
+- `{page}`, `{page-count}`, and `{progress}` markers for Anki exports across manga and novel readers
+- Gallery image picker in Camera OCR
+
+### Changed
+
+- Native dictionary performance and styling improvements
+- Faster incremental Google Drive sync with automatic migration from previous sync data, plus **Sync on Page Turn** and **Sync on Library & Metadata Changes** triggers
+
+### Fixed
+
+- Escaped line breaks (`\n`) showing literally in kanji definitions
+- Local `.mokuro` OCR files not being used automatically or failing to load in the manga reader
+- Downloaded anime episodes showing as not downloaded after an extension updates episode names or scanlator labels, and **Reindex downloads** not refreshing anime downloads
+- Swiping the dictionary popup horizontally to dismiss getting intercepted by vertical scrolling
+- Crashes when opening dictionaries with many styles (such as 漢字林)
+- Screen OCR using outdated dictionary profile settings until the service was restarted
+- Frequency and term tags keeping tinted/colored backgrounds in e-ink mode
+- Cancel button in the app update notification not stopping the download or dismissing the notification
+- Text-selection actions (e.g. Translate, Share, and other apps) missing from the dictionary popup and OCR sentence selection panel
+- Novel library sorting by **Last read** having no effect for local and downloaded novels
+- Custom collapsible dictionary settings and `{single-glossary-...}` Anki markers breaking after updating dictionaries whose names change
+- Blank gaps appearing while scrolling or toggling collapsible dictionaries in the native dictionary view
+- Missing separators and inline spacing in structured-content dictionaries (such as Daijirin4)
+- Vertical text spacing, cropped covers/illustrations, and blank fixed-layout image pages in the native novel reader
+- Recursive dictionary lookup breaking on supplementary Unicode characters / surrogate pairs
+- Novel reading stats showing a fake character-count jump when opening a book
+- Reimporting an EPUB showing outdated cached chapters
+- Camera OCR retake not reloading or re-running OCR on the new photo
+
 ## [v2.5.8]
 
 ### Changed
