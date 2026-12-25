@@ -69,8 +69,6 @@ kotlin {
                     // the JNI openDocument call; upstream /system/fonts paths do
                     // not exist on desktop (same FQCN in src/jvmMain).
                     "chimahon/nativeepub/NativeEpub.kt",
-                    // No embedded WebView engine on PC: leaf opens the default browser.
-                    "eu/kanade/tachiyomi/ui/webview/WebViewScreen.kt",
                     // Desktop AnkiConnect settings card (replaces Android AnkiDroid/kuma3 app picker).
                     "eu/kanade/presentation/more/settings/screen/SettingsAnkiScreen.kt",
                     "mihon/app/shizuku/ShellInterface.kt",
@@ -271,7 +269,7 @@ kotlin {
                 desktopJarCompileOnly(desktopLibs.androidxNavigationNavigationComposeAndroid, "aar")
                 desktopJarImpl(desktopLibs.androidxNavigationeventNavigationeventAndroid, "aar")
                 desktopJarImpl(desktopLibs.androidxNavigationeventNavigationeventComposeAndroid, "aar")
-                desktopJarImpl(desktopLibs.comGithubTeamNewPipeNewPipeExtractor)
+                implementation(desktopLibs.comGithubTeamNewPipeNewPipeExtractor)
                 // okhttp-android intentionally not used: the JVM variant
                 // (desktopLibs.okhttpJvm above) provides the desktop platform.
                 desktopJarImpl(desktopLibs.androidxPagingPagingCommonAndroid, "aar")
@@ -863,6 +861,7 @@ val buildNativeLibs by tasks.registering {
             buildDir.resolve("dictionary-renderer-core/${libPrefix}dictionary_core$libExt"),
             buildDir.resolve("${libPrefix}word_audio_jni$libExt"),
             buildDir.resolve("${libPrefix}chimahon_screenai_jni$libExt"),
+            buildDir.resolve("${libPrefix}chimahon_webview_jni$libExt"),
         )
         val stripExe = findExecutable("strip")
         for (lib in builtLibs) {

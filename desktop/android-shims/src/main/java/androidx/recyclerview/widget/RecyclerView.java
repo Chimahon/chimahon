@@ -547,8 +547,13 @@ public class RecyclerView extends ViewGroup {
                 mLastTouchX = ev.getX();
                 mLastTouchY = ev.getY();
                 mIsBeingDragged = false;
+                if (mVelocityTracker == null) mVelocityTracker = VelocityTracker.obtain();
+                else mVelocityTracker.clear();
+                mVelocityTracker.addMovement(ev);
+                if (mScroller != null && !mScroller.isFinished()) mScroller.abortAnimation();
                 return false;
             case MotionEvent.ACTION_MOVE: {
+                if (mVelocityTracker != null) mVelocityTracker.addMovement(ev);
                 if (mIsBeingDragged) return true;
                 float dx = ev.getX() - mLastTouchX;
                 float dy = ev.getY() - mLastTouchY;
@@ -605,11 +610,15 @@ public class RecyclerView extends ViewGroup {
                 mIsBeingDragged = false;
                 if (mVelocityTracker != null) {
                     mVelocityTracker.addMovement(ev);
-                    mVelocityTracker.computeCurrentVelocity(1000);
-                    int vx = (int) mVelocityTracker.getXVelocity();
-                    int vy = (int) mVelocityTracker.getYVelocity();
+                    int maxV = getMaxFlingVelocity();
+                    int minV = getMinFlingVelocity();
+                    mVelocityTracker.computeCurrentVelocity(1000, maxV);
+                    int vx = Math.max(-maxV, Math.min(maxV, (int) mVelocityTracker.getXVelocity()));
+                    int vy = Math.max(-maxV, Math.min(maxV, (int) mVelocityTracker.getYVelocity()));
                     mVelocityTracker = null;
-                    if (wasDragging && fling(-vx, -vy)) return true;
+                    if (wasDragging && (Math.abs(vx) >= minV || Math.abs(vy) >= minV) && fling(-vx, -vy)) {
+                        return true;
+                    }
                 }
                 setScrollState(SCROLL_STATE_IDLE);
                 return wasDragging;

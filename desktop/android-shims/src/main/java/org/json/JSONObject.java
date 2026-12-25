@@ -129,6 +129,30 @@ public class JSONObject {
         return out.append('}').toString();
     }
 
+    public static String quote(String data) {
+        if (data == null || data.isEmpty()) return "\"\"";
+        StringBuilder sb = new StringBuilder(data.length() + 4);
+        sb.append('"');
+        for (int i = 0; i < data.length(); i++) {
+            char c = data.charAt(i);
+            switch (c) {
+                case '"' -> sb.append("\\\"");
+                case '\\' -> sb.append("\\\\");
+                case '\b' -> sb.append("\\b");
+                case '\f' -> sb.append("\\f");
+                case '\n' -> sb.append("\\n");
+                case '\r' -> sb.append("\\r");
+                case '\t' -> sb.append("\\t");
+                default -> {
+                    if (c < 0x20) sb.append(String.format("\\u%04x", (int) c));
+                    else sb.append(c);
+                }
+            }
+        }
+        sb.append('"');
+        return sb.toString();
+    }
+
     static Object wrap(Object value) {
         if (value == null || value instanceof JSONObject || value instanceof JSONArray
                 || value instanceof String || value instanceof Number || value instanceof Boolean) {

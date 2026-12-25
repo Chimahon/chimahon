@@ -3,6 +3,7 @@ package androidx.compose.ui.viewinterop
 import android.content.Context
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.WebView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,6 +17,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.awt.SwingPanel
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.layout.Layout
@@ -25,8 +28,11 @@ import androidx.compose.ui.unit.Constraints
 import androidx.fragment.app.DesktopFragmentManager
 import androidx.fragment.app.FragmentActivity
 import androidx.fragment.app.FragmentContainerView
+import desktop.player.DesktopNativeWindow
 import desktop.view.DesktopViewHost
 import desktop.view.desktopTouchInput
+import java.awt.event.ComponentAdapter
+import java.awt.event.ComponentEvent
 
 /**
  * Desktop AndroidView host: creates the Android view, measures it with the
@@ -36,6 +42,30 @@ import desktop.view.desktopTouchInput
  * reader viewers), repaints on view invalidate/layout hooks, and dispatches
  * pointer + wheel events.
  */
+@Composable
+fun <T : View> AndroidView(
+    factory: (Context) -> T,
+    modifier: Modifier = Modifier,
+    onReset: ((T) -> Unit)? = null,
+    onRelease: (T) -> Unit = NoOpUpdate,
+    update: (T) -> Unit = NoOpUpdate,
+) {
+    val currentOnRelease by rememberUpdatedState(onRelease)
+    var createdView by remember { mutableStateOf<T?>(null) }
+    DisposableEffect(Unit) {
+        onDispose {
+            createdView?.let { v ->
+                runCatching { currentOnRelease(v) }
+            }
+        }
+    }
+    AndroidView(
+        factory = { ctx -> factory(ctx).also { createdView = it } },
+        modifier = modifier,
+        update = update,
+    )
+}
+
 @Composable
 fun <T : View> AndroidView(
     factory: (Context) -> T,
@@ -86,6 +116,11 @@ fun <T : View> AndroidView(
     SideEffect {
         runCatching { currentUpdate(view) }
             .onFailure { System.err.println("[AndroidView] update failed: ${it.stackTraceToString()}") }
+    }
+
+    if (view is WebView) {
+        NativeWebViewHost(view = view, modifier = modifier)
+        return
     }
 
     composeView?.let {
@@ -150,3 +185,59 @@ private fun Constraints.toAndroidMeasureSpec(isWidth: Boolean): Int {
 }
 
 private val NoOpUpdate: (View) -> Unit = {}
+
+/**
+ * Hosts a desktop native WebView (WebView2 on Windows / WebKitGTK on Linux)
+ * inside an AWT heavyweight Canvas HWND, reusing the same native window handle
+ * path proven by MpvHostCanvas.
+ */
+@Composable
+private fun NativeWebViewHost(
+    view: WebView,
+    modifier: Modifier = Modifier,
+) {
+    SwingPanel(
+        background = Color.Transparent,
+        modifier = modifier.fillMaxSize(),
+        factory = {
+            object : java.awt.Canvas() {
+                init {
+                    isFocusable = true
+                    addComponentListener(
+                        object : ComponentAdapter() {
+                            override fun componentResized(e: ComponentEvent) = dispatchSize()
+                            override fun componentShown(e: ComponentEvent) = dispatchSize()
+                        },
+                    )
+                }
+
+                override fun addNotify() {
+                    super.addNotify()
+                    val hwnd = DesktopNativeWindow.getWindowHandle(this)
+                    if (hwnd != 0L) {
+                        val (pxW, pxH) = currentPixelSize()
+                        view.attachNativeWindow(hwnd, pxW, pxH)
+                    }
+                }
+
+                override fun removeNotify() {
+                    view.detachNativeWindow()
+                    super.removeNotify()
+                }
+
+                private fun currentPixelSize(): Pair<Int, Int> {
+                    val tx = graphicsConfiguration?.defaultTransform
+                    val sx = tx?.scaleX ?: 1.0
+                    val sy = tx?.scaleY ?: 1.0
+                    return (width * sx).toInt().coerceAtLeast(1) to (height * sy).toInt().coerceAtLeast(1)
+                }
+
+                private fun dispatchSize() {
+                    if (!isDisplayable) return
+                    val (pxW, pxH) = currentPixelSize()
+                    view.resizeNativeWindow(pxW, pxH)
+                }
+            }
+        },
+    )
+}
