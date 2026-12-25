@@ -256,6 +256,23 @@ void inline_box_whitespace() {
     for (size_t i = 0; i < v.run_count; ++i) full.append(doc.text(v.runs[i]));
     expect(full, "label TAG", "full paragraph text");
 }
+
+void inline_flex_frequency_pills() {
+    const auto css = R"CSS(
+        span[data-sc-class="pill"] { display: inline-flex; margin-right: 3px; }
+        span[data-sc-class="pill-label"] { border: 1px solid #888; padding: 1px 6px; }
+        span[data-sc-class="pill-body"] { border: 1px solid #888; padding: 1px 6px; }
+    )CSS"sv;
+    const std::vector<std::string_view> nodes = {
+        R"({"tag":"div","content":[{"tag":"span","data":{"class":"pill"},"content":[{"tag":"span","data":{"class":"pill-label"},"content":"JPDBv2"},{"tag":"span","data":{"class":"pill-body"},"content":"29481"}]},{"tag":"span","data":{"class":"pill"},"content":[{"tag":"span","data":{"class":"pill-label"},"content":"Jiten"},{"tag":"span","data":{"class":"pill-body"},"content":"22526"}]}]})",
+    };
+    Document doc(css, nodes);
+    const auto& v = doc.view;
+    if (v.paragraph_count != 1)
+        throw std::runtime_error("expected inline-flex pills in 1 paragraph, got " + std::to_string(v.paragraph_count));
+    if (v.inline_box_count < 4)
+        throw std::runtime_error("expected inline boxes for pills and segments, got " + std::to_string(v.inline_box_count));
+}
 }
 
 int main() try {
@@ -266,6 +283,7 @@ int main() try {
     images();
     background_shorthand_cascade();
     inline_box_whitespace();
+    inline_flex_frequency_pills();
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
     return 1;

@@ -425,7 +425,12 @@ struct dc_drawing_plan {
         run_nowrap.resize(v.run_count);
         run_atomic_end.resize(v.run_count);
         for (size_t i=0;i<v.inline_box_count;++i) {
-            const auto& b=v.inline_boxes[i];const auto& f=fonts[b.style];
+            const auto& b=v.inline_boxes[i];auto& f=fonts[b.style];
+            if (!(f.flags & 512)) {
+                f.padding_left = length(property(v, b.style, "padding-left"), b.style, 0);
+                f.padding_right = length(property(v, b.style, "padding-right"), b.style, 0);
+                f.flags |= 512;
+            }
             if (b.run_count == 0) {
                 if (b.first_run < v.run_count) {
                     const uint32_t para = v.runs[b.first_run].paragraph;

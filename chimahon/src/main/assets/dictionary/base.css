@@ -236,6 +236,7 @@ body {
   background-color: color-mix(in srgb, var(--secondary) 10%, var(--bg));
   color: var(--secondary);
   border: 1px solid var(--border);
+  padding: 1px 6px;
 }
 
 .tag[data-category="frequency"] .tag-label-paired {
@@ -246,6 +247,7 @@ body {
   background-color: color-mix(in srgb, var(--secondary) 15%, var(--bg));
   color: var(--secondary);
   border: 1px solid var(--border);
+  padding: 1px 6px;
   margin-left: 0;
 }
 
