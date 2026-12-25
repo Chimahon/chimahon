@@ -61,6 +61,32 @@ public class Notification {
         }
     }
 
+    public static class BigTextStyle {
+        private final Builder builder;
+
+        public BigTextStyle(Builder builder) { this.builder = builder; }
+
+        public BigTextStyle bigText(CharSequence text) {
+            builder.n.extras.putCharSequence("android.bigText", text);
+            return this;
+        }
+        public BigTextStyle setBigContentTitle(CharSequence title) { return this; }
+        public BigTextStyle setSummaryText(CharSequence text) { return this; }
+    }
+
+    public static class BigPictureStyle {
+        public BigPictureStyle(Builder builder) { }
+
+        public BigPictureStyle bigPicture(Bitmap picture) { return this; }
+        public BigPictureStyle bigPicture(Icon picture) { return this; }
+        public BigPictureStyle bigLargeIcon(Bitmap icon) { return this; }
+        public BigPictureStyle bigLargeIcon(Icon icon) { return this; }
+        public BigPictureStyle setBigContentTitle(CharSequence title) { return this; }
+        public BigPictureStyle setSummaryText(CharSequence text) { return this; }
+        public BigPictureStyle setContentDescription(CharSequence description) { return this; }
+        public BigPictureStyle showBigPictureWhenCollapsed(boolean show) { return this; }
+    }
+
     public int icon;
     public int iconLevel;
     public int number;
