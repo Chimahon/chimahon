@@ -73,6 +73,8 @@ fun ReaderScreen(
     book: BookMetadata,
     novelId: Long? = null,
     chapterIndex: Int? = null,
+    chapterId: Long? = null,
+    explicitBookDir: java.io.File? = null,
     onBack: () -> Unit,
     showHud: Boolean = false,
     onShowHudChanged: (Boolean) -> Unit = {},
@@ -173,10 +175,12 @@ fun ReaderScreen(
             // every open since widget/history/notification opens have no prior
             // staging. Marker keeps it a no-op once extracted.
             withContext(Dispatchers.IO) {
-                book.folder?.let { LocalNovelFiles.ensureReadableDir(context, it) }
+                if (explicitBookDir == null || !chimahon.novel.data.BookStorage.hasImportedBookContent(explicitBookDir)) {
+                    book.folder?.let { LocalNovelFiles.ensureReadableDir(context, it) }
+                }
             }
             val firstLoad = withContext(Dispatchers.IO) {
-                ReaderLoaderViewModel(context, book, novelId)
+                ReaderLoaderViewModel(context, book, novelId, explicitRootDir = explicitBookDir)
             }
             loader = firstLoad
             val bootLoader = checkNotNull(loader)
@@ -209,7 +213,7 @@ fun ReaderScreen(
                             LocalNovelFiles.ensureReadableDir(context, folder)
                         }
                         val healedLoader = withContext(Dispatchers.IO) {
-                            ReaderLoaderViewModel(context, book, novelId)
+                            ReaderLoaderViewModel(context, book, novelId, explicitRootDir = explicitBookDir)
                         }
                         loader = healedLoader
                         val healed = healedLoader.document
@@ -260,6 +264,7 @@ fun ReaderScreen(
                     scope = scope,
                     openNovelId = novelId,
                     openChapterIndex = chapterIndex,
+                    openVolumeChapterId = chapterId,
                     incognitoMode = incognitoMode,
                 )
             }

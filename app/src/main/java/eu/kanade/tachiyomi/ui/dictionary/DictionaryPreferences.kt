@@ -299,6 +299,19 @@ class DictionaryPreferences(
     }
 
     /**
+     * Migrates a user's custom display name (alias) when a dictionary's folder
+     * is renamed on update (Yomitan alias parity).
+     */
+    fun renameDisplayName(oldName: String, newName: String) {
+        if (oldName.isBlank() || newName.isBlank() || oldName == newName) return
+        val existing = getDisplayName(oldName) ?: return
+        if (getDisplayName(newName) == null) {
+            setDisplayName(newName, existing)
+        }
+        setDisplayName(oldName, null)
+    }
+
+    /**
      * One-time cleanup: clear stale migration artifacts from a previous version.
      * Resets display names and removes the migration flag so it runs only once.
      */

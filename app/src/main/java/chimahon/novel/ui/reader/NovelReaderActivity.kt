@@ -36,6 +36,7 @@ open class NovelReaderActivity : ComponentActivity() {
         const val EXTRA_BOOK_DIR = "extra_book_dir"
         const val EXTRA_NOVEL_ID = "extra_novel_id"
         const val EXTRA_CHAPTER_INDEX = "extra_chapter_index"
+        const val EXTRA_CHAPTER_ID = "extra_chapter_id"
 
         /**
          * Set to [ChimaReaderActivity] from AppModule so launches land in the
@@ -43,11 +44,18 @@ open class NovelReaderActivity : ComponentActivity() {
          */
         var activityClass: Class<out ComponentActivity> = NovelReaderActivity::class.java
 
-        fun launch(context: Context, bookDir: File, novelId: Long? = null, chapterIndex: Int? = null) {
+        fun launch(
+            context: Context,
+            bookDir: File,
+            novelId: Long? = null,
+            chapterIndex: Int? = null,
+            chapterId: Long? = null,
+        ) {
             val intent = Intent(context, activityClass).apply {
                 putExtra(EXTRA_BOOK_DIR, bookDir.absolutePath)
                 if (novelId != null) putExtra(EXTRA_NOVEL_ID, novelId)
                 if (chapterIndex != null) putExtra(EXTRA_CHAPTER_INDEX, chapterIndex)
+                if (chapterId != null) putExtra(EXTRA_CHAPTER_ID, chapterId)
                 addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
             }
             context.startActivity(intent)
@@ -205,6 +213,7 @@ open class NovelReaderActivity : ComponentActivity() {
         // unregistered dirs.
         val novelIdExtra = intent.getLongExtra(EXTRA_NOVEL_ID, -1L).takeIf { it >= 0L }
         val chapterIndexExtra = intent.getIntExtra(EXTRA_CHAPTER_INDEX, -1).takeIf { it >= 0 }
+        val chapterIdExtra = intent.getLongExtra(EXTRA_CHAPTER_ID, -1L).takeIf { it >= 0L }
         val metadata = runCatching {
             runBlocking(Dispatchers.IO) {
                 val repos = Injekt.get<NovelRepository>()
@@ -214,7 +223,7 @@ open class NovelReaderActivity : ComponentActivity() {
                 } else {
                     runCatching { repos.getNovelByLocalFolder(root.name) }.getOrNull()
                 }
-                row?.let { BookMetadata.fromRow(it, root.name) }
+                row?.let { BookMetadata.fromRow(it, it.localFolder?.takeIf { f -> f.isNotBlank() } ?: root.name) }
             }
         }.getOrNull()
             ?: BookStorage.loadMetadata(root)?.copy(folder = root.name)
@@ -222,6 +231,7 @@ open class NovelReaderActivity : ComponentActivity() {
         bookMetadata = metadata
         val openNovelId = novelIdExtra
         val openChapterIndex = chapterIndexExtra
+        val openChapterId = chapterIdExtra
 
         WindowCompat.setDecorFitsSystemWindows(window, false)
 
@@ -232,6 +242,8 @@ open class NovelReaderActivity : ComponentActivity() {
                         book = metadata,
                         novelId = openNovelId,
                         chapterIndex = openChapterIndex,
+                        chapterId = openChapterId,
+                        explicitBookDir = root,
                         showHud = showHud,
                         onBack = { finish() },
                         onShowHudChanged = { visible ->

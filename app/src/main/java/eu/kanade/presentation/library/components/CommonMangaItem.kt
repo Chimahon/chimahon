@@ -85,6 +85,7 @@ fun MangaCompactGridItem(
     coverAlpha: Float = 1f,
     coverBadgeStart: @Composable (RowScope.() -> Unit)? = null,
     coverBadgeEnd: @Composable (RowScope.() -> Unit)? = null,
+    coverProgress: Float? = null,
     // KMK -->
     libraryColored: Boolean = true,
     // KMK <--
@@ -127,6 +128,7 @@ fun MangaCompactGridItem(
             },
             badgesStart = coverBadgeStart,
             badgesEnd = coverBadgeEnd,
+            coverProgress = coverProgress,
             content = {
                 if (title != null) {
                     CoverTextOverlay(
@@ -215,6 +217,7 @@ fun MangaComfortableGridItem(
     coverAlpha: Float = 1f,
     coverBadgeStart: @Composable (RowScope.() -> Unit)? = null,
     coverBadgeEnd: @Composable (RowScope.() -> Unit)? = null,
+    coverProgress: Float? = null,
     onClickContinueReading: (() -> Unit)? = null,
     // KMK -->
     libraryColored: Boolean = true,
@@ -299,6 +302,7 @@ fun MangaComfortableGridItem(
                 // KMK <--
                 badgesStart = coverBadgeStart,
                 badgesEnd = coverBadgeEnd,
+                coverProgress = coverProgress,
                 content = {
                     if (onClickContinueReading != null) {
                         ContinueReadingButton(
@@ -335,15 +339,29 @@ private fun MangaGridCover(
     // KMK <--
     badgesStart: (@Composable RowScope.() -> Unit)? = null,
     badgesEnd: (@Composable RowScope.() -> Unit)? = null,
+    coverProgress: Float? = null,
     content: @Composable (BoxScope.() -> Unit)? = null,
 ) {
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .aspectRatio(ratio),
+            .aspectRatio(ratio)
+            .clip(MaterialTheme.shapes.small),
     ) {
         cover()
         content?.invoke(this)
+        if (coverProgress != null && coverProgress > 0f && coverProgress < 1f) {
+            androidx.compose.material3.LinearProgressIndicator(
+                progress = { coverProgress.coerceIn(0f, 1f) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .align(Alignment.BottomCenter),
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = Color.Black.copy(alpha = 0.45f),
+                drawStopIndicator = {},
+            )
+        }
         if (badgesStart != null) {
             BadgeGroup(
                 modifier = Modifier

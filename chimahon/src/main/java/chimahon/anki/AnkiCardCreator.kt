@@ -666,6 +666,7 @@ object AnkiCardCreator {
         private val nonExcludedGlossaries: Array<GlossaryEntry>,
         private val categoriesByName: Map<String, DictionaryCategory>,
         private val categoriesByNormalizedName: Map<String, DictionaryCategory>,
+        val sourceTitleByDirName: Map<String, String> = emptyMap(),
     ) {
         fun categoryFor(dictName: String): DictionaryCategory {
             if (dictName.isBlank()) return DictionaryCategory.NONE
@@ -700,9 +701,10 @@ object AnkiCardCreator {
             nonExcludedGlossaries.firstOrNull()?.dictName
 
         companion object {
-            private val REVISION_SUFFIX_REGEX = Regex("""\s*\[[^]]+]\s*$""")
+            private val REVISION_SUFFIX_REGEX =
+                Regex("""\s*(?:\[[^]]+]|\(\d{4}[-/.]\d{2}[-/.]\d{2}[^)]*\)|\d{4}[-/.]\d{2}[-/.]\d{2})\s*$""")
 
-            private fun normalizeDictionaryName(name: String): String =
+            internal fun normalizeDictionaryName(name: String): String =
                 name.trim().replace(REVISION_SUFFIX_REGEX, "")
 
             fun create(
@@ -766,6 +768,7 @@ object AnkiCardCreator {
                     nonExcludedGlossaries = nonExcluded,
                     categoriesByName = categoriesByName,
                     categoriesByNormalizedName = categoriesByNormalizedName,
+                    sourceTitleByDirName = sourceTitleByDirName,
                 )
             }
         }
@@ -1309,7 +1312,13 @@ object AnkiCardCreator {
         exportMedia: ExportMediaContext?,
         exportOptions: DictionaryExportOptions,
     ): String {
-        return parseSingleGlossaryMarker(marker, exportOptions.orderedGlossaries, styles, exportMedia)
+        return parseSingleGlossaryMarker(
+            marker,
+            exportOptions.orderedGlossaries,
+            styles,
+            exportMedia,
+            exportOptions.sourceTitleByDirName,
+        )
             ?: parseSingleFrequencyMarker(marker, result)
             ?: ""
     }
@@ -1319,6 +1328,7 @@ object AnkiCardCreator {
         glossaries: Array<GlossaryEntry>,
         styles: List<DictionaryStyle>,
         exportMedia: ExportMediaContext?,
+        sourceTitleByDirName: Map<String, String> = emptyMap(),
     ): String? {
         val prefix = "single-glossary-"
         if (!marker.startsWith(prefix)) return null
@@ -1365,7 +1375,7 @@ object AnkiCardCreator {
             val filtered = if (dictionaryFilter == null) {
                 glossaries
             } else {
-                glossaries.filter { it.dictName.contains(dictionaryFilter, ignoreCase = true) }.toTypedArray()
+                glossaries.filter { matchesDictionaryFilter(it.dictName, dictionaryFilter, sourceTitleByDirName) }.toTypedArray()
             }
             val entries = if (hasFirst) firstDictionaryGlossaries(filtered) else filtered
             return buildGlossaryPlain(entries, noDictTag = noDictTag)
@@ -1379,7 +1389,25 @@ object AnkiCardCreator {
             dictionaryFilter = dictionaryFilter,
             styles = styles,
             exportMedia = exportMedia,
+            sourceTitleByDirName = sourceTitleByDirName,
         )
+    }
+
+    private fun matchesDictionaryFilter(
+        entryDictName: String,
+        filter: String,
+        sourceTitleByDirName: Map<String, String>,
+    ): Boolean {
+        if (entryDictName.contains(filter, ignoreCase = true)) return true
+        val resolved = sourceTitleByDirName[filter]?.takeIf { it.isNotBlank() }
+            ?: sourceTitleByDirName.entries.firstOrNull { it.key.equals(filter, ignoreCase = true) }?.value?.takeIf { it.isNotBlank() }
+        if (resolved != null && (entryDictName.equals(resolved, ignoreCase = true) || entryDictName.contains(resolved, ignoreCase = true))) {
+            return true
+        }
+        val normEntry = DictionaryExportOptions.normalizeDictionaryName(entryDictName)
+        val normFilter = DictionaryExportOptions.normalizeDictionaryName(filter)
+        return normFilter.isNotBlank() &&
+            (normEntry.equals(normFilter, ignoreCase = true) || normEntry.contains(normFilter, ignoreCase = true))
     }
 
     private fun parseSingleFrequencyMarker(marker: String, result: LookupResult): String? {
@@ -1676,11 +1704,12 @@ object AnkiCardCreator {
         dictionaryFilter: String? = null,
         styles: List<DictionaryStyle> = emptyList(),
         exportMedia: ExportMediaContext? = null,
+        sourceTitleByDirName: Map<String, String> = emptyMap(),
     ): String {
         if (glossaries.isEmpty()) return ""
 
         val filteredGlossaries = if (dictionaryFilter != null) {
-            glossaries.filter { it.dictName.contains(dictionaryFilter, ignoreCase = true) }.toTypedArray()
+            glossaries.filter { matchesDictionaryFilter(it.dictName, dictionaryFilter, sourceTitleByDirName) }.toTypedArray()
         } else {
             glossaries
         }

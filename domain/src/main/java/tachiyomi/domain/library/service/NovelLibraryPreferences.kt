@@ -2,6 +2,8 @@ package tachiyomi.domain.library.service
 
 import tachiyomi.core.common.preference.Preference
 import tachiyomi.core.common.preference.PreferenceStore
+import tachiyomi.core.common.preference.TriState
+import tachiyomi.core.common.preference.getEnum
 import tachiyomi.domain.library.model.LibraryDisplayMode
 
 class NovelLibraryPreferences(
@@ -33,9 +35,41 @@ class NovelLibraryPreferences(
 
     fun sortDescending() = preferenceStore.getBoolean("pref_novel_library_sort_descending", true)
 
+    fun categorySortMode(categoryId: String) =
+        preferenceStore.getString("pref_novel_category_sort_mode_$categoryId", "")
+
+    fun categorySortDescending(categoryId: String) =
+        preferenceStore.getBoolean("pref_novel_category_sort_descending_$categoryId", true)
+
+    fun filterDownloaded() = preferenceStore.getEnum("pref_novel_filter_downloaded", TriState.DISABLED)
+
+    fun filterUnread() = preferenceStore.getEnum("pref_novel_filter_unread", TriState.DISABLED)
+
+    fun filterStarted() = preferenceStore.getEnum("pref_novel_filter_started", TriState.DISABLED)
+
+    fun filterBookmarked() = preferenceStore.getEnum("pref_novel_filter_bookmarked", TriState.DISABLED)
+
+    fun filterCompleted() = preferenceStore.getEnum("pref_novel_filter_completed", TriState.DISABLED)
+
+    fun filterLocal() = preferenceStore.getEnum("pref_novel_filter_local", TriState.DISABLED)
+
     fun jsonMigrated() = preferenceStore.getBoolean("novel_json_migrated", false)
 
     fun sidecarsFolded() = preferenceStore.getBoolean("novel_sidecars_folded", false)
+
+    fun openSingleVolumeDirectly() = preferenceStore.getBoolean("pref_novel_open_single_volume_directly", false)
+
+    fun showContinueReadingButton() = preferenceStore.getBoolean("display_novel_continue_reading_button", false)
+
+    fun downloadBadge() = preferenceStore.getBoolean("display_novel_download_badge", true)
+
+    fun unreadBadge() = preferenceStore.getBoolean("display_novel_unread_badge", true)
+
+    fun localBadge() = preferenceStore.getBoolean("display_novel_local_badge", true)
+
+    fun languageBadge() = preferenceStore.getBoolean("display_novel_language_badge", true)
+
+    fun progressBadge() = preferenceStore.getBoolean("display_novel_progress_badge", true)
 
     companion object {
         const val NOVEL_DEFAULT_CATEGORY_PREF_KEY = "novel_default_category"

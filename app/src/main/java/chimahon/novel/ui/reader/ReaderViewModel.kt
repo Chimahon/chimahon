@@ -170,6 +170,7 @@ class ReaderLoaderViewModel(
     context: Context,
     book: BookMetadata,
     private val openNovelId: Long? = null,
+    private val explicitRootDir: File? = null,
     private val novelRepository: tachiyomi.domain.novel.repository.NovelRepository = uy.kohesive.injekt.Injekt.get(),
     private val novelChapterRepository: tachiyomi.domain.novel.repository.NovelChapterRepository = uy.kohesive.injekt.Injekt.get(),
 ) {
@@ -179,10 +180,12 @@ class ReaderLoaderViewModel(
     // Public book folders are `.epub`-only, so getBookDirectory can return a
     // folder the parser cannot read. Same resolution NovelLocalSource uses.
     val rootUrl: File? =
-        book.folder?.let { folder ->
-            LocalNovelFiles.ensureReadableDir(context, folder)
-                ?: BookStorage.getBookDirectory(context, folder)
-        }
+        explicitRootDir?.takeIf { it.isDirectory && BookStorage.hasImportedBookContent(it) }
+            ?: book.folder?.let { folder ->
+                LocalNovelFiles.ensureReadableDir(context, folder)
+                    ?: BookStorage.getBookDirectory(context, folder)
+            }
+            ?: explicitRootDir?.takeIf { it.isDirectory }
 
     init {
         loadBook(book, context)
@@ -250,8 +253,15 @@ class ReaderViewModel(
     private val scope: CoroutineScope,
     private val openNovelId: Long? = null,
     private val openChapterIndex: Int? = null,
+    private val openVolumeChapterId: Long? = null,
     private val incognitoMode: Boolean = Injekt.get<eu.kanade.domain.source.interactor.GetIncognitoState>().await(null),
 ) {
+    /**
+     * When reading a local EPUB volume (1 `.epub` = 1 `novel_chapters` row),
+     * progress, spine resume index, total character count, and history all
+     * target this single volume row instead of indexing by spine index.
+     */
+    private var resolvedVolumeChapterId: Long? = openVolumeChapterId
     var index by mutableIntStateOf(0)
     var currentProgress by mutableDoubleStateOf(0.0)
 
@@ -605,9 +615,27 @@ class ReaderViewModel(
             val dbChapters = openNovel?.let { novel ->
                 runCatching { novelRepos?.second?.getChaptersByNovelId(novel.id)?.sortedBy { it.chapterNumber } }.getOrNull()
             }.orEmpty()
-            if (openChapterIndex != null && dbChapters.isNotEmpty()) {
+            val volumeRow = when {
+                openVolumeChapterId != null -> dbChapters.firstOrNull { it.id == openVolumeChapterId }
+                    ?: runCatching { novelRepos?.second?.getChapterById(openVolumeChapterId) }.getOrNull()
+                openNovel?.isLocal == true && dbChapters.any { chimahon.novel.source.NovelLocalSource.isVolumeChapterUrl(it.url) } -> {
+                    val latestHistoryId = openNovel?.id?.let { id ->
+                        runCatching { novelRepos?.third?.getLatestHistoryByNovelId(id)?.chapterId }.getOrNull()
+                    }
+                    dbChapters.firstOrNull { it.id == latestHistoryId } ?: dbChapters.firstOrNull()
+                }
+                else -> null
+            }
+            if (volumeRow != null) {
+                resolvedVolumeChapterId = volumeRow.id
+                val volHistory = runCatching { novelRepos?.third?.getHistoryByChapterId(volumeRow.id) }.getOrNull()
+                index = volumeRow.spineIndex.coerceIn(0, (chapterCount - 1).coerceAtLeast(0))
+                currentProgress = volumeRow.progress.coerceIn(0.0, 1.0)
+                totalExploredCharCount = volumeRow.lastPageRead.toInt()
+                bookmarkLastModified = volHistory?.lastRead ?: 0L
+            } else if (openChapterIndex != null && dbChapters.isNotEmpty()) {
                 // Explicit open target (detail/history tap): DB position,
-                // manga `last_page_read` parity â€” never a sidecar round-trip.
+                // manga `last_page_read` parity — never a sidecar round-trip.
                 index = openChapterIndex.coerceIn(0, dbChapters.size - 1)
                 val target = dbChapters[index]
                 currentProgress = target.progress.coerceIn(0.0, 1.0)
@@ -718,6 +746,21 @@ class ReaderViewModel(
                     runningTotal += document.getChapterCharacters(i)
                 }
                 accumulatedCharCounts[document.linearSpineItems.size] = runningTotal
+                val volChapterId = resolvedVolumeChapterId
+                if (runningTotal > 0 && volChapterId != null) {
+                    runCatching {
+                        val repo = novelRepos?.second
+                        val current = repo?.getChapterById(volChapterId)
+                        if (current != null && current.totalCharacters != runningTotal.toLong()) {
+                            repo.update(
+                                NovelChapterUpdate(
+                                    id = volChapterId,
+                                    totalCharacters = runningTotal.toLong(),
+                                ),
+                            )
+                        }
+                    }
+                }
                 withContext(Dispatchers.Main) {
                     if (needsInitialCharBaseline) {
                         val resolved = calculateExploredCharCount(currentProgress)
@@ -1266,6 +1309,31 @@ class ReaderViewModel(
     private suspend fun persistChapterRow(chapterIndex: Int, progress: Double, characterCount: Int) {
         if (incognitoMode) return
         val repos = novelRepos ?: return
+        val volChapterId = resolvedVolumeChapterId
+        if (volChapterId != null) {
+            val chapter = repos.second.getChapterById(volChapterId) ?: return
+            val safeProgress = if (progress.isFinite()) progress.coerceIn(0.0, 1.0) else chapter.progress
+            val isLastSpine = chapterIndex >= (chapterCount - 1).coerceAtLeast(0)
+            val markRead = isLastSpine && safeProgress.isNovelReadComplete() && !chapter.read
+            val newCharCount = max(characterCount.toLong(), chapter.lastPageRead)
+            val bookChars = totalCharacters.toLong().takeIf { it > 0L }
+            val charsChanged = bookChars != null && bookChars != chapter.totalCharacters
+            if (markRead || newCharCount != chapter.lastPageRead || safeProgress != chapter.progress ||
+                chapterIndex != chapter.spineIndex || charsChanged
+            ) {
+                repos.second.update(
+                    NovelChapterUpdate(
+                        id = chapter.id,
+                        read = if (markRead) true else null,
+                        lastPageRead = newCharCount,
+                        progress = safeProgress,
+                        spineIndex = chapterIndex,
+                        totalCharacters = if (charsChanged) bookChars else null,
+                    ),
+                )
+            }
+            return
+        }
         val chapterId = resolveOwnNovelChapters()?.second?.getOrNull(chapterIndex) ?: return
         if (progress.isNovelReadComplete() || characterCount > 0) {
             val chapter = repos.second.getChapterById(chapterId) ?: return
@@ -1289,7 +1357,9 @@ class ReaderViewModel(
     private suspend fun persistHistoryVisit(chapterIndex: Int, durationMs: Long) {
         if (incognitoMode) return
         val repos = novelRepos ?: return
-        val chapterId = resolveOwnNovelChapters()?.second?.getOrNull(chapterIndex) ?: return
+        val chapterId = resolvedVolumeChapterId
+            ?: resolveOwnNovelChapters()?.second?.getOrNull(chapterIndex)
+            ?: return
         repos.third.upsertHistory(
             chapterId = chapterId,
             lastRead = System.currentTimeMillis(),
@@ -1496,8 +1566,19 @@ class ReaderViewModel(
      * homes resolve like source rows. Runs inside init's IO block.
      */
     private suspend fun dbResumeBookmark(): Bookmark? {
-        val (novelId, chapterIds) = runCatching { resolveOwnNovelChapters() }.getOrNull() ?: return null
         val repos = novelRepos ?: return null
+        val volChapterId = resolvedVolumeChapterId
+        if (volChapterId != null) {
+            val chapter = runCatching { repos.second.getChapterById(volChapterId) }.getOrNull() ?: return null
+            val history = runCatching { repos.third.getHistoryByChapterId(volChapterId) }.getOrNull()
+            return Bookmark(
+                chapterIndex = chapter.spineIndex,
+                progress = chapter.progress.coerceIn(0.0, 1.0),
+                characterCount = chapter.lastPageRead.toInt(),
+                lastModified = history?.lastRead,
+            )
+        }
+        val (novelId, chapterIds) = runCatching { resolveOwnNovelChapters() }.getOrNull() ?: return null
         val history = runCatching { repos.third.getLatestHistoryByNovelId(novelId) }.getOrNull() ?: return null
         val chapters = runCatching { repos.second.getChaptersByNovelId(novelId) }
             .getOrNull()?.sortedBy { it.chapterNumber } ?: return null

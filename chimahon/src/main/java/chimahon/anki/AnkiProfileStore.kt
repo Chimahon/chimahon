@@ -130,6 +130,27 @@ class AnkiProfileStore(
         writeActiveId(profile.id)
     }
 
+    /**
+     * Atomically migrates all references to a renamed/updated dictionary
+     * across every profile (order, enabled set, collapse display modes,
+     * categories, and `{single-glossary-...}` / `{single-frequency-...}` Anki markers).
+     */
+    fun renameDictionary(oldNames: Collection<String>, newName: String) {
+        val cleanOld = oldNames.filter { it.isNotBlank() && it != newName }.distinct()
+        if (cleanOld.isEmpty() || newName.isBlank()) return
+
+        val profiles = getProfiles()
+        var anyChanged = false
+        val updated = profiles.map { profile ->
+            val next = profile.renameDictionary(cleanOld, newName)
+            if (next != profile) anyChanged = true
+            next
+        }
+        if (anyChanged) {
+            saveProfiles(updated)
+        }
+    }
+
     // -------------------------------------------------------------------------
     // Private
     // -------------------------------------------------------------------------
