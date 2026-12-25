@@ -1,0 +1,14 @@
+# Pre-final endings (선어말 어미). They stack in increasing [order] (시 < 었 < 겠/리 < 옵 < 더),
+# each at most once. Other files name them by their short form: -시-, -었-, -었었-, -겠-, -리-,
+# -옵-, -사옵-, -삽-, -더-. README.md explains the patterns and the tags.
+
+[pre-final]
+-(으)시-            honorific (the subject is respected)  [order 1]
+-았/었/였-          past  [order 2]
+-았었/었었/였었-    past perfect; had …, but no longer  [order 2]
+-겠-                will; must be (conjecture); intention  [order 3]
+-(으)리-            will (literary)  [order 3]  [archaic]
+-(으)옵-            humble (archaic)  [order 4]  [archaic]
+-사옵-              humble (archaic)  [order 4]  [after a consonant]  [archaic]
+-삽-                humble (archaic)  [order 4]  [after a consonant]  [archaic]
+-더-                retrospective: I saw / found that …  [order 5]

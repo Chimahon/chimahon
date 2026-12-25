@@ -415,6 +415,95 @@ body {
   line-height: 1.4;
 }
 
+/* ── Morpheme breakdown ───────────────────────── */
+/* Collapsed: one line like the deinflection row, the forms in body text, + and hyphens muted. */
+.morpheme-summary {
+  font-size: 0.88em;
+  margin-top: -2px;
+  margin-bottom: 6px;
+  color: var(--secondary);
+  line-height: 1.5;
+  cursor: pointer;
+  user-select: none;
+}
+
+.morpheme-unit {
+  white-space: nowrap;
+}
+
+.morpheme-lemma,
+.morpheme-part {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.morpheme-plus,
+.morpheme-hyphen,
+.morpheme-arrow {
+  color: var(--secondary);
+}
+
+.morpheme-unwritten {
+  color: var(--secondary);
+  font-style: italic;
+}
+
+/* Inline after the chain: an inline-flex tag would be laid out as a block here. */
+.tag.morpheme-tag {
+  display: inline;
+  margin: 0 0 0 6px;
+}
+
+/* Expanded: rows grouped by one rule, each the full pattern and its meaning, then its kind. */
+.morpheme-details {
+  margin: 0 0 8px 2px;
+  padding-left: 9px;
+  border-left: 2px solid var(--border);
+  font-size: 0.88em;
+  line-height: 1.4;
+}
+
+.morpheme-row {
+  display: block;
+  margin-bottom: 5px;
+  color: var(--fg);
+  text-decoration: none;
+}
+
+.morpheme-inner {
+  margin-left: 1.2em;
+}
+
+.morpheme-pattern {
+  font-weight: 600;
+  color: var(--fg);
+  margin-right: 8px;
+}
+
+.morpheme-link {
+  color: var(--accent);
+}
+
+.morpheme-gloss {
+  color: var(--fg);
+}
+
+.morpheme-kind {
+  color: var(--secondary);
+  font-size: 0.9em;
+}
+
+.morpheme-full,
+.morpheme-alternative {
+  color: var(--secondary);
+}
+
+.morpheme-alternative .morpheme-lemma,
+.morpheme-alternative .morpheme-part {
+  color: var(--secondary);
+  font-weight: normal;
+}
+
 .dict-name-label {
   flex: 1;
 }
@@ -1006,7 +1095,8 @@ html[data-chima-eink-mode="true"] .floating-nav-btn {
   box-shadow: none !important;
 }
 
-html[data-chima-eink-mode="true"] .inflection-step-card {
+html[data-chima-eink-mode="true"] .inflection-step-card,
+html[data-chima-eink-mode="true"] .morpheme-tag .tag-label {
   border-radius: 0 !important;
 }
 

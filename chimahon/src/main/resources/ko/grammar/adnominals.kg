@@ -1,0 +1,12 @@
+# Adnominal endings (관형사형 어미) turn a predicate into a modifier of the next noun; nominalizers
+# (명사형 어미) turn it into a noun that takes particles. README.md explains the patterns and the tags.
+
+[adnominal]
+-는        (that) is …ing; (that) …s  [verbs]  [있다/없다]  [not after -었- -더-]
+-(으)ㄴ    (verbs) that …ed; (adjectives) that is …  [not after -더-]
+-(으)ㄹ    (that) will …; to …
+-던        (that) used to / was …ing
+
+[nominalizer]
+-기        …ing (nominalizer)
+-(으)ㅁ    …ing; the fact of (nominalizer)

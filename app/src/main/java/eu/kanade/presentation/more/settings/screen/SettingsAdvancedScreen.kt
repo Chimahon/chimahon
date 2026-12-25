@@ -31,7 +31,8 @@ import androidx.core.net.toUri
 import androidx.core.text.HtmlCompat
 import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
-import chimahon.dictionary.ko.KoreanParserMode
+import chimahon.dictionary.AnalyzerRegistry
+import chimahon.dictionary.ParserMode
 import eu.kanade.domain.base.BasePreferences
 import eu.kanade.domain.extension.interactor.TrustExtension
 import eu.kanade.domain.source.service.SourcePreferences
@@ -83,6 +84,7 @@ import exh.source.ExhPreferences
 import exh.util.toAnnotatedString
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableMap
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -110,6 +112,7 @@ import tachiyomi.presentation.core.util.collectAsState
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.File
+import java.util.Locale
 
 object SettingsAdvancedScreen : SearchableSettings {
     @Suppress("unused")
@@ -210,19 +213,30 @@ object SettingsAdvancedScreen : SearchableSettings {
     private fun getDictionaryGroup(
         dictionaryPreferences: DictionaryPreferences,
     ): Preference.PreferenceGroup {
+        // One parser setting per language with an analyzer; the breakdown switch matters once any uses it.
+        val parsers = AnalyzerRegistry.all.map { analyzer ->
+            val language = Locale.forLanguageTag(analyzer.languageCode).displayLanguage
+            val preference = dictionaryPreferences.parserModePreference(analyzer.languageCode)
+            val mode by preference.collectAsState()
+            mode to Preference.PreferenceItem.ListPreference(
+                preference = preference,
+                entries = persistentMapOf(
+                    ParserMode.Legacy to stringResource(MR.strings.pref_dict_parser_legacy),
+                    ParserMode.Analyzer to stringResource(MR.strings.pref_dict_parser_analyzer),
+                ),
+                title = stringResource(MR.strings.pref_dict_parser, language),
+                subtitle = stringResource(MR.strings.pref_dict_parser_summary, language),
+            )
+        }
+        val breakdown = Preference.PreferenceItem.SwitchPreference(
+            preference = dictionaryPreferences.morphemeBreakdownExpanded(),
+            title = stringResource(MR.strings.pref_dict_morpheme_breakdown_expanded),
+            subtitle = stringResource(MR.strings.pref_dict_morpheme_breakdown_expanded_summary),
+            enabled = parsers.any { it.first == ParserMode.Analyzer },
+        )
         return Preference.PreferenceGroup(
             title = stringResource(MR.strings.pref_category_dictionary),
-            preferenceItems = persistentListOf(
-                Preference.PreferenceItem.ListPreference(
-                    preference = dictionaryPreferences.koreanParserMode(),
-                    entries = persistentMapOf(
-                        KoreanParserMode.Legacy to stringResource(MR.strings.pref_dict_korean_parser_legacy),
-                        KoreanParserMode.Analyzer to stringResource(MR.strings.pref_dict_korean_parser_analyzer),
-                    ),
-                    title = stringResource(MR.strings.pref_dict_korean_parser),
-                    subtitle = stringResource(MR.strings.pref_dict_korean_parser_summary),
-                ),
-            ),
+            preferenceItems = (parsers.map { it.second } + breakdown).toImmutableList<Preference.PreferenceItem<out Any, out Any>>(),
         )
     }
 

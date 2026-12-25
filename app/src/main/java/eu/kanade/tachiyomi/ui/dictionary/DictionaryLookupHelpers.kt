@@ -27,11 +27,18 @@ internal fun orderLookupResultsForDisplay(
     if (priorityMap.isEmpty()) return results
     if (results.size <= 1) return results.map { it.withOrderedDictionaries(priorityMap) }
 
+    // An analyzer has already ranked its readings: dictionary priority only orders the entries of one word.
+    val readingRank = if (results.any { it.breakdown != null }) {
+        results.map { it.deinflected }.distinct().withIndex().associate { it.value to it.index }
+    } else {
+        emptyMap()
+    }
     return results
         .map { it.withOrderedDictionaries(priorityMap) }
         .withIndex()
         .sortedWith(
             compareByDescending<IndexedValue<LookupResult>> { it.value.matched.length }
+                .thenBy { readingRank[it.value.deinflected] ?: 0 }
                 .thenBy { dictionaryPriority(priorityMap, it.value.term.glossaries.firstOrNull()?.dictName) }
                 .thenBy { it.index },
         )

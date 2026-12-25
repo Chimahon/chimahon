@@ -79,12 +79,15 @@ data class KanjiResult(
     val entries: Array<KanjiEntry>,
 )
 
-data class LookupResult(
+// @JvmOverloads keeps the five-argument constructor that hoshidicts_jni.cpp calls.
+data class LookupResult @JvmOverloads constructor(
     val matched: String,
     val deinflected: String,
     val process: Array<TransformGroup>,
     val term: TermResult,
     val preprocessorSteps: Int,
+    /** The morpheme breakdown, when a language's morphological analyzer made this result. */
+    val breakdown: MorphemeBreakdown? = null,
 )
 
 object HoshiDicts {

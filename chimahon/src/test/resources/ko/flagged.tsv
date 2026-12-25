@@ -1,0 +1,40 @@
+# Readings that must be found, carrying a flag, over fixture lexicon A.
+# query <TAB> lemma <TAB> flag (a Flag name)
+
+되여	되다	NORTH
+개여서	개다	NORTH
+쉬였다	쉬다	NORTH
+웃기구나	웃기다	CROSS_CATEGORY
+행복하자	행복하다	CROSS_CATEGORY
+예쁜다	예쁘다	CROSS_CATEGORY
+없자	없다	CROSS_CATEGORY
+되요	되다	NONSTANDARD
+됬다	되다	NONSTANDARD
+하예서	하얗다	NONSTANDARD
+할께	하다	NONSTANDARD
+먹었다구	먹다	COLLOQUIAL
+논다	놓다	COLLOQUIAL
+써노라	쓰다	COLLOQUIAL
+할려고	하다	COLLOQUIAL
+할래야	하다	COLLOQUIAL
+친군데	친구	COLLOQUIAL
+공주다워요	공주	DERIVED
+사과에요	사과	NONSTANDARD
+선생님이예요	선생님	NONSTANDARD
+아니예요	아니다	NONSTANDARD
+있읍니다	있다	ARCHAIC
+먹었읍니다	먹다	ARCHAIC
+
+# Respellings and contracted particles
+좋앜	좋다	COLLOQUIAL
+했습니당	하다	COLLOQUIAL
+갔엉	가다	COLLOQUIAL
+아퍼서	아프다	NONSTANDARD
+바뻐	바쁘다	NONSTANDARD
+먹질 않았다	먹다	COLLOQUIAL
+먹어선 안 돼	먹다	COLLOQUIAL
+맛있더라구요	맛있다	COLLOQUIAL
+가려구	가다	COLLOQUIAL
+먹구 싶어	먹다	COLLOQUIAL
+그러구	그러다	COLLOQUIAL
+할꺼야	하다	NONSTANDARD
