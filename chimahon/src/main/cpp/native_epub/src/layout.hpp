@@ -68,4 +68,9 @@ LayoutResult layout_shaped_document(const Node& root, double viewport_width,
 // hold page-local coordinates and are ordered in reading order.
 std::vector<LayoutResult> fragment_pages(LayoutResult flow, bool vertical, bool rtl,
                                          double page_width, double page_height);
+
+// Slices an unbroken shaped flow into fixed-size viewport tiles for continuous
+// scrolling without inserting page breaks before blocks or illustrations.
+std::vector<LayoutResult> tile_continuous(LayoutResult flow, bool vertical, bool rtl,
+                                          double page_width, double page_height);
 }

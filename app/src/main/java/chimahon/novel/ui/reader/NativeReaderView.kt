@@ -676,6 +676,7 @@ private class NativeReaderSession(private val appContext: Context) {
                     settings.hideFurigana,
                     sanitizedSheetsFor(spine),
                     buildNativeBaseCss(),
+                    settings.continuousMode,
                 )
             } catch (e: Exception) {
                 android.util.Log.w("NativeReader", "openDocument failed", e)
@@ -805,6 +806,10 @@ private class NativeReaderSession(private val appContext: Context) {
                 // WebView only applies character spacing in Advanced mode.
                 appendLine("body { letter-spacing: ${settings.characterSpacing}em !important; }")
             }
+            // EPUB reading-system media containment (Readium CSS "media
+            // overflow"; CSS 2.1 §10.4 min/max rules for replaced elements):
+            // images never exceed the page box in either axis, aspect kept.
+            appendLine("img, svg { max-width: 100% !important; max-height: 100% !important; }")
             if (settings.avoidPageBreak) {
                 appendLine("img, svg, figure, table { break-inside: avoid !important; }")
             }
