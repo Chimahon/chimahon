@@ -211,8 +211,11 @@ std::vector<Cluster> build_clusters_text(const std::string& text,const std::vect
     Cluster c;
     c.begin=a;c.end=b;c.src_begin=source[a];c.src_end=source[b];
     c.text=text.substr(a,b-a);
-    c.space=whitespace(c.text)||ideographic_space(c.text);
-    c.overhang_space=c.space||space_separator(first_codepoint(c.text));
+    // CSS Text 3 §4.1.1: U+3000 (ideographic space) is non-collapsible and
+    // must be preserved at paragraph start (standard Japanese indentation).
+    const bool is_ideographic_sp=ideographic_space(c.text);
+    c.space=whitespace(c.text);
+    c.overhang_space=c.space||is_ideographic_sp||space_separator(first_codepoint(c.text));
     {
       const std::uint32_t cp=first_codepoint(c.text);
       const bool hangul=(cp>=0x1100&&cp<=0x11ff)||(cp>=0x3130&&cp<=0x318f)||
@@ -226,6 +229,7 @@ std::vector<Cluster> build_clusters_text(const std::string& text,const std::vect
       c.advance+=std::abs(direction==text::Direction::Vertical?glyphs[k].y_advance:glyphs[k].x_advance);
       c.glyphs.push_back(glyphs[k]);
     }
+    if(is_ideographic_sp&&c.advance<=0)c.advance=size;
     if(c.space&&c.advance<=0)c.advance=space;
     if(c.text=="\t")c.advance=size;
     c.advance+=c.space?word_spacing:letter_spacing;
