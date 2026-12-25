@@ -731,12 +731,13 @@ class ReaderViewModel(
         // Prefix sums stay in memory only (derived data, never persisted).
         if (document.extractedDir != null || document.zipPath.isNotBlank()) {
             scope.launch(Dispatchers.IO) {
+                val next = HashMap<Int, Int>(document.linearSpineItems.size + 1)
                 var runningTotal = 0
                 for (i in 0 until document.linearSpineItems.size) {
-                    accumulatedCharCounts[i] = runningTotal
+                    next[i] = runningTotal
                     runningTotal += document.getChapterCharacters(i)
                 }
-                accumulatedCharCounts[document.linearSpineItems.size] = runningTotal
+                next[document.linearSpineItems.size] = runningTotal
                 val volChapterId = resolvedVolumeChapterId
                 if (runningTotal > 0 && volChapterId != null) {
                     runCatching {
@@ -753,6 +754,7 @@ class ReaderViewModel(
                     }
                 }
                 withContext(Dispatchers.Main) {
+                    accumulatedCharCounts.putAll(next)
                     if (needsInitialCharBaseline) {
                         val resolved = calculateExploredCharCount(currentProgress)
                         totalExploredCharCount = resolved
@@ -1637,15 +1639,23 @@ class ReaderViewModel(
 
     /**
      * Recomputes prefix sums from memoized per-chapter counts (override-aware).
-     * Called on IO after each fill; unfilled virtual chapters contribute 0 until read.
+     * Computes off-Main into a plain map, then publishes in a single batch so
+     * long web novels (400+ chapters) don't trigger 400+ Compose snapshot writes.
      */
-    private fun refreshAccumulatedCounts() {
-        var runningTotal = 0
-        for (i in 0 until document.linearSpineItems.size) {
-            accumulatedCharCounts[i] = runningTotal
-            runningTotal += document.getChapterCharacters(i)
+    private suspend fun refreshAccumulatedCounts() {
+        val next = withContext(Dispatchers.IO) {
+            val map = HashMap<Int, Int>(document.linearSpineItems.size + 1)
+            var runningTotal = 0
+            for (i in 0 until document.linearSpineItems.size) {
+                map[i] = runningTotal
+                runningTotal += document.getChapterCharacters(i)
+            }
+            map[document.linearSpineItems.size] = runningTotal
+            map
         }
-        accumulatedCharCounts[document.linearSpineItems.size] = runningTotal
+        withContext(Dispatchers.Main) {
+            accumulatedCharCounts.putAll(next)
+        }
     }
 
     private fun loadInitialChapter() {
@@ -1655,8 +1665,11 @@ class ReaderViewModel(
             // holds the transition overlay while the loader fills.
             if (isChapterContentCached(index)) {
                 try {
-                    sendChapter(loadChapterContent(index))
+                    val html = loadChapterContent(index)
+                    document.contentOverride[index] = html
+                    sendChapter(html)
                     chapterSessionStartMs = System.currentTimeMillis()
+                    scope.launch { refreshAccumulatedCounts() }
                     prefetchAround(index)
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
@@ -1668,10 +1681,10 @@ class ReaderViewModel(
             try {
                 val html = loadChapterContent(index)
                 document.contentOverride[index] = html
-                withContext(Dispatchers.IO) { refreshAccumulatedCounts() }
                 chapterTransition = null
                 chapterSessionStartMs = System.currentTimeMillis()
                 sendChapter(html)
+                scope.launch { refreshAccumulatedCounts() }
                 prefetchAround(index)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
