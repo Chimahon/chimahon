@@ -1,5 +1,6 @@
 package desktop.player
 
+import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.BufferedInputStream
@@ -9,6 +10,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URI
+import java.net.UnknownHostException
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -24,8 +26,19 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Range requests, and rewriting HLS `.m3u8` segment/key/map URIs.
  */
 class MpvStreamProxy(
-    private val client: OkHttpClient,
+    appClient: OkHttpClient,
 ) : Closeable {
+
+    // Like mpv on Android, reaches servers of the local network, which DNS over HTTPS doesn't know.
+    private val client = appClient.newBuilder()
+        .dns { host ->
+            try {
+                appClient.dns.lookup(host)
+            } catch (_: UnknownHostException) {
+                Dns.SYSTEM.lookup(host)
+            }
+        }
+        .build()
 
     private val running = AtomicBoolean(true)
     private val server = ServerSocket(0, 64, InetAddress.getLoopbackAddress())

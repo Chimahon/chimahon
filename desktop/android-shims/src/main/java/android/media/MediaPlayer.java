@@ -1,5 +1,6 @@
 package android.media;
 
+import android.net.Uri;
 import android.os.ParcelFileDescriptor;
 import io.github.jaredmdobson.concentus.OpusDecoder;
 
@@ -39,6 +40,8 @@ public class MediaPlayer {
 
     private static final String BROWSER_UA =
             "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36";
+    // "%" last, as Uri.encode restores them in order: escapes of the address stay as they are.
+    private static final String URL_CHARS = "/:?#[]@!$&'()*+,;=%";
 
     private final Object lock = new Object();
     private volatile OnPreparedListener preparedListener;
@@ -278,7 +281,8 @@ public class MediaPlayer {
     }
 
     private static byte[] downloadUrl(String url) throws IOException {
-        HttpURLConnection conn = (HttpURLConnection) URI.create(url).toURL().openConnection();
+        // Android accepts backslashes and unescaped characters, URI does not.
+        HttpURLConnection conn = (HttpURLConnection) URI.create(Uri.encode(url, URL_CHARS)).toURL().openConnection();
         conn.setRequestProperty("User-Agent", BROWSER_UA);
         conn.setInstanceFollowRedirects(true);
         conn.setConnectTimeout(10000);
