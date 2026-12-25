@@ -36,6 +36,26 @@ class SyncPreferences(
         "",
     )
 
+    fun googleDriveAccessTokenExpiresAt() = preferenceStore.getLong(
+        Preference.appStateKey("connection_google_drive_access_token_expires_at"),
+        0L,
+    )
+
+    fun driveV2LastPullTime() = preferenceStore.getString(
+        Preference.appStateKey("drive_v2_last_pull_time"),
+        "",
+    )
+
+    fun driveV2NextSeq() = preferenceStore.getLong(
+        Preference.appStateKey("drive_v2_next_seq"),
+        0L,
+    )
+
+    fun driveV2AccountFingerprint() = preferenceStore.getString(
+        Preference.appStateKey("drive_v2_account_fingerprint"),
+        "",
+    )
+
     fun uniqueDeviceID(): String {
         val uniqueIDPreference = preferenceStore.getString(Preference.appStateKey("unique_device_id"), "")
 
@@ -108,6 +128,8 @@ class SyncPreferences(
             syncOnEpisodeSeen = preferenceStore.getBoolean("sync_on_episode_seen", false).get(),
             syncOnAppStart = preferenceStore.getBoolean("sync_on_app_start", false).get(),
             syncOnAppResume = preferenceStore.getBoolean("sync_on_app_resume", false).get(),
+            syncOnPageChange = preferenceStore.getBoolean("sync_on_page_change", false).get(),
+            syncOnLibraryChange = preferenceStore.getBoolean("sync_on_library_change", false).get(),
         )
     }
 
@@ -122,6 +144,10 @@ class SyncPreferences(
             .set(syncTriggerOptions.syncOnAppStart)
         preferenceStore.getBoolean("sync_on_app_resume", false)
             .set(syncTriggerOptions.syncOnAppResume)
+        preferenceStore.getBoolean("sync_on_page_change", false)
+            .set(syncTriggerOptions.syncOnPageChange)
+        preferenceStore.getBoolean("sync_on_library_change", false)
+            .set(syncTriggerOptions.syncOnLibraryChange)
     }
 
     // KMK -->

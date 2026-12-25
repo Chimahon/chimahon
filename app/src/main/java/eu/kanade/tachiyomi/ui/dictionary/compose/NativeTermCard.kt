@@ -406,14 +406,22 @@ private fun compactGlossarySource(glosses: List<GlossaryEntry>, compactTags: Boo
             shown
         }
         if (shownTags.isNotEmpty()) content.put(shownTags.joinToString(" ") + " ")
-        if (parsed is JSONArray && items.size > 1 && items.all { it is String }) {
+        val isMultiEntryArray = parsed is JSONArray && items.size > 1 && items.all {
+            it is String || (it is JSONObject && it.optString("type") == "structured-content")
+        }
+        if (isMultiEntryArray) {
             items.forEachIndexed { itemIndex, item ->
+                if (item == null || item == JSONObject.NULL) return@forEachIndexed
                 if (itemIndex > 0) {
                     content.put(JSONObject().put("tag", "span")
                         .put("style", JSONObject().put("color", "var(--secondary)"))
                         .put("content", " | "))
                 }
-                content.put(item)
+                val unwrapped = (item as? JSONObject)
+                    ?.takeIf { it.optString("type") == "structured-content" }
+                    ?.opt("content")
+                    ?: item
+                content.put(unwrapped)
             }
         } else {
             items.forEach { item -> if (item != null && item != JSONObject.NULL) content.put(item) }

@@ -73,6 +73,18 @@ class SyncManager(
      * from the database using the BackupManager, then synchronizes the data with a sync service.
      */
     suspend fun syncData() {
+        // Google Drive incremental sync (WebDAV and SyncYomi continue using legacy sync)
+        if (SyncService.fromInt(syncPreferences.syncService().get()) == SyncService.GOOGLE_DRIVE) {
+            val driveSyncEngine: chimahon.sync.drive.DriveSyncEngine = Injekt.get()
+            val result = driveSyncEngine.sync()
+            notifier.showSyncSuccess(
+                "Sync completed (pulled ${result.pulledFiles}" +
+                    (if (result.importedLegacyBackup) ", migrated previous sync data" else "") +
+                    (if (result.pushedDelta || result.pushedSnapshot) ", pushed" else "") + ")",
+            )
+            return
+        }
+
         // Reset isSyncing in case it was left over or failed syncing during restore.
         handler.await(inTransaction = true) {
             mangasQueries.resetIsSyncing()

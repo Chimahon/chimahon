@@ -271,7 +271,11 @@ private fun View.tap(x: Float, y: Float) {
     }
 }
 
-private fun isSpace(codePoint: Int) = Character.isWhitespace(codePoint) || Character.isSpaceChar(codePoint)
+private fun isSpace(codePoint: Int) =
+    Character.isWhitespace(codePoint) || Character.isSpaceChar(codePoint) || codePoint == ZERO_WIDTH_SPACE
+
+/** The renderer keeps empty boxes open with it. */
+private const val ZERO_WIDTH_SPACE = 0x200B
 
 /** How many characters of a definition are in tags before its meaning. */
 private fun tagLength(definition: String): Int {

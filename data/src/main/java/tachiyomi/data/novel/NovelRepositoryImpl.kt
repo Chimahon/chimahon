@@ -4,6 +4,7 @@ import kotlinx.coroutines.flow.Flow
 import logcat.LogPriority
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.data.DatabaseHandler
+import tachiyomi.domain.novel.model.LibraryNovel
 import tachiyomi.domain.novel.model.Novel
 import tachiyomi.domain.novel.model.NovelUpdate
 import tachiyomi.domain.novel.repository.NovelRepository
@@ -67,6 +68,12 @@ class NovelRepositoryImpl(
     override suspend fun getLibraryNovels(): List<Novel> {
         return handler.awaitList {
             novelLibraryViewQueries.libraryNovel(NovelMapper::mapLibraryNovel)
+        }
+    }
+
+    override fun getLibraryNovelsAsFlow(): Flow<List<LibraryNovel>> {
+        return handler.subscribeToList {
+            novelLibraryViewQueries.libraryNovel(NovelMapper::mapLibraryNovelEntry)
         }
     }
 

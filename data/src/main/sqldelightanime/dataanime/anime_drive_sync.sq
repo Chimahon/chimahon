@@ -1,0 +1,298 @@
+-- Standalone Google Drive v2 delta sync sidecar tables for Anime DB.
+
+CREATE TABLE anime_drive_sync_state(
+    id INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
+    is_applying_remote INTEGER NOT NULL DEFAULT 0,
+    anime_categories_order_updated_at INTEGER NOT NULL DEFAULT 0
+);
+
+INSERT OR IGNORE INTO anime_drive_sync_state(
+    id,
+    is_applying_remote,
+    anime_categories_order_updated_at
+) VALUES (1, 0, 0);
+
+CREATE TABLE anime_drive_category_sync(
+    sync_id TEXT NOT NULL PRIMARY KEY,
+    category_id INTEGER,
+    name TEXT NOT NULL,
+    updated_at INTEGER NOT NULL DEFAULT 0,
+    deleted_at INTEGER
+);
+
+CREATE INDEX anime_drive_category_sync_local_idx
+    ON anime_drive_category_sync(category_id);
+
+CREATE TABLE anime_drive_sync_outbox(
+    entity_type TEXT NOT NULL,
+    local_id INTEGER NOT NULL,
+    op TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (entity_type, local_id)
+);
+
+CREATE TABLE anime_drive_entity_timestamps(
+    entity_type TEXT NOT NULL,
+    local_id INTEGER NOT NULL,
+    field_group TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (entity_type, local_id, field_group)
+);
+
+-- ============================================================================
+-- Loop-safe triggers
+-- ============================================================================
+
+CREATE TRIGGER IF NOT EXISTS anime_drive_sync_categories_insert
+AFTER INSERT ON categories
+WHEN new._id > 0 AND (SELECT is_applying_remote FROM anime_drive_sync_state WHERE id = 1) = 0
+BEGIN
+    INSERT OR REPLACE INTO anime_drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('anime_category', new._id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+    INSERT OR REPLACE INTO anime_drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('anime_category_order', 0, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+    UPDATE anime_drive_sync_state
+    SET anime_categories_order_updated_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000
+    WHERE id = 1;
+END;
+
+CREATE TRIGGER IF NOT EXISTS anime_drive_sync_categories_update
+AFTER UPDATE ON categories
+WHEN new._id > 0 AND (SELECT is_applying_remote FROM anime_drive_sync_state WHERE id = 1) = 0
+BEGIN
+    INSERT OR REPLACE INTO anime_drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('anime_category', new._id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+    INSERT OR REPLACE INTO anime_drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('anime_category_order', 0, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+    UPDATE anime_drive_category_sync
+    SET name = new.name,
+        updated_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000,
+        deleted_at = NULL
+    WHERE category_id = new._id;
+    UPDATE anime_drive_sync_state
+    SET anime_categories_order_updated_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000
+    WHERE id = 1 AND new.sort != old.sort;
+END;
+
+CREATE TRIGGER IF NOT EXISTS anime_drive_sync_categories_delete
+AFTER DELETE ON categories
+WHEN old._id > 0 AND (SELECT is_applying_remote FROM anime_drive_sync_state WHERE id = 1) = 0
+BEGIN
+    UPDATE anime_drive_category_sync
+    SET category_id = NULL,
+        deleted_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000,
+        updated_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000
+    WHERE category_id = old._id;
+    INSERT OR REPLACE INTO anime_drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('anime_category', old._id, 'delete', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+    INSERT OR REPLACE INTO anime_drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('anime_category_order', 0, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+    UPDATE anime_drive_sync_state
+    SET anime_categories_order_updated_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000
+    WHERE id = 1;
+END;
+
+CREATE TRIGGER IF NOT EXISTS anime_drive_sync_animes_insert
+AFTER INSERT ON animes
+WHEN new.favorite = 1 AND (SELECT is_applying_remote FROM anime_drive_sync_state WHERE id = 1) = 0
+BEGIN
+    INSERT OR REPLACE INTO anime_drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('anime', new._id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
+
+CREATE TRIGGER IF NOT EXISTS anime_drive_sync_animes_update
+AFTER UPDATE ON animes
+WHEN (SELECT is_applying_remote FROM anime_drive_sync_state WHERE id = 1) = 0
+    AND (
+        new.favorite != old.favorite OR
+        new.viewer != old.viewer OR
+        new.episode_flags != old.episode_flags OR
+        new.season_flags != old.season_flags
+    )
+BEGIN
+    INSERT OR REPLACE INTO anime_drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('anime', new._id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+    INSERT OR REPLACE INTO anime_drive_entity_timestamps(entity_type, local_id, field_group, updated_at)
+    VALUES ('anime', new._id, 'meta', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
+
+CREATE TRIGGER IF NOT EXISTS anime_drive_sync_animes_categories_insert
+AFTER INSERT ON animes_categories
+WHEN (SELECT is_applying_remote FROM anime_drive_sync_state WHERE id = 1) = 0
+BEGIN
+    INSERT OR REPLACE INTO anime_drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('anime_categories_link', new.anime_id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+    INSERT OR REPLACE INTO anime_drive_entity_timestamps(entity_type, local_id, field_group, updated_at)
+    VALUES ('anime', new.anime_id, 'categories', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
+
+CREATE TRIGGER IF NOT EXISTS anime_drive_sync_animes_categories_delete
+AFTER DELETE ON animes_categories
+WHEN (SELECT is_applying_remote FROM anime_drive_sync_state WHERE id = 1) = 0
+BEGIN
+    INSERT OR REPLACE INTO anime_drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('anime_categories_link', old.anime_id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+    INSERT OR REPLACE INTO anime_drive_entity_timestamps(entity_type, local_id, field_group, updated_at)
+    VALUES ('anime', old.anime_id, 'categories', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
+
+CREATE TRIGGER IF NOT EXISTS anime_drive_sync_episodes_update
+AFTER UPDATE ON episodes
+WHEN (SELECT is_applying_remote FROM anime_drive_sync_state WHERE id = 1) = 0
+    AND (
+        new.seen != old.seen OR
+        new.bookmark != old.bookmark OR
+        new.fillermark != old.fillermark OR
+        new.last_second_seen != old.last_second_seen OR
+        new.total_seconds != old.total_seconds
+    )
+BEGIN
+    INSERT OR REPLACE INTO anime_drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('episode', new._id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+    INSERT OR REPLACE INTO anime_drive_entity_timestamps(entity_type, local_id, field_group, updated_at)
+    VALUES ('episode', new._id, 'progress', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
+
+CREATE TRIGGER IF NOT EXISTS anime_drive_sync_history_insert
+AFTER INSERT ON animehistory
+WHEN (SELECT is_applying_remote FROM anime_drive_sync_state WHERE id = 1) = 0
+BEGIN
+    INSERT OR REPLACE INTO anime_drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('anime_history', new.episode_id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
+
+CREATE TRIGGER IF NOT EXISTS anime_drive_sync_history_update
+AFTER UPDATE ON animehistory
+WHEN (SELECT is_applying_remote FROM anime_drive_sync_state WHERE id = 1) = 0
+    AND (coalesce(new.last_seen, 0) != coalesce(old.last_seen, 0) OR new.watch_duration != old.watch_duration)
+BEGIN
+    INSERT OR REPLACE INTO anime_drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('anime_history', new.episode_id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
+
+-- ============================================================================
+-- Queries
+-- ============================================================================
+
+getAnimeSyncState:
+SELECT * FROM anime_drive_sync_state WHERE id = 1;
+
+setAnimeApplyingRemote:
+UPDATE anime_drive_sync_state SET is_applying_remote = :applying WHERE id = 1;
+
+setAnimeCategoriesOrderUpdatedAt:
+UPDATE anime_drive_sync_state SET anime_categories_order_updated_at = :updatedAt WHERE id = 1;
+
+getAllAnimeOutboxEntries:
+SELECT * FROM anime_drive_sync_outbox ORDER BY updated_at ASC;
+
+clearAnimeOutboxEntriesUpTo:
+DELETE FROM anime_drive_sync_outbox WHERE updated_at <= :maxUpdatedAt;
+
+clearAllAnimeOutbox:
+DELETE FROM anime_drive_sync_outbox;
+
+getAllAnimeCategorySync:
+SELECT * FROM anime_drive_category_sync;
+
+getAnimeCategorySyncByLocalId:
+SELECT * FROM anime_drive_category_sync WHERE category_id = :categoryId LIMIT 1;
+
+getAnimeCategorySyncBySyncId:
+SELECT * FROM anime_drive_category_sync WHERE sync_id = :syncId LIMIT 1;
+
+upsertAnimeCategorySync:
+INSERT OR REPLACE INTO anime_drive_category_sync(sync_id, category_id, name, updated_at, deleted_at)
+VALUES (:syncId, :categoryId, :name, :updatedAt, :deletedAt);
+
+pruneOldAnimeCategoryTombstones:
+DELETE FROM anime_drive_category_sync
+WHERE deleted_at IS NOT NULL AND deleted_at < :cutoffMs;
+
+getAnimeEntityTimestamp:
+SELECT updated_at FROM anime_drive_entity_timestamps
+WHERE entity_type = :entityType AND local_id = :localId AND field_group = :fieldGroup;
+
+upsertAnimeEntityTimestamp:
+INSERT OR REPLACE INTO anime_drive_entity_timestamps(entity_type, local_id, field_group, updated_at)
+VALUES (:entityType, :localId, :fieldGroup, :updatedAt);
+
+CREATE TRIGGER IF NOT EXISTS drive_sync_anime_sync_insert
+AFTER INSERT ON anime_sync
+WHEN (SELECT is_applying_remote FROM anime_drive_sync_state WHERE id = 1) = 0
+BEGIN
+    INSERT OR REPLACE INTO anime_drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('anime_track', new.anime_id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
+
+CREATE TRIGGER IF NOT EXISTS drive_sync_anime_sync_update
+AFTER UPDATE ON anime_sync
+WHEN (SELECT is_applying_remote FROM anime_drive_sync_state WHERE id = 1) = 0
+BEGIN
+    INSERT OR REPLACE INTO anime_drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('anime_track', new.anime_id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
+
+CREATE TRIGGER IF NOT EXISTS drive_sync_anime_sync_delete
+AFTER DELETE ON anime_sync
+WHEN (SELECT is_applying_remote FROM anime_drive_sync_state WHERE id = 1) = 0
+BEGIN
+    INSERT OR REPLACE INTO anime_drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('anime_track', old.anime_id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
+
+CREATE TRIGGER IF NOT EXISTS drive_sync_excluded_anime_scanlators_insert
+AFTER INSERT ON excluded_anime_scanlators
+WHEN (SELECT is_applying_remote FROM anime_drive_sync_state WHERE id = 1) = 0
+BEGIN
+    INSERT OR REPLACE INTO anime_drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('anime_excluded_scanlators', new.anime_id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+    INSERT OR REPLACE INTO anime_drive_entity_timestamps(entity_type, local_id, field_group, updated_at)
+    VALUES ('anime', new.anime_id, 'excluded_scanlators', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
+
+CREATE TRIGGER IF NOT EXISTS drive_sync_excluded_anime_scanlators_delete
+AFTER DELETE ON excluded_anime_scanlators
+WHEN (SELECT is_applying_remote FROM anime_drive_sync_state WHERE id = 1) = 0
+BEGIN
+    INSERT OR REPLACE INTO anime_drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('anime_excluded_scanlators', old.anime_id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+    INSERT OR REPLACE INTO anime_drive_entity_timestamps(entity_type, local_id, field_group, updated_at)
+    VALUES ('anime', old.anime_id, 'excluded_scanlators', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
+
+CREATE TRIGGER IF NOT EXISTS drive_sync_merged_anime_insert
+AFTER INSERT ON merged_anime
+WHEN (SELECT is_applying_remote FROM anime_drive_sync_state WHERE id = 1) = 0
+BEGIN
+    INSERT OR REPLACE INTO anime_drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('merged_anime', new.merge_id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+    INSERT OR REPLACE INTO anime_drive_entity_timestamps(entity_type, local_id, field_group, updated_at)
+    VALUES ('anime', new.merge_id, 'merged', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
+
+CREATE TRIGGER IF NOT EXISTS drive_sync_merged_anime_update
+AFTER UPDATE ON merged_anime
+WHEN (SELECT is_applying_remote FROM anime_drive_sync_state WHERE id = 1) = 0
+BEGIN
+    INSERT OR REPLACE INTO anime_drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('merged_anime', new.merge_id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+    INSERT OR REPLACE INTO anime_drive_entity_timestamps(entity_type, local_id, field_group, updated_at)
+    VALUES ('anime', new.merge_id, 'merged', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
+
+CREATE TRIGGER IF NOT EXISTS drive_sync_merged_anime_delete
+AFTER DELETE ON merged_anime
+WHEN (SELECT is_applying_remote FROM anime_drive_sync_state WHERE id = 1) = 0
+BEGIN
+    INSERT OR REPLACE INTO anime_drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('merged_anime', old.merge_id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+    INSERT OR REPLACE INTO anime_drive_entity_timestamps(entity_type, local_id, field_group, updated_at)
+    VALUES ('anime', old.merge_id, 'merged', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
+
+selectAllMergedAnime:
+SELECT * FROM merged_anime;
+
+clearAllAnimeEntityTimestamps:
+DELETE FROM anime_drive_entity_timestamps;

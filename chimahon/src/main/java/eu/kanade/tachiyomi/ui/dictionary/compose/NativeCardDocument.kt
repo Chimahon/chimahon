@@ -3,11 +3,15 @@ package eu.kanade.tachiyomi.ui.dictionary.compose
 import android.graphics.Canvas
 import android.graphics.Paint
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.constrainWidth
@@ -16,6 +20,7 @@ import chimahon.renderer.DictionaryCore
 import chimahon.diagnostics.LookupProfiler
 import coil3.compose.AsyncImage
 import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.roundToInt
 
 /** Already shaped fragments; retaining their scopes prevents dictionary styles leaking into chrome. */
@@ -114,19 +119,40 @@ public fun NativeDocumentContent(document: NativeGlossaryDocument, dictionary: S
     onSelectionControllerChanged: ((NativeSelectionController?) -> Unit)? = null,
     onView: ((NativeGlossaryView) -> Unit)? = null) {
     val selection = LocalNativeRecursiveSelection.current
+    val viewRef = remember { arrayOfNulls<NativeGlossaryView>(1) }
+    val visibilityModifier = Modifier.onGloballyPositioned { coords ->
+        val view = viewRef[0] ?: return@onGloballyPositioned
+        val pos = coords.positionInWindow()
+        val visible = coords.boundsInWindow()
+        view.updateVisibleBounds(
+            left = floor(visible.left - pos.x).toInt(),
+            top = floor(visible.top - pos.y).toInt(),
+            right = ceil(visible.right - pos.x).toInt(),
+            bottom = ceil(visible.bottom - pos.y).toInt(),
+        )
+    }
     if (document.images.isEmpty()) {
-        AndroidView(modifier = modifier, factory = { createNativeGlossaryView(it, document) }, update = {
-            it.bind(document, dictionary, onLookup, onAction, onLongAction, onKanjiLookup, onRecursiveLookup, selection, onDetails, onTextSelectionChanged, onSelectionControllerChanged)
-            onView?.invoke(it)
-        })
+        AndroidView(
+            modifier = modifier.then(visibilityModifier),
+            factory = { createNativeGlossaryView(it, document).also { v -> viewRef[0] = v } },
+            update = {
+                viewRef[0] = it
+                it.bind(document, dictionary, onLookup, onAction, onLongAction, onKanjiLookup, onRecursiveLookup, selection, onDetails, onTextSelectionChanged, onSelectionControllerChanged)
+                onView?.invoke(it)
+            },
+        )
         return
     }
     val media = LocalMediaDataUris.current
-    Layout(modifier = modifier, content = {
-        AndroidView(factory = { createNativeGlossaryView(it, document) }, update = {
-            it.bind(document, dictionary, onLookup, onAction, onLongAction, onKanjiLookup, onRecursiveLookup, selection, onDetails, onTextSelectionChanged, onSelectionControllerChanged)
-            onView?.invoke(it)
-        })
+    Layout(modifier = modifier.then(visibilityModifier), content = {
+        AndroidView(
+            factory = { createNativeGlossaryView(it, document).also { v -> viewRef[0] = v } },
+            update = {
+                viewRef[0] = it
+                it.bind(document, dictionary, onLookup, onAction, onLongAction, onKanjiLookup, onRecursiveLookup, selection, onDetails, onTextSelectionChanged, onSelectionControllerChanged)
+                onView?.invoke(it)
+            },
+        )
         document.images.forEach { image ->
             val props = image.source.attributes.properties
             val cssFilter = props["dc-css-filter"]

@@ -486,6 +486,8 @@ body {
 }
 
 /* Structured content list compact styling */
+:root[data-compact-glossary="true"] .glossary-list,
+:root[data-glossary-layout-mode^="compact"] .glossary-list,
 :root[data-compact-glossary="true"] .gloss-sc-ul[data-sc-content="glossary"],
 :root[data-compact-glossary="true"] .gloss-sc-ol[data-sc-content="glossary"],
 :root[data-glossary-layout-mode^="compact"] .gloss-sc-ul[data-sc-content="glossary"],
@@ -496,6 +498,8 @@ body {
   margin: 0;
 }
 
+:root[data-compact-glossary="true"] .glossary-list > li,
+:root[data-glossary-layout-mode^="compact"] .glossary-list > li,
 :root[data-compact-glossary="true"] .gloss-sc-ul[data-sc-content="glossary"] > .gloss-sc-li,
 :root[data-compact-glossary="true"] .gloss-sc-ol[data-sc-content="glossary"] > .gloss-sc-li,
 :root[data-glossary-layout-mode^="compact"] .gloss-sc-ul[data-sc-content="glossary"] > .gloss-sc-li,
@@ -503,6 +507,8 @@ body {
   display: inline;
 }
 
+:root[data-compact-glossary="true"] .glossary-list > li:not(:first-child)::before,
+:root[data-glossary-layout-mode^="compact"] .glossary-list > li:not(:first-child)::before,
 :root[data-compact-glossary="true"] .gloss-sc-ul[data-sc-content="glossary"] > .gloss-sc-li:not(:first-child)::before,
 :root[data-compact-glossary="true"] .gloss-sc-ol[data-sc-content="glossary"] > .gloss-sc-li:not(:first-child)::before,
 :root[data-glossary-layout-mode^="compact"] .gloss-sc-ul[data-sc-content="glossary"] > .gloss-sc-li:not(:first-child)::before,
@@ -673,7 +679,7 @@ table {
   margin: 6px 0;
 }
 
-.gloss-link { color: inherit; }
+:where(.gloss-link) { color: inherit; }
 
 .recursive-lookup-highlight {
   position: absolute;

@@ -1,2 +1,63 @@
 ALTER TABLE novel_chapters ADD COLUMN spine_index INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE novel_chapters ADD COLUMN total_characters INTEGER NOT NULL DEFAULT 0;
+
+DROP VIEW IF EXISTS novel_libraryView;
+
+CREATE VIEW novel_libraryView AS
+SELECT
+    N.*,
+    coalesce(C.total, 0) AS totalCount,
+    coalesce(C.readCount, 0) AS readCount,
+    coalesce(C.latestUpload, 0) AS latestUpload,
+    coalesce(C.fetchedAt, 0) AS chapterFetchedAt,
+    coalesce(C.lastRead, 0) AS lastRead,
+    coalesce(C.bookmarkCount, 0) AS bookmarkCount,
+    coalesce(C.bookmarkedReadCount, 0) AS bookmarkedReadCount,
+    coalesce(C.totalCharacters, 0) AS totalCharacters,
+    coalesce(C.exploredCharacters, 0) AS exploredCharacters,
+    coalesce(C.startedCount, 0) AS startedCount,
+    coalesce(NC.categories, '') AS categories
+FROM novels N
+LEFT JOIN (
+    SELECT
+        novel_chapters.novel_id,
+        count(*) AS total,
+        sum(novel_chapters.read) AS readCount,
+        coalesce(max(novel_chapters.date_upload), 0) AS latestUpload,
+        coalesce(max(novel_chapters.date_fetch), 0) AS fetchedAt,
+        coalesce(max(novel_history.last_read), 0) AS lastRead,
+        sum(novel_chapters.bookmark) AS bookmarkCount,
+        sum(
+            CASE
+                WHEN novel_chapters.bookmark = 1 AND novel_chapters.read = 1 THEN 1
+                ELSE 0
+            END
+        ) AS bookmarkedReadCount,
+        coalesce(sum(novel_chapters.total_characters), 0) AS totalCharacters,
+        coalesce(
+            sum(
+                CASE
+                    WHEN novel_chapters.read = 1 AND novel_chapters.total_characters > 0 THEN novel_chapters.total_characters
+                    ELSE novel_chapters.last_page_read
+                END
+            ),
+            0
+        ) AS exploredCharacters,
+        sum(
+            CASE
+                WHEN novel_chapters.read = 1 OR novel_chapters.last_page_read > 0 OR novel_chapters.progress > 0.0 THEN 1
+                ELSE 0
+            END
+        ) AS startedCount
+    FROM novel_chapters
+    LEFT JOIN novel_history
+    ON novel_chapters._id = novel_history.novel_chapter_id
+    GROUP BY novel_chapters.novel_id
+) AS C
+ON N._id = C.novel_id
+LEFT JOIN (
+    SELECT novel_id, group_concat(category_id) AS categories
+    FROM novels_categories
+    GROUP BY novel_id
+) AS NC
+ON NC.novel_id = N._id;

@@ -190,6 +190,26 @@ void structure() {
     d.check("nested", "list-style-type", "square");
     d.style("pre");
     d.style("post");
+
+    // Structured-content <a> links must match `a` selectors (e.g. Daijirin4 idiom separators).
+    Document links("a { color: #426cf5; text-decoration: underline; } a:not(:last-child)::after { content: ' | '; }", {
+        R"({"tag":"span","content":[{"tag":"a","href":"?query=one","content":"one"},{"tag":"a","href":"?query=two","content":"two"}]})"
+    });
+    links.check("one", "text-decoration", "underline");
+    links.style(" | ");
+
+    // Top-level array of structured-content wrappers (Daijirin4 句 idioms) lowers to ul.glossary-list > li.
+    Document idiom_list(".glossary-list > li { display: inline; } .glossary-list > li:not(:first-child)::before { content: ' | '; }", {
+        R"([{"type":"structured-content","content":{"tag":"a","href":"?query=a","content":"first_idiom"}},{"type":"structured-content","content":{"tag":"a","href":"?query=b","content":"second_idiom"}}])"
+    });
+    idiom_list.check("first_idiom", "display", "inline");
+    idiom_list.style(" | ");
+
+    // Empty inline spacer spans (Daijirin4 語構成 marginRight: 0.5) must emit an inline box.
+    Document spacer("", {
+        R"({"tag":"span","content":["left",{"tag":"span","style":{"marginRight":0.5}},"right"]})"
+    });
+    if (spacer.view.inline_box_count == 0) throw std::runtime_error("Empty inline spacer dropped");
 }
 
 void images() {

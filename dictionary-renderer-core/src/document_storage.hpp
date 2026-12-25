@@ -109,7 +109,15 @@ struct Storage {
                 if (tokens[child].kind != Kind::string) all_strings = false;
             }
             const bool is_block_parent = parent_tag.empty() || parent_tag == "div" || parent_tag == "section" || parent_tag == "article";
-            if (all_strings && children.size() > 1 && is_block_parent) {
+            bool all_structured_wrappers = children.size() > 1 && depth == 0;
+            if (all_structured_wrappers) {
+                for (const uint32_t child : children) {
+                    if (tokens[child].kind != Kind::object) { all_structured_wrappers = false; break; }
+                    const auto t = fields(child)[static_cast<uint8_t>(Field::type)];
+                    if (t == UINT32_MAX || value(t) != "structured-content") { all_structured_wrappers = false; break; }
+                }
+            }
+            if ((all_strings && children.size() > 1 && is_block_parent) || all_structured_wrappers) {
                 const auto ul_token = make_element_token("ul", "glossary-list");
                 ++counts.elements;
                 ++counts.lists;
@@ -118,8 +126,7 @@ struct Storage {
                     const auto li_token = make_element_token("li");
                     ++counts.elements;
                     operations.push_back({OpKind::open, {}, li_token});
-                    operations.push_back({OpKind::text, {}, child});
-                    counts.text_bytes += tokens[child].length;
+                    lower(child, depth + 1, "li");
                     operations.push_back({OpKind::close, {}, li_token});
                 }
                 operations.push_back({OpKind::close, {}, ul_token});
