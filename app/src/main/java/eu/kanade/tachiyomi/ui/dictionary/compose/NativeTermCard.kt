@@ -53,7 +53,22 @@ internal class NativeTermCard(val card: TermCard, val pieces: List<NativeCardPie
     val documents: Map<List<StructuredNode>, NativeGlossaryDocument>, val profilingId: Long,
     val appearance: DictionaryRenderAppearance, val index: Int,
     val chromeStyle: NativeChromeStyle = NativeChromeStyle.defaults(
-        appearance.onBg, appearance.bg, appearance.border, appearance.accent, appearance.colorScheme.onPrimary)) {
+        appearance.onBg, appearance.bg, appearance.border, appearance.accent, appearance.colorScheme.onPrimary),
+    val pageGroup: Int? = null,
+) {
+    fun definitionPage(target: NativeCardPiece): NativeTermCard {
+        // Keep the header and the tag row immediately preceding this sense. The original
+        // card still owns all definitions and indices for selection and Anki.
+        val indexInPieces = pieces.indexOf(target)
+        val filtered = pieces.filterIndexed { i, part ->
+            part.group < 0 || part.group == target.group && (
+                part.action != null || part === target || (i == indexInPieces - 1 && part.definitionIndex == 0)
+            )
+        }
+        return NativeTermCard(card, filtered, presentation, layout, documents, profilingId, appearance,
+            index, chromeStyle, pageGroup = target.group)
+    }
+
     val initiallyOpen = card.dictGroups.indices.filter { presentation.groups[it].initiallyExpanded }.toSet()
     /* Only the visible card is ever shown, so flattening every card's pieces during plan assembly
        is wasted work; build it on first use instead. */
@@ -481,7 +496,7 @@ internal fun NativeTermCardContent(model: NativeTermCard, profile: AnkiProfile,
     onSelectionControllerChanged: ((NativeSelectionController?) -> Unit)? = null,
     cardStates: MutableMap<Int, NativeCardUiState>? = null) {
     val persisted = remember(model, cardStates) { cardStates?.get(model.index) }
-    var open by remember(model, cardStates) { mutableStateOf(persisted?.open ?: model.initiallyOpen) }
+    var open by remember(model, cardStates) { mutableStateOf(persisted?.open ?: model.pageGroup?.let { setOf(it) } ?: model.initiallyOpen) }
     var processDetails by remember(model, cardStates) { mutableStateOf(persisted?.processDetails ?: false) }
     var selected by remember(model, cardStates) { mutableStateOf<String?>(persisted?.selected) }
     var selectedText by remember(model) { mutableStateOf<String?>(null) }

@@ -53,6 +53,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
@@ -111,6 +112,7 @@ import chimahon.PitchEntry
 import chimahon.anki.AnkiProfile
 import chimahon.diagnostics.LookupProfiler
 import chimahon.renderer.DictionaryCore
+import tachiyomi.presentation.core.util.collectAsState
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.dictionary.getDictionaryColorScheme
 import eu.kanade.tachiyomi.ui.dictionary.getDictionaryTitle
@@ -601,9 +603,21 @@ fun DictionaryEntryCompose(
         }
         /* Mirrors `DictionaryRenderer.navigate`: the entry closest to the viewport top is current,
            then the target entry is aligned to the viewport start with the configured behavior. */
-        val entryNavigator: (Int) -> Unit = remember(popupListState, scrollScope, scrollBehavior) {
+        val pageDefinitions by dictionaryPreferences.pageDefinitions().collectAsState()
+        val cards = effectivePlan.nativeCards
+        val paged = pageDefinitions && cards.isNotEmpty() && effectivePlan.kanjiCards.isEmpty()
+        var page by remember(cards, paged) { mutableStateOf(DefinitionPage()) }
+        val definitions = remember(cards, page.entry, paged) {
+            if (paged) cards[page.entry].pieces.filter { it.definitionIndex > 0 } else emptyList()
+        }
+        LaunchedEffect(page, paged) {
+            if (paged) popupListState.scrollToItem(0)
+        }
+        val entryNavigator: (Int) -> Unit = remember(popupListState, scrollScope, scrollBehavior, paged, cards) {
             { delta ->
-                scrollScope.launch {
+                if (paged) {
+                    page = page.changeEntry(delta, cards.size)
+                } else scrollScope.launch {
                     val info = popupListState.layoutInfo
                     if (info.visibleItemsInfo.isNotEmpty() && info.totalItemsCount > 0) {
                         var current = info.visibleItemsInfo.first().index
@@ -693,7 +707,7 @@ fun DictionaryEntryCompose(
             effectivePlan.nativeCards.isNotEmpty() -> results.size
             else -> 0
         }
-        val showNavButtons = showNavigationButtons && !isLoading && navTargetCount > 1
+        val showNavButtons = !paged && showNavigationButtons && !isLoading && navTargetCount > 1
         Box(Modifier.fillMaxSize()) {
             when {
                 isLoading || effectivePlan == RenderPlan.Empty -> {
@@ -736,7 +750,8 @@ fun DictionaryEntryCompose(
                 else -> {
                     val activeChrome = effectivePlan.chromeStyle ?: resolvedChrome
                     LazyColumn(
-                        modifier = Modifier.fillMaxSize().then(listInputModifier),
+                        modifier = Modifier.fillMaxSize().padding(bottom = if (paged) 48.dp else 0.dp)
+                            .then(listInputModifier),
                         state = popupListState,
                         userScrollEnabled = !paginatedScrolling,
                         contentPadding = PaddingValues(
@@ -746,9 +761,14 @@ fun DictionaryEntryCompose(
                             bottom = (activeChrome.entriesPadBottomDp ?: 12f).dp,
                         ),
                     ) {
-                        items(count = effectivePlan.nativeCards.size, key = { "native-card-$it" },
-                            contentType = { "native-card" }) { index ->
-                            NativeTermCardContent(effectivePlan.nativeCards[index], activeProfile,
+                        items(count = if (paged) 1 else cards.size,
+                            key = { if (paged) "definition-$page" else "native-card-$it" },
+                            contentType = { "native-card" }) { row ->
+                            val index = if (paged) page.entry else row
+                            val model = remember(cards, index, page, paged) {
+                                definitions.getOrNull(page.sense)?.let { cards[index].definitionPage(it) } ?: cards[index]
+                            }
+                            NativeTermCardContent(model, activeProfile,
                                 onAnkiLookup, onRecursiveLookup, wordAudioEnabled, wordAudioAutoplayOverride == true,
                                 accent, onBg,
                                 onTextSelectionActiveChange = { active ->
@@ -759,12 +779,33 @@ fun DictionaryEntryCompose(
                                     }
                                 },
                                 onSelectionControllerChanged = onSelectionControllerChanged,
-                                cardStates = historyCardStates)
+                                cardStates = if (paged) null else historyCardStates)
                         }
                     }
                 }
         }
             // renderer.js `renderFloatingNav`: fixed bottom-right, 40dp circles 12dp apart.
+            if (paged && !isLoading) {
+                Row(
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                ) {
+                    @Composable
+                    fun control(label: String, enabled: Boolean, click: () -> Unit) {
+                        TextButton(onClick = click, enabled = enabled, contentPadding = PaddingValues(4.dp),
+                            modifier = Modifier.size(44.dp)) { Text(label) }
+                    }
+                    control("←", page.entry > 0) { entryNavigator(-1) }
+                    Text("Entry ${page.entry + 1}/${cards.size}", color = onBg, fontSize = 12.sp)
+                    control("→", page.entry < cards.lastIndex) { entryNavigator(1) }
+                    if (definitions.size > 1) {
+                        control("↑", page.sense > 0) { page = page.copy(sense = page.sense - 1) }
+                        Text("Sense ${page.sense + 1}/${definitions.size}", color = onBg, fontSize = 12.sp)
+                        control("↓", page.sense < definitions.lastIndex) { page = page.copy(sense = page.sense + 1) }
+                    }
+                }
+            }
             if (showNavButtons) {
                 Column(
                     modifier = Modifier
@@ -1730,5 +1771,12 @@ private fun RecursiveNavBar(
             }
         }
         HorizontalDivider(color = barBorder)
+    }
+}
+
+internal data class DefinitionPage(val entry: Int = 0, val sense: Int = 0) {
+    fun changeEntry(delta: Int, count: Int): DefinitionPage {
+        val target = (entry + delta).coerceIn(0, (count - 1).coerceAtLeast(0))
+        return if (entry == target) this else DefinitionPage(target)
     }
 }

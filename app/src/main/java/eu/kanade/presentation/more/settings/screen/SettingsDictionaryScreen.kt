@@ -1858,6 +1858,11 @@ object SettingsDictionaryScreen : SearchableSettings {
                         subtitle = stringResource(MR.strings.pref_dict_group_terms_summary),
                     ),
                     Preference.PreferenceItem.SwitchPreference(
+                        preference = dictionaryPreferences.pageDefinitions(),
+                        title = "One definition at a time",
+                        subtitle = "Use separate entry and sense controls in popups. Overrides compact glossaries.",
+                    ),
+                    Preference.PreferenceItem.SwitchPreference(
                         preference = dictionaryPreferences.compactGlossary(),
                         title = "Compact glossaries",
                         subtitle = "Show all senses inline separated by · instead of a numbered list",

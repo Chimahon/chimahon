@@ -294,7 +294,9 @@ fun OcrLookupPopup(
     val popupGapPref by dictionaryPreferences.popupGap().collectAsState()
     val avoidCoveringText by dictionaryPreferences.popupAvoidCoveringText().collectAsState()
     val popupFontSizePref by dictionaryPreferences.fontSize().collectAsState()
-    val compactGlossary by dictionaryPreferences.compactGlossary().collectAsState()
+    val pageDefinitions by dictionaryPreferences.pageDefinitions().collectAsState()
+    val compactPreference by dictionaryPreferences.compactGlossary().collectAsState()
+    val compactGlossary = compactPreference && !pageDefinitions
     val compactTags by dictionaryPreferences.compactTags().collectAsState()
     val eInkMode by dictionaryPreferences.eInkMode().collectAsState()
     val popupSwipeToDismissPref by dictionaryPreferences.popupSwipeToDismiss().collectAsState()
