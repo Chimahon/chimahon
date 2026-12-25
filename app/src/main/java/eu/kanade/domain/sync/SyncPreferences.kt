@@ -51,11 +51,6 @@ class SyncPreferences(
         0L,
     )
 
-    fun driveV2Enabled() = preferenceStore.getBoolean(
-        "drive_v2_beta_enabled",
-        false,
-    )
-
     fun driveV2AccountFingerprint() = preferenceStore.getString(
         Preference.appStateKey("drive_v2_account_fingerprint"),
         "",

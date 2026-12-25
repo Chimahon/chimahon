@@ -12,7 +12,7 @@ import logcat.LogPriority
 import tachiyomi.core.common.util.system.logcat
 
 /**
- * Lightweight debounced foreground trigger for Drive v2 sync.
+ * Lightweight debounced foreground trigger for Google Drive sync.
  *
  * Avoids WorkManager foreground-service startup latency on frequent in-app events
  * (chapter read, episode seen, category edit, app resume), coalescing bursts into
@@ -36,7 +36,7 @@ class DriveSyncDebouncer(
             try {
                 engine.sync()
             } catch (e: Exception) {
-                logcat(LogPriority.ERROR, e) { "Debounced Drive v2 sync failed: ${e.message}" }
+                logcat(LogPriority.ERROR, e) { "Debounced Google Drive sync failed: ${e.message}" }
             }
         }
     }

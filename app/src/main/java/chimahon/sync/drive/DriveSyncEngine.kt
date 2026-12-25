@@ -32,6 +32,7 @@ class DriveSyncEngine(
     private val clock: () -> Long = { System.currentTimeMillis() },
     private val compactionThreshold: Int = COMPACTION_THRESHOLD,
     private val compactionCheckInterval: Long = 10L,
+    private val legacyBackupImporter: (suspend (ByteArray, eu.kanade.domain.sync.models.SyncSettings) -> Unit)? = null,
 ) {
     private val syncMutex = Mutex()
 
@@ -40,6 +41,7 @@ class DriveSyncEngine(
         val pushedDelta: Boolean = false,
         val pushedSnapshot: Boolean = false,
         val compactedFiles: Int = 0,
+        val importedLegacyBackup: Boolean = false,
     )
 
     suspend fun resetLocalSyncState() = syncMutex.withLock {
@@ -81,7 +83,7 @@ class DriveSyncEngine(
         val currentFingerprint = accountFingerprint()
         val storedFingerprint = syncPreferences.driveV2AccountFingerprint().get()
         if (storedFingerprint.isNotBlank() && storedFingerprint != currentFingerprint) {
-            logcat(LogPriority.INFO) { "Google Drive account changed; resetting Drive v2 local sync state" }
+            logcat(LogPriority.INFO) { "Google Drive account changed; resetting local sync state" }
             resetLocalSyncStateUnlocked()
         }
         if (currentFingerprint.isNotBlank() && syncPreferences.driveV2AccountFingerprint().get() != currentFingerprint) {
@@ -94,8 +96,8 @@ class DriveSyncEngine(
         val lastPullIso = syncPreferences.driveV2LastPullTime().get().ifBlank { null }
 
         // 1. List changed files in appDataFolder (1 tiny metadata call)
-        val remoteFiles = transport.listAppDataFiles(modifiedAfterIso = lastPullIso)
-            .filter { it.name.startsWith(V2_PREFIX) }
+        val allListedFiles = transport.listAppDataFiles(modifiedAfterIso = lastPullIso)
+        val remoteFiles = allListedFiles.filter { it.name.startsWith(V2_PREFIX) }
 
         val appliedSeqs = localStore.getAppliedDeltaSeqs()
 
@@ -126,6 +128,10 @@ class DriveSyncEngine(
             emptyList()
         }
 
+        // Track whether this device already had local library data before its first-ever sync
+        // (e.g. a second device upgrading from legacy sync with offline edits).
+        val hadLocalDataBeforePull = if (lastPullIso == null) localStore.hasLocalData() else false
+
         // 3. Apply remote packets directly to SQLite (loop-safe)
         if (packets.isNotEmpty()) {
             localStore.applyRemotePackets(packets, settings, nowMs)
@@ -134,17 +140,36 @@ class DriveSyncEngine(
         // Advance pull cursor using the newest remote modifiedTime observed
         var newestModifiedIso = remoteFiles.maxOfOrNull { it.modifiedTime } ?: lastPullIso
 
-        // 4. First-time v2 bootstrap check (when no v2 files exist remotely and we've never pushed)
+        // 4. First-time bootstrap check (when no delta files exist remotely, or a joining device
+        // had pre-upgrade local data that wasn't recorded in the outbox yet).
         val nextSeq = syncPreferences.driveV2NextSeq().get() + 1L
         var pushedDelta = false
         var pushedSnapshot = false
+        var importedLegacyBackup = false
 
-        if (lastPullIso == null && remoteFiles.isEmpty()) {
-            val snapshot = localStore.exportFullSnapshot(deviceId, nextSeq, nowMs, settings)
+        if (lastPullIso == null && (remoteFiles.isEmpty() || hadLocalDataBeforePull)) {
+            if (remoteFiles.isEmpty()) {
+                // One-time read-only migration from legacy *_sync.proto.gz when no delta files exist yet.
+                // Leaves the legacy file untouched on Drive as a safe rollback backup.
+                val legacyFile = allListedFiles
+                    .filter { it.name.endsWith(LEGACY_SYNC_SUFFIX, ignoreCase = true) }
+                    .maxByOrNull { it.modifiedTime }
+                if (legacyFile != null && legacyBackupImporter != null) {
+                    logcat(LogPriority.INFO) {
+                        "Found legacy Google Drive sync file ${legacyFile.name}; importing once before bootstrapping"
+                    }
+                    val legacyBytes = transport.downloadMedia(legacyFile.id)
+                    legacyBackupImporter.invoke(legacyBytes, settings)
+                    importedLegacyBackup = true
+                }
+            }
+
+            val snapshotNowMs = maxOf(nowMs, clock())
+            val snapshot = localStore.exportFullSnapshot(deviceId, nextSeq, snapshotNowMs, settings)
             if (!snapshot.isEmpty()) {
                 val uploaded = uploadPacket(snapshot, isSnapshot = true)
                 syncPreferences.driveV2NextSeq().set(nextSeq)
-                localStore.clearOutboxUpTo(nowMs, nowMs)
+                localStore.clearOutboxUpTo(snapshotNowMs, snapshotNowMs)
                 newestModifiedIso = maxIso(newestModifiedIso, uploaded.modifiedTime)
                 pushedSnapshot = true
             }
@@ -180,7 +205,7 @@ class DriveSyncEngine(
 
         logcat(LogPriority.DEBUG) {
             "DriveSyncEngine completed: pulled=${packets.size}, pushedDelta=$pushedDelta, " +
-                "pushedSnapshot=$pushedSnapshot, compacted=$compactedCount"
+                "pushedSnapshot=$pushedSnapshot, compacted=$compactedCount, importedLegacy=$importedLegacyBackup"
         }
 
         SyncResult(
@@ -188,6 +213,7 @@ class DriveSyncEngine(
             pushedDelta = pushedDelta,
             pushedSnapshot = pushedSnapshot,
             compactedFiles = compactedCount,
+            importedLegacyBackup = importedLegacyBackup,
         )
     }
 
@@ -249,6 +275,7 @@ class DriveSyncEngine(
 
     companion object {
         const val V2_PREFIX = "v2_"
+        const val LEGACY_SYNC_SUFFIX = "_sync.proto.gz"
         const val PROP_SCHEMA = "sv"
         const val PROP_KIND = "kind"
         const val PROP_DEVICE_ID = "did"

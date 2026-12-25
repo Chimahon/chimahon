@@ -239,6 +239,14 @@ BEGIN
     WHERE id = 1;
 END;
 
+CREATE TRIGGER IF NOT EXISTS drive_sync_novels_insert
+AFTER INSERT ON novels
+WHEN new.favorite = 1 AND (SELECT is_applying_remote FROM drive_sync_state WHERE id = 1) = 0
+BEGIN
+    INSERT OR REPLACE INTO drive_sync_outbox(entity_type, local_id, op, updated_at)
+    VALUES ('novel', new._id, 'upsert', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+END;
+
 CREATE TRIGGER IF NOT EXISTS drive_sync_novels_update
 AFTER UPDATE ON novels
 WHEN (SELECT is_applying_remote FROM drive_sync_state WHERE id = 1) = 0
@@ -280,7 +288,9 @@ WHEN (SELECT is_applying_remote FROM drive_sync_state WHERE id = 1) = 0
         new.read != old.read OR
         new.bookmark != old.bookmark OR
         new.last_page_read != old.last_page_read OR
-        new.progress != old.progress
+        new.progress != old.progress OR
+        new.spine_index != old.spine_index OR
+        new.total_characters != old.total_characters
     )
 BEGIN
     INSERT OR REPLACE INTO drive_sync_outbox(entity_type, local_id, op, updated_at)
@@ -575,3 +585,31 @@ DELETE FROM drive_sync_kv;
 
 clearAllEntityTimestamps:
 DELETE FROM drive_entity_timestamps;
+
+getNovelStatById:
+SELECT * FROM novel_reading_stats
+WHERE _id = :id
+LIMIT 1;
+
+upsertNovelReadingStatsMax:
+INSERT INTO novel_reading_stats(
+    novel_id,
+    date_key,
+    characters_read,
+    reading_time,
+    min_reading_speed,
+    alt_min_reading_speed,
+    last_reading_speed,
+    max_reading_speed,
+    completed_book
+)
+VALUES (:novelId, :dateKey, :charactersRead, :readingTime, 0, 0, 0, 0, :completedBook)
+ON CONFLICT(novel_id, date_key)
+DO UPDATE SET
+    characters_read = max(characters_read, :charactersRead),
+    reading_time = max(reading_time, :readingTime),
+    completed_book = CASE
+        WHEN coalesce(completed_book, 0) != 0 OR coalesce(:completedBook, 0) != 0 THEN 1
+        ELSE completed_book
+    END
+WHERE novel_reading_stats.novel_id = :novelId AND novel_reading_stats.date_key = :dateKey;

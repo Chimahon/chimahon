@@ -7,6 +7,7 @@ import tachiyomi.core.common.preference.Preference
 import tachiyomi.core.common.preference.PreferenceStore
 import tachiyomi.domain.download.service.DownloadPreferences
 import tachiyomi.domain.library.service.LibraryPreferences
+import tachiyomi.domain.library.service.NovelLibraryPreferences
 
 /**
  * Pure, JVM-testable delta engine for Anki/Dictionary profiles, cross-device profile overrides,
@@ -48,10 +49,11 @@ object DriveSyncPreferencesAndProfiles {
         "sync_service",
         "google_drive_access_token",
         "google_drive_refresh_token",
-        // Local-ID category preferences (would point to wrong category _id on another device)
-        LibraryPreferences.DEFAULT_CATEGORY_PREF_KEY,
-        LibraryPreferences.DEFAULT_ANIME_CATEGORY_PREF_KEY,
-    ) + LibraryPreferences.categoryPreferenceKeys + DownloadPreferences.categoryPreferenceKeys
+        // Device-local UI cursor & one-time migration flags
+        "last_used_novel_category",
+        "novel_json_migrated",
+        "novel_sidecars_folded",
+    )
 
     private val EXCLUDED_PREFIXES: List<String> = listOf(
         MANGA_OVERRIDE_PREFIX,
@@ -59,6 +61,23 @@ object DriveSyncPreferencesAndProfiles {
         SOURCE_OVERRIDE_PREFIX,
         NOVEL_OVERRIDE_PREFIX,
         "drive_v2_",
+        "novel_downloaded_book_folder_",
+    )
+
+    private val NOVEL_SORT_MODE_PREFIX = "pref_novel_category_sort_mode_"
+    private val NOVEL_SORT_DESC_PREFIX = "pref_novel_category_sort_descending_"
+    private val SYNC_KEY_MARKER = "sync:"
+
+    private val CATEGORY_SET_KEYS: Set<String> =
+        LibraryPreferences.categoryPreferenceKeys + DownloadPreferences.categoryPreferenceKeys
+
+    data class CategorySyncMaps(
+        val mangaIdToSync: Map<Long, String> = emptyMap(),
+        val mangaSyncToId: Map<String, Long> = emptyMap(),
+        val animeIdToSync: Map<Long, String> = emptyMap(),
+        val animeSyncToId: Map<String, Long> = emptyMap(),
+        val novelIdToSync: Map<Long, String> = emptyMap(),
+        val novelSyncToId: Map<String, Long> = emptyMap(),
     )
 
     fun isSyncableAppPref(key: String, includePrivate: Boolean): Boolean {
@@ -285,10 +304,66 @@ object DriveSyncPreferencesAndProfiles {
     fun snapshotPrefsMap(
         allPrefs: Map<String, *>,
         predicate: (String) -> Boolean,
+        categoryMaps: CategorySyncMaps? = null,
     ): Map<String, PrefRecord> {
         val result = mutableMapOf<String, PrefRecord>()
         for ((key, value) in allPrefs) {
             if (!predicate(key)) continue
+            if (categoryMaps != null) {
+                when (key) {
+                    LibraryPreferences.DEFAULT_CATEGORY_PREF_KEY -> {
+                        val id = (value as? Int) ?: continue
+                        val wire = if (id <= 0) id.toString() else categoryMaps.mangaIdToSync[id.toLong()] ?: continue
+                        result[key] = PrefRecord("cat_int", wire)
+                        continue
+                    }
+                    LibraryPreferences.DEFAULT_ANIME_CATEGORY_PREF_KEY -> {
+                        val id = (value as? Int) ?: continue
+                        val wire = if (id <= 0) id.toString() else categoryMaps.animeIdToSync[id.toLong()] ?: continue
+                        result[key] = PrefRecord("cat_int", wire)
+                        continue
+                    }
+                    NovelLibraryPreferences.NOVEL_DEFAULT_CATEGORY_PREF_KEY -> {
+                        val id = (value as? Int) ?: continue
+                        val wire = if (id <= 0) id.toString() else categoryMaps.novelIdToSync[id.toLong()] ?: continue
+                        result[key] = PrefRecord("cat_int", wire)
+                        continue
+                    }
+                }
+                if (key in CATEGORY_SET_KEYS) {
+                    val rawSet = value as? Set<String> ?: continue
+                    val mapped = rawSet.mapNotNull { entry ->
+                        if (entry == "0") "0"
+                        else entry.toLongOrNull()?.let { categoryMaps.mangaIdToSync[it] }
+                    }.distinct().sorted()
+                    result[key] = PrefRecord("cat_set", "", mapped)
+                    continue
+                }
+                if (key.startsWith(NOVEL_SORT_MODE_PREFIX)) {
+                    val suffix = key.removePrefix(NOVEL_SORT_MODE_PREFIX)
+                    val wireKey = if (suffix == "default") {
+                        key
+                    } else {
+                        val syncId = suffix.toLongOrNull()?.let { categoryMaps.novelIdToSync[it] } ?: continue
+                        "$NOVEL_SORT_MODE_PREFIX$SYNC_KEY_MARKER$syncId"
+                    }
+                    val strVal = value as? String ?: continue
+                    result[wireKey] = PrefRecord("string", strVal)
+                    continue
+                }
+                if (key.startsWith(NOVEL_SORT_DESC_PREFIX)) {
+                    val suffix = key.removePrefix(NOVEL_SORT_DESC_PREFIX)
+                    val wireKey = if (suffix == "default") {
+                        key
+                    } else {
+                        val syncId = suffix.toLongOrNull()?.let { categoryMaps.novelIdToSync[it] } ?: continue
+                        "$NOVEL_SORT_DESC_PREFIX$SYNC_KEY_MARKER$syncId"
+                    }
+                    val boolVal = value as? Boolean ?: continue
+                    result[wireKey] = PrefRecord("bool", boolVal.toString())
+                    continue
+                }
+            }
             val rec = when (value) {
                 is Int -> PrefRecord("int", value.toString())
                 is Long -> PrefRecord("long", value.toString())
@@ -357,23 +432,41 @@ object DriveSyncPreferencesAndProfiles {
         preferenceStore: PreferenceStore,
         baselineRaw: String?,
         allowKey: (String) -> Boolean,
+        categoryMaps: CategorySyncMaps? = null,
     ): String {
         val baseline = decodePrefBaseline(baselineRaw).toMutableMap()
         val existingAll = preferenceStore.getAll()
+
+        fun resolveLocalKey(wireKey: String): String? {
+            if (categoryMaps == null) return wireKey
+            return when {
+                wireKey.startsWith("$NOVEL_SORT_MODE_PREFIX$SYNC_KEY_MARKER") -> {
+                    val syncId = wireKey.removePrefix("$NOVEL_SORT_MODE_PREFIX$SYNC_KEY_MARKER")
+                    categoryMaps.novelSyncToId[syncId]?.let { "$NOVEL_SORT_MODE_PREFIX$it" }
+                }
+                wireKey.startsWith("$NOVEL_SORT_DESC_PREFIX$SYNC_KEY_MARKER") -> {
+                    val syncId = wireKey.removePrefix("$NOVEL_SORT_DESC_PREFIX$SYNC_KEY_MARKER")
+                    categoryMaps.novelSyncToId[syncId]?.let { "$NOVEL_SORT_DESC_PREFIX$it" }
+                }
+                else -> wireKey
+            }
+        }
 
         for (op in ops) {
             if (!allowKey(op.key)) continue
             val prev = baseline[op.key]
             if (prev != null && op.updatedAt < prev.updatedAt) continue
 
+            val localKey = resolveLocalKey(op.key) ?: continue
+
             if (op.deleted) {
                 when (op.type) {
-                    "int" -> preferenceStore.getInt(op.key, 0).delete()
-                    "long" -> preferenceStore.getLong(op.key, 0L).delete()
-                    "float" -> preferenceStore.getFloat(op.key, 0f).delete()
-                    "bool" -> preferenceStore.getBoolean(op.key, false).delete()
-                    "string" -> preferenceStore.getString(op.key, "").delete()
-                    "string_set" -> preferenceStore.getStringSet(op.key, emptySet()).delete()
+                    "int", "cat_int" -> preferenceStore.getInt(localKey, 0).delete()
+                    "long" -> preferenceStore.getLong(localKey, 0L).delete()
+                    "float" -> preferenceStore.getFloat(localKey, 0f).delete()
+                    "bool" -> preferenceStore.getBoolean(localKey, false).delete()
+                    "string" -> preferenceStore.getString(localKey, "").delete()
+                    "string_set", "cat_set" -> preferenceStore.getStringSet(localKey, emptySet()).delete()
                 }
                 baseline.remove(op.key)
                 continue
@@ -381,40 +474,65 @@ object DriveSyncPreferencesAndProfiles {
 
             runCatching {
                 when (op.type) {
+                    "cat_int" -> {
+                        if (categoryMaps != null && existingAll[localKey] is Int?) {
+                            val intVal = op.value.toIntOrNull()?.takeIf { it <= 0 }
+                                ?: when (localKey) {
+                                    LibraryPreferences.DEFAULT_CATEGORY_PREF_KEY -> categoryMaps.mangaSyncToId[op.value]?.toInt()
+                                    LibraryPreferences.DEFAULT_ANIME_CATEGORY_PREF_KEY -> categoryMaps.animeSyncToId[op.value]?.toInt()
+                                    NovelLibraryPreferences.NOVEL_DEFAULT_CATEGORY_PREF_KEY -> categoryMaps.novelSyncToId[op.value]?.toInt()
+                                    else -> null
+                                }
+                            if (intVal != null) {
+                                preferenceStore.getInt(localKey, -1).set(intVal)
+                                baseline[op.key] = PrefRecord("cat_int", op.value, emptyList(), op.updatedAt)
+                            }
+                        }
+                    }
+                    "cat_set" -> {
+                        if (categoryMaps != null && existingAll[localKey] is Set<*>?) {
+                            val localIds = op.stringSet.mapNotNull { syncOrZero ->
+                                if (syncOrZero == "0") "0"
+                                else categoryMaps.mangaSyncToId[syncOrZero]?.toString()
+                            }.toSet()
+                            preferenceStore.getStringSet(localKey, emptySet()).set(localIds)
+                            baseline[op.key] = PrefRecord("cat_set", "", op.stringSet.sorted(), op.updatedAt)
+                        }
+                    }
                     "int" -> {
-                        if (existingAll[op.key] is Int?) {
-                            preferenceStore.getInt(op.key, 0).set(op.value.toInt())
+                        if (existingAll[localKey] is Int?) {
+                            preferenceStore.getInt(localKey, 0).set(op.value.toInt())
                             baseline[op.key] = PrefRecord("int", op.value, emptyList(), op.updatedAt)
                         }
                     }
                     "long" -> {
-                        if (existingAll[op.key] is Long?) {
-                            preferenceStore.getLong(op.key, 0L).set(op.value.toLong())
+                        if (existingAll[localKey] is Long?) {
+                            preferenceStore.getLong(localKey, 0L).set(op.value.toLong())
                             baseline[op.key] = PrefRecord("long", op.value, emptyList(), op.updatedAt)
                         }
                     }
                     "float" -> {
-                        if (existingAll[op.key] is Float?) {
-                            preferenceStore.getFloat(op.key, 0f).set(op.value.toFloat())
+                        if (existingAll[localKey] is Float?) {
+                            preferenceStore.getFloat(localKey, 0f).set(op.value.toFloat())
                             baseline[op.key] = PrefRecord("float", op.value, emptyList(), op.updatedAt)
                         }
                     }
                     "bool" -> {
-                        if (existingAll[op.key] is Boolean?) {
-                            preferenceStore.getBoolean(op.key, false).set(op.value.toBoolean())
+                        if (existingAll[localKey] is Boolean?) {
+                            preferenceStore.getBoolean(localKey, false).set(op.value.toBoolean())
                             baseline[op.key] = PrefRecord("bool", op.value, emptyList(), op.updatedAt)
                         }
                     }
                     "string" -> {
-                        if (existingAll[op.key] is String?) {
-                            preferenceStore.getString(op.key, "").set(op.value)
+                        if (existingAll[localKey] is String?) {
+                            preferenceStore.getString(localKey, "").set(op.value)
                             baseline[op.key] = PrefRecord("string", op.value, emptyList(), op.updatedAt)
                         }
                     }
                     "string_set" -> {
-                        if (existingAll[op.key] is Set<*>?) {
+                        if (existingAll[localKey] is Set<*>?) {
                             val sorted = op.stringSet.sorted()
-                            preferenceStore.getStringSet(op.key, emptySet()).set(sorted.toSet())
+                            preferenceStore.getStringSet(localKey, emptySet()).set(sorted.toSet())
                             baseline[op.key] = PrefRecord("string_set", "", sorted, op.updatedAt)
                         }
                     }

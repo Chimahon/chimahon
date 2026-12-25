@@ -149,10 +149,12 @@ internal class DriveSyncAuxiliaryStore(
                 putKv(KV_PROFILE_OVERRIDES, nextOverridesBaseline, nowMs)
             }
 
+            val categoryMaps = loadCategorySyncMaps()
             val appPrefBaseline = getKv(KV_APP_PREFS)
             val currentAppPrefs = DriveSyncPreferencesAndProfiles.snapshotPrefsMap(
                 allPrefs = preferenceStore.getAll(),
                 predicate = { DriveSyncPreferencesAndProfiles.isSyncableAppPref(it, settings.privateSettings) },
+                categoryMaps = categoryMaps,
             )
             val (exportedPrefs, nextAppPrefBaseline) = DriveSyncPreferencesAndProfiles.exportPreferencesDelta(
                 currentMap = currentAppPrefs,
@@ -1191,11 +1193,13 @@ internal class DriveSyncAuxiliaryStore(
 
             val allAppPrefs = packets.flatMap { it.appPreferences }
             if (allAppPrefs.isNotEmpty()) {
+                val categoryMaps = loadCategorySyncMaps()
                 val nextPrefBaseline = DriveSyncPreferencesAndProfiles.applyPreferences(
                     ops = allAppPrefs,
                     preferenceStore = preferenceStore,
                     baselineRaw = getKv(KV_APP_PREFS),
                     allowKey = { DriveSyncPreferencesAndProfiles.isSyncableAppPref(it, settings.privateSettings) },
+                    categoryMaps = categoryMaps,
                 )
                 putKv(KV_APP_PREFS, nextPrefBaseline, nowMs)
             }
@@ -1283,6 +1287,49 @@ internal class DriveSyncAuxiliaryStore(
                 AnimeStatsStorage.merge(context, remapped)
             }
         }
+    }
+
+    private suspend fun loadCategorySyncMaps(): DriveSyncPreferencesAndProfiles.CategorySyncMaps {
+        val mangaIdToSync = mutableMapOf<Long, String>()
+        val mangaSyncToId = mutableMapOf<String, Long>()
+        val novelIdToSync = mutableMapOf<Long, String>()
+        val novelSyncToId = mutableMapOf<String, Long>()
+        val animeIdToSync = mutableMapOf<Long, String>()
+        val animeSyncToId = mutableMapOf<String, Long>()
+
+        mainHandler.await {
+            drive_syncQueries.getCategorySyncByDomain("manga").executeAsList().forEach { row ->
+                val catId = row.category_id
+                if (row.deleted_at == null && catId != null) {
+                    mangaIdToSync[catId] = row.sync_id
+                    mangaSyncToId[row.sync_id] = catId
+                }
+            }
+            drive_syncQueries.getCategorySyncByDomain("novel").executeAsList().forEach { row ->
+                val catId = row.category_id
+                if (row.deleted_at == null && catId != null) {
+                    novelIdToSync[catId] = row.sync_id
+                    novelSyncToId[row.sync_id] = catId
+                }
+            }
+        }
+        animeHandler.await {
+            anime_drive_syncQueries.getAllAnimeCategorySync().executeAsList().forEach { row ->
+                val catId = row.category_id
+                if (row.deleted_at == null && catId != null) {
+                    animeIdToSync[catId] = row.sync_id
+                    animeSyncToId[row.sync_id] = catId
+                }
+            }
+        }
+        return DriveSyncPreferencesAndProfiles.CategorySyncMaps(
+            mangaIdToSync = mangaIdToSync,
+            mangaSyncToId = mangaSyncToId,
+            animeIdToSync = animeIdToSync,
+            animeSyncToId = animeSyncToId,
+            novelIdToSync = novelIdToSync,
+            novelSyncToId = novelSyncToId,
+        )
     }
 
     private suspend fun getKv(key: String): String? {

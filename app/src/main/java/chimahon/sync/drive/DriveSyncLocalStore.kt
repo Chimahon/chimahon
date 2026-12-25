@@ -6,6 +6,7 @@ import com.canopus.chimareader.data.AnkiStatsStorage
 import com.canopus.chimareader.data.MangaStats
 import com.canopus.chimareader.data.MangaStatsStorage
 import eu.kanade.domain.sync.models.SyncSettings
+import eu.kanade.tachiyomi.animesource.model.FetchType
 import eu.kanade.tachiyomi.source.model.UpdateStrategy
 import tachiyomi.data.DatabaseHandler
 import kotlinx.serialization.json.JsonObject
@@ -20,13 +21,14 @@ import java.util.UUID
 import kotlin.math.max
 
 /**
- * Local SQLite + stats bridge for Google Drive v2 delta sync.
+ * Local SQLite + stats bridge for Google Drive delta sync.
  *
  * Isolates all SQLDelight queries and topological merge rules so [DriveSyncEngine]
  * stays purely focused on transport, ordering, and compaction.
  */
 interface DriveSyncStore {
     suspend fun getAppliedDeltaSeqs(): Map<String, Long>
+    suspend fun hasLocalData(): Boolean = false
     suspend fun clearOutboxUpTo(mainMaxTs: Long, animeMaxTs: Long)
     suspend fun pruneOldTombstones(cutoffMs: Long)
     suspend fun exportDirtyDelta(
@@ -75,6 +77,17 @@ class DriveSyncLocalStore(
     override suspend fun getAppliedDeltaSeqs(): Map<String, Long> {
         return mainHandler.awaitList { drive_syncQueries.getAllAppliedDeltas() }
             .associate { it.device_id to it.last_seq }
+    }
+
+    override suspend fun hasLocalData(): Boolean {
+        val hasMain = mainHandler.await {
+            mangasQueries.getFavorites().executeAsList().isNotEmpty() ||
+                novelsQueries.getFavorites().executeAsList().isNotEmpty()
+        }
+        if (hasMain) return true
+        return animeHandler.await {
+            animesQueries.getFavorites().executeAsList().isNotEmpty()
+        }
     }
 
     suspend fun recordAppliedDelta(deviceId: String, seq: Long, nowMs: Long) {
@@ -350,6 +363,143 @@ class DriveSyncLocalStore(
                             itemUrl = ch.url,
                             lastRead = h.last_read?.time ?: 0L,
                             timeRead = h.time_read,
+                        ),
+                    )
+                }
+            }
+
+            if (settings.novels) {
+                val novelCats = novel_categoriesQueries.getNovelCategories().executeAsList()
+                val novelCatById = novelCats.associateBy { it._id }
+                val novelSyncRows = drive_syncQueries.getCategorySyncByDomain(DOMAIN_NOVEL).executeAsList()
+                val novelSyncByLocalId = novelSyncRows
+                    .filter { it.category_id != null && it.deleted_at == null }
+                    .associate { it.category_id!! to it.sync_id }
+
+                if (settings.categories && byType.containsKey("novel_category")) {
+                    novelSyncRows.forEach { row ->
+                        val live = row.category_id?.let { novelCatById[it] }
+                        novelCategories.add(
+                            DriveCategoryOp(
+                                syncId = row.sync_id,
+                                name = live?.name ?: row.name,
+                                flags = live?.flags ?: 0L,
+                                hidden = (live?.hidden ?: 0L) != 0L,
+                                updatedAt = max(row.updated_at, mainMaxTs),
+                                deletedAt = if (live == null) row.deleted_at else null,
+                            ),
+                        )
+                    }
+                }
+
+                if (settings.categories && byType.containsKey("novel_category_order")) {
+                    val orderedIds = novelCats.filter { it._id > 0L }.sortedBy { it.order }
+                        .mapNotNull { novelSyncByLocalId[it._id] }
+                    novelCategoryOrder = DriveCategoryOrderOp(
+                        orderedSyncIds = orderedIds,
+                        updatedAt = max(syncState.novel_categories_order_updated_at, mainMaxTs),
+                    )
+                }
+
+                val dirtyNovelIds = (byType["novel"].orEmpty() + byType["novel_categories_link"].orEmpty())
+                    .map { it.local_id }
+                    .distinct()
+                dirtyNovelIds.forEach { novelId ->
+                    val n = novelsQueries.getNovelById(novelId).executeAsOneOrNull() ?: return@forEach
+                    val metaTs = drive_syncQueries.getEntityTimestamp("novel", novelId, "meta")
+                        .executeAsOneOrNull() ?: max(n.last_modified_at * 1000L, mainMaxTs)
+                    val favTs = (n.favorite_modified_at ?: 0L).let { if (it > 0L) it * 1000L else metaTs }
+                    novels.add(
+                        DriveNovelOp(
+                            source = n.source,
+                            url = n.url,
+                            title = n.title,
+                            author = n.author,
+                            description = n.description,
+                            thumbnailUrl = n.thumbnail_url,
+                            favorite = n.favorite != 0L,
+                            favoriteUpdatedAt = favTs,
+                            notes = n.notes,
+                            chapterSortMode = n.chapter_sort_mode,
+                            chapterSortDescending = n.chapter_sort_descending != 0L,
+                            isLocal = n.is_local != 0L,
+                            updatedAt = max(metaTs, n.last_modified_at * 1000L),
+                            localFolder = n.local_folder,
+                            lang = n.lang,
+                            artist = n.artist,
+                            genre = n.genre,
+                            status = n.status,
+                            dateAdded = n.date_added,
+                            totalChapters = n.total_chapters,
+                        ),
+                    )
+                    if (settings.categories) {
+                        val catIds = novel_categoriesQueries.getNovelCategoriesByNovelId(n._id).executeAsList()
+                            .filter { it.id > 0L }
+                            .mapNotNull { novelSyncByLocalId[it.id] }
+                        val linkTs = drive_syncQueries.getEntityTimestamp("novel", n._id, "categories")
+                            .executeAsOneOrNull() ?: mainMaxTs
+                        novelCategoryLinks.add(DriveEntryCategoriesOp(n.source, n.url, catIds, linkTs))
+                    }
+                }
+
+                if (settings.chapters) {
+                    byType["novel_chapter"].orEmpty().forEach { entry ->
+                        val ch = novel_chaptersQueries.getChapterById(entry.local_id).executeAsOneOrNull() ?: return@forEach
+                        val n = novelsQueries.getNovelById(ch.novel_id).executeAsOneOrNull() ?: return@forEach
+                        val ts = drive_syncQueries.getEntityTimestamp("novel_chapter", ch._id, "progress")
+                            .executeAsOneOrNull() ?: max(ch.last_modified_at * 1000L, entry.updated_at)
+                        novelChapters.add(
+                            DriveNovelChapterOp(
+                                novelSource = n.source,
+                                novelUrl = n.url,
+                                url = ch.url,
+                                name = ch.name,
+                                read = ch.read != 0L,
+                                bookmark = ch.bookmark != 0L,
+                                lastPageRead = ch.last_page_read,
+                                progress = ch.progress,
+                                chapterNumber = ch.chapter_number.toFloat(),
+                                sourceOrder = ch.source_order,
+                                updatedAt = ts,
+                                spineIndex = ch.spine_index,
+                                totalCharacters = ch.total_characters,
+                            ),
+                        )
+                    }
+                }
+
+                byType["novel_highlight"].orEmpty().forEach { entry ->
+                    val hl = novel_highlightsQueries.getHighlightById(entry.local_id).executeAsOneOrNull() ?: return@forEach
+                    val n = novelsQueries.getNovelById(hl.novel_id).executeAsOneOrNull() ?: return@forEach
+                    novelHighlights.add(
+                        DriveNovelHighlightOp(
+                            novelSource = n.source,
+                            novelUrl = n.url,
+                            chapterUrl = hl.chapter_url,
+                            spine = hl.spine,
+                            begin = hl.begin,
+                            end = hl.end,
+                            text = hl.text,
+                            color = hl.color,
+                            createdAt = hl.created_at,
+                            updatedAt = max(hl.updated_at, entry.updated_at),
+                            deleted = hl.deleted != 0L,
+                        ),
+                    )
+                }
+
+                byType["novel_reading_stats"].orEmpty().forEach { entry ->
+                    val st = drive_syncQueries.getNovelStatById(entry.local_id).executeAsOneOrNull() ?: return@forEach
+                    val n = novelsQueries.getNovelById(st.novel_id).executeAsOneOrNull() ?: return@forEach
+                    novelStats.add(
+                        DriveNovelStatOp(
+                            novelSource = n.source,
+                            novelUrl = n.url,
+                            dateKey = st.date_key,
+                            charactersRead = st.characters_read,
+                            readingTime = st.reading_time.toLong(),
+                            completedBook = (st.completed_book ?: 0L) != 0L,
                         ),
                     )
                 }
@@ -691,6 +841,22 @@ class DriveSyncLocalStore(
                                 )
                             }
                     }
+                    if (settings.history) {
+                        chaptersQueries.getChaptersByMangaId(m._id, 0L, 0L, 0L).executeAsList().forEach { ch ->
+                            val h = historyQueries.getHistoryByChapterUrl(m._id, ch.url).executeAsList().firstOrNull()
+                            if (h != null && (h.last_read?.time ?: 0L) > 0L) {
+                                mangaHistory.add(
+                                    DriveHistoryOp(
+                                        parentSource = m.source,
+                                        parentUrl = m.url,
+                                        itemUrl = ch.url,
+                                        lastRead = h.last_read?.time ?: 0L,
+                                        timeRead = h.time_read,
+                                    ),
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -858,7 +1024,7 @@ class DriveSyncLocalStore(
                                 syncId = row.sync_id,
                                 name = live?.name ?: row.name,
                                 flags = live?.flags ?: 0L,
-                                hidden = false,
+                                hidden = (live?.hidden ?: 0L) != 0L,
                                 updatedAt = row.updated_at,
                                 deletedAt = if (live == null) row.deleted_at else null,
                             ),
@@ -876,6 +1042,9 @@ class DriveSyncLocalStore(
 
                 val favNovels = novelsQueries.getFavorites().executeAsList()
                 favNovels.forEach { n ->
+                    val metaTs = drive_syncQueries.getEntityTimestamp("novel", n._id, "meta")
+                        .executeAsOneOrNull() ?: (n.last_modified_at * 1000L)
+                    val favTs = (n.favorite_modified_at ?: 0L).let { if (it > 0L) it * 1000L else metaTs }
                     novels.add(
                         DriveNovelOp(
                             source = n.source,
@@ -885,41 +1054,57 @@ class DriveSyncLocalStore(
                             description = n.description,
                             thumbnailUrl = n.thumbnail_url,
                             favorite = n.favorite != 0L,
-                            favoriteUpdatedAt = n.last_modified_at,
+                            favoriteUpdatedAt = favTs,
                             notes = n.notes,
                             chapterSortMode = n.chapter_sort_mode,
                             chapterSortDescending = n.chapter_sort_descending != 0L,
                             isLocal = n.is_local != 0L,
-                            updatedAt = n.last_modified_at,
+                            updatedAt = max(metaTs, n.last_modified_at * 1000L),
+                            localFolder = n.local_folder,
+                            lang = n.lang,
+                            artist = n.artist,
+                            genre = n.genre,
+                            status = n.status,
+                            dateAdded = n.date_added,
+                            totalChapters = n.total_chapters,
                         ),
                     )
-                    val catIds = novel_categoriesQueries.getNovelCategoriesByNovelId(n._id).executeAsList()
-                        .mapNotNull { novelSyncByLocalId[it.id] }
-                    val linkTs = drive_syncQueries.getEntityTimestamp("novel", n._id, "categories")
-                        .executeAsOneOrNull() ?: n.last_modified_at
-                    novelCategoryLinks.add(DriveEntryCategoriesOp(n.source, n.url, catIds, linkTs))
+                    if (settings.categories) {
+                        val catIds = novel_categoriesQueries.getNovelCategoriesByNovelId(n._id).executeAsList()
+                            .filter { it.id > 0L }
+                            .mapNotNull { novelSyncByLocalId[it.id] }
+                        val linkTs = drive_syncQueries.getEntityTimestamp("novel", n._id, "categories")
+                            .executeAsOneOrNull() ?: max(metaTs, n.last_modified_at * 1000L)
+                        novelCategoryLinks.add(DriveEntryCategoriesOp(n.source, n.url, catIds, linkTs))
+                    }
 
-                    novel_chaptersQueries.getChaptersByNovelId(n._id).executeAsList()
-                        .filter { it.read != 0L || it.bookmark != 0L || it.last_page_read > 0L || it.progress > 0.0 }
-                        .forEach { ch ->
-                            novelChapters.add(
-                                DriveNovelChapterOp(
-                                    novelSource = n.source,
-                                    novelUrl = n.url,
-                                    url = ch.url,
-                                    name = ch.name,
-                                    read = ch.read != 0L,
-                                    bookmark = ch.bookmark != 0L,
-                                    lastPageRead = ch.last_page_read,
-                                    progress = ch.progress,
-                                    chapterNumber = ch.chapter_number.toFloat(),
-                                    sourceOrder = ch.source_order,
-                                    updatedAt = ch.last_modified_at,
-                                ),
-                            )
-                        }
+                    if (settings.chapters) {
+                        novel_chaptersQueries.getChaptersByNovelId(n._id).executeAsList()
+                            .filter { it.read != 0L || it.bookmark != 0L || it.last_page_read > 0L || it.progress > 0.0 }
+                            .forEach { ch ->
+                                val chTs = drive_syncQueries.getEntityTimestamp("novel_chapter", ch._id, "progress")
+                                    .executeAsOneOrNull() ?: (ch.last_modified_at * 1000L)
+                                novelChapters.add(
+                                    DriveNovelChapterOp(
+                                        novelSource = n.source,
+                                        novelUrl = n.url,
+                                        url = ch.url,
+                                        name = ch.name,
+                                        read = ch.read != 0L,
+                                        bookmark = ch.bookmark != 0L,
+                                        lastPageRead = ch.last_page_read,
+                                        progress = ch.progress,
+                                        chapterNumber = ch.chapter_number.toFloat(),
+                                        sourceOrder = ch.source_order,
+                                        updatedAt = max(chTs, ch.last_modified_at * 1000L),
+                                        spineIndex = ch.spine_index,
+                                        totalCharacters = ch.total_characters,
+                                    ),
+                                )
+                            }
+                    }
 
-                    novel_highlightsQueries.getHighlightsByNovelId(n._id).executeAsList().forEach { hl ->
+                    novel_highlightsQueries.getHighlightsByNovelIdIncludingDeleted(n._id).executeAsList().forEach { hl ->
                         novelHighlights.add(
                             DriveNovelHighlightOp(
                                 novelSource = n.source,
@@ -1288,6 +1473,320 @@ class DriveSyncLocalStore(
                         }
                     }
 
+                    if (settings.novels) {
+                        if (settings.categories) {
+                            packet.novelCategories.forEach { op ->
+                                val existingSync = drive_syncQueries.getCategorySyncBySyncId(DOMAIN_NOVEL, op.syncId)
+                                    .executeAsOneOrNull()
+                                if (existingSync != null && existingSync.updated_at > op.updatedAt) {
+                                    return@forEach
+                                }
+                                if (op.deletedAt != null) {
+                                    existingSync?.category_id?.let { localId ->
+                                        if (localId > 0L) novel_categoriesQueries.deleteNovelCategory(localId)
+                                    }
+                                    drive_syncQueries.upsertCategorySync(
+                                        domain = DOMAIN_NOVEL,
+                                        syncId = op.syncId,
+                                        categoryId = null,
+                                        name = op.name,
+                                        updatedAt = op.updatedAt,
+                                        deletedAt = op.deletedAt,
+                                    )
+                                } else {
+                                    val existingCatId = existingSync?.category_id
+                                        ?: novel_categoriesQueries.getNovelCategories().executeAsList()
+                                            .firstOrNull { it._id > 0L && it.name == op.name }?._id
+                                    val localCatId = if (existingCatId != null && existingCatId > 0L) {
+                                        novel_categoriesQueries.updateNovelCategory(
+                                            name = op.name,
+                                            order = null,
+                                            flags = op.flags,
+                                            hidden = if (op.hidden) 1L else 0L,
+                                            categoryId = existingCatId,
+                                        )
+                                        existingCatId
+                                    } else {
+                                        val nextOrder = (novel_categoriesQueries.getNovelCategories().executeAsList()
+                                            .maxOfOrNull { it.order } ?: -1L) + 1L
+                                        novel_categoriesQueries.insertNovelCategory(
+                                            name = op.name,
+                                            order = nextOrder,
+                                            flags = op.flags,
+                                            hidden = if (op.hidden) 1L else 0L,
+                                        )
+                                        novel_categoriesQueries.selectLastInsertedNovelCategoryId().executeAsOne()
+                                    }
+                                    drive_syncQueries.upsertCategorySync(
+                                        domain = DOMAIN_NOVEL,
+                                        syncId = op.syncId,
+                                        categoryId = localCatId,
+                                        name = op.name,
+                                        updatedAt = op.updatedAt,
+                                        deletedAt = null,
+                                    )
+                                }
+                            }
+
+                            packet.novelCategoryOrder?.let { orderOp ->
+                                val localOrderTs = drive_syncQueries.getSyncState().executeAsOne()
+                                    .novel_categories_order_updated_at
+                                if (orderOp.updatedAt >= localOrderTs && orderOp.orderedSyncIds.isNotEmpty()) {
+                                    val syncByUuid = drive_syncQueries.getCategorySyncByDomain(DOMAIN_NOVEL)
+                                        .executeAsList()
+                                        .filter { it.category_id != null && it.deleted_at == null }
+                                        .associateBy { it.sync_id }
+                                    val assigned = linkedSetOf<Long>()
+                                    var idx = 0L
+                                    orderOp.orderedSyncIds.forEach { uuid ->
+                                        val localId = syncByUuid[uuid]?.category_id ?: return@forEach
+                                        if (localId > 0L && assigned.add(localId)) {
+                                            novel_categoriesQueries.updateNovelCategory(
+                                                name = null,
+                                                order = idx++,
+                                                flags = null,
+                                                hidden = null,
+                                                categoryId = localId,
+                                            )
+                                        }
+                                    }
+                                    novel_categoriesQueries.getNovelCategories().executeAsList()
+                                        .filter { it._id > 0L && it._id !in assigned }
+                                        .forEach { cat ->
+                                            novel_categoriesQueries.updateNovelCategory(
+                                                name = null,
+                                                order = idx++,
+                                                flags = null,
+                                                hidden = null,
+                                                categoryId = cat._id,
+                                            )
+                                        }
+                                    drive_syncQueries.setNovelCategoriesOrderUpdatedAt(orderOp.updatedAt)
+                                }
+                            }
+                        }
+
+                        packet.novels.forEach { op ->
+                            val existing = novelsQueries.getNovelByUrlAndSource(op.url, op.source)
+                                .executeAsOneOrNull()
+                            if (existing == null) {
+                                novelsQueries.insert(
+                                    source = op.source,
+                                    url = op.url,
+                                    title = op.title,
+                                    artist = op.artist,
+                                    author = op.author,
+                                    description = op.description,
+                                    genre = op.genre,
+                                    status = op.status,
+                                    thumbnailUrl = op.thumbnailUrl,
+                                    favorite = if (op.favorite) 1L else 0L,
+                                    lastUpdate = 0L,
+                                    nextUpdate = 0L,
+                                    initialized = if (op.isLocal) 1L else 0L,
+                                    coverLastModified = 0L,
+                                    dateAdded = op.dateAdded,
+                                    totalChapters = op.totalChapters,
+                                    version = 0L,
+                                    notes = op.notes,
+                                    isLocal = if (op.isLocal) 1L else 0L,
+                                    localFolder = op.localFolder,
+                                    chapterSortMode = op.chapterSortMode,
+                                    chapterSortDescending = if (op.chapterSortDescending) 1L else 0L,
+                                    chapterFilterUnread = 0L,
+                                    chapterFilterBookmarked = 0L,
+                                    lang = op.lang,
+                                )
+                                val insertedId = novelsQueries.selectLastInsertedRowId().executeAsOne()
+                                drive_syncQueries.upsertEntityTimestamp("novel", insertedId, "meta", op.updatedAt)
+                            } else {
+                                val localFavTs = existing.favorite_modified_at?.times(1000L) ?: 0L
+                                val localMetaTs = drive_syncQueries.getEntityTimestamp("novel", existing._id, "meta")
+                                    .executeAsOneOrNull() ?: (existing.last_modified_at * 1000L)
+                                val existingFav = existing.favorite != 0L
+                                val newFav = if (op.favoriteUpdatedAt >= localFavTs) op.favorite else existingFav
+                                val useRemoteMeta = op.updatedAt >= localMetaTs
+                                if (newFav != existingFav || useRemoteMeta) {
+                                    novelsQueries.update(
+                                        source = null,
+                                        url = null,
+                                        title = if (useRemoteMeta && op.title.isNotBlank()) op.title else null,
+                                        artist = if (useRemoteMeta) op.artist else null,
+                                        author = if (useRemoteMeta) op.author else null,
+                                        description = if (useRemoteMeta) op.description else null,
+                                        genre = if (useRemoteMeta) op.genre else null,
+                                        status = if (useRemoteMeta && op.status != 0L) op.status else null,
+                                        thumbnailUrl = if (useRemoteMeta) op.thumbnailUrl else null,
+                                        favorite = if (newFav) 1L else 0L,
+                                        lastUpdate = null,
+                                        nextUpdate = null,
+                                        initialized = null,
+                                        coverLastModified = null,
+                                        dateAdded = null,
+                                        totalChapters = if (useRemoteMeta && op.totalChapters > existing.total_chapters) op.totalChapters else null,
+                                        fetchInterval = null,
+                                        version = null,
+                                        notes = if (useRemoteMeta) op.notes else null,
+                                        isLocal = if (useRemoteMeta) (if (op.isLocal) 1L else 0L) else null,
+                                        localFolder = if (useRemoteMeta) op.localFolder else null,
+                                        chapterSortMode = if (useRemoteMeta) op.chapterSortMode else null,
+                                        chapterSortDescending = if (useRemoteMeta) (if (op.chapterSortDescending) 1L else 0L) else null,
+                                        chapterFilterUnread = null,
+                                        chapterFilterBookmarked = null,
+                                        lang = if (useRemoteMeta) op.lang else null,
+                                        novelId = existing._id,
+                                    )
+                                    if (useRemoteMeta) {
+                                        drive_syncQueries.upsertEntityTimestamp("novel", existing._id, "meta", op.updatedAt)
+                                    }
+                                }
+                            }
+                        }
+
+                        if (settings.categories) {
+                            val syncByUuid = drive_syncQueries.getCategorySyncByDomain(DOMAIN_NOVEL)
+                                .executeAsList()
+                                .filter { it.category_id != null && it.deleted_at == null }
+                                .associateBy { it.sync_id }
+                            packet.novelCategoryLinks.forEach { linkOp ->
+                                val novel = novelsQueries.getNovelByUrlAndSource(linkOp.url, linkOp.source)
+                                    .executeAsOneOrNull() ?: return@forEach
+                                val localCatTs = drive_syncQueries.getEntityTimestamp("novel", novel._id, "categories")
+                                    .executeAsOneOrNull() ?: 0L
+                                if (linkOp.updatedAt >= localCatTs) {
+                                    val resolvedCatIds = linkOp.categorySyncIds
+                                        .mapNotNull { syncByUuid[it]?.category_id }
+                                        .distinct()
+                                    novel_categoriesQueries.deleteNovelsCategoriesByNovelId(novel._id)
+                                    resolvedCatIds.forEach { catId ->
+                                        novel_categoriesQueries.insertNovelsCategories(novel._id, catId)
+                                    }
+                                    drive_syncQueries.upsertEntityTimestamp(
+                                        "novel",
+                                        novel._id,
+                                        "categories",
+                                        linkOp.updatedAt,
+                                    )
+                                }
+                            }
+                        }
+
+                        if (settings.chapters) {
+                            packet.novelChapters.forEach { chOp ->
+                                val novel = novelsQueries.getNovelByUrlAndSource(chOp.novelUrl, chOp.novelSource)
+                                    .executeAsOneOrNull() ?: return@forEach
+                                val existing = novel_chaptersQueries.getChapterByUrlAndNovelId(chOp.url, novel._id)
+                                    .executeAsOneOrNull()
+                                if (existing == null) {
+                                    novel_chaptersQueries.insert(
+                                        novelId = novel._id,
+                                        url = chOp.url,
+                                        name = chOp.name,
+                                        scanlator = null,
+                                        read = if (chOp.read) 1L else 0L,
+                                        bookmark = if (chOp.bookmark) 1L else 0L,
+                                        lastPageRead = chOp.lastPageRead,
+                                        chapterNumber = chOp.chapterNumber.toDouble(),
+                                        sourceOrder = chOp.sourceOrder,
+                                        dateFetch = 0L,
+                                        dateUpload = 0L,
+                                        version = 0L,
+                                        progress = chOp.progress,
+                                        spineIndex = chOp.spineIndex,
+                                        totalCharacters = chOp.totalCharacters,
+                                    )
+                                    val insertedId = novel_chaptersQueries.selectLastInsertedRowId().executeAsOne()
+                                    drive_syncQueries.upsertEntityTimestamp("novel_chapter", insertedId, "progress", chOp.updatedAt)
+                                } else {
+                                    val localTs = drive_syncQueries.getEntityTimestamp("novel_chapter", existing._id, "progress")
+                                        .executeAsOneOrNull() ?: (existing.last_modified_at * 1000L)
+                                    if (chOp.updatedAt >= localTs) {
+                                        novel_chaptersQueries.update(
+                                            novelId = null,
+                                            url = null,
+                                            name = null,
+                                            scanlator = null,
+                                            read = if (chOp.read) 1L else 0L,
+                                            bookmark = if (chOp.bookmark) 1L else 0L,
+                                            lastPageRead = chOp.lastPageRead,
+                                            chapterNumber = null,
+                                            sourceOrder = null,
+                                            dateFetch = null,
+                                            dateUpload = null,
+                                            version = null,
+                                            progress = chOp.progress,
+                                            spineIndex = chOp.spineIndex,
+                                            totalCharacters = chOp.totalCharacters.takeIf { it > 0L },
+                                            chapterId = existing._id,
+                                        )
+                                        drive_syncQueries.upsertEntityTimestamp("novel_chapter", existing._id, "progress", chOp.updatedAt)
+                                    }
+                                }
+                            }
+                        }
+
+                        if (packet.novelHighlights.isNotEmpty()) {
+                            packet.novelHighlights.groupBy { it.novelSource to it.novelUrl }.forEach { (key, ops) ->
+                                val novel = novelsQueries.getNovelByUrlAndSource(key.second, key.first)
+                                    .executeAsOneOrNull() ?: return@forEach
+                                val existingByKey = novel_highlightsQueries
+                                    .getHighlightsByNovelIdIncludingDeleted(novel._id)
+                                    .executeAsList()
+                                    .associateByTo(mutableMapOf()) {
+                                        listOf<Any>(it.chapter_url, it.spine, it.begin, it.end, it.text)
+                                    }
+                                ops.forEach { op ->
+                                    val hlKey = listOf<Any>(op.chapterUrl, op.spine, op.begin, op.end, op.text)
+                                    val existing = existingByKey[hlKey]
+                                    if (existing == null) {
+                                        novel_highlightsQueries.insert(
+                                            novelId = novel._id,
+                                            chapterUrl = op.chapterUrl,
+                                            spine = op.spine,
+                                            begin = op.begin,
+                                            end = op.end,
+                                            text = op.text,
+                                            color = op.color,
+                                            createdAt = op.createdAt,
+                                            updatedAt = op.updatedAt,
+                                            version = 0L,
+                                            deleted = if (op.deleted) 1L else 0L,
+                                        )
+                                        val insertedId = novel_highlightsQueries.selectLastInsertedRowId().executeAsOne()
+                                        novel_highlightsQueries.getHighlightById(insertedId).executeAsOneOrNull()?.let {
+                                            existingByKey[hlKey] = it
+                                        }
+                                    } else if (op.updatedAt > existing.updated_at) {
+                                        novel_highlightsQueries.update(
+                                            chapterUrl = null,
+                                            spine = null,
+                                            begin = null,
+                                            end = null,
+                                            text = null,
+                                            color = op.color,
+                                            updatedAt = op.updatedAt,
+                                            version = null,
+                                            deleted = if (op.deleted) 1L else 0L,
+                                            id = existing._id,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        packet.novelStats.forEach { st ->
+                            val novel = novelsQueries.getNovelByUrlAndSource(st.novelUrl, st.novelSource)
+                                .executeAsOneOrNull() ?: return@forEach
+                            drive_syncQueries.upsertNovelReadingStatsMax(
+                                novelId = novel._id,
+                                dateKey = st.dateKey,
+                                charactersRead = st.charactersRead,
+                                readingTime = st.readingTime.toDouble(),
+                                completedBook = if (st.completedBook) 1L else null,
+                            )
+                        }
+                    }
+
                     if (packet.deviceId.isNotBlank() && packet.seq > 0L) {
                         val currentSeq = drive_syncQueries.getAppliedDeltaSeq(packet.deviceId)
                             .executeAsOneOrNull() ?: 0L
@@ -1397,7 +1896,39 @@ class DriveSyncLocalStore(
                             }
                             val existing = animesQueries.getAnimeByUrlAndSource(op.url, op.source)
                                 .executeAsOneOrNull()
-                            if (existing != null) {
+                            if (existing == null) {
+                                animesQueries.insert(
+                                    source = op.source,
+                                    url = op.url,
+                                    artist = op.artist,
+                                    author = op.author,
+                                    description = op.description,
+                                    genre = op.genre?.split(", ")?.filter { it.isNotBlank() },
+                                    title = op.title,
+                                    status = op.status,
+                                    thumbnailUrl = op.thumbnailUrl,
+                                    favorite = op.favorite,
+                                    lastUpdate = 0L,
+                                    nextUpdate = 0L,
+                                    initialized = false,
+                                    viewerFlags = op.viewerFlags,
+                                    episodeFlags = op.episodeFlags,
+                                    coverLastModified = 0L,
+                                    dateAdded = op.dateAdded,
+                                    updateStrategy = UpdateStrategy.ALWAYS_UPDATE,
+                                    calculateInterval = 0L,
+                                    version = 0L,
+                                    fetchType = FetchType.Episodes,
+                                    parentId = resolvedParentId,
+                                    seasonFlags = op.seasonFlags,
+                                    seasonNumber = op.seasonNumber,
+                                    seasonSourceOrder = op.seasonSourceOrder,
+                                    backgroundUrl = null,
+                                    backgroundLastModified = 0L,
+                                )
+                                val insertedId = animesQueries.selectLastInsertedRowId().executeAsOne()
+                                anime_drive_syncQueries.upsertAnimeEntityTimestamp("anime", insertedId, "meta", op.updatedAt)
+                            } else {
                                 val localFavTs = existing.favorite_modified_at?.times(1000L) ?: 0L
                                 val localMetaTs = anime_drive_syncQueries.getAnimeEntityTimestamp("anime", existing._id, "meta")
                                     .executeAsOneOrNull() ?: (existing.last_modified_at * 1000L)
@@ -1475,7 +2006,28 @@ class DriveSyncLocalStore(
                                 .executeAsOneOrNull() ?: return@forEach
                             val existing = episodesQueries.getEpisodeByUrlAndAnimeId(epOp.url, anime._id)
                                 .executeAsOneOrNull()
-                            if (existing != null) {
+                            if (existing == null) {
+                                episodesQueries.insert(
+                                    animeId = anime._id,
+                                    url = epOp.url,
+                                    name = epOp.name,
+                                    scanlator = epOp.scanlator,
+                                    seen = epOp.seen,
+                                    bookmark = epOp.bookmark,
+                                    lastSecondSeen = epOp.lastSecondSeen,
+                                    totalSeconds = epOp.totalSeconds,
+                                    episodeNumber = epOp.episodeNumber.toDouble(),
+                                    sourceOrder = epOp.sourceOrder,
+                                    dateFetch = epOp.dateFetch,
+                                    dateUpload = epOp.dateUpload,
+                                    version = 0L,
+                                    summary = null,
+                                    previewUrl = null,
+                                    fillermark = epOp.fillermark,
+                                )
+                                val insertedId = episodesQueries.selectLastInsertedRowId().executeAsOne()
+                                anime_drive_syncQueries.upsertAnimeEntityTimestamp("episode", insertedId, "progress", epOp.updatedAt)
+                            } else {
                                 val localTs = anime_drive_syncQueries.getAnimeEntityTimestamp("episode", existing._id, "progress")
                                     .executeAsOneOrNull() ?: (existing.last_modified_at * 1000L)
                                 if (epOp.updatedAt >= localTs) {

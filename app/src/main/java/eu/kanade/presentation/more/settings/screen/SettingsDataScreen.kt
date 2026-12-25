@@ -894,18 +894,13 @@ object SettingsDataScreen : SearchableSettings {
             ),
             Preference.PreferenceItem.TextPreference(
                 title = "Sign out of Google Drive",
-                subtitle = "Clears Google Drive tokens and resets local delta sync state",
+                subtitle = "Clears Google Drive tokens and resets local sync state",
                 onClick = {
                     scope.launch {
                         driveSyncEngine.signOutGoogleDrive()
                         context.toast("Signed out of Google Drive")
                     }
                 },
-            ),
-            Preference.PreferenceItem.SwitchPreference(
-                preference = syncPreferences.driveV2Enabled(),
-                title = "Fast Delta Sync (Beta)",
-                subtitle = "Sync only incremental changes via Drive appDataFolder instead of full .bk backups",
             ),
             getGoogleDrivePurge(syncPreferences),
         )
@@ -915,7 +910,6 @@ object SettingsDataScreen : SearchableSettings {
     private fun getGoogleDrivePurge(syncPreferences: SyncPreferences): Preference.PreferenceItem.TextPreference {
         val scope = rememberCoroutineScope()
         val context = LocalContext.current
-        val googleDriveSync = remember { GoogleDriveSyncService(context) }
         val driveSyncEngine = Injekt.get<chimahon.sync.drive.DriveSyncEngine>()
         var showPurgeDialog by remember { mutableStateOf(false) }
 
@@ -924,48 +918,23 @@ object SettingsDataScreen : SearchableSettings {
                 onConfirm = {
                     showPurgeDialog = false
                     scope.launch {
-                        if (syncPreferences.driveV2Enabled().get()) {
-                            runCatching { driveSyncEngine.purgeRemoteAndResetLocal() }
-                                .onSuccess { deleted ->
-                                    context.toast(
-                                        if (deleted > 0) {
-                                            "Purged $deleted Drive v2 sync files and reset local sync state"
-                                        } else {
-                                            "No Drive v2 sync files found; local sync state reset"
-                                        },
-                                        duration = 5000,
-                                    )
-                                }
-                                .onFailure {
-                                    context.toast(
-                                        SYMR.strings.google_drive_sync_data_purge_error,
-                                        duration = 10000,
-                                    )
-                                }
-                            return@launch
-                        }
-                        val result = googleDriveSync.deleteSyncDataFromGoogleDrive()
-                        if (result == GoogleDriveSyncService.DeleteSyncDataStatus.SUCCESS) {
-                            driveSyncEngine.resetLocalSyncState()
-                        }
-                        when (result) {
-                            GoogleDriveSyncService.DeleteSyncDataStatus.NOT_INITIALIZED -> context.toast(
-                                SYMR.strings.google_drive_not_signed_in,
-                                duration = 5000,
-                            )
-                            GoogleDriveSyncService.DeleteSyncDataStatus.NO_FILES -> context.toast(
-                                SYMR.strings.google_drive_sync_data_not_found,
-                                duration = 5000,
-                            )
-                            GoogleDriveSyncService.DeleteSyncDataStatus.SUCCESS -> context.toast(
-                                SYMR.strings.google_drive_sync_data_purged,
-                                duration = 5000,
-                            )
-                            GoogleDriveSyncService.DeleteSyncDataStatus.ERROR -> context.toast(
-                                SYMR.strings.google_drive_sync_data_purge_error,
-                                duration = 10000,
-                            )
-                        }
+                        runCatching { driveSyncEngine.purgeRemoteAndResetLocal() }
+                            .onSuccess { deleted ->
+                                context.toast(
+                                    if (deleted > 0) {
+                                        "Purged $deleted sync files and reset local sync state"
+                                    } else {
+                                        "No sync files found; local sync state reset"
+                                    },
+                                    duration = 5000,
+                                )
+                            }
+                            .onFailure {
+                                context.toast(
+                                    SYMR.strings.google_drive_sync_data_purge_error,
+                                    duration = 10000,
+                                )
+                            }
                     }
                 },
                 onDismissRequest = { showPurgeDialog = false },

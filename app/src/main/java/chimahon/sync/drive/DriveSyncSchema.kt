@@ -287,6 +287,13 @@ data class DriveNovelOp(
     @ProtoNumber(11) val chapterSortDescending: Boolean = false,
     @ProtoNumber(12) val isLocal: Boolean = false,
     @ProtoNumber(13) val updatedAt: Long = 0L,
+    @ProtoNumber(14) val localFolder: String? = null,
+    @ProtoNumber(15) val lang: String? = null,
+    @ProtoNumber(16) val artist: String? = null,
+    @ProtoNumber(17) val genre: String? = null,
+    @ProtoNumber(18) val status: Long = 0L,
+    @ProtoNumber(19) val dateAdded: Long = 0L,
+    @ProtoNumber(20) val totalChapters: Long = 0L,
 )
 
 @Serializable
@@ -302,6 +309,8 @@ data class DriveNovelChapterOp(
     @ProtoNumber(9) val chapterNumber: Float = -1f,
     @ProtoNumber(10) val sourceOrder: Long = 0L,
     @ProtoNumber(11) val updatedAt: Long = 0L,
+    @ProtoNumber(12) val spineIndex: Long = 0L,
+    @ProtoNumber(13) val totalCharacters: Long = 0L,
 )
 
 @Serializable
