@@ -13,6 +13,20 @@ import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.ByteArrayOutputStream
 
+enum class OcrMedia(val key: String, val label: String) {
+    MANGA("manga", "Manga"),
+    SCREEN("screen", "Screen lookup"),
+    CAMERA("camera", "Camera and gallery"),
+    VIDEO("video", "Video subtitles"),
+    NOVEL("novel", "Novel images"),
+}
+
+internal fun resolveOcrEngine(global: String, override: String, explicit: OcrEngineType? = null): OcrEngineType {
+    if (explicit != null) return explicit
+    val selected = override.takeIf { it == "cloud" || it == "local" || it == "paddle" } ?: global
+    return OcrEngineType.fromPreference(selected)
+}
+
 enum class OcrEngineType {
     CLOUD,
     LOCAL,
@@ -34,9 +48,10 @@ suspend fun recognizePage(
     bytes: ByteArray,
     language: OcrLanguage,
     engineType: OcrEngineType? = null,
+    media: OcrMedia = OcrMedia.MANGA,
 ): List<OcrResult> {
     val dictPrefs = Injekt.get<eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences>()
-    val resolvedEngineType = engineType ?: OcrEngineType.fromPreference(dictPrefs.ocrEngine().get())
+    val resolvedEngineType = dictPrefs.resolvedOcrEngine(media, engineType)
 
     if (resolvedEngineType == OcrEngineType.LOCAL) {
         val localOcrBridge = Injekt.get<LocalOcrBridge>()
@@ -109,9 +124,10 @@ suspend fun recognizePage(
     bitmap: Bitmap,
     language: OcrLanguage,
     engineType: OcrEngineType? = null,
+    media: OcrMedia = OcrMedia.MANGA,
 ): List<OcrResult> {
     val dictPrefs = Injekt.get<eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences>()
-    val resolvedEngineType = engineType ?: OcrEngineType.fromPreference(dictPrefs.ocrEngine().get())
+    val resolvedEngineType = dictPrefs.resolvedOcrEngine(media, engineType)
 
     if (resolvedEngineType == OcrEngineType.LOCAL) {
         val localOcrBridge = Injekt.get<LocalOcrBridge>()

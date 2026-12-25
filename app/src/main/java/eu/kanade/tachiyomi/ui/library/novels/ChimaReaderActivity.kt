@@ -50,6 +50,7 @@ import eu.kanade.tachiyomi.core.security.SecurityPreferences
 import eu.kanade.tachiyomi.data.cache.CoverCache
 import eu.kanade.tachiyomi.data.connections.discord.DiscordRPCService
 import eu.kanade.tachiyomi.data.connections.discord.NovelData
+import eu.kanade.tachiyomi.data.ocr.OcrMedia
 import eu.kanade.tachiyomi.data.ocr.recognizePage
 import eu.kanade.tachiyomi.ui.base.delegate.SecureActivityDelegate
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryNativeWarmup
@@ -388,7 +389,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
             it.bcp47.equals(profileLanguage, ignoreCase = true) ||
                 profileLanguage.startsWith("${it.bcp47}-", ignoreCase = true)
         } ?: language
-        return recognizePage(bitmap, resolvedLanguage)
+        return recognizePage(bitmap, resolvedLanguage, media = OcrMedia.NOVEL)
     }
 
     override fun onImageOcrLookupRequested(

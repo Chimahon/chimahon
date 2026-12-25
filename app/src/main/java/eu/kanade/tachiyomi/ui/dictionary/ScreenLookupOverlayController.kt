@@ -68,6 +68,7 @@ import chimahon.ocr.OcrLanguage
 import chimahon.ocr.history.ScreenOcrHistoryEntry
 import chimahon.ocr.history.ScreenOcrHistoryPopup
 import chimahon.ocr.history.ScreenOcrHistorySwipe
+import eu.kanade.tachiyomi.data.ocr.OcrMedia
 import eu.kanade.tachiyomi.data.ocr.recognizePage
 import eu.kanade.tachiyomi.ui.reader.viewer.OcrLookupPopup
 import eu.kanade.tachiyomi.ui.reader.viewer.OcrTextBlock
@@ -449,7 +450,7 @@ internal fun ScreenLookupOverlay(
 
         runCatching {
             withContext(Dispatchers.Default) {
-                recognizePage(screenshot, language)
+                recognizePage(screenshot, language, media = OcrMedia.SCREEN)
                     .toScreenLookupBlocks(language.bcp47)
             }
         }.onSuccess {
