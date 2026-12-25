@@ -448,6 +448,8 @@ dependencies {
     implementation(libs.stringSimilarity)
 
     // Tests
+    androidTestImplementation(androidx.test.ext)
+    androidTestImplementation("androidx.test:runner:1.7.0")
     testImplementation(libs.bundles.test)
     testRuntimeOnly(libs.junit.platform.launcher)
 

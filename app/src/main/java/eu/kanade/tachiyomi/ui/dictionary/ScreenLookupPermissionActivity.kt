@@ -31,15 +31,28 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.core.content.getSystemService
+import androidx.lifecycle.lifecycleScope
 import eu.kanade.presentation.theme.TachiyomiTheme
+import eu.kanade.tachiyomi.R
+import eu.kanade.tachiyomi.data.ocr.ModelDownloader
 import eu.kanade.tachiyomi.ui.base.activity.BaseActivity
 import eu.kanade.tachiyomi.util.view.setComposeContent
-import tachiyomi.core.common.i18n.stringResource as contextStringResource
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.i18n.stringResource
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.get
+import tachiyomi.core.common.i18n.stringResource as contextStringResource
 
 class ScreenLookupPermissionActivity : BaseActivity() {
 
+    companion object {
+        const val LIVE = "live_reading"
+    }
+
+    private val live get() = intent.getBooleanExtra(LIVE, false)
     private var returnedFromOverlaySettings = false
     private var projectionRequested = false
 
@@ -48,7 +61,7 @@ class ScreenLookupPermissionActivity : BaseActivity() {
     ) { result ->
         val data = result.data
         if (result.resultCode == Activity.RESULT_OK && data != null) {
-            ScreenLookupService.start(this, result.resultCode, data)
+            ScreenLookupService.start(this, result.resultCode, data, live)
             moveTaskToBack(true)
         } else {
             Toast.makeText(this, this.contextStringResource(MR.strings.screen_lookup_capture_denied), Toast.LENGTH_SHORT).show()
@@ -105,6 +118,43 @@ class ScreenLookupPermissionActivity : BaseActivity() {
 
     private fun requestProjection() {
         if (projectionRequested) return
+        if (!live) return launchProjection()
+        projectionRequested = true
+        // Recovery can wait behind a running model install. Never block the UI.
+        lifecycleScope.launch {
+            val installed = withContext(Dispatchers.IO) { Injekt.get<ModelDownloader>().isPaddleDownloaded }
+            if (!isFinishing && !isDestroyed) confirmLiveCapture(installed)
+        }
+    }
+
+    private fun confirmLiveCapture(installed: Boolean) {
+        if (!installed) {
+            android.app.AlertDialog.Builder(this)
+                .setTitle(R.string.live_reading_title)
+                .setMessage(R.string.live_models_required)
+                .setPositiveButton(android.R.string.ok) { _, _ -> finish() }
+                .setOnCancelListener { finish() }
+                .show()
+            return
+        }
+        val connected = LiveTouchService.connected != null
+        android.app.AlertDialog.Builder(this)
+            .setTitle(R.string.live_reading_title)
+            .setMessage(R.string.live_reading_disclosure)
+            .setPositiveButton(if (connected) R.string.live_start else R.string.live_enable) { _, _ ->
+                if (connected) {
+                    launchProjection()
+                } else {
+                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    finish()
+                }
+            }
+            .setNegativeButton(android.R.string.cancel) { _, _ -> finish() }
+            .setOnCancelListener { finish() }
+            .show()
+    }
+
+    private fun launchProjection() {
         projectionRequested = true
         val mediaProjectionManager = getSystemService<MediaProjectionManager>()
         if (mediaProjectionManager == null) {
@@ -117,7 +167,10 @@ class ScreenLookupPermissionActivity : BaseActivity() {
 
     private fun MediaProjectionManager.createScreenLookupCaptureIntent(): Intent {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            createScreenCaptureIntent(MediaProjectionConfig.createConfigForUserChoice())
+            createScreenCaptureIntent(
+                if (live) MediaProjectionConfig.createConfigForDefaultDisplay()
+                else MediaProjectionConfig.createConfigForUserChoice(),
+            )
         } else {
             createScreenCaptureIntent()
         }

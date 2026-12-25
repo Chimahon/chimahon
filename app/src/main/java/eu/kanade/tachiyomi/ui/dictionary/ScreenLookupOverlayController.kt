@@ -13,7 +13,9 @@ import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
@@ -77,6 +79,7 @@ import eu.kanade.tachiyomi.ui.reader.viewer.orderedFullText
 import eu.kanade.tachiyomi.ui.reader.viewer.toOrderedOffset
 import eu.kanade.tachiyomi.util.system.toast
 import eu.kanade.tachiyomi.util.view.setComposeContent
+import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -88,7 +91,6 @@ import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.util.collectAsState
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
-import kotlin.math.abs
 import tachiyomi.core.common.i18n.stringResource as contextStringResource
 
 private const val HISTORY_SWIPE_THRESHOLD_DP = 48
@@ -101,6 +103,8 @@ private class HistoryPage(
 )
 
 private sealed interface OverlayContent {
+    class Live(val match: LiveMatch) : OverlayContent
+
     class Lookup(
         val screenshot: Bitmap,
         val onOcrCompleted: ((List<OcrTextBlock>) -> Unit)?,
@@ -146,6 +150,8 @@ internal class ScreenLookupOverlayController(
         nextScreenshot: Bitmap,
         onOcrCompleted: ((List<OcrTextBlock>) -> Unit)? = null,
     ): Boolean = showContent(OverlayContent.Lookup(nextScreenshot, onOcrCompleted))
+
+    fun showLive(match: LiveMatch) = showContent(OverlayContent.Live(match))
 
     fun showHistory(
         entries: List<ScreenOcrHistoryEntry>,
@@ -338,6 +344,38 @@ private fun OverlayContentHost(
     gridState: LazyGridState,
 ) {
     when (val content = contentState.value) {
+        is OverlayContent.Live -> {
+            val match = content.match
+            val box = match.box
+            Box(Modifier.fillMaxSize()) {
+                Box(
+                    Modifier.fillMaxSize().clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onClose,
+                    ),
+                )
+                OcrLookupPopup(
+                    lookupString = extractOcrLookupString(match.line, match.offset),
+                    fullText = match.line,
+                    charOffset = match.offset,
+                    onDismiss = onClose,
+                    repository = remember { Injekt.get<DictionaryRepository>() },
+                    anchorX = box.left.toFloat(),
+                    anchorY = box.top.toFloat(),
+                    anchorWidth = box.width().toFloat(),
+                    anchorHeight = box.height().toFloat(),
+                    isVertical = match.crop.vertical,
+                    miningContext = { match.miningContext },
+                    activeProfile = activeProfile,
+                    type = "screen",
+                    onRequestScreenshot = if (activeProfile.ankiCropMode == "no_screenshot") null else {
+                        { match.screenshot(activeProfile.ankiCropPreset) }
+                    },
+                    usePopup = false,
+                )
+            }
+        }
         is OverlayContent.Lookup -> {
             DisposableEffect(content) {
                 onDispose { content.screenshot.recycleIfNeeded() }
@@ -707,5 +745,34 @@ internal fun ScreenLookupOverlay(
                 )
             }
         }
+    }
+}
+
+/** Only mining materializes pixels. Never export a later application's frame. */
+private fun LiveMatch.screenshot(presetKey: String): Bitmap? = synchronized(frame) {
+    if (frame.generation != generation) return null
+    val preset = chimahon.ocr.CropPresets.aspectByKey(presetKey)
+    val source = frame.pixels.duplicate()
+    val bounds = if (preset != null) {
+        anchorBounds(
+            frame.width, frame.height, crop.left.toFloat(), crop.top.toFloat(),
+            crop.width.toFloat(), crop.height.toFloat(), preset.x, preset.y,
+        )
+    } else {
+        android.graphics.Rect(0, 0, frame.width, frame.height)
+    }
+    val pixels = if (preset == null) source else {
+        val packed = java.nio.ByteBuffer.allocateDirect(bounds.width() * bounds.height() * 4)
+        for (row in bounds.top until bounds.bottom) {
+            val offset = (row * frame.width + bounds.left) * 4
+            source.limit(offset + bounds.width() * 4)
+            source.position(offset)
+            packed.put(source)
+        }
+        packed.flip()
+        packed
+    }
+    Bitmap.createBitmap(bounds.width(), bounds.height(), Bitmap.Config.ARGB_8888).apply {
+        copyPixelsFromBuffer(pixels)
     }
 }

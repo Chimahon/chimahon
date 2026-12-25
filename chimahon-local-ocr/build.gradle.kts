@@ -51,6 +51,9 @@ dependencies {
 
     implementation(compose.foundation)
     implementation(compose.material3.core)
+
+    testImplementation(libs.bundles.test)
+    testRuntimeOnly(libs.junit.platform.launcher)
 }
 
 val cleanNative = providers.gradleProperty("chimahon.cleanNative").orNull.toBoolean() ||

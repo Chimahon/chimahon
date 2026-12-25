@@ -140,6 +140,7 @@ object SettingsOcrScreen : SearchableSettings {
         var cacheSizeText by remember { mutableStateOf<String?>(null) }
         var isClearingCache by remember { mutableStateOf(false) }
 
+        val models = getOcrModelsGroup()
         return listOf(
             // 1. Engine
             Preference.PreferenceGroup(
@@ -180,7 +181,37 @@ object SettingsOcrScreen : SearchableSettings {
                 ),
             ),
 
-            getOcrModelsGroup(),
+            models.group,
+
+            Preference.PreferenceGroup(
+                title = "Live Reading",
+                preferenceItems = buildList {
+                    add(models.paddle.copy(title = "Manage Paddle OCR models"))
+                    add(
+                        Preference.PreferenceItem.ListPreference(
+                            preference = dictionaryPreferences.liveDetail(),
+                            entries = mapOf(736 to "Balanced (736 px)", 960 to "High detail (960 px)").toPersistentMap(),
+                            title = "Scan detail",
+                        ),
+                    )
+                    add(
+                        Preference.PreferenceItem.SwitchPreference(
+                            preference = dictionaryPreferences.liveFurigana(),
+                            title = "Filter furigana",
+                            subtitle = "Skip small reading guides beside longer lines.",
+                        ),
+                    )
+                    if (android.os.Build.VERSION.SDK_INT >= 33) {
+                        add(
+                            Preference.PreferenceItem.SwitchPreference(
+                                preference = dictionaryPreferences.liveDrag(),
+                                title = "Live drag and pinch on text",
+                                subtitle = "Uses Android touch exploration while reading. This can change the Chrome and WebView interface.",
+                            ),
+                        )
+                    }
+                }.toPersistentList(),
+            ),
 
             // 2. OCR Boxes
             Preference.PreferenceGroup(
