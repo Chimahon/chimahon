@@ -1,5 +1,6 @@
 package android.webkit;
 
+import desktopand.webkit.NativeWebViewBridge;
 import java.net.HttpCookie;
 import java.net.URI;
 import java.util.ArrayList;
@@ -52,6 +53,16 @@ public final class CookieManager {
     }
 
     public void setCookie(String url, String value, ValueCallback<Boolean> callback) {
+        boolean ok = putLocalCookie(url, value, true);
+        if (callback != null) callback.onReceiveValue(ok);
+    }
+
+    /** Called by NativeWebViewBridge when importing cookies from WebView2 without looping back. */
+    public void importFromNative(String url, String value) {
+        putLocalCookie(url, value, false);
+    }
+
+    private boolean putLocalCookie(String url, String value, boolean pushToNative) {
         boolean ok = false;
         try {
             if (acceptCookies && url != null && value != null) {
@@ -71,12 +82,21 @@ public final class CookieManager {
                             && eq(c.getPath(), cookie.getPath()));
                         if (cookie.getMaxAge() != 0) list.add(cookie);
                     }
+                    if (pushToNative && cookie.getDomain() != null) {
+                        NativeWebViewBridge.setCookie(
+                                cookie.getName(),
+                                cookie.getValue(),
+                                cookie.getDomain(),
+                                cookie.getPath(),
+                                cookie.getSecure(),
+                                cookie.isHttpOnly());
+                    }
                     ok = true;
                 }
             }
         } catch (RuntimeException ignored) {
         }
-        if (callback != null) callback.onReceiveValue(ok);
+        return ok;
     }
 
     public String getCookie(String url) {
@@ -111,6 +131,7 @@ public final class CookieManager {
 
     public void removeAllCookies(ValueCallback<Boolean> callback) {
         cookies.clear();
+        NativeWebViewBridge.removeAllCookies();
         if (callback != null) callback.onReceiveValue(true);
     }
 

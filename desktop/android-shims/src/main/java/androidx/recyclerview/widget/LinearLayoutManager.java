@@ -176,10 +176,19 @@ public class LinearLayoutManager extends RecyclerView.LayoutManager {
     }
 
     private void relayout(RecyclerView.Recycler recycler, RecyclerView.State state) {
-        relayout(recycler, state, false);
+        relayout(recycler, state, false, RecyclerView.NO_POSITION, 0);
     }
 
     private void relayout(RecyclerView.Recycler recycler, RecyclerView.State state, boolean preserveAnchor) {
+        relayout(recycler, state, preserveAnchor, RecyclerView.NO_POSITION, 0);
+    }
+
+    private void relayout(
+            RecyclerView.Recycler recycler,
+            RecyclerView.State state,
+            boolean preserveAnchor,
+            int explicitAnchorPos,
+            int explicitAnchorTop) {
         if (mRecyclerView == null || mRecyclerView.getAdapter() == null) return;
         int viewport = mOrientation == VERTICAL ? mRecyclerView.getHeight() : mRecyclerView.getWidth();
         int width = mRecyclerView.getWidth();
@@ -206,6 +215,9 @@ public class LinearLayoutManager extends RecyclerView.LayoutManager {
             anchorTop = mPendingScrollOffset;
             mPendingScrollPosition = RecyclerView.NO_POSITION;
             mPendingScrollOffset = 0;
+        } else if (explicitAnchorPos != RecyclerView.NO_POSITION) {
+            anchorPos = explicitAnchorPos;
+            anchorTop = explicitAnchorTop;
         } else if (preserveAnchor) {
             int firstVisible = findFirstVisibleItemPosition();
             if (firstVisible != RecyclerView.NO_POSITION) {
@@ -256,13 +268,20 @@ public class LinearLayoutManager extends RecyclerView.LayoutManager {
                 }
                 continue;
             }
+            boolean newlyAttached = false;
             if (holder == null) {
                 holder = recycler.getViewForPosition(p);
                 mRecyclerView.attachHolder(holder);
+                newlyAttached = true;
             }
-            int h = measureItemHeight(holder);
-            if (h <= 0) h = estH;
-            mHeightCache.put(p, h);
+            int h;
+            if (newlyAttached || cached == null || cached <= 0 || holder.itemView.isLayoutRequested()) {
+                h = measureItemHeight(holder);
+                if (h <= 0) h = estH;
+                mHeightCache.put(p, h);
+            } else {
+                h = cached;
+            }
             starts[i] = acc;
             heights[i] = h;
             acc += h;
@@ -319,12 +338,19 @@ public class LinearLayoutManager extends RecyclerView.LayoutManager {
     @Override
     public int scrollVerticallyBy(int dy, RecyclerView.Recycler recycler, RecyclerView.State state) {
         if (mOrientation != VERTICAL) return 0;
+        int anchorPos = findFirstVisibleItemPosition();
+        int anchorTop = 0;
+        if (anchorPos != RecyclerView.NO_POSITION) {
+            RecyclerView.ViewHolder ah = findAttached(anchorPos);
+            if (ah != null) anchorTop = ah.itemView.getTop();
+            else anchorPos = RecyclerView.NO_POSITION;
+        }
         int max = getMaxScrollOffset();
         int newOffset = Math.max(0, Math.min(max, mScrollOffset + dy));
         int consumed = newOffset - mScrollOffset;
         if (consumed != 0) {
             mScrollOffset = newOffset;
-            relayout(recycler, state);
+            relayout(recycler, state, false, anchorPos, anchorTop - consumed);
             if (mRecyclerView != null) mRecyclerView.invalidate();
         }
         return consumed;
@@ -333,12 +359,19 @@ public class LinearLayoutManager extends RecyclerView.LayoutManager {
     @Override
     public int scrollHorizontallyBy(int dx, RecyclerView.Recycler recycler, RecyclerView.State state) {
         if (mOrientation != HORIZONTAL) return 0;
+        int anchorPos = findFirstVisibleItemPosition();
+        int anchorLeft = 0;
+        if (anchorPos != RecyclerView.NO_POSITION) {
+            RecyclerView.ViewHolder ah = findAttached(anchorPos);
+            if (ah != null) anchorLeft = ah.itemView.getLeft();
+            else anchorPos = RecyclerView.NO_POSITION;
+        }
         int max = getMaxScrollOffset();
         int newOffset = Math.max(0, Math.min(max, mScrollOffset + dx));
         int consumed = newOffset - mScrollOffset;
         if (consumed != 0) {
             mScrollOffset = newOffset;
-            relayout(recycler, state);
+            relayout(recycler, state, false, anchorPos, anchorLeft - consumed);
             if (mRecyclerView != null) mRecyclerView.invalidate();
         }
         return consumed;

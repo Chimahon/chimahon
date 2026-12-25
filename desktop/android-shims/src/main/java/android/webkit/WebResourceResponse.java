@@ -34,4 +34,12 @@ public class WebResourceResponse {
     public String getReasonPhrase() { return reasonPhrase; }
     public Map<String, String> getResponseHeaders() { return responseHeaders; }
     public InputStream getData() { return data; }
+    public void setData(InputStream data) { this.data = data; }
+    public void setMimeType(String mimeType) { this.mimeType = mimeType; }
+    public void setEncoding(String encoding) { this.encoding = encoding; }
+    public void setStatusCodeAndReasonPhrase(int statusCode, String reasonPhrase) {
+        this.statusCode = statusCode;
+        this.reasonPhrase = reasonPhrase;
+    }
+    public void setResponseHeaders(Map<String, String> headers) { this.responseHeaders = headers; }
 }

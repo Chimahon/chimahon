@@ -13,7 +13,11 @@ public class WebSettings {
     public static final int MIXED_CONTENT_NEVER_ALLOW = 1;
     public static final int MIXED_CONTENT_COMPATIBILITY_MODE = 2;
 
-    private String userAgent = "Mihon/0.19.0";
+    private static final String DEFAULT_UA =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+    private String userAgent = DEFAULT_UA;
+    private java.util.function.Consumer<String> userAgentListener;
     private boolean javaScriptEnabled;
     private boolean domStorageEnabled;
     private boolean databaseEnabled;
@@ -23,6 +27,12 @@ public class WebSettings {
     private boolean builtInZoomControls;
     private boolean displayZoomControls = true;
     private boolean loadsImagesAutomatically = true;
+    private boolean blockNetworkImage;
+    private boolean blockNetworkLoads;
+    private boolean jsCanOpenWindows;
+    private String defaultTextEncoding = "UTF-8";
+    private boolean saveFormData = true;
+    private int textZoom = 100;
     private boolean allowFileAccess = true;
     private boolean allowContentAccess = true;
     private boolean allowFileAccessFromFileURLs;
@@ -34,11 +44,20 @@ public class WebSettings {
     private int mixedContentMode = MIXED_CONTENT_NEVER_ALLOW;
 
     public static String getDefaultUserAgent(Context context) {
-        return "Mihon/0.19.0";
+        return DEFAULT_UA;
+    }
+
+    public void setUserAgentListener(java.util.function.Consumer<String> listener) {
+        this.userAgentListener = listener;
+        if (listener != null && userAgent != null) listener.accept(userAgent);
     }
 
     public String getUserAgentString() { return userAgent; }
-    public void setUserAgentString(String ua) { if (ua != null) this.userAgent = ua; }
+    public void setUserAgentString(String ua) {
+        this.userAgent = (ua == null || ua.isEmpty()) ? DEFAULT_UA : ua;
+        java.util.function.Consumer<String> l = this.userAgentListener;
+        if (l != null) l.accept(this.userAgent);
+    }
     public void setJavaScriptEnabled(boolean flag) { this.javaScriptEnabled = flag; }
     public boolean getJavaScriptEnabled() { return javaScriptEnabled; }
     public void setDomStorageEnabled(boolean flag) { this.domStorageEnabled = flag; }
@@ -56,6 +75,21 @@ public class WebSettings {
     public boolean getDisplayZoomControls() { return displayZoomControls; }
     public void setLoadsImagesAutomatically(boolean flag) { this.loadsImagesAutomatically = flag; }
     public boolean getLoadsImagesAutomatically() { return loadsImagesAutomatically; }
+    public void setBlockNetworkImage(boolean flag) { this.blockNetworkImage = flag; }
+    public boolean getBlockNetworkImage() { return blockNetworkImage; }
+    public void setBlockNetworkLoads(boolean flag) { this.blockNetworkLoads = flag; }
+    public boolean getBlockNetworkLoads() { return blockNetworkLoads; }
+    public void setJavaScriptCanOpenWindowsAutomatically(boolean flag) { this.jsCanOpenWindows = flag; }
+    public boolean getJavaScriptCanOpenWindowsAutomatically() { return jsCanOpenWindows; }
+    public void setDefaultTextEncodingName(String encoding) { if (encoding != null) this.defaultTextEncoding = encoding; }
+    public String getDefaultTextEncodingName() { return defaultTextEncoding; }
+    public void setSaveFormData(boolean save) { this.saveFormData = save; }
+    public boolean getSaveFormData() { return saveFormData; }
+    public void setGeolocationEnabled(boolean flag) { }
+    public void setNeedInitialFocus(boolean flag) { }
+    public void setOffscreenPreRaster(boolean enabled) { }
+    public void setTextZoom(int textZoom) { this.textZoom = textZoom; }
+    public int getTextZoom() { return textZoom; }
     public void setAllowFileAccess(boolean allow) { this.allowFileAccess = allow; }
     public boolean getAllowFileAccess() { return allowFileAccess; }
     public void setAllowContentAccess(boolean allow) { this.allowContentAccess = allow; }

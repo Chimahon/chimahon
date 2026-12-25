@@ -52,6 +52,14 @@ public final class VelocityTracker {
         if (samples.size() < 2) return;
         Sample last = samples.get(samples.size() - 1);
         Sample first = samples.get(0);
+        for (int i = samples.size() - 2; i >= 0; i--) {
+            Sample s = samples.get(i);
+            if (last.time - s.time <= 120) {
+                first = s;
+            } else {
+                break;
+            }
+        }
         long dt = last.time - first.time;
         if (dt <= 0) return;
         float scale = units / (float) dt;
