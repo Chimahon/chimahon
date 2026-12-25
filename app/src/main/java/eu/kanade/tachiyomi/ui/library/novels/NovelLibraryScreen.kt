@@ -1,5 +1,7 @@
 package eu.kanade.tachiyomi.ui.library.novels
 
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import android.net.Uri
 import android.util.Log
 import androidx.activity.compose.BackHandler
@@ -1020,6 +1022,7 @@ fun NovelLibraryContent(
                 } else if (displayMode == LibraryDisplayMode.List) {
                     NovelLibraryList(
                         items = items,
+                        sortKey = state.categorySortOverrides[category.id] ?: (state.sortMode to state.sortDescending),
                         state = state,
                         screenModel = screenModel,
                         onClickBook = onClickBook,
@@ -1029,6 +1032,7 @@ fun NovelLibraryContent(
                 } else {
                     NovelLibraryGrid(
                         items = items,
+                        sortKey = state.categorySortOverrides[category.id] ?: (state.sortMode to state.sortDescending),
                         displayMode = displayMode,
                         columns = columns,
                         state = state,
@@ -1082,6 +1086,7 @@ private fun NovelLibraryEmptyPage(
 @Composable
 private fun NovelLibraryList(
     items: List<NovelLibraryItem>,
+    sortKey: Pair<NovelLibraryScreenModel.SortMode, Boolean>,
     state: NovelLibraryScreenModel.State,
     screenModel: NovelLibraryScreenModel,
     onClickBook: (NovelLibraryItem) -> Unit,
@@ -1097,7 +1102,17 @@ private fun NovelLibraryList(
     val showProgressBadge by screenModel.progressBadge().collectAsState()
     val showContinueButton by screenModel.showContinueReadingButton().collectAsState()
 
+    val listState = rememberLazyListState()
+    var lastSort by remember { mutableStateOf(sortKey) }
+    LaunchedEffect(sortKey) {
+        if (sortKey != lastSort) {
+            lastSort = sortKey
+            listState.scrollToItem(0)
+        }
+    }
+
     FastScrollLazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = contentPadding.calculateBottomPadding()) + PaddingValues(vertical = 8.dp),
     ) {
@@ -1205,6 +1220,7 @@ private fun NovelLibraryList(
 @Composable
 private fun NovelLibraryGrid(
     items: List<NovelLibraryItem>,
+    sortKey: Pair<NovelLibraryScreenModel.SortMode, Boolean>,
     displayMode: LibraryDisplayMode,
     columns: Int,
     state: NovelLibraryScreenModel.State,
@@ -1222,7 +1238,17 @@ private fun NovelLibraryGrid(
     val showProgressBadge by screenModel.progressBadge().collectAsState()
     val showContinueButton by screenModel.showContinueReadingButton().collectAsState()
 
+    val gridState = rememberLazyGridState()
+    var lastSort by remember { mutableStateOf(sortKey) }
+    LaunchedEffect(sortKey) {
+        if (sortKey != lastSort) {
+            lastSort = sortKey
+            gridState.scrollToItem(0)
+        }
+    }
+
     FastScrollLazyVerticalGrid(
+        state = gridState,
         modifier = Modifier.fillMaxSize(),
         columns = if (columns == 0) GridCells.Adaptive(128.dp) else GridCells.Fixed(columns),
         contentPadding = PaddingValues(bottom = contentPadding.calculateBottomPadding()) + PaddingValues(8.dp),
