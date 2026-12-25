@@ -4,11 +4,11 @@
 //
 // Byte-order note: the portable renderer writes RGBA byte order into the
 // locked buffer (matching AndroidBitmap RGBA_8888 memory layout), while
-// Java ARGB ints are 0xAARRGGBB values. Lock therefore swaps R/B channels
-// into the renderer buffer and unlock swaps them back before setPixels,
-// which keeps opaque pixels exact (the common case for dictionary cards).
+// Java ARGB ints are 0xAARRGGBB values. The buffer is premultiplied as well,
+// unlike the ints of getPixels/setPixels. Lock and unlock convert both.
 #include "android/bitmap.h"
 
+#include <algorithm>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
@@ -41,6 +41,22 @@ BitmapApi &api(JNIEnv *env) {
 
 uint32_t swap_rb(uint32_t v) {
     return (v & 0xFF00FF00u) | ((v & 0x00FF0000u) >> 16) | ((v & 0x000000FFu) << 16);
+}
+
+template <typename Convert>
+uint32_t map_colors(uint32_t v, Convert convert) {
+    return (v & 0xFF000000u) | (convert((v >> 16) & 255) << 16) | (convert((v >> 8) & 255) << 8) | convert(v & 255);
+}
+
+uint32_t premultiply(uint32_t v) {
+    const uint32_t a = v >> 24;
+    return map_colors(v, [a](uint32_t c) { return (c * a + 127) / 255; });
+}
+
+uint32_t unpremultiply(uint32_t v) {
+    const uint32_t a = v >> 24;
+    if (a == 0) return 0;
+    return map_colors(v, [a](uint32_t c) { return std::min(255u, (c * 255 + a / 2) / a); });
 }
 
 struct Locked {
@@ -115,7 +131,7 @@ extern "C" int32_t AndroidBitmap_lockPixels(JNIEnv *env, jobject bitmap, void **
     }
     const size_t count = static_cast<size_t>(locked->width) * locked->height;
     for (size_t i = 0; i < count; ++i) {
-        locked->elements[i] = static_cast<jint>(swap_rb(static_cast<uint32_t>(locked->elements[i])));
+        locked->elements[i] = static_cast<jint>(swap_rb(premultiply(static_cast<uint32_t>(locked->elements[i]))));
     }
     *addr = locked->elements;
     std::lock_guard<std::mutex> lock(registry_mutex());
@@ -137,7 +153,7 @@ extern "C" int32_t AndroidBitmap_unlockPixels(JNIEnv *env, jobject bitmap) {
     const bool have_api = ensure_api(env, a);
     const size_t count = static_cast<size_t>(locked->width) * locked->height;
     for (size_t i = 0; i < count; ++i) {
-        locked->elements[i] = static_cast<jint>(swap_rb(static_cast<uint32_t>(locked->elements[i])));
+        locked->elements[i] = static_cast<jint>(unpremultiply(swap_rb(static_cast<uint32_t>(locked->elements[i]))));
     }
     env->ReleaseIntArrayElements(locked->array, locked->elements, 0);
     if (have_api) {
