@@ -389,7 +389,7 @@ private fun buildCard(card: TermCard, cssMap: Map<String, ParsedCss>,
     layout: NativeGlossaryLayoutContext, profile: AnkiProfile,
     cardCss: ParsedCss, chromeStyle: NativeChromeStyle, cardOptions: NativeCardOptions,
     resolveTitle: (String) -> String): BuiltCard {
-    val customOpen = customOpenDictionaryNames(card, profile)
+    val customOpen = customOpenDictionaryNames(card, profile, resolveTitle)
     val groups = ArrayList<GlossaryPresentation>(card.dictGroups.size)
     for ((groupIndex, group) in card.dictGroups.withIndex()) {
         val expanded = dictionaryInitiallyExpanded(group, groupIndex, profile.dictionaryCollapseMode, customOpen)

@@ -121,6 +121,63 @@ data class AnkiProfile(
     fun dictionaryCategoryMap(): Map<String, DictionaryCategory> =
         dictionaryCategories.mapValues { (_, value) -> DictionaryCategory.fromStorageValue(value) }
 
+    /**
+     * Returns a copy of this profile with all references to any name in [oldNames]
+     * migrated to [newName] (order, enabled set, collapse display modes, categories,
+     * and `{single-glossary-...}` / `{single-frequency-...}` Anki markers).
+     */
+    fun renameDictionary(oldNames: Collection<String>, newName: String): AnkiProfile {
+        val cleanOld = oldNames.filter { it.isNotBlank() && it != newName }.distinct()
+        if (cleanOld.isEmpty() || newName.isBlank()) return this
+
+        val newOrder = dictionaryOrder
+            .map { if (it in cleanOld) newName else it }
+            .distinct()
+
+        val newEnabled = if (enabledDictionaries.any { it in cleanOld }) {
+            enabledDictionaries.mapTo(linkedSetOf()) { if (it in cleanOld) newName else it }
+        } else {
+            enabledDictionaries
+        }
+
+        val newDisplayModes = dictionaryDisplayModes.toMutableMap()
+        for (old in cleanOld) {
+            val mode = newDisplayModes.remove(old)
+            if (mode != null && newName !in newDisplayModes) {
+                newDisplayModes[newName] = mode
+            }
+        }
+
+        val newCategories = dictionaryCategories.toMutableMap()
+        for (old in cleanOld) {
+            val cat = newCategories.remove(old)
+            if (cat != null && newName !in newCategories) {
+                newCategories[newName] = cat
+            }
+        }
+
+        var newFieldMap = ankiFieldMap
+        for (old in cleanOld) {
+            val escapedOld = Regex.escape(old)
+            val glossaryRegex = Regex("""\{single-glossary-$escapedOld((?:-(?:brief|first|plain|no-dictionary))*)\}""")
+            newFieldMap = glossaryRegex.replace(newFieldMap) { m ->
+                "{single-glossary-$newName${m.groupValues[1]}}"
+            }
+            val freqRegex = Regex("""\{(single-frequency(?:-number)?)-$escapedOld\}""")
+            newFieldMap = freqRegex.replace(newFieldMap) { m ->
+                "{${m.groupValues[1]}-$newName}"
+            }
+        }
+
+        return copy(
+            dictionaryOrder = newOrder,
+            enabledDictionaries = newEnabled,
+            dictionaryDisplayModes = newDisplayModes,
+            dictionaryCategories = newCategories,
+            ankiFieldMap = newFieldMap,
+        )
+    }
+
     fun ankiFieldOverwriteMode(fieldName: String): AnkiFieldOverwriteMode =
         AnkiFieldOverwriteMode.fromStorageValue(ankiFieldOverwriteModes[fieldName])
 

@@ -46,6 +46,7 @@ object DictionaryCommitter {
         dictionariesDir: File,
         folderName: String,
         types: List<DictionaryType>,
+        replacesFolderName: String? = null,
     ): Report {
         require(folderName.isNotBlank() && '/' !in folderName && '\\' !in folderName) {
             "Unusable dictionary folder name '$folderName'"
@@ -67,6 +68,19 @@ object DictionaryCommitter {
                 Log.i(TAG, "Removed duplicate copy of '$folderName' from ${type.dirName}/")
             } else {
                 Log.w(TAG, "Could not remove duplicate copy at ${copy.absolutePath}")
+            }
+        }
+
+        if (!replacesFolderName.isNullOrBlank() && replacesFolderName != folderName) {
+            for (type in DictionaryType.all) {
+                val oldCopy = File(File(dictionariesDir, type.dirName), replacesFolderName)
+                if (!oldCopy.isDirectory) continue
+                if (oldCopy.deleteRecursively()) {
+                    removedDuplicates += oldCopy
+                    Log.i(TAG, "Removed replaced dictionary folder '$replacesFolderName' from ${type.dirName}/")
+                } else {
+                    Log.w(TAG, "Could not remove replaced folder at ${oldCopy.absolutePath}")
+                }
             }
         }
 

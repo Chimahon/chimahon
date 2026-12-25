@@ -1273,12 +1273,35 @@ internal fun dictionaryInitiallyExpanded(group: DictionaryGroup, index: Int, mod
         else -> false
     }
 
-internal fun customOpenDictionaryNames(card: TermCard, profile: AnkiProfile): Set<String> {
+private val DICT_REVISION_SUFFIX_REGEX =
+    Regex("""\s*(?:\[[^]]+]|\(\d{4}[-/.]\d{2}[-/.]\d{2}[^)]*\)|\d{4}[-/.]\d{2}[-/.]\d{2})\s*$""")
+
+private fun normalizeDictNameForCollapse(name: String): String =
+    name.trim().replace(DICT_REVISION_SUFFIX_REGEX, "").lowercase()
+
+internal fun customOpenDictionaryNames(
+    card: TermCard,
+    profile: AnkiProfile,
+    resolveTitle: (String) -> String = { it },
+): Set<String> {
     if (profile.dictionaryCollapseMode != AnkiProfile.DICTIONARY_COLLAPSE_CUSTOM) return emptySet()
+    val modesByExact = LinkedHashMap<String, String>()
+    val modesByNormalized = LinkedHashMap<String, String>()
+    for ((dirName, mode) in profile.dictionaryDisplayModes) {
+        modesByExact.putIfAbsent(dirName, mode)
+        modesByNormalized.putIfAbsent(normalizeDictNameForCollapse(dirName), mode)
+        val resolved = resolveTitle(dirName).takeIf { it.isNotBlank() && it != dirName }
+        if (resolved != null) {
+            modesByExact.putIfAbsent(resolved, mode)
+            modesByNormalized.putIfAbsent(normalizeDictNameForCollapse(resolved), mode)
+        }
+    }
     val open = mutableSetOf<String>()
     var contentOpened = false
     for (group in card.dictGroups) {
-        val mode = profile.dictionaryDisplayModes[group.dictName] ?: "fallback"
+        val mode = modesByExact[group.dictName]
+            ?: modesByNormalized[normalizeDictNameForCollapse(group.dictName)]
+            ?: "fallback"
         if (mode == "always_collapsed") continue
         if (mode == "always_expanded" || !contentOpened) { open.add(group.dictName); contentOpened = true }
     }

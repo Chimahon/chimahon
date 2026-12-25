@@ -3284,10 +3284,16 @@ object SettingsDictionaryScreen : SearchableSettings {
                                             onClick = { onToggleMarker("{${Marker.SINGLE_GLOSSARY}-all}") },
                                             compact = true,
                                         )
+                                        val pickerContext = LocalContext.current
                                         visibleDictionaryNames.forEach { dictName ->
+                                            val displayTitle = remember(dictName) {
+                                                getDictionaryTitle(pickerContext, dictName)
+                                            }
+                                            // Yomitan parity: single-glossary uses the real dictionary
+                                            // name, while custom display names are purely UI labels.
                                             val markerText = "{${Marker.SINGLE_GLOSSARY}-$dictName}"
                                             MarkerPickerRow(
-                                                label = dictName,
+                                                label = displayTitle,
                                                 markerText = markerText,
                                                 selected = fieldValue.contains(markerText),
                                                 onClick = { onToggleMarker(markerText) },

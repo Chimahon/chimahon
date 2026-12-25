@@ -143,14 +143,36 @@ class DictionaryUpdateJob(context: Context, workerParams: WorkerParameters) :
                 return@withContext UpdateResult(false, null, null)
             }
 
-            val oldRevision = readCurrentRevision(dictionariesDir, dictName)
+            val oldIndex = findDictionaryFolder(dictionariesDir, dictName)?.let(::readDictionaryIndex)
+            val oldRevision = oldIndex?.revision
+            val oldTitle = oldIndex?.title?.takeIf { it.isNotBlank() }
 
-            // One folder, with every kind it serves recorded inside it, replaced by renaming the
-            // folder that is there so a failed update leaves the old dictionary usable.
-            val report = DictionaryCommitter.commit(importedSubdir, dictionariesDir, dictName, types)
+            // Commit under the new imported folder name (matching index.json title,
+            // HoshiReader / Yomitan parity) and remove the old folder only after
+            // the replacement is safely in place.
+            val targetFolderName = importedSubdir.name
+                .takeIf { it.isNotBlank() && '/' !in it && '\\' !in it }
+                ?: dictName
+            val report = DictionaryCommitter.commit(
+                importedDir = importedSubdir,
+                dictionariesDir = dictionariesDir,
+                folderName = targetFolderName,
+                types = types,
+                replacesFolderName = dictName,
+            )
             eu.kanade.tachiyomi.ui.dictionary.invalidateDictionaryTitle(dictName)
+            eu.kanade.tachiyomi.ui.dictionary.invalidateDictionaryTitle(targetFolderName)
             Injekt.get<chimahon.DictionaryRepository>().invalidateSession()
-            val newRevision = readDictionaryIndex(report.writtenDir)?.revision
+            val newIndex = readDictionaryIndex(report.writtenDir)
+            val newRevision = newIndex?.revision
+            val newTitle = newIndex?.title?.takeIf { it.isNotBlank() }
+                ?: hoshiResult.title.takeIf { it.isNotBlank() }
+                ?: targetFolderName
+            val oldNames = setOfNotNull(dictName, oldTitle).filter { it != targetFolderName }
+            if (oldNames.isNotEmpty()) {
+                prefs.renameDisplayName(dictName, targetFolderName)
+                prefs.profileStore.renameDictionary(oldNames = oldNames, newName = targetFolderName)
+            }
 
             val resolvedName = if (hoshiResult.title.isNotBlank()) hoshiResult.title else dictName
             Log.d(
