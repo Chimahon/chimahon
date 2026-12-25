@@ -70,19 +70,34 @@ class DriveSyncEngine(
         syncPreferences.driveV2NextSeq().set(0L)
         syncPreferences.googleDriveAccessTokenExpiresAt().set(0L)
         syncPreferences.driveV2AccountFingerprint().set("")
+        // Rotate deviceId whenever seq resets to 0 so other devices never ignore
+        // new seq=1,2,... packets under their previously recorded drive_applied_deltas.
+        syncPreferences.rotateUniqueDeviceID()
     }
 
-    private fun accountFingerprint(): String {
-        val refreshToken = syncPreferences.googleDriveRefreshToken().get()
-        if (refreshToken.isBlank()) return ""
-        val digest = MessageDigest.getInstance("SHA-256").digest(refreshToken.toByteArray(Charsets.UTF_8))
-        return digest.joinToString("") { "%02x".format(it) }
+    private suspend fun resolveAccountFingerprint(): String {
+        val accountId = try {
+            transport.getAccountId()
+        } catch (e: Exception) {
+            logcat(LogPriority.WARN, e) { "Could not fetch Drive account permissionId; skipping account change check" }
+            null
+        }
+        if (!accountId.isNullOrBlank()) {
+            val digest = MessageDigest.getInstance("SHA-256").digest(accountId.toByteArray(Charsets.UTF_8))
+            return "pid:" + digest.joinToString("") { "%02x".format(it) }
+        }
+        return ""
     }
 
     suspend fun sync(): SyncResult = syncMutex.withLock {
-        val currentFingerprint = accountFingerprint()
+        val currentFingerprint = resolveAccountFingerprint()
         val storedFingerprint = syncPreferences.driveV2AccountFingerprint().get()
-        if (storedFingerprint.isNotBlank() && storedFingerprint != currentFingerprint) {
+        // Only treat as an account switch when both stored and current are permissionId-based
+        // fingerprints (migrating from legacy refresh-token hashes does not wipe local state).
+        if (currentFingerprint.isNotBlank() &&
+            storedFingerprint.startsWith("pid:") &&
+            storedFingerprint != currentFingerprint
+        ) {
             logcat(LogPriority.INFO) { "Google Drive account changed; resetting local sync state" }
             resetLocalSyncStateUnlocked()
         }
@@ -137,8 +152,12 @@ class DriveSyncEngine(
             localStore.applyRemotePackets(packets, settings, nowMs)
         }
 
-        // Advance pull cursor using the newest remote modifiedTime observed
-        var newestModifiedIso = remoteFiles.maxOfOrNull { it.modifiedTime } ?: lastPullIso
+        // Advance pull cursor ONLY from listed remote files (minus a 5-second safety
+        // overlap so concurrent remote uploads in the same second are never skipped;
+        // drive_applied_deltas deduplicates already-applied files with 0 downloads).
+        // Never advance lastPullTime to our own upload's modifiedTime.
+        val newestRemoteModifiedIso = remoteFiles.maxOfOrNull { it.modifiedTime }
+        val nextPullIso = newestRemoteModifiedIso?.let { subtractSecondsIso(it, PULL_OVERLAP_SECONDS) } ?: lastPullIso
 
         // 4. First-time bootstrap check (when no delta files exist remotely, or a joining device
         // had pre-upgrade local data that wasn't recorded in the outbox yet).
@@ -147,6 +166,7 @@ class DriveSyncEngine(
         var pushedSnapshot = false
         var importedLegacyBackup = false
 
+        var bootstrapUploadModifiedIso: String? = null
         if (lastPullIso == null && (remoteFiles.isEmpty() || hadLocalDataBeforePull)) {
             if (remoteFiles.isEmpty()) {
                 // One-time read-only migration from legacy *_sync.proto.gz when no delta files exist yet.
@@ -165,41 +185,49 @@ class DriveSyncEngine(
             }
 
             val snapshotNowMs = maxOf(nowMs, clock())
-            val snapshot = localStore.exportFullSnapshot(deviceId, nextSeq, snapshotNowMs, settings)
-            if (!snapshot.isEmpty()) {
-                val uploaded = uploadPacket(snapshot, isSnapshot = true)
+            val exportedSnap = localStore.exportFullSnapshot(deviceId, nextSeq, snapshotNowMs, settings)
+            if (!exportedSnap.packet.isEmpty()) {
+                val uploaded = uploadPacket(exportedSnap.packet, isSnapshot = true)
+                bootstrapUploadModifiedIso = uploaded.modifiedTime
                 syncPreferences.driveV2NextSeq().set(nextSeq)
-                localStore.clearOutboxUpTo(snapshotNowMs, snapshotNowMs)
-                newestModifiedIso = maxIso(newestModifiedIso, uploaded.modifiedTime)
+                localStore.commitSyncKv(exportedSnap.pendingKvUpdates, snapshotNowMs)
+                localStore.clearOutboxUpToSeq(exportedSnap.mainMaxOutboxSeq, exportedSnap.animeMaxOutboxSeq)
                 pushedSnapshot = true
             }
         } else {
             // Normal incremental push from outbox
             val exported = localStore.exportDirtyDelta(deviceId, nextSeq, nowMs, settings)
             if (!exported.packet.isEmpty()) {
-                val uploaded = uploadPacket(exported.packet, isSnapshot = false)
+                uploadPacket(exported.packet, isSnapshot = false)
                 syncPreferences.driveV2NextSeq().set(nextSeq)
-                localStore.clearOutboxUpTo(exported.mainMaxOutboxTs, exported.animeMaxOutboxTs)
-                newestModifiedIso = maxIso(newestModifiedIso, uploaded.modifiedTime)
+                localStore.commitSyncKv(exported.pendingKvUpdates, nowMs)
+                localStore.clearOutboxUpToSeq(exported.mainMaxOutboxSeq, exported.animeMaxOutboxSeq)
                 pushedDelta = true
             }
         }
 
-        // 5. Periodic compaction when delta files accumulate
+        // 5. Periodic compaction when delta files accumulate (only when all sync
+        // domains are enabled so a partial-sync device never deletes another device's
+        // deltas for domains omitted from its snapshot).
         var compactedCount = 0
-        val shouldCheckCompact = (pushedDelta || packets.isNotEmpty()) && (
-            compactionCheckInterval <= 1L ||
-                nextSeq % compactionCheckInterval == 0L ||
-                remoteFiles.size >= compactionThreshold
-            )
+        val shouldCheckCompact = allDomainsEnabled(settings) &&
+            (pushedDelta || packets.isNotEmpty()) && (
+                compactionCheckInterval <= 1L ||
+                    nextSeq % compactionCheckInterval == 0L ||
+                    remoteFiles.size >= compactionThreshold
+                )
         if (shouldCheckCompact) {
-            val compactOutcome = maybeCompact(deviceId, settings, nowMs)
-            compactedCount = compactOutcome.first
-            newestModifiedIso = maxIso(newestModifiedIso, compactOutcome.second)
+            compactedCount = maybeCompact(deviceId, settings, nowMs)
         }
 
-        if (!newestModifiedIso.isNullOrBlank()) {
-            syncPreferences.driveV2LastPullTime().set(newestModifiedIso)
+        // If this was a bootstrap push on an empty Drive, seed lastPullTime from Drive's
+        // server modifiedTime (minus overlap) rather than the local device clock so clock
+        // skew cannot skip concurrent uploads from other devices.
+        val finalPullIso = nextPullIso
+            ?: bootstrapUploadModifiedIso?.let { subtractSecondsIso(it, PULL_OVERLAP_SECONDS) }
+            ?: if (pushedSnapshot) formatIsoUtc(nowMs - PULL_OVERLAP_SECONDS * 1000L) else null
+        if (!finalPullIso.isNullOrBlank()) {
+            syncPreferences.driveV2LastPullTime().set(finalPullIso)
         }
         syncPreferences.lastSyncTimestamp().set(nowMs)
 
@@ -221,19 +249,20 @@ class DriveSyncEngine(
         deviceId: String,
         settings: eu.kanade.domain.sync.models.SyncSettings,
         nowMs: Long,
-    ): Pair<Int, String?> {
+    ): Int {
         val allV2Files = transport.listAppDataFiles(modifiedAfterIso = null)
             .filter { it.name.startsWith(V2_PREFIX) }
         val deltaFiles = allV2Files.filter { it.appProperties[PROP_KIND] == KIND_DELTA }
-        if (deltaFiles.size < compactionThreshold) return 0 to null
+        if (deltaFiles.size < compactionThreshold) return 0
 
         // Prune tombstones older than 90 days before snapshotting
         localStore.pruneOldTombstones(nowMs - TOMBSTONE_TTL_MS)
 
         val compactSeq = syncPreferences.driveV2NextSeq().get() + 1L
-        val snapshot = localStore.exportFullSnapshot(deviceId, compactSeq, nowMs, settings)
-        val uploadedSnap = uploadPacket(snapshot, isSnapshot = true)
+        val exportedSnap = localStore.exportFullSnapshot(deviceId, compactSeq, nowMs, settings)
+        val uploadedSnap = uploadPacket(exportedSnap.packet, isSnapshot = true)
         syncPreferences.driveV2NextSeq().set(compactSeq)
+        localStore.commitSyncKv(exportedSnap.pendingKvUpdates, nowMs)
 
         // Only delete files that are our own or already applied locally — never drop an unapplied remote delta
         val appliedSeqs = localStore.getAppliedDeltaSeqs()
@@ -250,7 +279,35 @@ class DriveSyncEngine(
         if (toDelete.isNotEmpty()) {
             transport.batchDelete(toDelete)
         }
-        return toDelete.size to uploadedSnap.modifiedTime
+        return toDelete.size
+    }
+
+    private fun allDomainsEnabled(s: eu.kanade.domain.sync.models.SyncSettings): Boolean {
+        return s.libraryEntries &&
+            s.categories &&
+            s.chapters &&
+            s.tracking &&
+            s.history &&
+            s.appSettings &&
+            s.extensionStores &&
+            s.sourceSettings &&
+            s.customInfo &&
+            s.readEntries &&
+            s.savedSearchesFeeds &&
+            s.novels &&
+            s.animeEntries
+    }
+
+    private fun subtractSecondsIso(iso: String, seconds: Long): String {
+        return try {
+            java.time.Instant.parse(iso).minusSeconds(seconds).toString()
+        } catch (_: Exception) {
+            iso
+        }
+    }
+
+    private fun formatIsoUtc(epochMs: Long): String {
+        return java.time.Instant.ofEpochMilli(epochMs.coerceAtLeast(0L)).toString()
     }
 
     private suspend fun uploadPacket(packet: DriveDeltaPacket, isSnapshot: Boolean): DriveFileMeta {
@@ -285,6 +342,7 @@ class DriveSyncEngine(
         const val KIND_SNAP = "snap"
 
         const val COMPACTION_THRESHOLD = 40
+        private const val PULL_OVERLAP_SECONDS = 5L
         private const val TOMBSTONE_TTL_MS = 90L * 24L * 60L * 60L * 1000L
     }
 }

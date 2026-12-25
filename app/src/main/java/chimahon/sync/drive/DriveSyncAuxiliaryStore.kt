@@ -70,6 +70,7 @@ internal class DriveSyncAuxiliaryStore(
         val flatMetadatas: List<DriveFlatMetadataOp> = emptyList(),
         val mergedAnimes: List<DriveMergedEntryOp> = emptyList(),
         val novelHistory: List<DriveHistoryOp> = emptyList(),
+        val pendingKvUpdates: Map<String, String> = emptyMap(),
     )
 
     suspend fun exportAuxiliary(
@@ -85,6 +86,7 @@ internal class DriveSyncAuxiliaryStore(
         dirtyMergedAnimeIds: Set<Long> = emptySet(),
         dirtyNovelHistoryChapterIds: Set<Long> = emptySet(),
     ): AuxiliaryExport {
+        val pendingKv = mutableMapOf<String, String>()
         val mangaKeyMap = mutableMapOf<Long, Pair<Long, String>>()
         val animeKeyMap = mutableMapOf<Long, Pair<Long, String>>()
 
@@ -132,7 +134,7 @@ internal class DriveSyncAuxiliaryStore(
             )
             ankiProfilesOp = exportedProfiles
             if (nextProfilesBaseline != profilesBaseline) {
-                putKv(KV_ANKI_PROFILES, nextProfilesBaseline, nowMs)
+                pendingKv[KV_ANKI_PROFILES] = nextProfilesBaseline
             }
 
             val overridesBaseline = getKv(KV_PROFILE_OVERRIDES)
@@ -146,7 +148,7 @@ internal class DriveSyncAuxiliaryStore(
             )
             profileOverrideOps = exportedOverrides
             if (nextOverridesBaseline != overridesBaseline) {
-                putKv(KV_PROFILE_OVERRIDES, nextOverridesBaseline, nowMs)
+                pendingKv[KV_PROFILE_OVERRIDES] = nextOverridesBaseline
             }
 
             val categoryMaps = loadCategorySyncMaps()
@@ -164,7 +166,7 @@ internal class DriveSyncAuxiliaryStore(
             )
             appPrefOps = exportedPrefs
             if (nextAppPrefBaseline != appPrefBaseline) {
-                putKv(KV_APP_PREFS, nextAppPrefBaseline, nowMs)
+                pendingKv[KV_APP_PREFS] = nextAppPrefBaseline
             }
         }
 
@@ -195,15 +197,25 @@ internal class DriveSyncAuxiliaryStore(
                 }
             }
             if (baselineChanged) {
-                putKv(KV_SOURCE_PREFS, json.encodeToString(baselineMap), nowMs)
+                pendingKv[KV_SOURCE_PREFS] = json.encodeToString(baselineMap)
             }
         }
 
-        // 3. Manga & Anime Tracking
+        // 3. Manga & Anime Tracking (with deletion tombstones via KV baseline)
         val mangaTracks = mutableListOf<DriveTrackOp>()
         val animeTracks = mutableListOf<DriveTrackOp>()
         if (settings.tracking) {
+            val prevMangaTrackKeys = decodeStringMap(getKv(KV_MANGA_TRACK_KEYS)).toMutableMap()
+            val curMangaTrackKeys = mutableSetOf<String>()
+            val dirtyMangaParentKeys = mutableSetOf<String>()
             mainHandler.await {
+                if (!fullSnapshot && dirtyMangaTrackIds.isNotEmpty()) {
+                    dirtyMangaTrackIds.forEach { mid ->
+                        mangasQueries.getMangaById(mid).executeAsOneOrNull()?.let { m ->
+                            dirtyMangaParentKeys.add("${m.source}|${m.url}")
+                        }
+                    }
+                }
                 val trackRows = if (fullSnapshot) {
                     manga_syncQueries.getTracks().executeAsList()
                 } else if (dirtyMangaTrackIds.isNotEmpty()) {
@@ -213,6 +225,7 @@ internal class DriveSyncAuxiliaryStore(
                 }
                 trackRows.forEach { t ->
                     val m = mangasQueries.getMangaById(t.manga_id).executeAsOneOrNull() ?: return@forEach
+                    curMangaTrackKeys.add("${m.source}|${m.url}|${t.sync_id}")
                     mangaTracks.add(
                         DriveTrackOp(
                             parentSource = m.source,
@@ -234,7 +247,48 @@ internal class DriveSyncAuxiliaryStore(
                     )
                 }
             }
+            if (fullSnapshot || dirtyMangaTrackIds.isNotEmpty()) {
+                val nextMangaTrackKeys = if (fullSnapshot) {
+                    curMangaTrackKeys.associateWith { "" }
+                } else {
+                    val m = prevMangaTrackKeys.toMutableMap()
+                    val removed = m.keys.filter { k ->
+                        val parentKey = k.substringBeforeLast('|')
+                        parentKey in dirtyMangaParentKeys && k !in curMangaTrackKeys
+                    }
+                    removed.forEach { k ->
+                        m.remove(k)
+                        parseTrackKey(k)?.let { (src, url, sid) ->
+                            mangaTracks.add(
+                                DriveTrackOp(
+                                    parentSource = src,
+                                    parentUrl = url,
+                                    syncId = sid,
+                                    updatedAt = nowMs,
+                                    deleted = true,
+                                ),
+                            )
+                        }
+                    }
+                    curMangaTrackKeys.forEach { m[it] = "" }
+                    m
+                }
+                if (nextMangaTrackKeys != prevMangaTrackKeys) {
+                    pendingKv[KV_MANGA_TRACK_KEYS] = json.encodeToString(nextMangaTrackKeys)
+                }
+            }
+
+            val prevAnimeTrackKeys = decodeStringMap(getKv(KV_ANIME_TRACK_KEYS)).toMutableMap()
+            val curAnimeTrackKeys = mutableSetOf<String>()
+            val dirtyAnimeParentKeys = mutableSetOf<String>()
             animeHandler.await {
+                if (!fullSnapshot && dirtyAnimeTrackIds.isNotEmpty()) {
+                    dirtyAnimeTrackIds.forEach { aid ->
+                        animesQueries.getAnimeById(aid).executeAsOneOrNull()?.let { a ->
+                            dirtyAnimeParentKeys.add("${a.source}|${a.url}")
+                        }
+                    }
+                }
                 val trackRows = if (fullSnapshot) {
                     anime_syncQueries.getAnimeTracks().executeAsList()
                 } else if (dirtyAnimeTrackIds.isNotEmpty()) {
@@ -244,6 +298,7 @@ internal class DriveSyncAuxiliaryStore(
                 }
                 trackRows.forEach { t ->
                     val a = animesQueries.getAnimeById(t.anime_id).executeAsOneOrNull() ?: return@forEach
+                    curAnimeTrackKeys.add("${a.source}|${a.url}|${t.sync_id}")
                     animeTracks.add(
                         DriveTrackOp(
                             parentSource = a.source,
@@ -263,6 +318,36 @@ internal class DriveSyncAuxiliaryStore(
                             updatedAt = nowMs,
                         ),
                     )
+                }
+            }
+            if (fullSnapshot || dirtyAnimeTrackIds.isNotEmpty()) {
+                val nextAnimeTrackKeys = if (fullSnapshot) {
+                    curAnimeTrackKeys.associateWith { "" }
+                } else {
+                    val m = prevAnimeTrackKeys.toMutableMap()
+                    val removed = m.keys.filter { k ->
+                        val parentKey = k.substringBeforeLast('|')
+                        parentKey in dirtyAnimeParentKeys && k !in curAnimeTrackKeys
+                    }
+                    removed.forEach { k ->
+                        m.remove(k)
+                        parseTrackKey(k)?.let { (src, url, sid) ->
+                            animeTracks.add(
+                                DriveTrackOp(
+                                    parentSource = src,
+                                    parentUrl = url,
+                                    syncId = sid,
+                                    updatedAt = nowMs,
+                                    deleted = true,
+                                ),
+                            )
+                        }
+                    }
+                    curAnimeTrackKeys.forEach { m[it] = "" }
+                    m
+                }
+                if (nextAnimeTrackKeys != prevAnimeTrackKeys) {
+                    pendingKv[KV_ANIME_TRACK_KEYS] = json.encodeToString(nextAnimeTrackKeys)
                 }
             }
         }
@@ -301,9 +386,9 @@ internal class DriveSyncAuxiliaryStore(
             }
         }
 
-        // 5. Extension Stores & Repos (baseline-diffed so idle sync = 0 ops)
-        var extensionStoreOps: List<DriveExtensionStoreOp> = emptyList()
-        var extensionRepoOps: List<DriveExtensionRepoOp> = emptyList()
+        // 5. Extension Stores & Repos (keyed map diff with deletion tombstones)
+        val extensionStoreOps = mutableListOf<DriveExtensionStoreOp>()
+        val extensionRepoOps = mutableListOf<DriveExtensionRepoOp>()
         if (settings.extensionStores) {
             val allStores = mainHandler.awaitList { extension_storeQueries.getAll() }.map {
                 DriveExtensionStoreOp(
@@ -318,12 +403,20 @@ internal class DriveSyncAuxiliaryStore(
                     updatedAt = nowMs,
                 )
             }
-            val storeFingerprint = allStores.map {
-                "${it.indexUrl}|${it.name}|${it.badgeLabel}|${it.signingKey}|${it.contactWebsite}|${it.contactDiscord}|${it.isLegacy}|${it.extensionListUrl}"
-            }.sorted().joinToString("\n")
-            if (fullSnapshot || storeFingerprint != getKv(KV_EXTENSION_STORES)) {
-                extensionStoreOps = allStores
-                putKv(KV_EXTENSION_STORES, storeFingerprint, nowMs)
+            val prevStores = decodeStringMap(getKv(KV_EXTENSION_STORES))
+            val curStores = allStores.associate {
+                it.indexUrl to "${it.name}|${it.badgeLabel}|${it.signingKey}|${it.contactWebsite}|${it.contactDiscord}|${it.isLegacy}|${it.extensionListUrl}"
+            }
+            if (fullSnapshot) {
+                extensionStoreOps.addAll(allStores)
+            } else if (curStores != prevStores) {
+                allStores.filter { prevStores[it.indexUrl] != curStores[it.indexUrl] }.forEach { extensionStoreOps.add(it) }
+                prevStores.keys.filter { it !in curStores }.forEach { removedUrl ->
+                    extensionStoreOps.add(DriveExtensionStoreOp(indexUrl = removedUrl, updatedAt = nowMs, deleted = true))
+                }
+            }
+            if (fullSnapshot || curStores != prevStores) {
+                pendingKv[KV_EXTENSION_STORES] = json.encodeToString(curStores)
             }
 
             val animeRepos = animeHandler.awaitList { extension_reposQueries.findAll() }.map {
@@ -349,18 +442,37 @@ internal class DriveSyncAuxiliaryStore(
                 )
             }
             val allRepos = animeRepos + novelRepos
-            val repoFingerprint = allRepos.map {
-                "${it.domain}|${it.baseUrl}|${it.name}|${it.shortName}|${it.website}|${it.signingKeyFingerprint}"
-            }.sorted().joinToString("\n")
-            if (fullSnapshot || repoFingerprint != getKv(KV_EXTENSION_REPOS)) {
-                extensionRepoOps = allRepos
-                putKv(KV_EXTENSION_REPOS, repoFingerprint, nowMs)
+            val prevRepos = decodeStringMap(getKv(KV_EXTENSION_REPOS))
+            val curRepos = allRepos.associate {
+                "${it.domain}|${it.baseUrl}" to "${it.name}|${it.shortName}|${it.website}|${it.signingKeyFingerprint}"
+            }
+            if (fullSnapshot) {
+                extensionRepoOps.addAll(allRepos)
+            } else if (curRepos != prevRepos) {
+                allRepos.filter { prevRepos["${it.domain}|${it.baseUrl}"] != curRepos["${it.domain}|${it.baseUrl}"] }
+                    .forEach { extensionRepoOps.add(it) }
+                prevRepos.keys.filter { it !in curRepos }.forEach { removedKey ->
+                    val sep = removedKey.indexOf('|')
+                    if (sep > 0) {
+                        extensionRepoOps.add(
+                            DriveExtensionRepoOp(
+                                domain = removedKey.substring(0, sep),
+                                baseUrl = removedKey.substring(sep + 1),
+                                updatedAt = nowMs,
+                                deleted = true,
+                            ),
+                        )
+                    }
+                }
+            }
+            if (fullSnapshot || curRepos != prevRepos) {
+                pendingKv[KV_EXTENSION_REPOS] = json.encodeToString(curRepos)
             }
         }
 
-        // 6. Saved Searches & Feeds (baseline-diffed)
-        var savedSearchOps: List<DriveSavedSearchOp> = emptyList()
-        var feedOps: List<DriveFeedOp> = emptyList()
+        // 6. Saved Searches & Feeds (keyed map diff with deletion tombstones)
+        val savedSearchOps = mutableListOf<DriveSavedSearchOp>()
+        val feedOps = mutableListOf<DriveFeedOp>()
         if (settings.savedSearchesFeeds) {
             val mangaSaved = mainHandler.awaitList { saved_searchQueries.selectAll() }
             val mangaSavedById = mangaSaved.associateBy { it._id }
@@ -372,11 +484,33 @@ internal class DriveSyncAuxiliaryStore(
             } + animeSaved.map {
                 DriveSavedSearchOp("anime", it.source, it.name, it.query, it.filters_json, updatedAt = nowMs)
             }
-            val savedFp = allSaved.map { "${it.domain}|${it.source}|${it.name}|${it.query}|${it.filtersJson}" }
-                .sorted().joinToString("\n")
-            if (fullSnapshot || savedFp != getKv(KV_SAVED_SEARCHES)) {
-                savedSearchOps = allSaved
-                putKv(KV_SAVED_SEARCHES, savedFp, nowMs)
+            val prevSaved = decodeStringMap(getKv(KV_SAVED_SEARCHES))
+            val curSaved = allSaved.associate {
+                "${it.domain}|${it.source}|${it.name}" to "${it.query}|${it.filtersJson}"
+            }
+            if (fullSnapshot) {
+                savedSearchOps.addAll(allSaved)
+            } else if (curSaved != prevSaved) {
+                allSaved.filter { prevSaved["${it.domain}|${it.source}|${it.name}"] != curSaved["${it.domain}|${it.source}|${it.name}"] }
+                    .forEach { savedSearchOps.add(it) }
+                prevSaved.keys.filter { it !in curSaved }.forEach { removedKey ->
+                    val parts = removedKey.split('|', limit = 3)
+                    val srcId = parts.getOrNull(1)?.toLongOrNull()
+                    if (parts.size == 3 && srcId != null) {
+                        savedSearchOps.add(
+                            DriveSavedSearchOp(
+                                domain = parts[0],
+                                source = srcId,
+                                name = parts[2],
+                                updatedAt = nowMs,
+                                deleted = true,
+                            ),
+                        )
+                    }
+                }
+            }
+            if (fullSnapshot || curSaved != prevSaved) {
+                pendingKv[KV_SAVED_SEARCHES] = json.encodeToString(curSaved)
             }
 
             val allFeeds = mainHandler.awaitList { feed_saved_searchQueries.selectAll() }.map {
@@ -398,11 +532,36 @@ internal class DriveSyncAuxiliaryStore(
                     updatedAt = nowMs,
                 )
             }
-            val feedFp = allFeeds.map { "${it.domain}|${it.source}|${it.savedSearchName}|${it.global}|${it.feedOrder}" }
-                .sorted().joinToString("\n")
-            if (fullSnapshot || feedFp != getKv(KV_FEEDS)) {
-                feedOps = allFeeds
-                putKv(KV_FEEDS, feedFp, nowMs)
+            val prevFeeds = decodeStringMap(getKv(KV_FEEDS))
+            val curFeeds = allFeeds.associate {
+                "${it.domain}|${it.source}|${it.global}|${it.savedSearchName.orEmpty()}" to "${it.feedOrder}"
+            }
+            if (fullSnapshot) {
+                feedOps.addAll(allFeeds)
+            } else if (curFeeds != prevFeeds) {
+                allFeeds.filter {
+                    val k = "${it.domain}|${it.source}|${it.global}|${it.savedSearchName.orEmpty()}"
+                    prevFeeds[k] != curFeeds[k]
+                }.forEach { feedOps.add(it) }
+                prevFeeds.keys.filter { it !in curFeeds }.forEach { removedKey ->
+                    val parts = removedKey.split('|', limit = 4)
+                    val srcId = parts.getOrNull(1)?.toLongOrNull()
+                    if (parts.size == 4 && srcId != null) {
+                        feedOps.add(
+                            DriveFeedOp(
+                                domain = parts[0],
+                                source = srcId,
+                                savedSearchName = parts[3].ifBlank { null },
+                                global = parts[2] == "true",
+                                updatedAt = nowMs,
+                                deleted = true,
+                            ),
+                        )
+                    }
+                }
+            }
+            if (fullSnapshot || curFeeds != prevFeeds) {
+                pendingKv[KV_FEEDS] = json.encodeToString(curFeeds)
             }
         }
 
@@ -416,12 +575,12 @@ internal class DriveSyncAuxiliaryStore(
                 .sorted().joinToString("\n")
             if (fullSnapshot || historyFp != getKv(KV_SEARCH_HISTORY)) {
                 searchHistoryOps = allHistory
-                putKv(KV_SEARCH_HISTORY, historyFp, nowMs)
+                pendingKv[KV_SEARCH_HISTORY] = historyFp
             }
         }
 
-        // 8. Custom MPV Player Buttons (baseline-diffed)
-        var customButtonOps: List<DriveCustomButtonOp> = emptyList()
+        // 8. Custom MPV Player Buttons (keyed map diff with deletion tombstones)
+        val customButtonOps = mutableListOf<DriveCustomButtonOp>()
         if (settings.appSettings) {
             val allButtons = animeHandler.awaitList { custom_buttonsQueries.findAll() }.map {
                 DriveCustomButtonOp(
@@ -434,12 +593,20 @@ internal class DriveSyncAuxiliaryStore(
                     updatedAt = nowMs,
                 )
             }
-            val buttonsFp = allButtons.map {
-                "${it.name}|${it.isFavorite}|${it.sortIndex}|${it.content}|${it.longPressContent}|${it.onStartup}"
-            }.sorted().joinToString("\n")
-            if (fullSnapshot || buttonsFp != getKv(KV_CUSTOM_BUTTONS)) {
-                customButtonOps = allButtons
-                putKv(KV_CUSTOM_BUTTONS, buttonsFp, nowMs)
+            val prevButtons = decodeStringMap(getKv(KV_CUSTOM_BUTTONS))
+            val curButtons = allButtons.associate {
+                it.name to "${it.isFavorite}|${it.sortIndex}|${it.content}|${it.longPressContent}|${it.onStartup}"
+            }
+            if (fullSnapshot) {
+                customButtonOps.addAll(allButtons)
+            } else if (curButtons != prevButtons) {
+                allButtons.filter { prevButtons[it.name] != curButtons[it.name] }.forEach { customButtonOps.add(it) }
+                prevButtons.keys.filter { it !in curButtons }.forEach { removedName ->
+                    customButtonOps.add(DriveCustomButtonOp(name = removedName, updatedAt = nowMs, deleted = true))
+                }
+            }
+            if (fullSnapshot || curButtons != prevButtons) {
+                pendingKv[KV_CUSTOM_BUTTONS] = json.encodeToString(curButtons)
             }
         }
 
@@ -456,7 +623,7 @@ internal class DriveSyncAuxiliaryStore(
                 .sorted().joinToString("\n")
             if (fullSnapshot || msFp != getKv(KV_MANGA_STATS)) {
                 mangaStatOps = loadedMangaStats
-                putKv(KV_MANGA_STATS, msFp, nowMs)
+                pendingKv[KV_MANGA_STATS] = msFp
             }
 
             val loadedAnkiStats = AnkiStatsStorage.loadAll(context).map { s ->
@@ -486,7 +653,7 @@ internal class DriveSyncAuxiliaryStore(
             }.sorted().joinToString("\n")
             if (fullSnapshot || asFp != getKv(KV_ANKI_STATS)) {
                 ankiStatOps = loadedAnkiStats
-                putKv(KV_ANKI_STATS, asFp, nowMs)
+                pendingKv[KV_ANKI_STATS] = asFp
             }
 
             val loadedAnimeStats = AnimeStatsStorage.loadAll(context).map { s ->
@@ -497,7 +664,7 @@ internal class DriveSyncAuxiliaryStore(
                 .sorted().joinToString("\n")
             if (fullSnapshot || anFp != getKv(KV_ANIME_STATS)) {
                 animeStatOps = loadedAnimeStats
-                putKv(KV_ANIME_STATS, anFp, nowMs)
+                pendingKv[KV_ANIME_STATS] = anFp
             }
         }
 
@@ -601,17 +768,23 @@ internal class DriveSyncAuxiliaryStore(
                     dirtyNovelHistoryChapterIds.toList()
                 }
                 chapterIds.forEach { chapterId ->
-                    val hist = novel_historyQueries.getNovelHistoryByChapterId(chapterId).executeAsOneOrNull() ?: return@forEach
                     val ch = novel_chaptersQueries.getChapterById(chapterId).executeAsOneOrNull() ?: return@forEach
                     val novel = novelsQueries.getNovelById(ch.novel_id).executeAsOneOrNull() ?: return@forEach
-                    if (hist.last_read > 0L || hist.time_read > 0L) {
+                    val hist = novel_historyQueries.getNovelHistoryByChapterId(chapterId).executeAsOneOrNull()
+                    val lastReadMs = hist?.last_read ?: 0L
+                    if (lastReadMs == 0L && !fullSnapshot) {
+                        drive_syncQueries.upsertEntityTimestamp("novel_history", chapterId, "reset", nowMs)
+                    }
+                    val resetTs = drive_syncQueries.getEntityTimestamp("novel_history", chapterId, "reset").executeAsOneOrNull() ?: 0L
+                    if (lastReadMs > 0L || resetTs > 0L || !fullSnapshot) {
                         novelHistoryOps.add(
                             DriveHistoryOp(
                                 parentSource = novel.source,
                                 parentUrl = novel.url,
                                 itemUrl = ch.url,
-                                lastRead = hist.last_read,
-                                timeRead = hist.time_read,
+                                lastRead = lastReadMs,
+                                timeRead = hist?.time_read ?: 0L,
+                                updatedAt = max(lastReadMs, max(resetTs, if (!fullSnapshot) nowMs else 0L)),
                             ),
                         )
                     }
@@ -672,7 +845,7 @@ internal class DriveSyncAuxiliaryStore(
                 }
             }
             if (curEncoded != prevMap) {
-                putKv(KV_CUSTOM_MANGA_INFO, json.encodeToString(curEncoded), nowMs)
+                pendingKv[KV_CUSTOM_MANGA_INFO] = json.encodeToString(curEncoded)
             }
         }
 
@@ -747,6 +920,7 @@ internal class DriveSyncAuxiliaryStore(
             flatMetadatas = flatMetadataOps,
             mergedAnimes = mergedAnimeOps,
             novelHistory = novelHistoryOps,
+            pendingKvUpdates = pendingKv,
         )
     }
 
@@ -972,9 +1146,19 @@ internal class DriveSyncAuxiliaryStore(
                                 .executeAsOneOrNull() ?: return@forEach
                             val existing = novel_historyQueries.getNovelHistoryByChapterId(chapter._id)
                                 .executeAsOneOrNull()
-                            val mergedLastRead = max(existing?.last_read ?: 0L, nh.lastRead)
+                            val localLastRead = existing?.last_read ?: 0L
+                            val localResetTs = drive_syncQueries.getEntityTimestamp("novel_history", chapter._id, "reset")
+                                .executeAsOneOrNull() ?: 0L
                             val mergedTimeRead = max(existing?.time_read ?: 0L, nh.timeRead)
-                            if (mergedLastRead > 0L || mergedTimeRead > 0L) {
+                            if (nh.lastRead == 0L && nh.updatedAt > 0L) {
+                                if (nh.updatedAt >= max(localLastRead, localResetTs)) {
+                                    if (existing != null) {
+                                        drive_syncQueries.upsertNovelHistoryExact(chapter._id, 0L, mergedTimeRead)
+                                    }
+                                    drive_syncQueries.upsertEntityTimestamp("novel_history", chapter._id, "reset", nh.updatedAt)
+                                }
+                            } else if (nh.lastRead > 0L && nh.lastRead >= localResetTs) {
+                                val mergedLastRead = max(localLastRead, nh.lastRead)
                                 drive_syncQueries.upsertNovelHistoryExact(chapter._id, mergedLastRead, mergedTimeRead)
                             }
                         }
@@ -1287,6 +1471,160 @@ internal class DriveSyncAuxiliaryStore(
                 AnimeStatsStorage.merge(context, remapped)
             }
         }
+
+        // Refresh KV baselines for any auxiliary domains modified by remote packets so the
+        // immediate exportDirtyDelta() in the same sync cycle does not echo them back to Drive.
+        refreshAuxiliaryBaselinesAfterApply(packets, settings, nowMs)
+    }
+
+    private suspend fun refreshAuxiliaryBaselinesAfterApply(
+        packets: List<DriveDeltaPacket>,
+        settings: SyncSettings,
+        nowMs: Long,
+    ) {
+        // Merge ONLY the keys touched by the incoming remote packets into existing KV baselines
+        // so concurrent unsynced local edits or deletion tombstones in the same domain are never swallowed.
+        val appliedStores = packets.flatMap { it.extensionStores }
+        if (appliedStores.isNotEmpty() && settings.extensionStores) {
+            val base = decodeStringMap(getKv(KV_EXTENSION_STORES)).toMutableMap()
+            val curByUrl = mainHandler.awaitList { extension_storeQueries.getAll() }.associateBy { it.index_url }
+            appliedStores.forEach { op ->
+                val live = curByUrl[op.indexUrl]
+                if (live == null) {
+                    base.remove(op.indexUrl)
+                } else {
+                    base[op.indexUrl] = "${live.name}|${live.badge_label}|${live.signing_key}|${live.contact_website}|${live.contact_discord}|${live.is_legacy}|${live.extension_list_url}"
+                }
+            }
+            putKv(KV_EXTENSION_STORES, json.encodeToString(base), nowMs)
+        }
+        val appliedRepos = packets.flatMap { it.extensionRepos }
+        if (appliedRepos.isNotEmpty() && settings.extensionStores) {
+            val base = decodeStringMap(getKv(KV_EXTENSION_REPOS)).toMutableMap()
+            val curRepos = buildMap {
+                animeHandler.awaitList { extension_reposQueries.findAll() }.forEach {
+                    put("anime|${it.base_url}", "${it.name}|${it.short_name}|${it.website}|${it.signing_key_fingerprint}")
+                }
+                mainHandler.awaitList { novel_extension_reposQueries.findAll() }.forEach {
+                    put("novel|${it.base_url}", "${it.name}|${it.short_name}|${it.website}|${it.signing_key_fingerprint}")
+                }
+            }
+            appliedRepos.forEach { op ->
+                val k = "${op.domain}|${op.baseUrl}"
+                val live = curRepos[k]
+                if (live == null) base.remove(k) else base[k] = live
+            }
+            putKv(KV_EXTENSION_REPOS, json.encodeToString(base), nowMs)
+        }
+        val appliedSaved = packets.flatMap { it.savedSearches }
+        val appliedFeeds = packets.flatMap { it.feeds }
+        if ((appliedSaved.isNotEmpty() || appliedFeeds.isNotEmpty()) && settings.savedSearchesFeeds) {
+            val mangaSaved = mainHandler.awaitList { saved_searchQueries.selectAll() }
+            val mangaSavedById = mangaSaved.associateBy { it._id }
+            val animeSaved = animeHandler.awaitList { anime_saved_searchQueries.selectAll() }
+            val animeSavedById = animeSaved.associateBy { it._id }
+
+            if (appliedSaved.isNotEmpty()) {
+                val base = decodeStringMap(getKv(KV_SAVED_SEARCHES)).toMutableMap()
+                val curSaved = buildMap {
+                    mangaSaved.forEach { put("manga|${it.source}|${it.name}", "${it.query}|${it.filters_json}") }
+                    animeSaved.forEach { put("anime|${it.source}|${it.name}", "${it.query}|${it.filters_json}") }
+                }
+                appliedSaved.forEach { op ->
+                    val k = "${op.domain}|${op.source}|${op.name}"
+                    val live = curSaved[k]
+                    if (live == null) base.remove(k) else base[k] = live
+                }
+                putKv(KV_SAVED_SEARCHES, json.encodeToString(base), nowMs)
+            }
+            if (appliedFeeds.isNotEmpty()) {
+                val base = decodeStringMap(getKv(KV_FEEDS)).toMutableMap()
+                val curFeeds = buildMap {
+                    mainHandler.awaitList { feed_saved_searchQueries.selectAll() }.forEach {
+                        val sn = it.saved_search?.let { sid -> mangaSavedById[sid]?.name }.orEmpty()
+                        put("manga|${it.source}|${it.global}|$sn", "${it.feed_order}")
+                    }
+                    animeHandler.awaitList { anime_feed_saved_searchQueries.selectAll() }.forEach {
+                        val sn = it.saved_search?.let { sid -> animeSavedById[sid]?.name }.orEmpty()
+                        put("anime|${it.source}|${it.global}|$sn", "${it.feed_order}")
+                    }
+                }
+                appliedFeeds.forEach { op ->
+                    val k = "${op.domain}|${op.source}|${op.global}|${op.savedSearchName.orEmpty()}"
+                    val live = curFeeds[k]
+                    if (live == null) base.remove(k) else base[k] = live
+                }
+                putKv(KV_FEEDS, json.encodeToString(base), nowMs)
+            }
+        }
+        val appliedButtons = packets.flatMap { it.customButtons }
+        if (appliedButtons.isNotEmpty() && settings.appSettings) {
+            val base = decodeStringMap(getKv(KV_CUSTOM_BUTTONS)).toMutableMap()
+            val curButtons = animeHandler.awaitList { custom_buttonsQueries.findAll() }.associate {
+                it.name to "${it.isFavorite}|${it.sortIndex}|${it.content}|${it.longPressContent}|${it.onStartup}"
+            }
+            appliedButtons.forEach { op ->
+                val live = curButtons[op.name]
+                if (live == null) base.remove(op.name) else base[op.name] = live
+            }
+            putKv(KV_CUSTOM_BUTTONS, json.encodeToString(base), nowMs)
+        }
+        val appliedCustomInfo = packets.flatMap { it.customMangaInfos }
+        if (appliedCustomInfo.isNotEmpty() && settings.customInfo) {
+            val base = decodeStringMap(getKv(KV_CUSTOM_MANGA_INFO)).toMutableMap()
+            val curEncoded = mutableMapOf<String, String>()
+            mainHandler.awaitList { mangasQueries.getFavorites() }.forEach { m ->
+                val info = customMangaRepository.get(m._id) ?: return@forEach
+                val op = DriveCustomMangaInfoOp(
+                    mangaSource = m.source,
+                    mangaUrl = m.url,
+                    title = info.title,
+                    author = info.author,
+                    artist = info.artist,
+                    thumbnailUrl = info.thumbnailUrl,
+                    description = info.description,
+                    genre = info.genre,
+                    status = info.status,
+                    updatedAt = 0L,
+                    deleted = false,
+                )
+                curEncoded["${m.source}|${m.url}"] = json.encodeToString(DriveCustomMangaInfoOp.serializer(), op)
+            }
+            appliedCustomInfo.forEach { op ->
+                val k = "${op.mangaSource}|${op.mangaUrl}"
+                val live = curEncoded[k]
+                if (live == null) base.remove(k) else base[k] = live
+            }
+            putKv(KV_CUSTOM_MANGA_INFO, json.encodeToString(base), nowMs)
+        }
+        val appliedMangaTracks = packets.flatMap { it.mangaTracks }
+        if (appliedMangaTracks.isNotEmpty() && settings.tracking) {
+            val base = decodeStringMap(getKv(KV_MANGA_TRACK_KEYS)).toMutableMap()
+            appliedMangaTracks.forEach { t ->
+                val k = "${t.parentSource}|${t.parentUrl}|${t.syncId}"
+                if (t.deleted) base.remove(k) else base[k] = ""
+            }
+            putKv(KV_MANGA_TRACK_KEYS, json.encodeToString(base), nowMs)
+        }
+        val appliedAnimeTracks = packets.flatMap { it.animeTracks }
+        if (appliedAnimeTracks.isNotEmpty() && settings.tracking) {
+            val base = decodeStringMap(getKv(KV_ANIME_TRACK_KEYS)).toMutableMap()
+            appliedAnimeTracks.forEach { t ->
+                val k = "${t.parentSource}|${t.parentUrl}|${t.syncId}"
+                if (t.deleted) base.remove(k) else base[k] = ""
+            }
+            putKv(KV_ANIME_TRACK_KEYS, json.encodeToString(base), nowMs)
+        }
+    }
+
+    private fun parseTrackKey(key: String): Triple<Long, String, Long>? {
+        val firstSep = key.indexOf('|')
+        val lastSep = key.lastIndexOf('|')
+        if (firstSep <= 0 || lastSep <= firstSep) return null
+        val src = key.substring(0, firstSep).toLongOrNull() ?: return null
+        val url = key.substring(firstSep + 1, lastSep)
+        val syncId = key.substring(lastSep + 1).toLongOrNull() ?: return null
+        return Triple(src, url, syncId)
     }
 
     private suspend fun loadCategorySyncMaps(): DriveSyncPreferencesAndProfiles.CategorySyncMaps {
@@ -1362,5 +1700,7 @@ internal class DriveSyncAuxiliaryStore(
         private const val KV_ANKI_STATS = "anki_stats"
         private const val KV_ANIME_STATS = "anime_stats"
         private const val KV_CUSTOM_MANGA_INFO = "custom_manga_info"
+        private const val KV_MANGA_TRACK_KEYS = "manga_track_keys"
+        private const val KV_ANIME_TRACK_KEYS = "anime_track_keys"
     }
 }

@@ -68,8 +68,24 @@ object DriveSyncPreferencesAndProfiles {
     private val NOVEL_SORT_DESC_PREFIX = "pref_novel_category_sort_descending_"
     private val SYNC_KEY_MARKER = "sync:"
 
+    private val ANIME_CATEGORY_SET_KEYS: Set<String> = setOf(
+        "remove_exclude_anime_categories",
+        "animelib_update_categories",
+        "animelib_update_categories_exclude",
+    )
+
+    private val NOVEL_CATEGORY_SET_KEYS: Set<String> = setOf(
+        "novel_update_categories",
+        "novel_update_categories_exclude",
+    )
+
+    private val MANGA_CATEGORY_SET_KEYS: Set<String> =
+        (LibraryPreferences.categoryPreferenceKeys + DownloadPreferences.categoryPreferenceKeys) -
+            ANIME_CATEGORY_SET_KEYS -
+            NOVEL_CATEGORY_SET_KEYS
+
     private val CATEGORY_SET_KEYS: Set<String> =
-        LibraryPreferences.categoryPreferenceKeys + DownloadPreferences.categoryPreferenceKeys
+        MANGA_CATEGORY_SET_KEYS + ANIME_CATEGORY_SET_KEYS + NOVEL_CATEGORY_SET_KEYS
 
     data class CategorySyncMaps(
         val mangaIdToSync: Map<Long, String> = emptyMap(),
@@ -332,9 +348,14 @@ object DriveSyncPreferencesAndProfiles {
                 }
                 if (key in CATEGORY_SET_KEYS) {
                     val rawSet = value as? Set<String> ?: continue
+                    val idToSync = when (key) {
+                        in ANIME_CATEGORY_SET_KEYS -> categoryMaps.animeIdToSync
+                        in NOVEL_CATEGORY_SET_KEYS -> categoryMaps.novelIdToSync
+                        else -> categoryMaps.mangaIdToSync
+                    }
                     val mapped = rawSet.mapNotNull { entry ->
                         if (entry == "0") "0"
-                        else entry.toLongOrNull()?.let { categoryMaps.mangaIdToSync[it] }
+                        else entry.toLongOrNull()?.let { idToSync[it] }
                     }.distinct().sorted()
                     result[key] = PrefRecord("cat_set", "", mapped)
                     continue
@@ -491,9 +512,14 @@ object DriveSyncPreferencesAndProfiles {
                     }
                     "cat_set" -> {
                         if (categoryMaps != null && existingAll[localKey] is Set<*>?) {
+                            val syncToId = when (localKey) {
+                                in ANIME_CATEGORY_SET_KEYS -> categoryMaps.animeSyncToId
+                                in NOVEL_CATEGORY_SET_KEYS -> categoryMaps.novelSyncToId
+                                else -> categoryMaps.mangaSyncToId
+                            }
                             val localIds = op.stringSet.mapNotNull { syncOrZero ->
                                 if (syncOrZero == "0") "0"
-                                else categoryMaps.mangaSyncToId[syncOrZero]?.toString()
+                                else syncToId[syncOrZero]?.toString()
                             }.toSet()
                             preferenceStore.getStringSet(localKey, emptySet()).set(localIds)
                             baseline[op.key] = PrefRecord("cat_set", "", op.stringSet.sorted(), op.updatedAt)

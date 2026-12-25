@@ -69,6 +69,12 @@ class SyncPreferences(
         return uniqueID
     }
 
+    fun rotateUniqueDeviceID(): String {
+        val uniqueID = UUID.randomUUID().toString()
+        preferenceStore.getString(Preference.appStateKey("unique_device_id"), "").set(uniqueID)
+        return uniqueID
+    }
+
     fun isSyncEnabled(): Boolean {
         return syncService().get() != SyncManager.SyncService.NONE.value
     }

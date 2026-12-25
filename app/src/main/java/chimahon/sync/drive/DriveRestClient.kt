@@ -50,6 +50,22 @@ class DriveRestClient(
 
     private val tokenRefreshMutex = Mutex()
 
+    override suspend fun getAccountId(): String? = withIOContext {
+        val url = "$apiBaseUrl/about".toHttpUrl().newBuilder()
+            .addQueryParameter("fields", "user(permissionId)")
+            .build()
+        val responseBody = executeAuthorized { token ->
+            Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer $token")
+                .header("User-Agent", USER_AGENT)
+                .get()
+                .build()
+        }
+        val root = json.decodeFromString(JsonObject.serializer(), responseBody.decodeToString())
+        root["user"]?.jsonObject?.get("permissionId")?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+    }
+
     override suspend fun listAppDataFiles(modifiedAfterIso: String?): List<DriveFileMeta> = withIOContext {
         val allFiles = mutableListOf<DriveFileMeta>()
         var pageToken: String? = null
@@ -167,27 +183,66 @@ class DriveRestClient(
     override suspend fun batchDelete(fileIds: List<String>) = withIOContext {
         if (fileIds.isEmpty()) return@withIOContext
 
-        fileIds.chunked(MAX_BATCH_SIZE).forEach { chunk ->
-            val boundary = "batch_${UUID.randomUUID().toString().replace("-", "")}"
-            val batchPayload = buildString {
-                chunk.forEachIndexed { idx, fileId ->
-                    append("--").append(boundary).append("\r\n")
-                    append("Content-Type: application/http\r\n")
-                    append("Content-ID: <delete-").append(idx).append(">\r\n\r\n")
-                    append("DELETE /drive/v3/files/").append(fileId).append(" HTTP/1.1\r\n\r\n")
-                }
-                append("--").append(boundary).append("--\r\n")
-            }.toByteArray(Charsets.UTF_8)
+        var remaining = fileIds
+        var attempt = 0
+        while (remaining.isNotEmpty()) {
+            val retryIds = mutableListOf<String>()
+            remaining.chunked(MAX_BATCH_SIZE).forEach { chunk ->
+                val boundary = "batch_${UUID.randomUUID().toString().replace("-", "")}"
+                val batchPayload = buildString {
+                    chunk.forEachIndexed { idx, fileId ->
+                        append("--").append(boundary).append("\r\n")
+                        append("Content-Type: application/http\r\n")
+                        append("Content-ID: <delete-").append(idx).append(">\r\n\r\n")
+                        append("DELETE /drive/v3/files/").append(fileId).append(" HTTP/1.1\r\n\r\n")
+                    }
+                    append("--").append(boundary).append("--\r\n")
+                }.toByteArray(Charsets.UTF_8)
 
-            executeAuthorized { token ->
-                Request.Builder()
-                    .url(batchBaseUrl)
-                    .header("Authorization", "Bearer $token")
-                    .header("User-Agent", USER_AGENT)
-                    .post(batchPayload.toRequestBody("multipart/mixed; boundary=$boundary".toMediaType()))
-                    .build()
+                val responseBody = executeAuthorized { token ->
+                    Request.Builder()
+                        .url(batchBaseUrl)
+                        .header("Authorization", "Bearer $token")
+                        .header("User-Agent", USER_AGENT)
+                        .post(batchPayload.toRequestBody("multipart/mixed; boundary=$boundary".toMediaType()))
+                        .build()
+                }.decodeToString()
+
+                val failedStatuses = parseBatchDeleteFailures(responseBody, chunk)
+                failedStatuses.forEach { (id, code) ->
+                    if (code == 429 || code in 500..599) {
+                        retryIds.add(id)
+                    } else if (code != 404) {
+                        logcat(LogPriority.WARN) { "Drive batchDelete part failed for $id with HTTP $code" }
+                    }
+                }
+            }
+            if (retryIds.isEmpty() || attempt >= MAX_RETRIES) {
+                if (retryIds.isNotEmpty()) {
+                    logcat(LogPriority.WARN) { "Drive batchDelete gave up on ${retryIds.size} rate-limited/5xx files" }
+                }
+                break
+            }
+            delay(backoffMs(attempt++))
+            remaining = retryIds
+        }
+    }
+
+    internal fun parseBatchDeleteFailures(responseBody: String, chunk: List<String>): List<Pair<String, Int>> {
+        val failures = mutableListOf<Pair<String, Int>>()
+        val contentIdRegex = Regex("""Content-ID:\s*<response-delete-(\d+)>""", RegexOption.IGNORE_CASE)
+        val statusRegex = Regex("""HTTP/\d(?:\.\d)?\s+(\d{3})""")
+        val parts = responseBody.split(Regex("""\r?\n--"""))
+        for (part in parts) {
+            val idMatch = contentIdRegex.find(part) ?: continue
+            val idx = idMatch.groupValues[1].toIntOrNull() ?: continue
+            if (idx !in chunk.indices) continue
+            val statusCode = statusRegex.find(part)?.groupValues?.get(1)?.toIntOrNull() ?: continue
+            if (statusCode !in 200..299) {
+                failures.add(chunk[idx] to statusCode)
             }
         }
+        return failures
     }
 
     private suspend fun executeAuthorized(buildRequest: (accessToken: String) -> Request): ByteArray {
@@ -216,8 +271,10 @@ class DriveRestClient(
                     }
                     res.code == 429 || res.code in 500..599 -> {
                         if (attempt < MAX_RETRIES) {
-                            val retryAfterSec = res.header("Retry-After")?.toLongOrNull()
-                            delay(retryAfterSec?.times(1000L) ?: backoffMs(attempt++))
+                            val retryAfterSec = res.header("Retry-After")?.toLongOrNull()?.coerceIn(1L, 60L)
+                            val delayMs = retryAfterSec?.times(1000L) ?: backoffMs(attempt)
+                            attempt++
+                            delay(delayMs)
                         } else {
                             throw DriveSyncHttpException(res.code, "Drive API error ${res.code}: ${res.body.string()}")
                         }

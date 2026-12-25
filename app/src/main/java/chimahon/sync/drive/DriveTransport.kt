@@ -17,6 +17,9 @@ data class DriveFileMeta(
  * JVM unit tests swap in an in-memory fake transport with fault injection.
  */
 interface DriveTransport {
+    /** Stable per-account identifier (Drive `about.user.permissionId`), or null if unavailable. */
+    suspend fun getAccountId(): String? = null
+
     suspend fun listAppDataFiles(modifiedAfterIso: String? = null): List<DriveFileMeta>
 
     suspend fun uploadMultipart(
