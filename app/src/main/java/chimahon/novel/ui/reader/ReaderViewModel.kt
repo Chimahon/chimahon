@@ -82,6 +82,7 @@ data class ReaderSettings(
     val horizontalPadding: Double = 10.0,
     val verticalPadding: Double = 10.0,
     val selectedFont: String = "System Serif",
+    val fallbackPaths: List<String> = emptyList(),
     val fontUrl: String? = null, // Custom font file URL for @font-face
     val theme: String = "system", // "light", "dark", "sepia", "system"
     val backgroundColor: Int = 0xFFFFFFFF.toInt(),

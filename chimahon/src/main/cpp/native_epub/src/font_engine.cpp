@@ -115,6 +115,9 @@ struct FontFace::Impl {
   mutable FontMetrics cached_metrics;
   mutable double cached_space_h = -1;
   mutable double cached_space_v = -1;
+  float pixels = 0;
+  std::vector<std::string> paths;
+  std::vector<std::unique_ptr<FontFace>> fallbacks;
   bool bold = false;
   bool italic = false;
 
@@ -138,6 +141,7 @@ FontFace::FontFace(std::string_view path, float pixel_size,
   if (path.empty()) throw std::invalid_argument("font path is empty");
   if (!std::isfinite(pixel_size) || pixel_size < 0.25f || pixel_size > 4096.0f)
     throw std::invalid_argument("font pixel size must be between 0.25 and 4096");
+  impl_->pixels = pixel_size;
   impl_->bold = bold;
   impl_->italic = italic;
 
@@ -181,6 +185,7 @@ FontFace::FontFace(const std::uint8_t* data, std::size_t size, float pixel_size,
   if (!data || size == 0) throw std::invalid_argument("font data is empty");
   if (!std::isfinite(pixel_size) || pixel_size < 0.25f || pixel_size > 4096.0f)
     throw std::invalid_argument("font pixel size must be between 0.25 and 4096");
+  impl_->pixels = pixel_size;
   impl_->bold = bold;
   impl_->italic = italic;
   impl_->data.assign(data, data + size);
@@ -241,7 +246,62 @@ double FontFace::space_advance(Direction direction) const {
   return slot;
 }
 
-std::vector<Glyph> FontFace::shape(std::string_view utf8,
+// Paths stay fixed for the lifetime of the document. Open each font only on a miss.
+void FontFace::set_fallbacks(const std::vector<std::string>& paths) {
+  if (paths.empty() || !impl_->paths.empty()) return;
+  impl_->paths.assign(paths.begin(), paths.begin() + std::min<std::size_t>(paths.size(), 255));
+  impl_->fallbacks.resize(impl_->paths.size());
+}
+
+std::vector<Glyph> FontFace::shape(std::string_view input, Direction direction) const {
+  auto primary = shape_primary(input, direction);
+  if (impl_->paths.empty() || std::none_of(primary.begin(), primary.end(),
+      [](const Glyph& g) { return g.missing; })) return primary;
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  std::vector<Glyph> result;
+  result.reserve(primary.size());
+  for (std::size_t i = 0; i < primary.size();) {
+    const auto& g = primary[i];
+    std::size_t end = i + 1;
+    bool missing = g.missing;
+    while (end < primary.size() && primary[end].cluster_begin == g.cluster_begin)
+      missing |= primary[end++].missing;
+    bool replaced = false;
+    if (missing && g.cluster_end <= input.size()) {
+      // Shape the complete grapheme, preserving variation selectors and UTF-8 byte ranges.
+      for (std::size_t j = 0; j < impl_->paths.size(); ++j) {
+        auto& face = impl_->fallbacks[j];
+        auto& path = impl_->paths[j];
+        if (path.empty()) continue;
+        if (!face) {
+          try {
+            face = std::make_unique<FontFace>(path, impl_->pixels, 0, impl_->bold, impl_->italic);
+          } catch (const std::runtime_error&) {
+            path.clear();
+            continue;
+          }
+        }
+        auto candidate = face->shape_primary(input.substr(g.cluster_begin, g.cluster_end - g.cluster_begin), direction);
+        if (candidate.empty() || std::any_of(candidate.begin(), candidate.end(),
+            [](const Glyph& v) { return v.missing; })) continue;
+        for (auto& v : candidate) {
+          // OpenType glyph IDs fit in 16 bits. Keep the face in the high byte for painting.
+          v.id |= std::uint32_t(j + 1) << 24;
+          v.cluster_begin += g.cluster_begin;
+          v.cluster_end += g.cluster_begin;
+          result.push_back(v);
+        }
+        replaced = true;
+        break;
+      }
+    }
+    if (!replaced) result.insert(result.end(), primary.begin() + i, primary.begin() + end);
+    i = end;
+  }
+  return result;
+}
+
+std::vector<Glyph> FontFace::shape_primary(std::string_view utf8,
                                   Direction direction) const {
   if (!impl_) throw std::logic_error("font face has been moved from");
   // Invalid UTF-8 (publisher bug, or a non-text spine item parsed as XHTML)
@@ -369,6 +429,14 @@ std::vector<Glyph> FontFace::shape(std::string_view utf8,
 const GlyphMask& FontFace::rasterize(std::uint32_t glyph_id) const {
   if (!impl_) throw std::logic_error("font face has been moved from");
   std::lock_guard<std::mutex> lock(impl_->mutex);
+  if (const auto slot = glyph_id >> 24) {
+    auto& face = impl_->fallbacks.at(slot - 1);
+    if (!face) {
+      // A face can be recreated between layout and paint when the small font cache evicts it.
+      face = std::make_unique<FontFace>(impl_->paths.at(slot - 1), impl_->pixels, 0, impl_->bold, impl_->italic);
+    }
+    return face->rasterize(glyph_id & 0x00ffffffu);
+  }
   if (glyph_id >= static_cast<std::uint32_t>(impl_->face->num_glyphs))
     throw std::out_of_range("glyph id is outside this font face");
   const std::size_t front_slot = glyph_id & (Impl::kFrontCacheSize - 1);

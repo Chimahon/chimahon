@@ -714,7 +714,7 @@ Java_chimahon_nativeepub_NativeEpub_openDocument(JNIEnv* env, jclass, jlong hand
                                             jfloat font_scale, jfloat line_height,
                                             jint text_color, jint background_color,
                                             jstring vertical_override, jboolean hide_furigana,
-                                            jstring sanitized_sheets, jstring base_css) {
+                                            jstring sanitized_sheets, jstring base_css, jobjectArray fallback_files) {
   try {
     auto* book_handle = from_handle(handle);
     const auto& spine_items = book_handle->book->spine();
@@ -803,7 +803,18 @@ Java_chimahon_nativeepub_NativeEpub_openDocument(JNIEnv* env, jclass, jlong hand
     doc->vertical_rtl = doc->vertical && mode != "vertical-lr" &&
                         principal != epub::WritingMode::vertical_lr;
 
-    doc->fonts = book_handle->fonts;
+    std::vector<std::string> fallbacks;
+    if (fallback_files) {
+      const auto count = env->GetArrayLength(fallback_files);
+      for (jsize i = 0; i < count; ++i) {
+        auto path = static_cast<jstring>(env->GetObjectArrayElement(fallback_files, i));
+        if (!path) continue;
+        fallbacks.push_back(jstring_to_string(env, path));
+        env->DeleteLocalRef(path);
+      }
+    }
+    // A previous layout can still own glyphs indexed against an earlier fallback order.
+    doc->fonts = fallbacks.empty() ? book_handle->fonts : std::make_shared<FontCache>();
     // Respect explicit user custom fonts (anything outside /system/fonts/);
     // only consider book-bundled @font-face when using a system fallback face.
     const bool user_custom_font = font.rfind("/system/fonts/", 0) != 0;
@@ -817,7 +828,7 @@ Java_chimahon_nativeepub_NativeEpub_openDocument(JNIEnv* env, jclass, jlong hand
       }
     }
     Document* raw = doc.get();
-    doc->family_lookup = [fonts = doc->fonts, font, use_embedded](
+    doc->family_lookup = [fonts = doc->fonts, font, use_embedded, fallbacks](
                              const std::string& family_list, double px, bool bold,
                              bool italic) -> epub::text::FontFace& {
       const int qpx = int(std::lround(px * 64.0));
@@ -847,6 +858,7 @@ Java_chimahon_nativeepub_NativeEpub_openDocument(JNIEnv* env, jclass, jlong hand
                                         bytes.data(), bytes.size(), float(px), 0, bold, italic))
                        .first;
             }
+            it->second->set_fallbacks(fallbacks);
             return *it->second;
           } catch (const std::exception&) {
           }
@@ -863,6 +875,7 @@ Java_chimahon_nativeepub_NativeEpub_openDocument(JNIEnv* env, jclass, jlong hand
                                        bold, italic))
                      .first;
           }
+          it->second->set_fallbacks(fallbacks);
           return *it->second;
         } catch (const std::exception&) {
           // Fall through to the system font if the book font cannot load.
@@ -876,6 +889,7 @@ Java_chimahon_nativeepub_NativeEpub_openDocument(JNIEnv* env, jclass, jlong hand
         it = faces.emplace(fkey, std::make_unique<epub::text::FontFace>(
                                      font, float(px), 0, bold, italic)).first;
       }
+      it->second->set_fallbacks(fallbacks);
       return *it->second;
     };
     doc->lookup = [fl = doc->family_lookup](

@@ -28,6 +28,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
+import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
+import eu.kanade.tachiyomi.ui.dictionary.fallbackFontPaths
+import tachiyomi.presentation.core.util.collectAsState
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.get
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -89,6 +94,13 @@ fun NativeReaderView(
     onScrollMoved: () -> Unit = {},
     onImageTapped: (String) -> Unit = {},
 ) {
+    val prefsForFonts = remember { Injekt.get<DictionaryPreferences>() }
+    val orderForFonts = prefsForFonts.fallbackFonts().collectAsState().value
+    val fontContext = androidx.compose.ui.platform.LocalContext.current
+    val effectiveSettings = remember(orderForFonts, readerSettings, fontContext) {
+        readerSettings.copy(fallbackPaths = fallbackFontPaths(fontContext, orderForFonts, readerSettings.selectedFont))
+    }
+
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val session = remember { NativeReaderSession(context.applicationContext) }
@@ -174,7 +186,7 @@ fun NativeReaderView(
 
     // Keep the HUD floating over the page (Manga Reader parity) so toggling
     // the bars never triggers a relayout, resize, or page-count shift.
-    LaunchedEffect(bookReady, chapterUrl, chapterProgress, jumpFragment, jumpFragmentNonce, readerSettings) {
+    LaunchedEffect(bookReady, chapterUrl, chapterProgress, jumpFragment, jumpFragmentNonce, effectiveSettings) {
         if (!bookReady) return@LaunchedEffect
         val url = chapterUrl ?: return@LaunchedEffect
         withContext(Dispatchers.IO) {
@@ -184,13 +196,13 @@ fun NativeReaderView(
 
     Box(
         modifier = modifier
-            .background(Color(readerSettings.backgroundColor)),
+            .background(Color(effectiveSettings.backgroundColor)),
     ) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
                 NativeReaderContainer(ctx).apply {
-                    session.attach(this, viewModel, bridge, readerSettings,
+                    session.attach(this, viewModel, bridge, effectiveSettings,
                         onNextChapter, onPreviousChapter, onProgressChanged, onTap,
                         onTapTop, onTapBottom, swipeThresholdPx, tapZonePercent,
                         isPopupActive, onTextSelected, onSentenceReady,
@@ -199,7 +211,7 @@ fun NativeReaderView(
                 }
             },
             update = { view ->
-                session.updateSettings(viewModel, readerSettings, isPopupActive, hudVisible, swipeThresholdPx, scanWholeWord)
+                session.updateSettings(viewModel, effectiveSettings, isPopupActive, hudVisible, swipeThresholdPx, scanWholeWord)
             },
         )
     }
@@ -676,6 +688,7 @@ private class NativeReaderSession(private val appContext: Context) {
                     settings.hideFurigana,
                     sanitizedSheetsFor(spine),
                     buildNativeBaseCss(),
+                    settings.fallbackPaths.toTypedArray(),
                 )
             } catch (e: Exception) {
                 android.util.Log.w("NativeReader", "openDocument failed", e)

@@ -459,6 +459,8 @@ private fun AppearanceTab(
     }
 
     val fontSizeHalfSteps = (viewModel.fontSize * 2.0).roundToInt().coerceIn(24, 144)
+    eu.kanade.tachiyomi.ui.dictionary.FallbackFonts(importedFonts)
+
     PreviewSliderItem(
         id = PreviewSlider.FONT_SIZE,
         activePreviewSlider = activePreviewSlider,

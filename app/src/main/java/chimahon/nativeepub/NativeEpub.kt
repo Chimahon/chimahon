@@ -44,6 +44,7 @@ object NativeEpub {
         hideFurigana: Boolean,
         sanitizedSheets: String?,
         baseCss: String?,
+        fallbackPaths: Array<String>,
     ): Long
 
     @JvmStatic external fun pageCount(document: Long): Int

@@ -478,13 +478,18 @@ extern "C" JNIEXPORT void JNICALL Java_chimahon_renderer_DictionaryCore_measureP
             env->DeleteLocalRef(path);
         }
         std::vector<dc_font_file> files;
-        for (jsize i = 0; i < count; ++i) files.push_back({names[i].c_str(), static_cast<uint32_t>(collections[i])});
+        for (jsize i = 0; i < count; ++i) {
+            if (collections[i] >= 0) files.push_back({names[i].c_str(), static_cast<uint32_t>(collections[i])});
+        }
         // The selected app font comes first; system faces fill in missing glyphs.
         for (const auto &system : dictionary_system_fonts(drawing.language.c_str(), drawing.default_font_family.c_str())) {
             const bool present = std::any_of(files.begin(), files.end(), [&](const dc_font_file &file) {
                 return file.collection_index == system.collection_index && std::strcmp(file.path, system.path) == 0;
             });
             if (!present) files.push_back(system);
+        }
+        for (jsize i = 0; i < count; ++i) {
+            if (collections[i] == -1) files.push_back({names[i].c_str(), 0});
         }
         const auto &fonts = files;
         dc_portable_document *document = nullptr;

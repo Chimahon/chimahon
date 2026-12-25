@@ -1694,6 +1694,7 @@ object SettingsDictionaryScreen : SearchableSettings {
                                         }
                                     }
                                 }
+                                eu.kanade.tachiyomi.ui.dictionary.FallbackFonts(importedFonts)
                             }
                         },
                     ),
