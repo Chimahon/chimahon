@@ -42,7 +42,6 @@ import chimahon.DictionaryRepository
 import chimahon.ocr.OcrLanguage
 import chimahon.ocr.OcrResult
 import chimahon.novel.ui.reader.NovelReaderActivity
-import chimahon.novel.ui.reader.NovelTurnDirection
 import chimahon.novel.ui.reader.ReaderViewModel
 import eu.kanade.domain.base.BasePreferences
 import eu.kanade.domain.connections.service.ConnectionsPreferences
@@ -53,18 +52,7 @@ import eu.kanade.tachiyomi.data.connections.discord.DiscordRPCService
 import eu.kanade.tachiyomi.data.connections.discord.NovelData
 import eu.kanade.tachiyomi.data.ocr.recognizePage
 import eu.kanade.tachiyomi.ui.base.delegate.SecureActivityDelegate
-import eu.kanade.tachiyomi.ui.controller.ControllerAction
-import eu.kanade.tachiyomi.ui.controller.ControllerInput
-import eu.kanade.tachiyomi.ui.controller.ControllerPreferences
-import eu.kanade.tachiyomi.ui.controller.Direction
-import eu.kanade.tachiyomi.ui.controller.LookupCursor
-import eu.kanade.tachiyomi.ui.controller.LookupCursorOverlay
-import eu.kanade.tachiyomi.ui.controller.PopupControls
-import eu.kanade.tachiyomi.ui.controller.Situation
-import eu.kanade.tachiyomi.ui.controller.isDpad
-import eu.kanade.tachiyomi.ui.controller.performNavigation
-import eu.kanade.tachiyomi.ui.controller.performOrIgnore
-import eu.kanade.tachiyomi.ui.controller.wordFinder
+import eu.kanade.tachiyomi.ui.controller.NovelController
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryNativeWarmup
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.dictionary.getDictionaryPaths
@@ -105,7 +93,8 @@ class ChimaReaderActivity : NovelReaderActivity() {
     private val readerPreferences: eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences by uy.kohesive.injekt.injectLazy()
     private val basePreferences: BasePreferences by injectLazy()
     private val securityPreferences: SecurityPreferences by injectLazy()
-    private var popupControls: PopupControls? = null
+    /** Entry navigator published by the native dictionary popup, for volume-key parity. */
+    private var popupNativeNavigate: ((Int) -> Unit)? = null
     private val novelReaderSettings by lazy { chimahon.novel.data.NovelReaderSettings(this, getSettingsNamespace()) }
 
     private var cachedActiveProfile: chimahon.anki.AnkiProfile? = null
@@ -282,6 +271,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
             }
 
             if (pendingShowByRects) {
+                pendingShowByRects = false
                 cancelActiveLookup()
                 popupVisible = true
                 isPopupActive = true
@@ -289,103 +279,36 @@ class ChimaReaderActivity : NovelReaderActivity() {
         }
     }
 
-    private val controllerPreferences: ControllerPreferences by injectLazy()
-
-    internal val cursor by lazy {
-        LookupCursor(
-            preferences = controllerPreferences,
-            scope = lifecycleScope,
-            wordFinder = { wordFinder(getOrRefreshLookupPaths().first) },
-            charsPerHour = { readerViewModel?.statisticsTracker?.state?.allTime?.lastReadingSpeed ?: 0 },
-            target = { readerViewModel?.bridge?.cursorTarget },
-        )
-    }
-
     internal val controller by lazy {
-        ControllerInput(
-            preferences = controllerPreferences,
-            inMenu = { inMenu },
-            situation = {
-                when {
-                    popupVisible -> popupControls?.situation ?: Situation.DICTIONARY_POPUP
-                    cursor.visible && !inMenu -> Situation.LOOKUP_CURSOR
-                    else -> Situation.READER_PLAYER
-                }
-            },
-            perform = { action, direction, _ -> performControllerAction(action, direction) },
+        NovelController(
+            activity = this,
+            profile = { getOrRefreshLookupPaths().first },
+            isPopupVisible = { popupVisible },
+            isMenuVisible = { showHud },
+            viewModel = { readerViewModel },
         )
     }
 
-    /** Something covers the text, so that only page turns and navigation make sense. */
-    private val inMenu
-        get() = showHud || readerViewModel?.chapterTransition != null || readerViewModel?.tappedImageUri != null
-
-    private fun performControllerAction(action: ControllerAction, direction: Direction?): Boolean {
-        val viewModel = readerViewModel ?: return performNavigation(action)
-        if (popupVisible && popupControls.performOrIgnore(action, direction)) return true
-        if (!inMenu && cursor.perform(action, direction)) return true
-        if (viewModel.tappedImageUri != null) {
-            // The page behind the picture stays as it is.
-            performNavigation(action)
-            return true
-        }
-        when (action) {
-            ControllerAction.READER_MENU_TOGGLE -> toggleHud()
-            ControllerAction.NAV_BACK -> if (showHud) toggleHud() else return performNavigation(action)
-            ControllerAction.CURSOR_SHOW -> {
-                val transition = viewModel.chapterTransition ?: return false
-                turnPage(viewModel, transition.direction == NovelTurnDirection.NEXT)
-            }
-            ControllerAction.CURSOR_SHOW_OR_PAGE_TURN -> {
-                if (showHud) return false
-                turnPage(viewModel, direction?.isForward(rightToLeft = viewModel.verticalWriting) == true)
-            }
-            ControllerAction.PAGE_PREV -> turnPage(viewModel, forward = false)
-            ControllerAction.PAGE_NEXT -> turnPage(viewModel, forward = true)
-            ControllerAction.CHAPTER_PREV -> viewModel.onChapterEdge(NovelTurnDirection.PREV)
-            ControllerAction.CHAPTER_NEXT -> viewModel.onChapterEdge(NovelTurnDirection.NEXT)
-            else -> return performNavigation(action)
-        }
-        return true
-    }
-
-    /** On the screen between two chapters, going on the same way confirms and going back dismisses. */
-    private fun turnPage(viewModel: ReaderViewModel, forward: Boolean) {
-        cursor.onPassingPage(forward)
-        val transition = viewModel.chapterTransition
-        when {
-            transition == null -> viewModel.bridge.paginate(forward)
-            transition.isLoading -> Unit
-            forward != (transition.direction == NovelTurnDirection.NEXT) -> viewModel.dismissTransition()
-            transition.error != null -> viewModel.retryTransitionLoad()
-            else -> viewModel.confirmTransition()
-        }
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        controller.onTouch(ev)
+        return super.dispatchTouchEvent(ev)
     }
 
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
-        // Moves between the buttons of the menu, where the reader would turn pages.
-        val forMenu = showHud && controllerPreferences.enabled().get() && event.isDpad
-        if ((popupVisible || !forMenu) && controller.dispatch(event)) return true
-        if (forMenu) return window.superDispatchKeyEvent(event)
+        controller.dispatch(event)?.let { return it }
         if (isPopupActive && event.action == android.view.KeyEvent.ACTION_DOWN) {
             when (event.keyCode) {
                 android.view.KeyEvent.KEYCODE_VOLUME_UP -> {
-                    popupControls?.perform(ControllerAction.ENTRY_PREV, null)
+                    popupNativeNavigate?.invoke(-1)
                     return true
                 }
                 android.view.KeyEvent.KEYCODE_VOLUME_DOWN -> {
-                    popupControls?.perform(ControllerAction.ENTRY_NEXT, null)
+                    popupNativeNavigate?.invoke(1)
                     return true
                 }
             }
         }
         return super.dispatchKeyEvent(event)
-    }
-
-    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
-        // It can close the popup, which a pending lookup of the cursor would open again.
-        if (ev.actionMasked == android.view.MotionEvent.ACTION_DOWN) cursor.cancelLookup()
-        return super.dispatchTouchEvent(ev)
     }
 
     override fun handleVolumeKey(forward: Boolean): Boolean {
@@ -518,6 +441,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
     ) {
         val (profile, termPaths) = getOrRefreshLookupPaths()
         cancelActiveLookup()
+        pendingShowByRects = false
         selectionRects.clear()
         lookupStartTime = SystemClock.elapsedRealtime()
         pendingLookupRects.clear()
@@ -551,10 +475,9 @@ class ChimaReaderActivity : NovelReaderActivity() {
                 }
             } else {
                 withContext(Dispatchers.Main) {
-                    if (resolveAnchorFromWebView && popupVisible && cursor.visible) {
-                        // The cursor is only passing over this text.
-                        pendingShowByRects = false
-                    } else if (resolveAnchorFromWebView) {
+                    // The cursor is only passing over this text.
+                    if (resolveAnchorFromWebView && popupVisible && controller.cursor.visible) return@withContext
+                    if (resolveAnchorFromWebView) {
                         // No match: no popup, no highlight.
                         lookupState = null
                         popupVisible = false
@@ -592,12 +515,6 @@ class ChimaReaderActivity : NovelReaderActivity() {
         isPopupActive = false
     }
 
-    /** When the user closes the popup. [onDismissPopupRequested] is also called when the page scrolls. */
-    private fun closePopup() {
-        cursor.cancelLookup()
-        onDismissPopupRequested()
-    }
-
     private fun cancelActiveLookup() {
         lookupDeferred?.cancel()
         lookupDeferred = null
@@ -624,7 +541,14 @@ class ChimaReaderActivity : NovelReaderActivity() {
     override fun PopupOverlay() {
         val repo = remember { Injekt.get<DictionaryRepository>() }
 
-        BackHandler(enabled = popupVisible, onBack = ::closePopup)
+        BackHandler(enabled = popupVisible) {
+            controller.cursor.cancelLookup()
+            popupVisible = false
+            selectionRects.clear()
+            pendingLookupRects.clear()
+            cancelActiveLookup()
+            isPopupActive = false
+        }
 
         val mediaInfo = readerViewModel?.let { vm ->
             chimahon.MediaInfo(
@@ -633,7 +557,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
             )
         }
         eu.kanade.presentation.theme.TachiyomiTheme {
-            LookupCursorOverlay(cursor, controllerPreferences, reading = !inMenu && !popupVisible)
+            controller.Overlay()
             val state = lookupState
             if (state != null || popupVisible) {
                 val popupState = state ?: LookupState("", "", 0f, 0f, 0f, 0f, isVerticalWriting, chimahon.anki.AnkiProfile.EMPTY)
@@ -643,7 +567,14 @@ class ChimaReaderActivity : NovelReaderActivity() {
                     lookupString = if (popupVisible) popupState.word else "",
                     fullText = popupState.sentence,
                     charOffset = popupState.sentenceOffset,
-                    onDismiss = ::closePopup,
+                    onDismiss = {
+                        controller.cursor.cancelLookup()
+                        popupVisible = false
+                        selectionRects.clear()
+                        pendingLookupRects.clear()
+                        cancelActiveLookup()
+                        isPopupActive = false
+                    },
                     repository = repo,
                     anchorX = popupState.anchorX,
                     anchorY = popupState.anchorY,
@@ -671,7 +602,8 @@ class ChimaReaderActivity : NovelReaderActivity() {
                     // The novel SSIV owns outside-tap routing so another OCR word can be
                     // selected while this popup is already visible.
                     dismissOnOutsideTap = false,
-                    onControlsReady = { popupControls = it },
+                    onNativeNavigateReady = { popupNativeNavigate = it },
+                    onControlsReady = { controller.popupControls = it },
                     modifier = Modifier,
                     titleId = bookMetadata?.id,
                 )
@@ -680,8 +612,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
     }
 
     override fun onReaderViewModelReady(viewModel: ReaderViewModel) {
-        viewModel.bridge.onTextChanged = cursor::onTextChanged
-        viewModel.bridge.onTextScrolled = cursor::onScrolled
+        viewModel.bridge.cursor = controller.cursor
         discordRpcJob?.cancel()
         discordRpcStart = System.currentTimeMillis()
         discordRpcSession = DiscordRPCService.beginNovelSession()

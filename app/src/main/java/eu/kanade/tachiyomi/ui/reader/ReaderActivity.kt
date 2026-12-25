@@ -67,7 +67,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalConfiguration
 import chimahon.MediaInfo
-import com.canopus.chimareader.data.MangaStatsStorage
 import eu.kanade.tachiyomi.ui.dictionary.OcrSelectionPanel
 import eu.kanade.tachiyomi.ui.dictionary.OcrSelectionPanelState
 import androidx.compose.ui.platform.LocalContext
@@ -121,18 +120,7 @@ import eu.kanade.tachiyomi.databinding.ReaderActivityBinding
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.ui.base.activity.BaseActivity
-import eu.kanade.tachiyomi.ui.controller.ControllerAction
-import eu.kanade.tachiyomi.ui.controller.ControllerInput
-import eu.kanade.tachiyomi.ui.controller.ControllerPreferences
-import eu.kanade.tachiyomi.ui.controller.Direction
-import eu.kanade.tachiyomi.ui.controller.LookupCursor
-import eu.kanade.tachiyomi.ui.controller.LookupCursorOverlay
-import eu.kanade.tachiyomi.ui.controller.PopupControls
-import eu.kanade.tachiyomi.ui.controller.Situation
-import eu.kanade.tachiyomi.ui.controller.isDpad
-import eu.kanade.tachiyomi.ui.controller.performNavigation
-import eu.kanade.tachiyomi.ui.controller.performOrIgnore
-import eu.kanade.tachiyomi.ui.controller.wordFinder
+import eu.kanade.tachiyomi.ui.controller.MangaController
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryNativeWarmup
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.dictionary.cropAroundAnchor
@@ -153,7 +141,6 @@ import uy.kohesive.injekt.api.get
 import tachiyomi.core.common.util.lang.withUIContext
 import logcat.logcat
 import logcat.LogPriority
-import eu.kanade.presentation.reader.stats.MangaStatsDisplay
 import eu.kanade.presentation.reader.stats.MangaStatsSheet
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderOcrSource
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderOrientation
@@ -165,7 +152,6 @@ import eu.kanade.tachiyomi.ui.reader.viewer.ReaderProgressIndicator
 import eu.kanade.tachiyomi.ui.reader.viewer.pager.PagerConfig
 import eu.kanade.tachiyomi.ui.reader.viewer.pager.PagerPageHolder
 import eu.kanade.tachiyomi.ui.reader.viewer.pager.PagerViewer
-import eu.kanade.tachiyomi.ui.reader.viewer.pager.R2LPagerViewer
 import eu.kanade.tachiyomi.ui.reader.viewer.pager.VerticalPagerViewer
 import eu.kanade.tachiyomi.ui.reader.viewer.webtoon.WebtoonViewer
 import eu.kanade.tachiyomi.ui.reader.viewer.webtoon.WebtoonPageHolder
@@ -270,7 +256,8 @@ class ReaderActivity : BaseActivity() {
 
     private var ocrPopupState by mutableStateOf<OcrPopupState?>(null)
     private var ocrPopupVisible by mutableStateOf(false)
-    private var popupControls: PopupControls? = null
+    /** Entry navigator published by the native dictionary popup, for volume-key parity. */
+    private var ocrNativeNavigate: ((Int) -> Unit)? = null
     private var ocrSelectionPanelState by mutableStateOf<OcrSelectionPanelState?>(null)
     private var ocrRegionSelecting by mutableStateOf(false)
     private var ocrRegionScanning by mutableStateOf(false)
@@ -796,16 +783,10 @@ class ReaderActivity : BaseActivity() {
             }
         }
 
-        val menuVisible by remember { viewModel.state.map { it.menuVisible } }.collectAsState(initial = false)
-        LookupCursorOverlay(
-            cursor = cursor,
-            preferences = controllerPreferences,
-            reading = !menuVisible && !ocrPopupVisible,
-            boxes = true,
-        )
+        controller.Overlay()
 
         BackHandler(enabled = ocrPopupVisible) {
-            cursor.cancelLookup()
+            controller.cursor.cancelLookup()
             ocrPopupVisible = false
             // Also clear the visual highlight on whichever webtoon page has an active block.
             val viewer = viewModel.state.value.viewer
@@ -837,7 +818,7 @@ class ReaderActivity : BaseActivity() {
                 fullText = popupState?.fullText ?: "",
                 charOffset = popupState?.charOffset ?: 0,
                 onDismiss = {
-                    cursor.cancelLookup()
+                    controller.cursor.cancelLookup()
                     ocrPopupVisible = false
                 },
                 repository = popupState?.repository ?: defaultRepo,
@@ -889,7 +870,8 @@ class ReaderActivity : BaseActivity() {
                 },
                 initialLookupDeferred = if (ocrPopupVisible) popupState?.deferredLookup else null,
                 usePopup = false,
-                onControlsReady = { popupControls = it },
+                onNativeNavigateReady = { ocrNativeNavigate = it },
+                onControlsReady = { controller.popupControls = it },
                 activeProfile = popupState?.activeProfile ?: defaultProfile,
                 onTermMatched = { charCount, _ ->
                     val viewer = viewModel.state.value.viewer
@@ -1123,8 +1105,7 @@ class ReaderActivity : BaseActivity() {
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        // It can close the popup, which a pending lookup of the cursor would open again.
-        if (ev.actionMasked == MotionEvent.ACTION_DOWN) cursor.cancelLookup()
+        controller.onTouch(ev)
         if (!ocrRegionSelecting &&
             (readerPreferences.ocrTwoFingerGestureEnabled().get() || readerPreferences.ocrTwoFingerRegionEnabled().get()) &&
             observeTwoFingerOcrTap(ev)
@@ -1333,71 +1314,14 @@ class ReaderActivity : BaseActivity() {
         return super.onKeyUp(keyCode, event)
     }
 
-    private val controllerPreferences: ControllerPreferences by injectLazy()
-
-    private val charsPerHour by lazy {
-        val stats = MangaStatsStorage.loadAll(this)
-        MangaStatsDisplay(stats.sumOf { it.charactersRead }, stats.sumOf { it.readingTime }).readingSpeed
-    }
-
-    internal val cursor by lazy {
-        LookupCursor(
-            preferences = controllerPreferences,
-            scope = lifecycleScope,
-            wordFinder = { wordFinder(getOrRefreshLookupPaths().first) },
-            charsPerHour = ::charsPerHour,
-            target = { viewModel.state.value.viewer?.cursorTarget },
-        )
-    }
-
     internal val controller by lazy {
-        ControllerInput(
-            preferences = controllerPreferences,
-            inMenu = { viewModel.state.value.menuVisible },
-            situation = {
-                when {
-                    ocrPopupVisible -> popupControls?.situation ?: Situation.DICTIONARY_POPUP
-                    cursor.visible && !viewModel.state.value.menuVisible -> Situation.LOOKUP_CURSOR
-                    else -> Situation.READER_PLAYER
-                }
-            },
-            perform = ::performControllerAction,
+        MangaController(
+            reader = this,
+            profile = { getOrRefreshLookupPaths().first },
+            isPopupVisible = { ocrPopupVisible },
+            clearHighlight = ::clearActiveOcrBlock,
+            loadChapter = { next -> if (next) loadNextChapter() else loadPreviousChapter() },
         )
-    }
-
-    private fun performControllerAction(
-        action: ControllerAction,
-        direction: Direction?,
-        passThroughKeyCode: Int?,
-    ): Boolean {
-        if (ocrPopupVisible && popupControls.performOrIgnore(action, direction)) {
-            if (!ocrPopupVisible) clearActiveOcrBlock()
-            return true
-        }
-        val menuVisible = viewModel.state.value.menuVisible
-        if (!menuVisible && cursor.perform(action, direction)) return true
-        when (action) {
-            ControllerAction.READER_MENU_TOGGLE -> toggleMenu()
-            ControllerAction.NAV_BACK -> if (menuVisible) hideMenu() else return performNavigation(action)
-            ControllerAction.CURSOR_SHOW_OR_PAGE_TURN -> {
-                if (menuVisible || direction == null) return false
-                val viewer = viewModel.state.value.viewer ?: return false
-                cursor.onPassingPage(direction.isForward(rightToLeft = viewer is R2LPagerViewer))
-                // Preserve the original D-pad release and its modifiers when it already matches.
-                if (passThroughKeyCode == direction.dpadKeyCode) return false
-                return viewer.handleKeyEvent(KeyEvent(KeyEvent.ACTION_UP, direction.dpadKeyCode))
-            }
-            ControllerAction.PAGE_PREV, ControllerAction.PAGE_NEXT -> {
-                val forward = action == ControllerAction.PAGE_NEXT
-                cursor.onPassingPage(forward)
-                val key = if (forward) KeyEvent.KEYCODE_PAGE_DOWN else KeyEvent.KEYCODE_PAGE_UP
-                viewModel.state.value.viewer?.handleKeyEvent(KeyEvent(KeyEvent.ACTION_UP, key))
-            }
-            ControllerAction.CHAPTER_PREV -> loadPreviousChapter()
-            ControllerAction.CHAPTER_NEXT -> loadNextChapter()
-            else -> return performNavigation(action)
-        }
-        return true
     }
 
     /**
@@ -1408,10 +1332,7 @@ class ReaderActivity : BaseActivity() {
             return super.dispatchKeyEvent(event)
         }
 
-        // Moves between the buttons of the menu, where the viewer would turn pages.
-        val forMenu = viewModel.state.value.menuVisible && controllerPreferences.enabled().get() && event.isDpad
-        if ((ocrPopupVisible || !forMenu) && controller.dispatch(event)) return true
-        if (forMenu) return super.dispatchKeyEvent(event)
+        controller.dispatch(event)?.let { return it }
 
         // Chimahon: Redirect volume keys to the OCR popup if it's active
         if (ocrPopupVisible) {
@@ -1421,11 +1342,11 @@ class ReaderActivity : BaseActivity() {
                 ) {
                     when (event.keyCode) {
                         KeyEvent.KEYCODE_VOLUME_UP -> {
-                            popupControls?.perform(ControllerAction.ENTRY_PREV, null)
+                            ocrNativeNavigate?.invoke(-1)
                             return true
                         }
                         KeyEvent.KEYCODE_VOLUME_DOWN -> {
-                            popupControls?.perform(ControllerAction.ENTRY_NEXT, null)
+                            ocrNativeNavigate?.invoke(1)
                             return true
                         }
                     }
@@ -1881,7 +1802,6 @@ class ReaderActivity : BaseActivity() {
         // Destroy previous viewer if there was one
         if (prevViewer != null) {
             prevViewer.destroy()
-            cursor.hide()
             binding.viewerContainer.removeAllViews()
         }
         viewModel.onViewerLoaded(newViewer)

@@ -138,7 +138,6 @@ class PagerPageHolder(
         onDismissOcrPopup = {
             viewer.onDismissOcrPopup?.invoke()
         }
-        onOcrMoved = { viewer.activity.cursor.onTextChanged(reveal = false) }
     }
 
     /**

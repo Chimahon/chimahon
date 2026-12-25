@@ -5,18 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
-
-/** Float record from dc_body_characters. Offsets are UTF-16 units within the drawing. */
-private object BodyCharacter {
-    const val STRIDE = 7
-    const val OFFSET = 0
-    const val CODE_POINT = 1
-    const val CONTEXT = 2
-    const val X = 3
-    const val Y = 4
-    const val WIDTH = 5
-    const val HEIGHT = 6
-}
+import chimahon.renderer.NativeCharacter
 
 /** Immutable native-generated commands; hit testing, selection and text are native too. */
 internal class NativeCommandSurface(
@@ -108,23 +97,13 @@ internal class NativeCommandSurface(
     }
 
     /** The characters to stand on, as part of the [surface]th text of a document. */
-    fun characters(surface: Int): List<NativeGlossaryCharacter> {
-        val flat = drawing.bodyCharacters(source)
-        return List(flat.size / BodyCharacter.STRIDE) { index ->
-            val base = index * BodyCharacter.STRIDE
-            val left = x + flat[base + BodyCharacter.X] * scale
-            val top = y + flat[base + BodyCharacter.Y] * scale
-            val right = left + flat[base + BodyCharacter.WIDTH] * scale
-            val bottom = top + flat[base + BodyCharacter.HEIGHT] * scale
-            NativeGlossaryCharacter(
-                surface,
-                offset = flat[base + BodyCharacter.OFFSET].toInt(),
-                codePoint = flat[base + BodyCharacter.CODE_POINT].toInt(),
-                run = flat[base + BodyCharacter.CONTEXT].toInt(),
-                bounds = RectF(left, top, right, bottom),
-            )
+    fun characters(surface: Int): List<NativeGlossaryCharacter> =
+        NativeCharacter.read(drawing.bodyCharacters(source)).map {
+            val left = x + it.x * scale
+            val top = y + it.y * scale
+            NativeGlossaryCharacter(surface, it.offset, it.codePoint, run = it.mark,
+                bounds = RectF(left, top, left + it.width * scale, top + it.height * scale))
         }.sortedBy { it.offset }
-    }
 
     fun rangeText(startOffset: Int, endOffset: Int): String =
         drawing.rangeText(source, startOffset, endOffset)

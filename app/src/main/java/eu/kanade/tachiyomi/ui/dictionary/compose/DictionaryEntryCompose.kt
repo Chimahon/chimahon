@@ -13,7 +13,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
-import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -78,7 +77,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
@@ -90,9 +88,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -115,16 +111,11 @@ import chimahon.PitchEntry
 import chimahon.anki.AnkiProfile
 import chimahon.diagnostics.LookupProfiler
 import chimahon.renderer.DictionaryCore
-import eu.kanade.tachiyomi.ui.controller.ControllerAction
-import eu.kanade.tachiyomi.ui.controller.ControllerPreferences
-import eu.kanade.tachiyomi.ui.controller.Direction
 import eu.kanade.tachiyomi.ui.controller.PopupControls
-import eu.kanade.tachiyomi.ui.controller.wordFinder
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.dictionary.getDictionaryColorScheme
 import eu.kanade.tachiyomi.ui.dictionary.getDictionaryTitle
 import eu.kanade.tachiyomi.ui.dictionary.orderLookupResultsForDisplay
-import eu.kanade.tachiyomi.util.system.toast
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -134,7 +125,6 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import kotlinx.collections.immutable.ImmutableMap
 import kotlinx.collections.immutable.toImmutableMap
-import tachiyomi.i18n.MR
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import kotlin.math.abs
@@ -363,7 +353,9 @@ fun DictionaryEntryCompose(
     scrollBehavior: String = DictionaryPreferences.SCROLL_SMOOTH,
     /** Mirrors the WebView's `showNavigationButtons` payload gate. */
     showNavigationButtons: Boolean = true,
-    /** Receives the controls so hosts can route volume keys and controller buttons here. */
+    /** Receives the entry navigator so hosts can route volume keys like the WebView key listener. */
+    onNavigateReady: (((Int) -> Unit)?) -> Unit = {},
+    /** Receives what controller buttons can do here. */
     onControlsReady: ((PopupControls?) -> Unit)? = null,
     /** Requests focus when mounted so hardware/volume keys reach the popup navigation handler. */
     requestFocusOnMount: Boolean = false,
@@ -612,85 +604,36 @@ fun DictionaryEntryCompose(
         }
         /* Mirrors `DictionaryRenderer.navigate`: the entry closest to the viewport top is current,
            then the target entry is aligned to the viewport start with the configured behavior. */
-        val latestPlan = rememberUpdatedState(effectivePlan)
-        val latestWordFinder = rememberUpdatedState { context.wordFinder(activeProfile) }
-        val controllerPreferences = remember { Injekt.get<ControllerPreferences>() }
-        val usesButtons = onControlsReady != null && controllerPreferences.enabled().get()
-        val definitions = remember(popupListState) {
-            DefinitionCursor(controllerPreferences, scrollScope, { latestWordFinder.value() }, popupListState) {
-                latestPlan.value.nativeCards
-            }
-        }
-        fun currentEntry(): Int? = definitions.entry
-            ?: popupListState.layoutInfo.visibleItemsInfo.minByOrNull { abs(it.offset) }?.index
-        val instant = scrollBehavior == DictionaryPreferences.SCROLL_INSTANT
-        suspend fun scrollTo(entry: Int, offset: Int = 0) = if (instant) {
-            popupListState.scrollToItem(entry, offset)
-        } else {
-            popupListState.animateScrollToItem(entry, offset)
-        }
         val entryNavigator: (Int) -> Unit = remember(popupListState, scrollScope, scrollBehavior) {
             { delta ->
                 scrollScope.launch {
-                    val count = popupListState.layoutInfo.totalItemsCount
-                    val target = currentEntry()?.plus(delta)?.coerceIn(0, count - 1) ?: return@launch
-                    definitions.follow(target)
-                    scrollTo(target)
-                }
-            }
-        }
-        val controls = object : PopupControls {
-            override val situation get() = definitions.situation
-
-            override fun perform(action: ControllerAction, direction: Direction?): Boolean {
-                fun scrollScreen(direction: Int) = scrollScope.launch {
-                    val percent = controllerPreferences.popupScrollPercent().get()
-                    val step = direction * popupListState.layoutInfo.viewportSize.height * percent / 100f
-                    if (instant) popupListState.scrollBy(step) else popupListState.animateScrollBy(step)
-                    definitions.followScroll()
-                }
-                // Stays within the entry, as the others have their own buttons.
-                fun goToDefinition(forward: Boolean) = scrollScope.launch {
-                    val entry = popupListState.firstVisibleItemIndex
-                    val scrolled = popupListState.firstVisibleItemScrollOffset
-                    // The first definition counts from the headword.
-                    val tops = listOf(0) + definitions.document(entry)?.definitionTops.orEmpty().drop(1)
-                    val top =
-                        if (forward) tops.firstOrNull { it > scrolled + 1 } else tops.lastOrNull { it < scrolled - 1 }
-                    scrollTo(entry, top ?: return@launch)
-                    definitions.followScroll()
-                }
-                when (action) {
-                    ControllerAction.POPUP_SCROLL_UP -> scrollScreen(-1)
-                    ControllerAction.POPUP_SCROLL_DOWN -> scrollScreen(1)
-                    ControllerAction.ENTRY_PREV -> entryNavigator(-1)
-                    ControllerAction.ENTRY_NEXT -> entryNavigator(1)
-                    ControllerAction.DEFINITION_PREV -> goToDefinition(forward = false)
-                    ControllerAction.DEFINITION_NEXT -> goToDefinition(forward = true)
-                    ControllerAction.ANKI_ADD, ControllerAction.DEF_SELECTION_CONFIRM_ANKI -> {
-                        val card = currentEntry()?.let(effectivePlan.nativeCards::getOrNull)
-                        // The same limits as for the card's own button.
-                        when (card?.card?.expression) {
-                            null, in pendingAnkiExpressions -> Unit
-                            in existingExpressions if activeProfile.ankiDupAction == "prevent" ->
-                                context.toast(MR.strings.anki_card_exists)
-                            else -> onAnkiLookup?.invoke(
-                                card.card.resultIndex,
-                                null,
-                                historyCardStates?.get(card.index)?.selected,
-                                definitions.views[card.index]?.selectedText,
-                                false,
-                            ) ?: context.toast(MR.strings.anki_not_configured)
+                    val info = popupListState.layoutInfo
+                    if (info.visibleItemsInfo.isNotEmpty() && info.totalItemsCount > 0) {
+                        var current = info.visibleItemsInfo.first().index
+                        var closest = Int.MAX_VALUE
+                        for (item in info.visibleItemsInfo) {
+                            val distance = abs(item.offset)
+                            if (distance < closest) {
+                                closest = distance
+                                current = item.index
+                            }
                         }
-                        definitions.cancelSelection()
+                        val target = (current + delta).coerceIn(0, info.totalItemsCount - 1)
+                        if (scrollBehavior == DictionaryPreferences.SCROLL_INSTANT) {
+                            popupListState.scrollToItem(target)
+                        } else {
+                            popupListState.animateScrollToItem(target)
+                        }
                     }
-                    else -> return definitions.perform(action, direction)
                 }
-                return true
             }
         }
-        SideEffect { onControlsReady?.invoke(controls) }
-        DisposableEffect(Unit) { onDispose { onControlsReady?.invoke(null) } }
+        DisposableEffect(entryNavigator, onNavigateReady) {
+            onNavigateReady(entryNavigator)
+            onDispose { onNavigateReady(null) }
+        }
+        val controls = rememberEntryControls(popupListState, effectivePlan.nativeCards, activeProfile, scrollBehavior,
+            pendingAnkiExpressions, existingExpressions, historyCardStates, onAnkiLookup, onControlsReady)
         /* renderer.js: while paginated, touchmove is cancelled (no free drag) and wheel events
            turn one page each; a swipe shorter than 15px is a tap and does nothing. */
         val pagingModifier = if (!paginatedScrolling) {
@@ -797,48 +740,35 @@ fun DictionaryEntryCompose(
                 }
                 else -> {
                     val activeChrome = effectivePlan.chromeStyle ?: resolvedChrome
-                    val listPadding = PaddingValues(
-                        start = (activeChrome.entriesPadLeftDp ?: 4f).dp,
-                        end = (activeChrome.entriesPadRightDp ?: 12f).dp,
-                        top = (activeChrome.entriesPadTopDp ?: 4f).dp,
-                        bottom = (activeChrome.entriesPadBottomDp ?: 12f).dp,
-                    )
-                    val listLeft = with(LocalDensity.current) {
-                        listPadding.calculateLeftPadding(LocalLayoutDirection.current).toPx()
-                    }
                     LazyColumn(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .onGloballyPositioned { definitions.origin = it.positionInWindow() + Offset(listLeft, 0f) }
-                            .then(listInputModifier),
+                        modifier = Modifier.fillMaxSize().then(listInputModifier),
                         state = popupListState,
                         userScrollEnabled = !paginatedScrolling,
-                        contentPadding = listPadding,
+                        contentPadding = PaddingValues(
+                            start = (activeChrome.entriesPadLeftDp ?: 4f).dp,
+                            end = (activeChrome.entriesPadRightDp ?: 12f).dp,
+                            top = (activeChrome.entriesPadTopDp ?: 4f).dp,
+                            bottom = (activeChrome.entriesPadBottomDp ?: 12f).dp,
+                        ),
                     ) {
                         items(count = effectivePlan.nativeCards.size, key = { "native-card-$it" },
                             contentType = { "native-card" }) { index ->
-                            Box {
-                                // Buttons act on the entry at the top, so a short last one needs room to get there.
-                                if (usesButtons && index == effectivePlan.nativeCards.lastIndex) {
-                                    Spacer(Modifier.fillParentMaxHeight())
-                                }
-                                NativeTermCardContent(effectivePlan.nativeCards[index], activeProfile,
-                                    onAnkiLookup, onRecursiveLookup, wordAudioEnabled,
-                                    wordAudioAutoplayOverride == true, accent, onBg,
-                                    onTextSelectionActiveChange = { active ->
-                                        activeSelectionCards = if (active) {
-                                            activeSelectionCards + index
-                                        } else {
-                                            activeSelectionCards - index
-                                        }
-                                    },
-                                    onSelectionControllerChanged = onSelectionControllerChanged,
-                                    cardStates = historyCardStates,
-                                    definitions = definitions)
-                            }
+                            NativeTermCardContent(effectivePlan.nativeCards[index], activeProfile,
+                                onAnkiLookup, onRecursiveLookup, wordAudioEnabled, wordAudioAutoplayOverride == true,
+                                accent, onBg,
+                                onTextSelectionActiveChange = { active ->
+                                    activeSelectionCards = if (active) {
+                                        activeSelectionCards + index
+                                    } else {
+                                        activeSelectionCards - index
+                                    }
+                                },
+                                onSelectionControllerChanged = onSelectionControllerChanged,
+                                cardStates = historyCardStates,
+                                controls = controls)
                         }
                     }
-                    if (usesButtons) definitions.Overlay()
+                    controls?.definitions?.Overlay()
                 }
         }
             // renderer.js `renderFloatingNav`: fixed bottom-right, 40dp circles 12dp apart.

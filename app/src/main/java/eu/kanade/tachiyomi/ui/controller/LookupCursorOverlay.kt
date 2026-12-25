@@ -30,7 +30,6 @@ import tachiyomi.presentation.core.util.collectAsState
 @Composable
 fun LookupCursorOverlay(
     cursor: LookupCursor,
-    preferences: ControllerPreferences,
     reading: Boolean,
     boxes: Boolean = false,
 ) {
@@ -39,6 +38,7 @@ fun LookupCursorOverlay(
         onPauseOrDispose { cursor.timer.pause() }
     }
     if (!cursor.visible) return
+    val preferences = cursor.preferences
     val style by preferences.cursorStyle().collectAsState()
     val wholeWord by preferences.cursorWholeWord().collectAsState()
     val markBoxes by preferences.markBoxes().collectAsState()
@@ -50,23 +50,23 @@ fun LookupCursorOverlay(
             .clipToBounds()
             .onGloballyPositioned { origin = it.positionInWindow() }
             .drawBehind {
-                val line = 3.dp.toPx()
+                val line = BOX_LINE.toPx()
                 if (boxes && markBoxes) {
-                    val dashes = PathEffect.dashPathEffect(floatArrayOf(line * 3, line * 2))
+                    val dashes = PathEffect.dashPathEffect(floatArrayOf(line * DASH, line * GAP))
                     listOf(cursor.nextBox(forward = false) to dashes, cursor.nextBox(forward = true) to null)
                         .forEach { (box, effect) ->
-                            val rect = box?.translate(-origin)?.inflate(line * 2) ?: return@forEach
+                            val rect = box?.translate(-origin)?.inflate(line * GAP) ?: return@forEach
                             drawRect(color, rect.topLeft, rect.size, style = Stroke(line, pathEffect = effect))
                         }
                 }
                 cursor.rects(wholeWord).forEach {
                     // In proportion to the characters, with some room so that no line touches them.
-                    val room = (if (cursor.vertical) it.width else it.height) * 0.05f
-                    val thin = room.coerceIn(1.dp.toPx(), 2.dp.toPx())
+                    val room = (if (cursor.vertical) it.width else it.height) * ROOM
+                    val thin = room.coerceIn(THINNEST.toPx(), THICKEST.toPx())
                     val text = it.translate(-origin)
                     val rect = text.inflate(room)
                     when (style) {
-                        CursorStyle.HIGHLIGHT -> drawRect(color, rect.topLeft, rect.size, alpha = 0.35f)
+                        CursorStyle.HIGHLIGHT -> drawRect(color, rect.topLeft, rect.size, alpha = HIGHLIGHT_ALPHA)
                         CursorStyle.BOX -> rect.inflate(thin / 2).let { box ->
                             drawRect(color, box.topLeft, box.size, style = Stroke(thin))
                         }
@@ -80,3 +80,17 @@ fun LookupCursorOverlay(
             },
     )
 }
+
+private const val HIGHLIGHT_ALPHA = 0.35f
+
+/** Around the text, next to the size of its characters. */
+private const val ROOM = 0.05f
+
+/** Of an underline or the box around a character. */
+private val THINNEST = 1.dp
+private val THICKEST = 2.dp
+
+/** Around whole text boxes, with dashes and gaps in proportion. */
+private val BOX_LINE = 3.dp
+private const val DASH = 3
+private const val GAP = 2

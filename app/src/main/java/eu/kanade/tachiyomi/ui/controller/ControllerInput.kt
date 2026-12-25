@@ -4,6 +4,8 @@ import android.os.Handler
 import android.os.Looper
 import android.view.KeyEvent
 import androidx.core.os.postDelayed
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.get
 
 /**
  * Turns key events into [ControllerAction]s for one activity. Hat-axis D-pads need no handling
@@ -11,16 +13,15 @@ import androidx.core.os.postDelayed
  *
  * @param situation the current top situation, or null to leave keys alone
  * @param inMenu whether a menu is open over the page, so that buttons without another use navigate in it
- * @param perform runs an action with its direction and the original key code if it can still fall through.
- * If it returns false because the action does not apply right now,
- * the button falls back to the next action it is bound to.
+ * @param perform runs an action. If it returns false because the action does not apply right now, the button
+ * falls back to the next action it is bound to.
  */
 class ControllerInput(
-    private val preferences: ControllerPreferences,
     private val host: Host = Host.READER,
     private val inMenu: () -> Boolean = { false },
-    internal val situation: () -> Situation?,
-    private val perform: (action: ControllerAction, direction: Direction?, passThroughKeyCode: Int?) -> Boolean,
+    private val situation: () -> Situation?,
+    private val perform: (action: ControllerAction, direction: Direction?) -> Boolean,
+    private val preferences: ControllerPreferences = Injekt.get(),
 ) {
     /** A button that is down, with the bindings from when it went down: its action may change the situation. */
     private class Held(val keyCode: Int, val downAt: Long, val situation: Situation, bound: List<BoundAction>) {
@@ -78,7 +79,7 @@ class ControllerInput(
         if (combo != null) {
             combo.trigger.inputs.forEach { held[it]?.spent = true }
             key.spent = true
-            perform(combo.action, null, null)
+            perform(combo.action, null)
         } else if (key.waits) {
             key.hold?.takeIf { it.fireOn() == HoldFireOn.THRESHOLD }?.let { hold ->
                 handler.postDelayed(hold.holdMs()) {
@@ -113,9 +114,7 @@ class ControllerInput(
         val (action, trigger) = bound
         val input = trigger.inputs.indexOf(key.keyCode)
         val direction = if (action.directional) Direction.entries.getOrNull(input) else null
-        // Holds can fire on a timer, outside dispatch of the original event.
-        val consumed = trigger.type == TriggerType.HOLD || KeyEvent.isGamepadButton(key.keyCode)
-        return perform(action, direction, if (consumed) null else key.keyCode)
+        return perform(action, direction)
     }
 
     private fun BoundAction.holdMs() = (trigger.holdMs ?: preferences.holdMs().get()).toLong()

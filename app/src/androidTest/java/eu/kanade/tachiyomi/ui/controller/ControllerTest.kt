@@ -137,7 +137,7 @@ class ControllerTest {
         press(Y, A)
         popupLoads()
         // In the popup on top, not the one behind it.
-        press(KeyEvent.KEYCODE_VOLUME_DOWN)
+        press(R2)
         sends("本", "", SELECT)
         press(B)
         isIn(Situation.DICTIONARY_POPUP)
@@ -200,12 +200,12 @@ class ControllerTest {
 
     @Test
     fun holdsAndCombos() {
-        val changes = mapOf(
+        val cursor = Situation.LOOKUP_CURSOR
+        bind(
+            cursor,
             ControllerAction.CURSOR_HIDE to Trigger(listOf(R2), TriggerType.HOLD),
             ControllerAction.LOOKUP_TOGGLE to Trigger(listOf(L1, R1), TriggerType.COMBO),
         )
-        val cursor = Situation.LOOKUP_CURSOR
-        fixtures.preferences.bindings().set(mapOf(cursor to DefaultBindings.getValue(cursor) + changes))
         openNovel {
             enter(cursor, A)
             send(KeyEvent.ACTION_DOWN, L1)
@@ -293,9 +293,8 @@ class ControllerTest {
         isIn(Situation.READER_PLAYER)
 
         // A press on a button with a hold waits for the release, which the viewer turns the page with.
-        val hold = ControllerAction.CHAPTER_PREV to Trigger(listOf(UP, DOWN), TriggerType.HOLD)
-        val reader = Situation.READER_PLAYER
-        fixtures.preferences.bindings().set(mapOf(reader to DefaultBindings.getValue(reader) + hold))
+        val hold = Trigger(listOf(UP, DOWN), TriggerType.HOLD)
+        bind(Situation.READER_PLAYER, ControllerAction.CHAPTER_PREV to hold)
         press(L1)
         press(UP)
         enter(Situation.LOOKUP_CURSOR, A)
@@ -314,17 +313,15 @@ class ControllerTest {
     @Test
     fun remappedDirectionTurnsPageWithoutText() = openManga {
         enter(Situation.LOOKUP_CURSOR, A)
-        val reader = Situation.READER_PLAYER
         val directions = Trigger(listOf(UP, X, LEFT, RIGHT))
-        val remapped = ControllerAction.CURSOR_SHOW_OR_PAGE_TURN to directions
-        fixtures.preferences.bindings().set(mapOf(reader to DefaultBindings.getValue(reader) + remapped))
+        bind(Situation.READER_PLAYER, ControllerAction.CURSOR_SHOW_OR_PAGE_TURN to directions)
 
         press(R1)
         isIn(Situation.READER_PLAYER)
         // The viewer must still receive the original release for a direction that was not remapped.
         onMain {
-            assertEquals(false, controller.dispatch(KeyEvent(KeyEvent.ACTION_DOWN, LEFT)))
-            assertEquals(false, controller.dispatch(KeyEvent(KeyEvent.ACTION_UP, LEFT)))
+            assertEquals(null, controller.dispatch(KeyEvent(KeyEvent.ACTION_DOWN, LEFT)))
+            assertEquals(null, controller.dispatch(KeyEvent(KeyEvent.ACTION_UP, LEFT)))
         }
         press(X)
         isAt('外', Situation.LOOKUP_CURSOR)
@@ -354,7 +351,7 @@ class ControllerTest {
     fun player() {
         val intent = PlayerActivity.newStandaloneIntent(context, fixtures.video().toUri())
         open<PlayerActivity>(intent) { activity ->
-            Screen(activity, activity.cursor, activity.controller).apply {
+            Screen(activity, activity.controller).apply {
                 enter(Situation.PLAYER_LOOKUP_CURSOR, Y)
                 isAt('猫')
                 eventually(true) { activity.player.paused }
@@ -432,19 +429,22 @@ class ControllerTest {
         }
     }
 
+    private fun bind(situation: Situation, vararg changes: Pair<ControllerAction, Trigger>) =
+        fixtures.preferences.bindings().set(mapOf(situation to DefaultBindings.getValue(situation) + changes))
+
     private fun openHome(test: () -> Unit) =
         open<MainActivity>(Intent(context, MainActivity::class.java)) { test() }
 
     private fun openNovel(test: Screen.() -> Unit) {
         val intent = Intent(context, ChimaReaderActivity::class.java)
             .putExtra("extra_book_dir", fixtures.book().path)
-        open<ChimaReaderActivity>(intent) { Screen(it, it.cursor, it.controller).test() }
+        open<ChimaReaderActivity>(intent) { Screen(it, it.controller).test() }
     }
 
     private fun openManga(test: Screen.() -> Unit) {
         val (manga, chapter) = fixtures.manga()
         open<ReaderActivity>(ReaderActivity.newIntent(context, manga, chapter)) {
-            Screen(it, it.cursor, it.controller).test()
+            Screen(it, it.controller).test()
         }
     }
 
@@ -469,21 +469,22 @@ class ControllerTest {
 
     private inner class Screen(
         val activity: ComponentActivity,
-        val cursor: LookupCursor,
-        val controller: ControllerInput,
+        val controller: ScreenController,
     ) {
+        val cursor get() = controller.cursor
+
         fun glyph() = cursor.glyph?.id
 
         /** How many characters into the chapter of a novel it is. They take three bytes each. */
-        fun offset() = ((glyph() as Pair<*, *>).second as Float).toInt() / 3
+        fun offset() = ((glyph() as Pair<*, *>).second as Int) / 3
 
         /** Presses [key] until the text it needs has loaded. */
         fun enter(situation: Situation, key: Int) {
-            poll(INPUT_RETRY_MS) { (onMain(controller.situation) == situation).also { if (!it) press(key) } }
+            poll(INPUT_RETRY_MS) { (onMain { controller.situation } == situation).also { if (!it) press(key) } }
             isIn(situation)
         }
 
-        fun isIn(situation: Situation) = eventually(situation) { controller.situation() }
+        fun isIn(situation: Situation) = eventually(situation) { controller.situation }
 
         /** It ignores buttons until then. */
         fun popupLoads() {
@@ -495,7 +496,7 @@ class ControllerTest {
         /** For what would only change it after a while. */
         fun staysIn(situation: Situation) {
             SystemClock.sleep(STABILITY_WINDOW_MS)
-            assertEquals(situation, onMain(controller.situation))
+            assertEquals(situation, onMain { controller.situation })
         }
 
         /** Closes the popup in every way while the cursor waits to look up where it is. */

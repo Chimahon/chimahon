@@ -391,7 +391,21 @@ public class NativeGlossaryView(context: Context) : View(context) {
                         performClick()
                         return true
                     }
-                    activate(event.x, event.y)
+                    val hit = document?.hit(event.x, event.y)
+                    hit?.details?.let { detailsAction?.invoke(it) } ?: hit?.disclosure?.let { toggle?.invoke(it) } ?: hit?.href?.let { href ->
+                        recursiveSelection?.clear()
+                        val (tapX, tapY) = windowTapDp(event.x, event.y)
+                        openStructuredLink(href, tapX, tapY)
+                    } ?: hit?.lookup?.let {
+                        if (recursiveLookup != null) {
+                            val (tapX, tapY) = windowTapDp(event.x, event.y)
+                            val tapped = hit.copy(tapX = tapX, tapY = tapY)
+                            tapped.surface = hit.surface
+                            tapped.textOffset = hit.textOffset
+                            recursiveSelection?.select(this, tapped)
+                            recursiveLookup?.invoke(tapped)
+                        } else if (hit.kanji && kanjiLookup != null) kanjiLookup?.invoke(it) else lookup?.invoke(it)
+                    }
                     performClick()
                 } else {
                     clearPressed()
@@ -413,25 +427,6 @@ public class NativeGlossaryView(context: Context) : View(context) {
         return super.onTouchEvent(event)
     }
 
-    /** Looks up, opens or folds what is at this place, like a tap. */
-    public fun activate(x: Float, y: Float) {
-        val hit = document?.hit(x, y)
-        hit?.details?.let { detailsAction?.invoke(it) } ?: hit?.disclosure?.let { toggle?.invoke(it) } ?: hit?.href?.let { href ->
-            recursiveSelection?.clear()
-            val (tapX, tapY) = windowTapDp(x, y)
-            openStructuredLink(href, tapX, tapY)
-        } ?: hit?.lookup?.let {
-            if (recursiveLookup != null) {
-                val (tapX, tapY) = windowTapDp(x, y)
-                val tapped = hit.copy(tapX = tapX, tapY = tapY)
-                tapped.surface = hit.surface
-                tapped.textOffset = hit.textOffset
-                recursiveSelection?.select(this, tapped)
-                recursiveLookup?.invoke(tapped)
-            } else if (hit.kanji && kanjiLookup != null) kanjiLookup?.invoke(it) else lookup?.invoke(it)
-        }
-    }
-
     public val selectedText: String? get() = textSelectionString.ifEmpty { null }
 
     /** Selects part of a text, given like in [NativeGlossaryCharacter], without showing the toolbar. */
@@ -439,8 +434,6 @@ public class NativeGlossaryView(context: Context) : View(context) {
         val text = document?.items?.getOrNull(surface) as? NativeCommandSurface ?: return
         setTextSelection(text, start, end, showToolbar = false)
     }
-
-    public fun clearSelection(): Unit = clearTextSelection()
 
     private fun setTextSelection(
         surface: NativeCommandSurface,
@@ -465,7 +458,7 @@ public class NativeGlossaryView(context: Context) : View(context) {
         return true
     }
 
-    internal fun clearTextSelection(finishActionMode: Boolean = true) {
+    public fun clearTextSelection(finishActionMode: Boolean = true) {
         val hadSelection = textSelectionSurface != null || textSelectionRects.isNotEmpty()
         textSelectionSurface = null
         textSelectionStart = -1

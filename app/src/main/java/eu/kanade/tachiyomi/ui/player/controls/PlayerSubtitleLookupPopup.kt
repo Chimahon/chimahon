@@ -11,6 +11,7 @@ import androidx.compose.ui.platform.LocalContext
 import chimahon.DictionaryRepository
 import chimahon.MediaInfo
 import chimahon.anki.AnkiMediaRequest
+import eu.kanade.tachiyomi.ui.controller.PopupControls
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.dictionary.getDictionaryPaths
 import eu.kanade.tachiyomi.ui.player.PlayerViewModel
@@ -48,10 +49,12 @@ data class SubtitleLookupRequest(
 @Composable
 internal fun PlayerSubtitleLookupPopup(
     viewModel: PlayerViewModel,
-    lookup: SubtitleLookup,
+    request: SubtitleLookupRequest?,
+    onDismiss: () -> Unit,
+    onTermMatched: (Int, Int) -> Unit,
+    onControlsReady: (PopupControls?) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    val request = lookup.request
     val context = LocalContext.current
     val dictionaryPreferences = remember { Injekt.get<DictionaryPreferences>() }
     val repository = remember { Injekt.get<DictionaryRepository>() }
@@ -72,7 +75,7 @@ internal fun PlayerSubtitleLookupPopup(
         }
     }
 
-    BackHandler(enabled = request != null, onBack = lookup::dismiss)
+    BackHandler(enabled = request != null, onBack = onDismiss)
 
     val visible = request != null
     val mediaRequest: AnkiMediaRequest? = remember(request) {
@@ -86,7 +89,7 @@ internal fun PlayerSubtitleLookupPopup(
         lookupString = request?.lookupString.orEmpty(),
         fullText = request?.fullText.orEmpty(),
         charOffset = request?.charOffset ?: 0,
-        onDismiss = lookup::dismiss,
+        onDismiss = onDismiss,
         repository = repository,
         anchorX = request?.anchorX ?: 0f,
         anchorY = request?.anchorY ?: 0f,
@@ -112,8 +115,8 @@ internal fun PlayerSubtitleLookupPopup(
         mediaRequest = mediaRequest,
         onAnkiMediaWarnings = context::showPlayerAnkiMediaWarnings,
         usePopup = false,
-        onTermMatched = lookup::onTermMatched,
-        onControlsReady = { lookup.popupControls = it },
+        onTermMatched = onTermMatched,
+        onControlsReady = onControlsReady,
         modifier = modifier,
         titleId = anime?.id?.toString(),
     )

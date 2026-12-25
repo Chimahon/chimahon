@@ -135,7 +135,8 @@ open class NovelReaderActivity : ComponentActivity() {
                 return true
             }
             android.view.KeyEvent.KEYCODE_MENU -> {
-                toggleHud()
+                showHud = !showHud
+                setSystemBarsVisibility(showHud)
                 return true
             }
         }
@@ -312,11 +313,6 @@ open class NovelReaderActivity : ComponentActivity() {
         if (hasFocus) {
             setSystemBarsVisibility(showHud)
         }
-    }
-
-    protected fun toggleHud() {
-        showHud = !showHud
-        setSystemBarsVisibility(showHud)
     }
 
     private fun setSystemBarsVisibility(visible: Boolean) {

@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.ui.controller
 
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import kotlin.math.abs
 
@@ -28,6 +29,12 @@ infix fun Rect.union(other: Rect) = Rect(
     minOf(top, other.top),
     maxOf(right, other.right),
     maxOf(bottom, other.bottom),
+)
+
+/** How far to scroll to bring [rect] into this area, or zero if it is there already. */
+fun Rect.distanceTo(rect: Rect) = Offset(
+    minOf(0f, rect.left - left) + maxOf(0f, rect.right - right),
+    minOf(0f, rect.top - top) + maxOf(0f, rect.bottom - bottom),
 )
 
 /** The character one step away on screen, or null if there is none that way. */

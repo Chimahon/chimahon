@@ -99,11 +99,7 @@ import eu.kanade.tachiyomi.ui.base.activity.BaseActivity
 import eu.kanade.tachiyomi.ui.browse.source.browse.BrowseSourceScreen
 import eu.kanade.tachiyomi.ui.browse.source.feed.SourceFeedScreen
 import eu.kanade.tachiyomi.ui.browse.source.globalsearch.GlobalSearchScreen
-import eu.kanade.tachiyomi.ui.controller.ControllerAction
-import eu.kanade.tachiyomi.ui.controller.ControllerInput
-import eu.kanade.tachiyomi.ui.controller.Situation
-import eu.kanade.tachiyomi.ui.controller.isTyping
-import eu.kanade.tachiyomi.ui.controller.performNavigation
+import eu.kanade.tachiyomi.ui.controller.appController
 import eu.kanade.tachiyomi.ui.deeplink.DeepLinkScreen
 import eu.kanade.tachiyomi.ui.home.HomeScreen
 import eu.kanade.tachiyomi.ui.manga.MangaScreen
@@ -187,19 +183,7 @@ class MainActivity : BaseActivity() {
 
     private var navigator: Navigator? = null
 
-    private val controller by lazy {
-        ControllerInput(
-            preferences = Injekt.get(),
-            situation = { Situation.APP.takeUnless { isTyping } },
-            perform = { action, _, _ ->
-                when (action) {
-                    ControllerAction.TAB_PREV -> HomeScreen.cycleTab(forward = false)
-                    ControllerAction.TAB_NEXT -> HomeScreen.cycleTab(forward = true)
-                    else -> performNavigation(action)
-                }
-            },
-        )
-    }
+    private val controller by lazy { appController() }
 
     // AM (CONNECTIONS) -->
     private val connectionsPreferences: ConnectionsPreferences by injectLazy()

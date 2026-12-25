@@ -458,9 +458,12 @@ int dc_body_characters(dc_drawing_plan *plan, uint32_t source, float **character
     if (!storage)
         return DC_BODY_ERROR;
     size_t written = 0;
+    int64_t context = -1;
     for (uint32_t i = item.first_hit; i < item.first_hit + item.hit_count; ++i) {
         const auto &hit = view.hits[i];
-        const int64_t context = body_context(view, source, hit.offset);
+        // The characters of a paragraph follow each other.
+        if (context < 0 || hit.offset - view.contexts[context].start >= view.contexts[context].count)
+            context = body_context(view, source, hit.offset);
         if (context < 0 || hit.offset >= view.text_count)
             continue;
         uint32_t code_point = view.text[hit.offset];

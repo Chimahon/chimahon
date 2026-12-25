@@ -6,6 +6,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import eu.kanade.tachiyomi.ui.home.HomeScreen
 
 /** The actions that work the same on every screen. */
 fun ComponentActivity.performNavigation(action: ControllerAction): Boolean {
@@ -20,6 +21,18 @@ fun ComponentActivity.performNavigation(action: ControllerAction): Boolean {
     }
     return true
 }
+
+/** The buttons outside of the readers and the player. */
+fun ComponentActivity.appController() = ControllerInput(
+    situation = { Situation.APP.takeUnless { isTyping } },
+    perform = { action, _ ->
+        when (action) {
+            ControllerAction.TAB_PREV -> HomeScreen.cycleTab(forward = false)
+            ControllerAction.TAB_NEXT -> HomeScreen.cycleTab(forward = true)
+            else -> performNavigation(action)
+        }
+    },
+)
 
 /** While typing, all keys belong to the text field. */
 val ComponentActivity.isTyping get() = currentFocus?.onCheckIsTextEditor() == true

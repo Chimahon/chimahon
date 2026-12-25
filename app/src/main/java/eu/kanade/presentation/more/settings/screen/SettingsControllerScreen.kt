@@ -92,7 +92,7 @@ object SettingsControllerScreen : SearchableSettings {
         val start by preferences.cursorStart().collectAsState()
         val charsPerHour by preferences.fallbackCharsPerHour().collectAsState()
         return Preference.PreferenceGroup(
-            title = stringResource(KMR.strings.pref_controller_cursor),
+            title = stringResource(KMR.strings.controller_situation_lookup_cursor),
             enabled = enabled,
             preferenceItems = persistentListOf(
                 Preference.PreferenceItem.ListPreference(
@@ -128,7 +128,6 @@ object SettingsControllerScreen : SearchableSettings {
                     value = charsPerHour,
                     title = stringResource(KMR.strings.pref_controller_fallback_speed),
                     subtitle = stringResource(KMR.strings.pref_controller_fallback_speed_summary),
-                    valueString = charsPerHour.toString(),
                     valueRange = READING_SPEED_CHARS_PER_HOUR,
                     steps = READING_SPEED_CHARS_PER_HOUR.sliderSteps,
                     enabled = start == CursorStart.ESTIMATED,

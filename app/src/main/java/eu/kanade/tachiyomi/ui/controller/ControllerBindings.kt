@@ -3,6 +3,7 @@ package eu.kanade.tachiyomi.ui.controller
 import android.view.KeyEvent
 import dev.icerock.moko.resources.StringResource
 import kotlinx.serialization.Serializable
+import tachiyomi.i18n.MR
 import tachiyomi.i18n.kmk.KMR
 
 enum class Direction(val titleRes: StringResource, val dpadKeyCode: Int) {
@@ -18,8 +19,8 @@ enum class Direction(val titleRes: StringResource, val dpadKeyCode: Int) {
 
 /** The kinds of screen that share situations but not all of their actions. */
 enum class Host(val titleRes: StringResource) {
-    READER(KMR.strings.controller_host_reader),
-    PLAYER(KMR.strings.controller_host_player),
+    READER(MR.strings.pref_category_reader),
+    PLAYER(MR.strings.pref_category_player),
 }
 
 /**
@@ -63,10 +64,10 @@ enum class ControllerAction(
         host = Host.READER,
     ),
     CURSOR_SHOW(KMR.strings.controller_action_cursor_show, host = Host.READER),
-    PAGE_PREV(KMR.strings.controller_action_page_prev, host = Host.READER),
-    PAGE_NEXT(KMR.strings.controller_action_page_next, host = Host.READER),
-    CHAPTER_PREV(KMR.strings.controller_action_chapter_prev, host = Host.READER),
-    CHAPTER_NEXT(KMR.strings.controller_action_chapter_next, host = Host.READER),
+    PAGE_PREV(MR.strings.spen_previous_page, host = Host.READER),
+    PAGE_NEXT(MR.strings.spen_next_page, host = Host.READER),
+    CHAPTER_PREV(MR.strings.action_previous_chapter, host = Host.READER),
+    CHAPTER_NEXT(MR.strings.action_next_chapter, host = Host.READER),
     READER_MENU_TOGGLE(KMR.strings.controller_action_reader_menu_toggle, host = Host.READER),
     CURSOR_MOVE(KMR.strings.controller_action_cursor_move, directional = true, repeats = true),
     WORD_PREV(KMR.strings.controller_action_word_prev, repeats = true),
@@ -88,7 +89,7 @@ enum class ControllerAction(
     DEFINITION_PREV(KMR.strings.controller_action_definition_prev),
     POPUP_BACK_OR_CLOSE(KMR.strings.controller_action_popup_back_or_close),
     POPUP_CLOSE(KMR.strings.controller_action_popup_close),
-    ANKI_ADD(KMR.strings.controller_action_anki_add),
+    ANKI_ADD(MR.strings.anki_add_to),
     DEF_CURSOR_ENTER(KMR.strings.controller_action_def_cursor_enter),
     DEF_CURSOR_MOVE(KMR.strings.controller_action_def_cursor_move, directional = true, repeats = true),
     DEF_WORD_PREV(KMR.strings.controller_action_def_word_prev, repeats = true),
@@ -192,6 +193,8 @@ fun Situation.actions(): Map<Situation, List<ControllerAction>> {
 
 private fun press(vararg keys: Int) = Trigger(keys.toList())
 
+private val confirm = press(KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_ENTER)
+
 private val dpad = Trigger(Direction.entries.map { it.dpadKeyCode })
 
 /**
@@ -201,13 +204,13 @@ private val dpad = Trigger(Direction.entries.map { it.dpadKeyCode })
 val DefaultBindings: ControllerBindings = mapOf(
     Situation.APP to mapOf(
         ControllerAction.NAV_BACK to press(KeyEvent.KEYCODE_BUTTON_B),
-        ControllerAction.NAV_ACTIVATE to press(KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_ENTER),
+        ControllerAction.NAV_ACTIVATE to confirm,
         ControllerAction.TAB_PREV to press(KeyEvent.KEYCODE_BUTTON_L1),
         ControllerAction.TAB_NEXT to press(KeyEvent.KEYCODE_BUTTON_R1),
     ),
     Situation.READER_PLAYER to mapOf(
         ControllerAction.CURSOR_SHOW_OR_PAGE_TURN to dpad,
-        ControllerAction.CURSOR_SHOW to press(KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_ENTER),
+        ControllerAction.CURSOR_SHOW to confirm,
         ControllerAction.PAGE_PREV to press(KeyEvent.KEYCODE_BUTTON_L1),
         ControllerAction.PAGE_NEXT to press(KeyEvent.KEYCODE_BUTTON_R1),
         ControllerAction.CHAPTER_PREV to press(KeyEvent.KEYCODE_BUTTON_L2),
@@ -229,14 +232,14 @@ val DefaultBindings: ControllerBindings = mapOf(
         ControllerAction.PARAGRAPH_NEXT to press(KeyEvent.KEYCODE_BUTTON_START),
         ControllerAction.PAGE_PREV to null,
         ControllerAction.PAGE_NEXT to null,
-        ControllerAction.LOOKUP_TOGGLE to press(KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_ENTER),
+        ControllerAction.LOOKUP_TOGGLE to confirm,
         ControllerAction.CURSOR_HIDE to press(KeyEvent.KEYCODE_BUTTON_X, KeyEvent.KEYCODE_BUTTON_B),
     ),
     Situation.PLAYER_LOOKUP_CURSOR to mapOf(
         ControllerAction.CURSOR_MOVE to dpad,
         ControllerAction.SUBTITLE_PREV to null,
         ControllerAction.SUBTITLE_NEXT to null,
-        ControllerAction.LOOKUP_TOGGLE to press(KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_ENTER),
+        ControllerAction.LOOKUP_TOGGLE to confirm,
         ControllerAction.PLAYER_CLOSE_AND_RESUME to press(KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_BUTTON_START),
         ControllerAction.CURSOR_HIDE to press(KeyEvent.KEYCODE_BUTTON_X),
     ),
@@ -257,7 +260,7 @@ val DefaultBindings: ControllerBindings = mapOf(
         ControllerAction.DEF_CURSOR_MOVE to dpad,
         ControllerAction.DEF_WORD_PREV to press(KeyEvent.KEYCODE_BUTTON_X),
         ControllerAction.DEF_WORD_NEXT to press(KeyEvent.KEYCODE_BUTTON_Y),
-        ControllerAction.DEF_LOOKUP_RECURSIVE to press(KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_ENTER),
+        ControllerAction.DEF_LOOKUP_RECURSIVE to confirm,
         ControllerAction.DEF_SELECTION_TOGGLE to press(KeyEvent.KEYCODE_BUTTON_START),
         ControllerAction.DEF_CURSOR_EXIT to press(KeyEvent.KEYCODE_BUTTON_B),
     ),

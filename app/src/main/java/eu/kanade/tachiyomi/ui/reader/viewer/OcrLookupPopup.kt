@@ -73,11 +73,8 @@ import chimahon.anki.AnkiMediaRequest
 import chimahon.anki.AnkiMediaWarning
 import chimahon.anki.AnkiResult
 import chimahon.util.ImageEncoder
-import eu.kanade.tachiyomi.ui.controller.ControllerAction
-import eu.kanade.tachiyomi.ui.controller.Direction
 import eu.kanade.tachiyomi.ui.controller.PopupControls
-import eu.kanade.tachiyomi.ui.controller.Situation
-import eu.kanade.tachiyomi.ui.controller.performOrIgnore
+import eu.kanade.tachiyomi.ui.controller.StackedPopupControls
 import eu.kanade.tachiyomi.ui.dictionary.buildKanjiEntryJson
 import eu.kanade.tachiyomi.ui.dictionary.compose.DictionaryEntryCompose
 import eu.kanade.tachiyomi.ui.dictionary.compose.NativeCardUiState
@@ -185,7 +182,9 @@ fun OcrLookupPopup(
     onContentReadyChange: ((Boolean) -> Unit)? = null,
     dismissOnOutsideTap: Boolean = false,
     isRecursiveChild: Boolean = false,
-    /** Registers the controls so hosts can route volume keys and controller buttons to the popup. */
+    /** Registers the entry navigator so hosts can route volume keys to the popup. */
+    onNativeNavigateReady: (((Int) -> Unit)?) -> Unit = {},
+    /** Registers what controller buttons can do in the popup. */
     onControlsReady: (PopupControls?) -> Unit = {},
     modifier: Modifier = Modifier,
     titleId: String? = null,
@@ -1121,27 +1120,16 @@ fun OcrLookupPopup(
             if (lookupStackState.activeIndex > 0) lookupStackState = lookupStackState.copy(activeIndex = lookupStackState.activeIndex - 1)
         }
     }
-    var entryControls by remember { mutableStateOf<PopupControls?>(null) }
-    var childControls by remember { mutableStateOf<PopupControls?>(null) }
     val latestDismiss = rememberUpdatedState { dismissPopup() }
-    androidx.compose.runtime.DisposableEffect(Unit) {
-        onControlsReady(object : PopupControls {
-            override val situation
-                get() = (if (childPopupRequest != null) childControls else entryControls)?.situation
-                    ?: Situation.DICTIONARY_POPUP
-
-            override fun perform(action: ControllerAction, direction: Direction?): Boolean {
-                when {
-                    action == ControllerAction.POPUP_CLOSE || action == ControllerAction.LOOKUP_TOGGLE ->
-                        latestDismiss.value()
-                    childPopupRequest != null -> return childControls.performOrIgnore(action, direction)
-                    action == ControllerAction.POPUP_BACK_OR_CLOSE ->
-                        if (lookupStackState.activeIndex > 0) onBack() else latestDismiss.value()
-                    else -> return entryControls.performOrIgnore(action, direction)
-                }
-                return true
-            }
-        })
+    val controls = remember {
+        StackedPopupControls(
+            close = { latestDismiss.value() },
+            goBack = { (lookupStackState.activeIndex > 0).also { if (it) onBack() } },
+            hasChild = { childPopupRequest != null },
+        )
+    }
+    androidx.compose.runtime.DisposableEffect(controls) {
+        onControlsReady(controls)
         onDispose { onControlsReady(null) }
     }
     // Same stability treatment for the ready callbacks crossing into both renderer branches:
@@ -1578,7 +1566,8 @@ fun OcrLookupPopup(
                             resultsAreOrdered = true,
                             onContentReadyChange = composeContentReady,
                             onPlanReady = composePlanReady,
-                            onControlsReady = { entryControls = it },
+                            onNavigateReady = onNativeNavigateReady,
+                            onControlsReady = { controls.entries = it },
                             requestFocusOnMount = true,
                             onTextSelectionActiveChange = { nativeTextSelectionActive = it },
                             onSelectionControllerChanged = { activeSelectionController = it },
@@ -1685,7 +1674,7 @@ fun OcrLookupPopup(
             initialLookupDeferred = request.deferredResult,
             initialEntryJsons = request.entryJsons,
             isRecursiveChild = true,
-            onControlsReady = { childControls = it },
+            onControlsReady = { controls.child = it },
             titleId = titleId,
         )
         }

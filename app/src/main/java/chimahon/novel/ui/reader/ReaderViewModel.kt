@@ -27,6 +27,7 @@ import chimahon.novel.source.LocalNovelFiles
 import chimahon.novel.sync.ttu.SyncResult
 import chimahon.novel.sync.ttu.TtuBookRef
 import chimahon.novel.sync.ttu.TtuSyncManager
+import eu.kanade.tachiyomi.ui.controller.LookupCursor
 import eu.kanade.tachiyomi.ui.controller.TextCursorTarget
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -119,10 +120,12 @@ class ReaderBridge {
         private set
     val pendingCommands = mutableStateListOf<ReaderCommand>()
 
-    /** The text on screen, for the controller's cursor. Null on image-only chapters. */
+    /** The controller's cursor, and the text on screen for it. That is null on image-only chapters. */
+    var cursor: LookupCursor? = null
     var cursorTarget: TextCursorTarget? = null
-    var onTextChanged: () -> Unit = {}
-    var onTextScrolled: () -> Unit = {}
+
+    /** A picture is shown in full screen, over the page. */
+    var pictureShown by mutableStateOf(false)
 
     // Event-driven wakeup for the native reader's command drain. The old
     // The old WebView consumed commands during composition; the native view used to
@@ -331,9 +334,6 @@ class ReaderViewModel(
 
     var chapterTransition by mutableStateOf<NovelChapterTransition?>(null)
         private set
-
-    /** The picture shown in full screen, over the page. */
-    var tappedImageUri by mutableStateOf<String?>(null)
 
     // In-flight transition fill. Dismissing the overlay cancels it so a bailed
     // turn can never yank the chapter forward after the user left.

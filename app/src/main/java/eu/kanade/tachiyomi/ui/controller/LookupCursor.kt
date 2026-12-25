@@ -11,6 +11,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.get
 import kotlin.time.Duration.Companion.hours
 
 /** A surface whose text the cursor can walk through. */
@@ -44,10 +46,10 @@ interface TextCursorTarget {
 
 /** The on-screen cursor: one per activity, over whichever [target] is showing. */
 class LookupCursor(
-    private val preferences: ControllerPreferences,
     private val scope: CoroutineScope,
     private val wordFinder: () -> WordFinder,
-    private val charsPerHour: () -> Int,
+    private val charsPerHour: () -> Int = { 0 },
+    val preferences: ControllerPreferences = Injekt.get(),
     private val target: () -> TextCursorTarget?,
 ) {
     private var glyphs by mutableStateOf(emptyList<CursorGlyph>())
@@ -172,6 +174,8 @@ class LookupCursor(
         if (target?.page == timedPage) return
         timedPage = target?.page
         timer.restart()
+        // They hold on to the page.
+        if (!active) load(null)
     }
 
     /** What to highlight, in the window. Reading it in a draw block keeps the drawing up to date. */

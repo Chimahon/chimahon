@@ -51,7 +51,7 @@ class WordIndex(private val glyphs: List<CursorGlyph>, private val finder: WordF
     /** The word at [index]. In the middle of one without spaces, what would be looked up from there. */
     fun around(index: Int): IntRange {
         val word = wordAt(index)
-        if (index == word.first || !isUnspaced(index)) return word
+        if (index == word.first || !isUnspacedAt(index)) return word
         return index until index + (matches(index).firstOrNull() ?: 1)
     }
 
@@ -96,9 +96,9 @@ class WordIndex(private val glyphs: List<CursorGlyph>, private val finder: WordF
 
     /** Where a word from [start] could end. */
     private fun ends(run: IntRange, start: Int): List<Int> {
-        val found = if (run.any(::isUnspaced)) matches(start).map { start + it } else emptyList()
+        val found = if (run.any(::isUnspacedAt)) matches(start).map { start + it } else emptyList()
         // Numbers and Latin words may be part of a dictionary word, but are not split up by one.
-        if (found.isNotEmpty() && isUnspaced(start)) return found
+        if (found.isNotEmpty() && isUnspacedAt(start)) return found
         return found + (start + 1..run.last + 1).first { it > run.last || it in breaks }
     }
 
@@ -131,11 +131,12 @@ class WordIndex(private val glyphs: List<CursorGlyph>, private val finder: WordF
 
     private fun isWord(index: Int) = Character.isLetterOrDigit(glyphs[index].codePoint)
 
-    /** Kanji and kana. */
-    private fun isUnspaced(index: Int) = glyphs[index].codePoint.let {
-        Character.isIdeographic(it) || it in 0x3005..0x3007 || it in 0x3040..0x30FF || it in 0xFF66..0xFF9F
-    }
+    private fun isUnspacedAt(index: Int) = isUnspaced(glyphs[index].codePoint)
 }
+
+/** Kanji and kana, which are written without spaces. */
+fun isUnspaced(codePoint: Int) = Character.isIdeographic(codePoint) ||
+    codePoint in 0x3005..0x3007 || codePoint in 0x3040..0x30FF || codePoint in 0xFF66..0xFF9F
 
 private const val MAX_LENGTH = 16
 

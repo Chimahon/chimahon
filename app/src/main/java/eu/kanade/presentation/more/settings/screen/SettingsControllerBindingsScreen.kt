@@ -59,6 +59,7 @@ import eu.kanade.tachiyomi.ui.controller.with
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.kmk.KMR
 import tachiyomi.presentation.core.components.material.Scaffold
+import tachiyomi.presentation.core.components.material.padding
 import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.util.collectAsState
 import uy.kohesive.injekt.Injekt
@@ -127,7 +128,7 @@ class SettingsControllerBindingsScreen : Screen() {
                                 TextButton(
                                     onClick = { preference.set(bindings - situation) },
                                     enabled = situation in bindings,
-                                    modifier = Modifier.padding(16.dp),
+                                    modifier = Modifier.padding(MaterialTheme.padding.medium),
                                 ) {
                                     Text(stringResource(KMR.strings.pref_controller_reset_situation))
                                 }
@@ -200,7 +201,7 @@ private fun BindingDialog(
         title = { Text(stringResource(action.titleRes)) },
         text = {
             Column(
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(MaterialTheme.padding.mediumSmall),
                 modifier = Modifier.onPreviewKeyEvent {
                     val event = it.nativeKeyEvent
                     if (mode != Mode.OVERRIDE || event.isSystem) return@onPreviewKeyEvent false
@@ -228,7 +229,7 @@ private fun BindingDialog(
                 if (mode == Mode.INHERIT) Text(bindings.describeInherited(situation, action))
                 if (mode == Mode.OVERRIDE) {
                     LaunchedEffect(Unit) { focus.requestFocus() }
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(MaterialTheme.padding.small)) {
                         TriggerType.entries.filter { it != TriggerType.COMBO || !action.directional }.forEach {
                             FilterChip(
                                 selected = it == type,

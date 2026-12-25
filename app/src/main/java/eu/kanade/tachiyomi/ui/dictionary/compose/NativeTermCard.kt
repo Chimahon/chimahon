@@ -90,19 +90,12 @@ internal class NativeTermCard(val card: TermCard, val pieces: List<NativeCardPie
             val highlighted = piece.action?.startsWith("group:") == true && card.dictGroups[piece.group].dictName == selected
             val before = if (idx == 0) firstCardTopPx else piece.before
             val after = if (idx == visiblePieces.lastIndex) piece.after + cardPadBottomPx else piece.after
-            // A dictionary's header begins its first definition; the others follow the one before.
-            val startsDefinition = piece.group >= 0 &&
-                (
-                    piece.action != null ||
-                        visiblePieces.getOrNull(idx - 1)?.let { it.second.definitionIndex > 0 } == true
-                    )
             NativeCardFragment(document, piece.dictionary, piece.left, before, after, action,
                 headword = if (piece === pieces.first()) card.expression else null,
                 background = if (highlighted) appearance.hover.toArgb() else 0,
                 stripe = if (highlighted) appearance.accent.toArgb() else 0,
                 tint = if (highlighted) appearance.accent.toArgb() else null,
-                pieceIndex = pieceIndex, startsDefinition = startsDefinition,
-                definition = piece.nodes.takeIf { piece.definitionIndex > 0 })
+                pieceIndex = pieceIndex)
         }
         if (fragments.isEmpty()) {
             return NativeGlossaryDocument(emptyList(), ParsedCss.EMPTY, layout.style, emptyList(), layout.density,
@@ -479,7 +472,7 @@ internal fun NativeTermCardContent(model: NativeTermCard, profile: AnkiProfile,
     onTextSelectionActiveChange: ((Boolean) -> Unit)? = null,
     onSelectionControllerChanged: ((NativeSelectionController?) -> Unit)? = null,
     cardStates: MutableMap<Int, NativeCardUiState>? = null,
-    definitions: DefinitionCursor? = null) {
+    controls: EntryControls? = null) {
     val persisted = remember(model, cardStates) { cardStates?.get(model.index) }
     var open by remember(model, cardStates) { mutableStateOf(persisted?.open ?: model.initiallyOpen) }
     var processDetails by remember(model, cardStates) { mutableStateOf(persisted?.processDetails ?: false) }
@@ -555,10 +548,9 @@ internal fun NativeTermCardContent(model: NativeTermCard, profile: AnkiProfile,
         ready = result.first
         document = result.second
     }
-    LaunchedEffect(document) { definitions?.onShown(model.index, document) }
     val sink = rememberUpdatedState(onRecursiveLookup)
     val lookup = remember(model) { { text: String -> sink.value?.invoke(text, null, null, null, null, "term"); Unit } }
-    Box(Modifier.fillMaxWidth()) {
+    Box((controls?.definitions?.room(model.index) ?: Modifier).fillMaxWidth()) {
         NativeDocumentContent(document, model.card.expression, lookup, onAction = { node ->
             val action = node.attributes.properties["cardAction"].orEmpty()
             if (action == "process") {
@@ -598,7 +590,7 @@ internal fun NativeTermCardContent(model: NativeTermCard, profile: AnkiProfile,
                 onTextSelectionActiveChange?.invoke(!text.isNullOrEmpty())
             },
             onSelectionControllerChanged = onSelectionControllerChanged,
-            onView = { definitions?.views?.put(model.index, it) })
+            onView = { controls?.definitions?.onShown(model.index, document, it) })
         val headHeight = with(model.layout.density) { model.documents.getValue(model.pieces.first().nodes).height.toDp() }
         val chromeStyle = model.chromeStyle
         val btnSize = (chromeStyle.actionBtnSizeDp ?: 28f).dp

@@ -49,6 +49,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -66,6 +67,7 @@ import androidx.constraintlayout.compose.ConstraintLayout
 import androidx.constraintlayout.compose.Dimension
 import eu.kanade.presentation.more.settings.screen.player.custombutton.getButtons
 import eu.kanade.presentation.theme.playerRippleConfiguration
+import eu.kanade.tachiyomi.ui.controller.PlayerController
 import eu.kanade.tachiyomi.ui.player.CastManager
 import eu.kanade.tachiyomi.ui.player.Dialogs
 import eu.kanade.tachiyomi.ui.player.Panels
@@ -105,7 +107,7 @@ val LocalPlayerButtonsClickEvent = staticCompositionLocalOf { {} }
 fun PlayerControls(
     viewModel: PlayerViewModel,
     castManager: CastManager,
-    subtitleLookup: SubtitleLookup,
+    controller: PlayerController,
     onBackPress: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -148,6 +150,12 @@ fun PlayerControls(
     val playerTimeToDisappear by playerPreferences.playerTimeToDisappear().collectAsState()
     var isSeeking by remember { mutableStateOf(false) }
     var resetControls by remember { mutableStateOf(true) }
+    var subtitleLookupRequest by controller::lookupRequest
+    var wasPlayerAlreadyPause by remember { mutableStateOf(false) }
+    val dismissSubtitleLookup = {
+        subtitleLookupRequest = null
+        if (!wasPlayerAlreadyPause) viewModel.unpause()
+    }
     val customButtons by viewModel.customButtons.collectAsState()
     val customButton by viewModel.primaryButton.collectAsState()
 
@@ -169,6 +177,36 @@ fun PlayerControls(
         animationSpec = if (overlayTarget > 0f) playerControlsEnterAnimationSpec() else playerControlsExitAnimationSpec(),
         label = "controls_transparent_overlay",
     )
+    val openSubtitleLookup: (SubtitleLookupRequest) -> Unit = openSubtitleLookup@{ subtitleLookup ->
+        if (subtitleLookupRequest?.matchesTap(subtitleLookup) == true) {
+            dismissSubtitleLookup()
+            return@openSubtitleLookup
+        }
+        val currentPanel = viewModel.panelShown.value
+        if (
+            viewModel.sheetShown.value != Sheets.None ||
+            currentPanel != Panels.None ||
+            viewModel.dialogShown.value != Dialogs.None
+        ) {
+            return@openSubtitleLookup
+        }
+        if (subtitleLookupRequest == null) wasPlayerAlreadyPause = viewModel.paused.value
+        viewModel.pause()
+        subtitleLookupRequest = subtitleLookup
+    }
+    SideEffect { controller.toggleLookup = openSubtitleLookup }
+    val openSubtitleListLookup: (SubtitleLookupRequest) -> Unit = openSubtitleListLookup@{ subtitleLookup ->
+        if (
+            viewModel.sheetShown.value != Sheets.None ||
+            viewModel.panelShown.value != Panels.SubtitleSideList ||
+            viewModel.dialogShown.value != Dialogs.None
+        ) {
+            return@openSubtitleListLookup
+        }
+        if (subtitleLookupRequest == null) wasPlayerAlreadyPause = viewModel.paused.value
+        viewModel.pause()
+        subtitleLookupRequest = subtitleLookup
+    }
     val togglePanel: (Panels) -> Unit = { panel ->
         viewModel.showPanel(
             if (viewModel.panelShown.value == panel) {
@@ -189,17 +227,22 @@ fun PlayerControls(
             subtitlesVisible && !areControlsLocked && panel == Panels.None &&
             viewModel.sheetShown.value == Sheets.None && viewModel.dialogShown.value == Dialogs.None
         ) {
-            NativeSubtitleGeometry.onScreen(width, height).firstNotNullOfOrNull { it.lookupAt(x, y) }
+            subtitleGeometryProperties.asSequence()
+                .mapNotNull { property ->
+                    NativeSubtitleGeometry.parse(MPVLib.getPropertyString(property))
+                        ?.lookupAt(x, y, width, height, property)
+                }
+                .firstOrNull()
         } else {
             null
         }
         when {
             request != null -> {
-                subtitleLookup.toggle(request)
+                openSubtitleLookup(request)
                 true
             }
-            subtitleLookup.request != null -> {
-                subtitleLookup.dismiss()
+            subtitleLookupRequest != null -> {
+                dismissSubtitleLookup()
                 true
             }
             else -> false
@@ -213,7 +256,7 @@ fun PlayerControls(
     )
     val highlightColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
     Canvas(Modifier.fillMaxSize()) {
-        val request = subtitleLookup.request ?: return@Canvas
+        val request = subtitleLookupRequest ?: return@Canvas
         if (request.matchedCharCount <= 0) return@Canvas
         val start = request.charOffset + request.matchOffset
         val end = start + request.matchedCharCount
@@ -747,7 +790,7 @@ fun PlayerControls(
             episodeId = currentEpisode?.id,
             onSelectSubtitleListTrack = viewModel::setSubtitleListTrack,
             onSelectSubtitleCue = viewModel::selectSubtitleCue,
-            onLookupSubtitleCueWord = { subtitleLookup.open(it, Panels.SubtitleSideList) },
+            onLookupSubtitleCueWord = openSubtitleListLookup,
             onSubtitleRegexFiltersChanged = viewModel::refreshSubtitleRegexFilters,
             onDismissRequest = { viewModel.showPanel(Panels.None) },
         )
@@ -771,7 +814,7 @@ fun PlayerControls(
             onDismissRequest = { viewModel.showDialog(Dialogs.None) },
         )
 
-        if (subtitleLookup.request != null && panel != Panels.None) {
+        if (subtitleLookupRequest != null && panel != Panels.None) {
             val lookupBackdropInteraction = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier
@@ -780,14 +823,22 @@ fun PlayerControls(
                         interactionSource = lookupBackdropInteraction,
                         indication = null,
                     ) {
-                        subtitleLookup.dismiss()
+                        dismissSubtitleLookup()
                     },
             )
         }
 
         PlayerSubtitleLookupPopup(
             viewModel = viewModel,
-            lookup = subtitleLookup,
+            request = subtitleLookupRequest,
+            onDismiss = dismissSubtitleLookup,
+            onControlsReady = { controller.popupControls = it },
+            onTermMatched = { count, offset ->
+                subtitleLookupRequest = subtitleLookupRequest?.copy(
+                    matchedCharCount = count,
+                    matchOffset = offset,
+                )
+            },
         )
 
         BrightnessOverlay(
@@ -809,6 +860,13 @@ fun PlayerControls(
             onDismissRequest = { showCastSheet = false },
         )
     }
+}
+
+internal fun SubtitleLookupRequest.matchesTap(selection: SubtitleLookupRequest): Boolean {
+    return fullText.isNotEmpty() &&
+        nativeCueKey == selection.nativeCueKey &&
+        fullText == selection.fullText &&
+        tapCharOffset == selection.tapCharOffset
 }
 
 fun <T> playerControlsExitAnimationSpec(): FiniteAnimationSpec<T> = tween(

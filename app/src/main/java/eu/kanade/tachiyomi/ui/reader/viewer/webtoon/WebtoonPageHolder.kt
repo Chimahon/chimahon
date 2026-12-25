@@ -115,7 +115,6 @@ class WebtoonPageHolder(
             viewer.syncOcrSelection(this, null, 0)
             viewer.onDismissOcrPopup?.invoke()
         }
-        frame.onOcrMoved = { viewer.activity.cursor.onTextChanged(reveal = false) }
     }
 
     /**
