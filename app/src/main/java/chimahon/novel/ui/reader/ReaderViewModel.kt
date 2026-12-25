@@ -1322,6 +1322,7 @@ class ReaderViewModel(
                         totalCharacters = if (charsChanged) bookChars else null,
                     ),
                 )
+                triggerNovelSync(markRead)
             }
             return
         }
@@ -1340,7 +1341,27 @@ class ReaderViewModel(
                         progress = safeProgress,
                     ),
                 )
+                triggerNovelSync(markRead)
             }
+        }
+    }
+
+    private fun triggerNovelSync(chapterFinished: Boolean) {
+        val syncPreferences = runCatching { Injekt.get<eu.kanade.domain.sync.SyncPreferences>() }.getOrNull() ?: return
+        if (!syncPreferences.isSyncEnabled()) return
+        val triggers = syncPreferences.getSyncTriggerOptions()
+        if (chapterFinished && triggers.syncOnChapterRead) {
+            if (eu.kanade.tachiyomi.data.sync.SyncManager.SyncService.fromInt(syncPreferences.syncService().get()) ==
+                eu.kanade.tachiyomi.data.sync.SyncManager.SyncService.GOOGLE_DRIVE
+            ) {
+                runCatching { Injekt.get<chimahon.sync.drive.DriveSyncDebouncer>() }.getOrNull()
+                    ?.scheduleSync(delayMs = 1_500L)
+            } else {
+                eu.kanade.tachiyomi.data.sync.SyncDataJob.startNow(Injekt.get<android.app.Application>())
+            }
+        } else if (triggers.syncOnPageChange) {
+            runCatching { Injekt.get<chimahon.sync.drive.DriveSyncDebouncer>() }.getOrNull()
+                ?.scheduleSync(delayMs = chimahon.sync.drive.DriveSyncDebouncer.PAGE_TURN_DEBOUNCE_MS)
         }
     }
 

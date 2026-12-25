@@ -128,6 +128,8 @@ class SyncPreferences(
             syncOnEpisodeSeen = preferenceStore.getBoolean("sync_on_episode_seen", false).get(),
             syncOnAppStart = preferenceStore.getBoolean("sync_on_app_start", false).get(),
             syncOnAppResume = preferenceStore.getBoolean("sync_on_app_resume", false).get(),
+            syncOnPageChange = preferenceStore.getBoolean("sync_on_page_change", false).get(),
+            syncOnLibraryChange = preferenceStore.getBoolean("sync_on_library_change", false).get(),
         )
     }
 
@@ -142,6 +144,10 @@ class SyncPreferences(
             .set(syncTriggerOptions.syncOnAppStart)
         preferenceStore.getBoolean("sync_on_app_resume", false)
             .set(syncTriggerOptions.syncOnAppResume)
+        preferenceStore.getBoolean("sync_on_page_change", false)
+            .set(syncTriggerOptions.syncOnPageChange)
+        preferenceStore.getBoolean("sync_on_library_change", false)
+            .set(syncTriggerOptions.syncOnLibraryChange)
     }
 
     // KMK -->

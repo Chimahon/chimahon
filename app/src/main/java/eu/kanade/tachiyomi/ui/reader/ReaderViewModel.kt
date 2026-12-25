@@ -985,7 +985,13 @@ class ReaderViewModel @JvmOverloads constructor(
                 // SY -->
                 // Check if syncing is enabled for chapter read:
                 if (isSyncEnabled && syncTriggerOpt.syncOnChapterRead) {
-                    SyncDataJob.startNow(Injekt.get<Application>())
+                    if (eu.kanade.tachiyomi.data.sync.SyncManager.SyncService.fromInt(syncPreferences.syncService().get()) ==
+                        eu.kanade.tachiyomi.data.sync.SyncManager.SyncService.GOOGLE_DRIVE
+                    ) {
+                        Injekt.get<chimahon.sync.drive.DriveSyncDebouncer>().scheduleSync(delayMs = 1_500L)
+                    } else {
+                        SyncDataJob.startNow(Injekt.get<Application>())
+                    }
                 }
                 // SY <--
             }
@@ -999,9 +1005,21 @@ class ReaderViewModel @JvmOverloads constructor(
             )
 
             // SY -->
-            // Check if syncing is enabled for chapter open:
-            if (isSyncEnabled && syncTriggerOpt.syncOnChapterOpen && readerChapter.chapter.last_page_read == 0) {
-                SyncDataJob.startNow(Injekt.get<Application>())
+            // Check if syncing is enabled for chapter open or page turn:
+            if (isSyncEnabled) {
+                val isGoogleDrive = eu.kanade.tachiyomi.data.sync.SyncManager.SyncService.fromInt(
+                    syncPreferences.syncService().get(),
+                ) == eu.kanade.tachiyomi.data.sync.SyncManager.SyncService.GOOGLE_DRIVE
+                if (syncTriggerOpt.syncOnChapterOpen && readerChapter.chapter.last_page_read == 0) {
+                    if (isGoogleDrive) {
+                        Injekt.get<chimahon.sync.drive.DriveSyncDebouncer>().scheduleSync(delayMs = 1_500L)
+                    } else {
+                        SyncDataJob.startNow(Injekt.get<Application>())
+                    }
+                } else if (syncTriggerOpt.syncOnPageChange) {
+                    Injekt.get<chimahon.sync.drive.DriveSyncDebouncer>()
+                        .scheduleSync(delayMs = chimahon.sync.drive.DriveSyncDebouncer.PAGE_TURN_DEBOUNCE_MS)
+                }
             }
             // SY <--
         }

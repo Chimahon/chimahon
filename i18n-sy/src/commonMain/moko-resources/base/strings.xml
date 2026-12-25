@@ -263,6 +263,8 @@
     <string name="sync_on_episode_seen">Sync on Episode Seen</string>
     <string name="sync_on_app_start">Sync on App Start</string>
     <string name="sync_on_app_resume">Sync on App Resume</string>
+    <string name="sync_on_page_change">Sync on Page Turn</string>
+    <string name="sync_on_library_change">Sync on Library &amp; Metadata Changes</string>
     <string name="sync_library">Sync library</string>
     <string name="sync_ttsu">Sync TTSU</string>
 
