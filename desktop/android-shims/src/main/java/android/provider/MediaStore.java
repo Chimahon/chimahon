@@ -8,6 +8,10 @@ public final class MediaStore {
     public static final String VOLUME_EXTERNAL_PRIMARY = "external_primary";
     public static final String VOLUME_INTERNAL = "internal";
 
+    public static int getPickImagesMaxLimit() {
+        return 100;
+    }
+
     public interface MediaColumns {
         String _ID = "_id";
         String DISPLAY_NAME = "_display_name";

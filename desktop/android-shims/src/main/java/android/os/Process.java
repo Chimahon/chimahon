@@ -15,7 +15,7 @@ public class Process {
     }
 
     public static int myTid() {
-        return (int) Thread.currentThread().threadId();
+        @SuppressWarnings("deprecation") long id = Thread.currentThread().getId(); return (int) id;
     }
 
     public static void setThreadPriority(int priority) { }
