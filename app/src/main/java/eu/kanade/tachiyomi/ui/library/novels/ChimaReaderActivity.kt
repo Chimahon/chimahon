@@ -52,6 +52,7 @@ import eu.kanade.tachiyomi.data.connections.discord.DiscordRPCService
 import eu.kanade.tachiyomi.data.connections.discord.NovelData
 import eu.kanade.tachiyomi.data.ocr.recognizePage
 import eu.kanade.tachiyomi.ui.base.delegate.SecureActivityDelegate
+import eu.kanade.tachiyomi.ui.controller.NovelController
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryNativeWarmup
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.dictionary.getDictionaryPaths
@@ -278,7 +279,23 @@ class ChimaReaderActivity : NovelReaderActivity() {
         }
     }
 
+    internal val controller by lazy {
+        NovelController(
+            activity = this,
+            profile = { getOrRefreshLookupPaths().first },
+            isPopupVisible = { popupVisible },
+            isMenuVisible = { showHud },
+            viewModel = { readerViewModel },
+        )
+    }
+
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        controller.onTouch(ev)
+        return super.dispatchTouchEvent(ev)
+    }
+
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        controller.dispatch(event)?.let { return it }
         if (isPopupActive && event.action == android.view.KeyEvent.ACTION_DOWN) {
             when (event.keyCode) {
                 android.view.KeyEvent.KEYCODE_VOLUME_UP -> {
@@ -458,6 +475,8 @@ class ChimaReaderActivity : NovelReaderActivity() {
                 }
             } else {
                 withContext(Dispatchers.Main) {
+                    // The cursor is only passing over this text.
+                    if (resolveAnchorFromWebView && popupVisible && controller.cursor.visible) return@withContext
                     if (resolveAnchorFromWebView) {
                         // No match: no popup, no highlight.
                         lookupState = null
@@ -499,6 +518,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
     private fun cancelActiveLookup() {
         lookupDeferred?.cancel()
         lookupDeferred = null
+        pendingShowByRects = false
     }
 
     /** Apply pending rects to highlight only when popup content is ready. */
@@ -522,6 +542,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
         val repo = remember { Injekt.get<DictionaryRepository>() }
 
         BackHandler(enabled = popupVisible) {
+            controller.cursor.cancelLookup()
             popupVisible = false
             selectionRects.clear()
             pendingLookupRects.clear()
@@ -539,6 +560,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
             )
         }
         eu.kanade.presentation.theme.TachiyomiTheme {
+            controller.Overlay()
             val state = lookupState
             if (state != null || popupVisible) {
                 val popupState = state ?: LookupState("", "", 0f, 0f, 0f, 0f, isVerticalWriting, chimahon.anki.AnkiProfile.EMPTY)
@@ -549,6 +571,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
                     fullText = popupState.sentence,
                     charOffset = popupState.sentenceOffset,
                     onDismiss = {
+                        controller.cursor.cancelLookup()
                         popupVisible = false
                         selectionRects.clear()
                         pendingLookupRects.clear()
@@ -583,6 +606,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
                     // selected while this popup is already visible.
                     dismissOnOutsideTap = false,
                     onNativeNavigateReady = { popupNativeNavigate = it },
+                    onControlsReady = { controller.popupControls = it },
                     modifier = Modifier,
                     titleId = bookMetadata?.id,
                 )
@@ -591,6 +615,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
     }
 
     override fun onReaderViewModelReady(viewModel: ReaderViewModel) {
+        viewModel.bridge.cursor = controller.cursor
         discordRpcJob?.cancel()
         discordRpcStart = System.currentTimeMillis()
         discordRpcSession = DiscordRPCService.beginNovelSession()

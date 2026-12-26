@@ -276,16 +276,22 @@ void dc_source_text_destroy(uint16_t *text) { std::free(text); }
 
 namespace {
 
+/* The non-annotation context of an offset, or -1. */
 template <typename View>
-bool is_body_offset(const View &view, uint32_t source, uint32_t offset) {
+int64_t body_context(const View &view, uint32_t source, uint32_t offset) {
     for (size_t i = 0; i < view.context_count; ++i) {
         const auto &context = view.contexts[i];
         if (context.source != source || (context.annotation & 1) != 0)
             continue;
         if (offset >= context.start && offset < context.start + context.count)
-            return true;
+            return static_cast<int64_t>(i);
     }
-    return false;
+    return -1;
+}
+
+template <typename View>
+bool is_body_offset(const View &view, uint32_t source, uint32_t offset) {
+    return body_context(view, source, offset) >= 0;
 }
 
 uint32_t next_char_offset(const uint16_t *text, size_t text_count, uint32_t offset) {
@@ -430,6 +436,52 @@ int dc_range_rects(dc_drawing_plan *plan, uint32_t source, uint32_t start_offset
     *rects = storage;
     *count = out.size();
     return 1;
+}
+
+int dc_body_characters(dc_drawing_plan *plan, uint32_t source, float **characters, size_t *count) {
+    constexpr size_t floats_per_character = 7;
+    if (characters)
+        *characters = nullptr;
+    if (count)
+        *count = 0;
+    if (!plan || !characters || !count)
+        return DC_BODY_ERROR;
+    const auto view = dc_drawing_plan_view(plan);
+    if (source >= view.source_count || !view.text)
+        return DC_BODY_EMPTY;
+    const auto &item = view.sources[source];
+    if (!item.hit_count)
+        return DC_BODY_EMPTY;
+    // Each hit produces at most one record. Write directly to the caller-owned buffer.
+    constexpr size_t bytes_per_character = floats_per_character * sizeof(float);
+    auto *storage = static_cast<float *>(std::calloc(item.hit_count, bytes_per_character));
+    if (!storage)
+        return DC_BODY_ERROR;
+    size_t written = 0;
+    int64_t context = -1;
+    for (uint32_t i = item.first_hit; i < item.first_hit + item.hit_count; ++i) {
+        const auto &hit = view.hits[i];
+        // The characters of a paragraph follow each other.
+        if (context < 0 || hit.offset - view.contexts[context].start >= view.contexts[context].count)
+            context = body_context(view, source, hit.offset);
+        if (context < 0 || hit.offset >= view.text_count)
+            continue;
+        uint32_t code_point = view.text[hit.offset];
+        if (next_char_offset(view.text, view.text_count, hit.offset) == hit.offset + 2)
+            code_point = 0x10000 + ((code_point - 0xD800) << 10) + (view.text[hit.offset + 1] - 0xDC00);
+        const float record[] = {static_cast<float>(hit.offset), static_cast<float>(code_point),
+                                static_cast<float>(context), hit.x, hit.y, hit.width, hit.height};
+        static_assert(sizeof(record) == bytes_per_character);
+        std::memcpy(storage + written, record, sizeof(record));
+        written += floats_per_character;
+    }
+    if (!written) {
+        std::free(storage);
+        return DC_BODY_EMPTY;
+    }
+    *characters = storage;
+    *count = written;
+    return DC_BODY_OK;
 }
 
 int dc_range_text(dc_drawing_plan *plan, uint32_t source, uint32_t start_offset,

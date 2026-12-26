@@ -370,6 +370,7 @@ private val settingScreens = listOf(
     SettingsDictionaryCollapseScreen,
     SettingsDictionaryCategoriesScreen,
     SettingsDictionaryPopupScreen,
+    SettingsControllerScreen,
     SettingsAnkiScreen,
     SettingsDataScreen,
     SettingsSecurityScreen,

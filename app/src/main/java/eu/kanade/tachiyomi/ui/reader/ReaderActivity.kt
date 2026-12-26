@@ -120,6 +120,7 @@ import eu.kanade.tachiyomi.databinding.ReaderActivityBinding
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.ui.base.activity.BaseActivity
+import eu.kanade.tachiyomi.ui.controller.MangaController
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryNativeWarmup
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.dictionary.cropAroundAnchor
@@ -782,7 +783,10 @@ class ReaderActivity : BaseActivity() {
             }
         }
 
+        controller.Overlay()
+
         BackHandler(enabled = ocrPopupVisible) {
+            controller.cursor.cancelLookup()
             ocrPopupVisible = false
             // Also clear the visual highlight on whichever webtoon page has an active block.
             val viewer = viewModel.state.value.viewer
@@ -814,6 +818,7 @@ class ReaderActivity : BaseActivity() {
                 fullText = popupState?.fullText ?: "",
                 charOffset = popupState?.charOffset ?: 0,
                 onDismiss = {
+                    controller.cursor.cancelLookup()
                     ocrPopupVisible = false
                 },
                 repository = popupState?.repository ?: defaultRepo,
@@ -866,6 +871,7 @@ class ReaderActivity : BaseActivity() {
                 initialLookupDeferred = if (ocrPopupVisible) popupState?.deferredLookup else null,
                 usePopup = false,
                 onNativeNavigateReady = { ocrNativeNavigate = it },
+                onControlsReady = { controller.popupControls = it },
                 activeProfile = popupState?.activeProfile ?: defaultProfile,
                 onTermMatched = { charCount, _ ->
                     val viewer = viewModel.state.value.viewer
@@ -1099,6 +1105,7 @@ class ReaderActivity : BaseActivity() {
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        controller.onTouch(ev)
         if (!ocrRegionSelecting &&
             (readerPreferences.ocrTwoFingerGestureEnabled().get() || readerPreferences.ocrTwoFingerRegionEnabled().get()) &&
             observeTwoFingerOcrTap(ev)
@@ -1307,6 +1314,16 @@ class ReaderActivity : BaseActivity() {
         return super.onKeyUp(keyCode, event)
     }
 
+    internal val controller by lazy {
+        MangaController(
+            reader = this,
+            profile = { getOrRefreshLookupPaths().first },
+            isPopupVisible = { ocrPopupVisible },
+            clearHighlight = ::clearActiveOcrBlock,
+            loadChapter = { next -> if (next) loadNextChapter() else loadPreviousChapter() },
+        )
+    }
+
     /**
      * Dispatches a key event. If the viewer doesn't handle it, call the default implementation.
      */
@@ -1314,6 +1331,8 @@ class ReaderActivity : BaseActivity() {
         if (ocrSelectionPanelState != null || ocrRegionSelecting) {
             return super.dispatchKeyEvent(event)
         }
+
+        controller.dispatch(event)?.let { return it }
 
         // Chimahon: Redirect volume keys to the OCR popup if it's active
         if (ocrPopupVisible) {

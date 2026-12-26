@@ -30,6 +30,9 @@ public class NativeCardFragment(val document: NativeGlossaryDocument, val dictio
     val background: Int = 0, val stripe: Int = 0, val tint: Int? = null,
     val pieceIndex: Int = -1)
 
+/** Where a piece of a card is: the [top] of the space before it, and its [items] in the document. */
+public class NativeCardPlacement(val pieceIndex: Int, val top: Int, val items: IntRange)
+
 private data class CardFill(override val x: Int, override val y: Int,
     override val width: Int, override val height: Int, val color: Int) : NativeGlossaryItem {
     override fun moved(dx: Int, dy: Int) = copy(x = x + dx, y = y + dy)
@@ -57,6 +60,7 @@ public fun placeNativeCard(fragments: List<NativeCardFragment>, visible: Boolean
     }
     val placed = LookupProfiler.section(profilingId, "native.card.place") { DictionaryCore.placeCard(geometry) }
     val items = ArrayList<NativeGlossaryItem>()
+    val placements = ArrayList<NativeCardPlacement>()
     if (separator ushr 24 != 0) {
         val thickness = if (separatorHeightPx > 0) separatorHeightPx
         else (2 * fragments.first().document.density.density).roundToInt().coerceAtLeast(1)
@@ -66,6 +70,7 @@ public fun placeNativeCard(fragments: List<NativeCardFragment>, visible: Boolean
         if (!visible[i] || fragment.document.height <= 0) return@forEachIndexed
         val x = placed[i * 4].roundToInt()
         val y = placed[i * 4 + 1].roundToInt()
+        val firstItem = items.size
         if (fragment.background ushr 24 != 0) items.add(CardFill(x, y, fragment.document.width,
             fragment.document.height, fragment.background))
         if (fragment.stripe ushr 24 != 0) items.add(CardFill(x, y,
@@ -84,11 +89,12 @@ public fun placeNativeCard(fragments: List<NativeCardFragment>, visible: Boolean
         }
         fragment.action?.let { items.add(NativeGlossaryDisclosure(x, y, fragment.document.width,
             fragment.document.height, it)) }
+        placements.add(NativeCardPlacement(fragment.pieceIndex, y - fragment.before, firstItem until items.size))
     }
     val first = fragments.first().document
     return NativeGlossaryDocument(first.nodes, first.css, first.style, first.ancestors,
         first.density, first.direction, first.resolver, first.secondary, first.border, width,
-        ceil(placed.last()).toInt().coerceAtLeast(1), items, profilingId, first.profilingPlanId)
+        ceil(placed.last()).toInt().coerceAtLeast(1), items, profilingId, first.profilingPlanId, placements)
 }
 
 /** CSS #RRGGBBAA (the card theme's own serialisation) to a Compose colour. */
@@ -110,7 +116,8 @@ public fun NativeDocumentContent(document: NativeGlossaryDocument, dictionary: S
     modifier: Modifier = Modifier, onLongAction: ((StructuredNode.Element) -> Unit)? = null,
     onKanjiLookup: ((String) -> Unit)? = null, onRecursiveLookup: ((NativeGlossaryHit) -> Unit)? = null,
     onDetails: ((NativeGlossaryDetails) -> Unit)? = null, onTextSelectionChanged: ((String?) -> Unit)? = null,
-    onSelectionControllerChanged: ((NativeSelectionController?) -> Unit)? = null) {
+    onSelectionControllerChanged: ((NativeSelectionController?) -> Unit)? = null,
+    onView: ((NativeGlossaryView) -> Unit)? = null) {
     val selection = LocalNativeRecursiveSelection.current
     val viewRef = remember { arrayOfNulls<NativeGlossaryView>(1) }
     val visibilityModifier = Modifier.onGloballyPositioned { coords ->
@@ -131,6 +138,7 @@ public fun NativeDocumentContent(document: NativeGlossaryDocument, dictionary: S
             update = {
                 viewRef[0] = it
                 it.bind(document, dictionary, onLookup, onAction, onLongAction, onKanjiLookup, onRecursiveLookup, selection, onDetails, onTextSelectionChanged, onSelectionControllerChanged)
+                onView?.invoke(it)
             },
         )
         return
@@ -142,6 +150,7 @@ public fun NativeDocumentContent(document: NativeGlossaryDocument, dictionary: S
             update = {
                 viewRef[0] = it
                 it.bind(document, dictionary, onLookup, onAction, onLongAction, onKanjiLookup, onRecursiveLookup, selection, onDetails, onTextSelectionChanged, onSelectionControllerChanged)
+                onView?.invoke(it)
             },
         )
         document.images.forEach { image ->

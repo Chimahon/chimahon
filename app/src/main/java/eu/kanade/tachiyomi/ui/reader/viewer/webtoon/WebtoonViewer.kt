@@ -99,7 +99,7 @@ class WebtoonViewer(
     /**
      * Distance to scroll when the user taps on one side of the recycler view.
      */
-    private val scrollDistance: Int
+    internal val scrollDistance: Int
         get() = (
             activity.resources.displayMetrics.heightPixels *
                 readerPreferences.webtoonScrollDistancePercent().get().coerceIn(

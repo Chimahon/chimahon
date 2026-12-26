@@ -957,7 +957,12 @@ open class ReaderPageImageView @JvmOverloads constructor(
             onDismissOcrPopup?.invoke()
             return true // Consume the tap so it doesn't trigger pagination/HUD
         }
-        
+        return lookUpOcr(block, charOffset, viewX, viewY)
+    }
+
+    /** Opens the dictionary popup for the text of the active [block] at [charOffset]. */
+    internal fun lookUpOcr(block: OcrTextBlock, charOffset: Int, viewX: Float = 0f, viewY: Float = 0f): Boolean {
+        val ssiv = pageView as? SubsamplingScaleImageView ?: return true
         activeOcrCharOffset = charOffset
         activeOcrMatchedCount = 0 // Reset until dictionary matches
         if (charOffset !in block.fullText.indices) {

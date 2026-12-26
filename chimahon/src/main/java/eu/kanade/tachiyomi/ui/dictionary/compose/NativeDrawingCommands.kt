@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
+import chimahon.renderer.NativeCharacter
 
 /** Immutable native-generated commands; hit testing, selection and text are native too. */
 internal class NativeCommandSurface(
@@ -94,6 +95,15 @@ internal class NativeCommandSurface(
             RectF(left, top, left + flat[index * 4 + 2] * scale, top + flat[index * 4 + 3] * scale)
         }
     }
+
+    /** The characters to stand on, as part of the [surface]th text of a document. */
+    fun characters(surface: Int): List<NativeGlossaryCharacter> =
+        NativeCharacter.read(drawing.bodyCharacters(source)).map {
+            val left = x + it.x * scale
+            val top = y + it.y * scale
+            NativeGlossaryCharacter(surface, it.offset, it.codePoint, run = it.mark,
+                bounds = RectF(left, top, left + it.width * scale, top + it.height * scale))
+        }.sortedBy { it.offset }
 
     fun rangeText(startOffset: Int, endOffset: Int): String =
         drawing.rangeText(source, startOffset, endOffset)

@@ -473,6 +473,14 @@ public class NativeGlossaryView(context: Context) : View(context) {
         return super.onTouchEvent(event)
     }
 
+    public val selectedText: String? get() = textSelectionString.ifEmpty { null }
+
+    /** Selects part of a text, given like in [NativeGlossaryCharacter], without showing the toolbar. */
+    public fun select(surface: Int, start: Int, end: Int) {
+        val text = document?.items?.getOrNull(surface) as? NativeCommandSurface ?: return
+        setTextSelection(text, start, end, showToolbar = false)
+    }
+
     private fun setTextSelection(
         surface: NativeCommandSurface,
         startOffset: Int,
@@ -496,7 +504,7 @@ public class NativeGlossaryView(context: Context) : View(context) {
         return true
     }
 
-    internal fun clearTextSelection(finishActionMode: Boolean = true) {
+    public fun clearTextSelection(finishActionMode: Boolean = true) {
         val hadSelection = textSelectionSurface != null || textSelectionRects.isNotEmpty()
         textSelectionSurface = null
         textSelectionStart = -1

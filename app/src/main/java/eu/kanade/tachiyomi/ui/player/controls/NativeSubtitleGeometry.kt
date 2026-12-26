@@ -67,7 +67,7 @@ internal data class NativeSubtitleGeometry(
         return null
     }
 
-    private fun spansForEvent(event: NativeSubtitleEvent, scaleX: Float, scaleY: Float): List<NativeSubtitleRectangle> {
+    fun spansForEvent(event: NativeSubtitleEvent, scaleX: Float, scaleY: Float): List<NativeSubtitleRectangle> {
         return event.spans
             .filter { it.start >= 0 && it.end in (it.start + 1)..event.text.length && it.w > 0 && it.h > 0 }
             .map { NativeSubtitleRectangle(it.start, it.end, it.rect(scaleX, scaleY)) }
@@ -112,11 +112,13 @@ internal data class NativeSubtitleSpan(val start: Int, val end: Int, val x: Int,
 
 data class NativeSubtitleRectangle(val start: Int, val end: Int, val bounds: Rect)
 
+internal fun List<NativeSubtitleRectangle>.isVertical() = zipWithNext().count { (a, b) ->
+    abs(a.bounds.center.y - b.bounds.center.y) > abs(a.bounds.center.x - b.bounds.center.x)
+} > (size - 1) / 2
+
 private fun List<NativeSubtitleRectangle>.groupVisualLines(): List<Pair<Rect, List<NativeSubtitleRectangle>>> {
     if (isEmpty()) return emptyList()
-    val vertical = zipWithNext().count { (a, b) ->
-        abs(a.bounds.center.y - b.bounds.center.y) > abs(a.bounds.center.x - b.bounds.center.x)
-    } > (size - 1) / 2
+    val vertical = isVertical()
     val lineRects = mutableListOf<Rect>()
     val lineGlyphs = mutableListOf<MutableList<NativeSubtitleRectangle>>()
     forEach { glyph ->

@@ -114,6 +114,7 @@ import chimahon.PitchEntry
 import chimahon.anki.AnkiProfile
 import chimahon.diagnostics.LookupProfiler
 import chimahon.renderer.DictionaryCore
+import eu.kanade.tachiyomi.ui.controller.PopupControls
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.dictionary.getDictionaryColorScheme
 import eu.kanade.tachiyomi.ui.dictionary.getDictionaryTitle
@@ -357,6 +358,8 @@ fun DictionaryEntryCompose(
     showNavigationButtons: Boolean = true,
     /** Receives the entry navigator so hosts can route volume keys like the WebView key listener. */
     onNavigateReady: (((Int) -> Unit)?) -> Unit = {},
+    /** Receives what controller buttons can do here. */
+    onControlsReady: ((PopupControls?) -> Unit)? = null,
     /** Requests focus when mounted so hardware/volume keys reach the popup navigation handler. */
     requestFocusOnMount: Boolean = false,
     onTextSelectionActiveChange: ((Boolean) -> Unit)? = null,
@@ -632,6 +635,8 @@ fun DictionaryEntryCompose(
             onNavigateReady(entryNavigator)
             onDispose { onNavigateReady(null) }
         }
+        val controls = rememberEntryControls(popupListState, effectivePlan.nativeCards, activeProfile, scrollBehavior,
+            pendingAnkiExpressions, existingExpressions, historyCardStates, onAnkiLookup, onControlsReady)
         /* renderer.js: while paginated, touchmove is cancelled (no free drag) and wheel events
            turn one page each; a swipe shorter than 15px is a tap and does nothing. */
         val pagingModifier = if (!paginatedScrolling) {
@@ -762,9 +767,11 @@ fun DictionaryEntryCompose(
                                     }
                                 },
                                 onSelectionControllerChanged = onSelectionControllerChanged,
-                                cardStates = historyCardStates)
+                                cardStates = historyCardStates,
+                                controls = controls)
                         }
                     }
+                    controls?.definitions?.Overlay()
                 }
         }
             // renderer.js `renderFloatingNav`: fixed bottom-right, 40dp circles 12dp apart.

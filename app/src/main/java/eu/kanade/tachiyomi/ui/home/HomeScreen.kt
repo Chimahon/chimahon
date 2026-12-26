@@ -86,6 +86,7 @@ object HomeScreen : Screen() {
     private val librarySearchEvent = Channel<String>()
     private val openTabEvent = Channel<Tab>()
     private val showBottomNavEvent = Channel<Boolean>()
+    private val cycleTabEvent = Channel<Boolean>()
 
     private const val TAB_FADE_DURATION = 200
     private const val TAB_NAVIGATOR_KEY = "HomeTabs"
@@ -200,6 +201,14 @@ object HomeScreen : Screen() {
                 onBack = goToStartTab,
             )
 
+            LaunchedEffect(navbarTabs) {
+                cycleTabEvent.receiveAsFlow().collectLatest { forward ->
+                    val next = navbarTabs.indexOf(tabNavigator.current) + if (forward) 1 else -1
+                    tabNavigator.switchTo(navbarTabs[next.mod(navbarTabs.size)])
+                    // Selecting hides it, and that stays behind in the tab.
+                    showBottomNav(true)
+                }
+            }
             LaunchedEffect(Unit) {
                 launch {
                     librarySearchEvent.receiveAsFlow().collectLatest {
@@ -257,8 +266,7 @@ object HomeScreen : Screen() {
         val selected = tabNavigator.current::class == tab::class
         val onClickTab: () -> Unit = {
             if (!selected) {
-                if (tab == BrowseTab && tabNavigator.current == LibraryTab) syncBrowseMode()
-                tabNavigator.current = tab
+                tabNavigator.switchTo(tab)
             } else {
                 scope.launch { tab.onReselect(navigator) }
             }
@@ -403,8 +411,7 @@ object HomeScreen : Screen() {
             selected = selected,
             onClick = {
                 if (!selected) {
-                    if (tab == BrowseTab && tabNavigator.current == LibraryTab) syncBrowseMode()
-                    tabNavigator.current = tab
+                    tabNavigator.switchTo(tab)
                 } else {
                     scope.launch { tab.onReselect(navigator) }
                 }
@@ -489,6 +496,9 @@ object HomeScreen : Screen() {
         openTabEvent.send(tab)
     }
 
+    /** Goes to the tab beside the current one. Returns false if another screen is showing. */
+    fun cycleTab(forward: Boolean): Boolean = cycleTabEvent.trySend(forward).isSuccess
+
     suspend fun showBottomNav(show: Boolean) {
         showBottomNavEvent.send(show)
     }
@@ -509,6 +519,11 @@ object HomeScreen : Screen() {
             // KMK <--
         ) : Tab
     }
+}
+
+private fun TabNavigator.switchTo(tab: eu.kanade.presentation.util.Tab) {
+    if (tab == BrowseTab && current == LibraryTab) syncBrowseMode()
+    current = tab
 }
 
 private fun syncBrowseMode() {

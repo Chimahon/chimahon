@@ -479,7 +479,8 @@ internal fun NativeTermCardContent(model: NativeTermCard, profile: AnkiProfile,
     audioEnabled: Boolean, autoplay: Boolean, accent: Color, onBg: Color,
     onTextSelectionActiveChange: ((Boolean) -> Unit)? = null,
     onSelectionControllerChanged: ((NativeSelectionController?) -> Unit)? = null,
-    cardStates: MutableMap<Int, NativeCardUiState>? = null) {
+    cardStates: MutableMap<Int, NativeCardUiState>? = null,
+    controls: EntryControls? = null) {
     val persisted = remember(model, cardStates) { cardStates?.get(model.index) }
     var open by remember(model, cardStates) { mutableStateOf(persisted?.open ?: model.initiallyOpen) }
     var processDetails by remember(model, cardStates) { mutableStateOf(persisted?.processDetails ?: false) }
@@ -557,7 +558,7 @@ internal fun NativeTermCardContent(model: NativeTermCard, profile: AnkiProfile,
     }
     val sink = rememberUpdatedState(onRecursiveLookup)
     val lookup = remember(model) { { text: String -> sink.value?.invoke(text, null, null, null, null, "term"); Unit } }
-    Box(Modifier.fillMaxWidth()) {
+    Box((controls?.definitions?.room(model.index) ?: Modifier).fillMaxWidth()) {
         NativeDocumentContent(document, model.card.expression, lookup, onAction = { node ->
             val action = node.attributes.properties["cardAction"].orEmpty()
             if (action == "process") {
@@ -596,7 +597,8 @@ internal fun NativeTermCardContent(model: NativeTermCard, profile: AnkiProfile,
                 selectedText = text
                 onTextSelectionActiveChange?.invoke(!text.isNullOrEmpty())
             },
-            onSelectionControllerChanged = onSelectionControllerChanged)
+            onSelectionControllerChanged = onSelectionControllerChanged,
+            onView = { controls?.definitions?.onShown(model.index, document, it) })
         val headHeight = with(model.layout.density) { model.documents.getValue(model.pieces.first().nodes).height.toDp() }
         val chromeStyle = model.chromeStyle
         val btnSize = (chromeStyle.actionBtnSizeDp ?: 28f).dp

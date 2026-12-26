@@ -28,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import eu.kanade.presentation.reader.components.ChapterNavigator
+import eu.kanade.tachiyomi.ui.controller.leaveDpadToContent
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderOcrSource
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderOrientation
 import eu.kanade.tachiyomi.ui.reader.setting.ReadingMode
@@ -133,6 +134,7 @@ fun ReaderAppBars(
                 ReaderTopBar(
                     modifier = Modifier
                         .background(backgroundColor)
+                        .leaveDpadToContent()
                         .clickable(onClick = onClickTopAppBar),
                     mangaTitle = mangaTitle,
                     chapterTitle = chapterTitle,

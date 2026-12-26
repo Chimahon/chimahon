@@ -80,6 +80,7 @@ import eu.kanade.tachiyomi.network.NetworkPreferences
 import eu.kanade.tachiyomi.torrentServer.TorrentServerApi
 import eu.kanade.tachiyomi.torrentServer.TorrentServerUtils
 import eu.kanade.tachiyomi.ui.base.activity.BaseActivity
+import eu.kanade.tachiyomi.ui.controller.PlayerController
 import eu.kanade.tachiyomi.ui.dictionary.ScreenLookupPermissionActivity
 import eu.kanade.tachiyomi.ui.dictionary.ScreenLookupService
 import eu.kanade.tachiyomi.ui.dictionary.ScreenLookupServiceState
@@ -426,9 +427,11 @@ class PlayerActivity : BaseActivity() {
 
         binding.controls.setContent {
             TachiyomiTheme {
+                controller.Overlay()
                 PlayerControls(
                     viewModel = viewModel,
                     castManager = castManager, // Pass the castManager instance
+                    controller = controller,
                     onBackPress = {
                         if (isPipSupportedAndEnabled && player.paused == false && playerPreferences.pipOnExit().get()) {
                             if (!enterPictureInPictureIfAvailable()) {
@@ -1111,6 +1114,8 @@ class PlayerActivity : BaseActivity() {
 
     internal fun event(eventId: Int) {
         if (player.isExiting) return
+        // After a seek, the subtitles are only there from now on.
+        if (eventId == MPVLib.mpvEventId.MPV_EVENT_PLAYBACK_RESTART) controller.cursor.onTextChanged()
         when (eventId) {
             MPVLib.mpvEventId.MPV_EVENT_FILE_LOADED -> {
                 viewModel.viewModelScope.launchIO { fileLoaded() }
@@ -1222,6 +1227,11 @@ class PlayerActivity : BaseActivity() {
             PlayerOrientation.SensorLandscape -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         }
     }
+
+    internal val controller by lazy { PlayerController(this, viewModel) }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+        controller.dispatch(event) ?: super.dispatchKeyEvent(event)
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         when (keyCode) {

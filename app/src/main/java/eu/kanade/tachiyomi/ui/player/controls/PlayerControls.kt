@@ -49,6 +49,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -66,6 +67,7 @@ import androidx.constraintlayout.compose.ConstraintLayout
 import androidx.constraintlayout.compose.Dimension
 import eu.kanade.presentation.more.settings.screen.player.custombutton.getButtons
 import eu.kanade.presentation.theme.playerRippleConfiguration
+import eu.kanade.tachiyomi.ui.controller.PlayerController
 import eu.kanade.tachiyomi.ui.player.CastManager
 import eu.kanade.tachiyomi.ui.player.Dialogs
 import eu.kanade.tachiyomi.ui.player.Panels
@@ -105,6 +107,7 @@ val LocalPlayerButtonsClickEvent = staticCompositionLocalOf { {} }
 fun PlayerControls(
     viewModel: PlayerViewModel,
     castManager: CastManager,
+    controller: PlayerController,
     onBackPress: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -147,7 +150,7 @@ fun PlayerControls(
     val playerTimeToDisappear by playerPreferences.playerTimeToDisappear().collectAsState()
     var isSeeking by remember { mutableStateOf(false) }
     var resetControls by remember { mutableStateOf(true) }
-    var subtitleLookupRequest by remember { mutableStateOf<SubtitleLookupRequest?>(null) }
+    var subtitleLookupRequest by controller::lookupRequest
     var wasPlayerAlreadyPause by remember { mutableStateOf(false) }
     val dismissSubtitleLookup = {
         subtitleLookupRequest = null
@@ -191,6 +194,7 @@ fun PlayerControls(
         viewModel.pause()
         subtitleLookupRequest = subtitleLookup
     }
+    SideEffect { controller.toggleLookup = openSubtitleLookup }
     val openSubtitleListLookup: (SubtitleLookupRequest) -> Unit = openSubtitleListLookup@{ subtitleLookup ->
         if (
             viewModel.sheetShown.value != Sheets.None ||
@@ -223,7 +227,7 @@ fun PlayerControls(
             subtitlesVisible && !areControlsLocked && panel == Panels.None &&
             viewModel.sheetShown.value == Sheets.None && viewModel.dialogShown.value == Dialogs.None
         ) {
-            sequenceOf("sub-text-geometry", "secondary-sub-text-geometry")
+            subtitleGeometryProperties.asSequence()
                 .mapNotNull { property ->
                     NativeSubtitleGeometry.parse(MPVLib.getPropertyString(property))
                         ?.lookupAt(x, y, width, height, property)
@@ -829,6 +833,7 @@ fun PlayerControls(
             viewModel = viewModel,
             request = subtitleLookupRequest,
             onDismiss = dismissSubtitleLookup,
+            onControlsReady = { controller.popupControls = it },
             onTermMatched = { count, offset ->
                 subtitleLookupRequest = subtitleLookupRequest?.copy(
                     matchedCharCount = count,

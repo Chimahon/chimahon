@@ -11,6 +11,7 @@ import androidx.compose.ui.platform.LocalContext
 import chimahon.DictionaryRepository
 import chimahon.MediaInfo
 import chimahon.anki.AnkiMediaRequest
+import eu.kanade.tachiyomi.ui.controller.PopupControls
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.dictionary.getDictionaryPaths
 import eu.kanade.tachiyomi.ui.player.PlayerViewModel
@@ -51,6 +52,7 @@ internal fun PlayerSubtitleLookupPopup(
     request: SubtitleLookupRequest?,
     onDismiss: () -> Unit,
     onTermMatched: (Int, Int) -> Unit,
+    onControlsReady: (PopupControls?) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -114,6 +116,7 @@ internal fun PlayerSubtitleLookupPopup(
         onAnkiMediaWarnings = context::showPlayerAnkiMediaWarnings,
         usePopup = false,
         onTermMatched = onTermMatched,
+        onControlsReady = onControlsReady,
         modifier = modifier,
         titleId = anime?.id?.toString(),
     )

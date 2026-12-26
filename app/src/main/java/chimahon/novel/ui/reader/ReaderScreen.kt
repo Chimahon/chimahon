@@ -354,6 +354,10 @@ fun ReaderScreen(
                         }
                     }
 
+                    LaunchedEffect(tappedImageUri) {
+                        viewModel.bridge.pictureShown = tappedImageUri != null
+                    }
+
                     LaunchedEffect(isPopupActive) {
                         if (!isPopupActive) {
                             viewModel.bridge.send(ReaderCommand.ClearSelection)

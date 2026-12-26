@@ -73,6 +73,8 @@ import chimahon.anki.AnkiMediaRequest
 import chimahon.anki.AnkiMediaWarning
 import chimahon.anki.AnkiResult
 import chimahon.util.ImageEncoder
+import eu.kanade.tachiyomi.ui.controller.PopupControls
+import eu.kanade.tachiyomi.ui.controller.StackedPopupControls
 import eu.kanade.tachiyomi.ui.dictionary.buildKanjiEntryJson
 import eu.kanade.tachiyomi.ui.dictionary.compose.DictionaryEntryCompose
 import eu.kanade.tachiyomi.ui.dictionary.compose.NativeCardUiState
@@ -182,6 +184,8 @@ fun OcrLookupPopup(
     isRecursiveChild: Boolean = false,
     /** Registers the entry navigator so hosts can route volume keys to the popup. */
     onNativeNavigateReady: (((Int) -> Unit)?) -> Unit = {},
+    /** Registers what controller buttons can do in the popup. */
+    onControlsReady: (PopupControls?) -> Unit = {},
     modifier: Modifier = Modifier,
     titleId: String? = null,
 ) {
@@ -1116,6 +1120,18 @@ fun OcrLookupPopup(
             if (lookupStackState.activeIndex > 0) lookupStackState = lookupStackState.copy(activeIndex = lookupStackState.activeIndex - 1)
         }
     }
+    val latestDismiss = rememberUpdatedState { dismissPopup() }
+    val controls = remember {
+        StackedPopupControls(
+            close = { latestDismiss.value() },
+            goBack = { (lookupStackState.activeIndex > 0).also { if (it) onBack() } },
+            hasChild = { childPopupRequest != null },
+        )
+    }
+    androidx.compose.runtime.DisposableEffect(controls) {
+        onControlsReady(controls)
+        onDispose { onControlsReady(null) }
+    }
     // Same stability treatment for the ready callbacks crossing into both renderer branches:
     // all state reads happen at callback time, so the remembered instances always see fresh
     // data while the renderer itself can skip. The outer host callback goes through a ref so
@@ -1551,6 +1567,7 @@ fun OcrLookupPopup(
                             onContentReadyChange = composeContentReady,
                             onPlanReady = composePlanReady,
                             onNavigateReady = onNativeNavigateReady,
+                            onControlsReady = { controls.entries = it },
                             requestFocusOnMount = true,
                             onTextSelectionActiveChange = { nativeTextSelectionActive = it },
                             onSelectionControllerChanged = { activeSelectionController = it },
@@ -1657,6 +1674,7 @@ fun OcrLookupPopup(
             initialLookupDeferred = request.deferredResult,
             initialEntryJsons = request.entryJsons,
             isRecursiveChild = true,
+            onControlsReady = { controls.child = it },
             titleId = titleId,
         )
         }

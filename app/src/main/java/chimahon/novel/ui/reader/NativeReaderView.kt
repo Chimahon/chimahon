@@ -37,6 +37,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -44,6 +46,11 @@ import androidx.compose.ui.viewinterop.AndroidView
 import chimahon.nativeepub.LongPressGate
 import chimahon.nativeepub.NativeEpub
 import chimahon.novel.data.epub.EpubBook
+import eu.kanade.tachiyomi.ui.controller.CursorGlyph
+import eu.kanade.tachiyomi.ui.controller.TextCursorTarget
+import eu.kanade.tachiyomi.ui.controller.boundsInWindow
+import eu.kanade.tachiyomi.ui.controller.distanceTo
+import eu.kanade.tachiyomi.ui.controller.leaveDpadToController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -106,6 +113,10 @@ fun NativeReaderView(
     // resets the session, so re-seed from ViewModel whenever highlights or session mount).
     LaunchedEffect(viewModel.highlights) {
         session.setHighlights(viewModel.highlights)
+    }
+
+    DisposableEffect(session) {
+        onDispose { session.detachCursor() }
     }
 
     DisposableEffect(session) {
@@ -355,6 +366,8 @@ private class NativeReaderSession(private val appContext: Context) {
         this.onSelectionActionsRequested = onSelectionActionsRequested
         this.onSelectionCleared = onSelectionCleared
         this.storedHighlights = viewModel.highlights
+        bridge.cursorTarget = cursorTarget
+        page.leaveDpadToController()
         continuous = settings.continuousMode
         prevContinuousMode = continuous
         page.pagedView.selectionListener = object : NativePageView.SelectionListener {
@@ -971,6 +984,7 @@ private class NativeReaderSession(private val appContext: Context) {
         hsv.visibility = if (vertical) View.VISIBLE else View.GONE
         updateScrollWindow(scrollCurrentPage)
         val target = scrollCurrentPage
+        bridge?.cursor?.onTextChanged()
         val installToken = layoutToken.get()
         val intraX = (pendingIntraFraction * contentWidth).toInt()
         val intraY = (pendingIntraFraction * contentHeight).toInt()
@@ -1091,6 +1105,7 @@ private class NativeReaderSession(private val appContext: Context) {
 
     private fun onScrollVisible() {
         onScrollMoved()
+        bridge?.cursor?.onScrolled()
         if (!suppressPageTurned) {
             pinnedRestorePos = null
             if (popupActive) onDismissPopupRequested()
@@ -1673,6 +1688,7 @@ private class NativeReaderSession(private val appContext: Context) {
         if (doc == 0L) return
         val page1 = target.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
         pageIndex = page1
+        if (attempt == 0) bridge?.cursor?.onTextChanged()
         val token = ++pagedRenderToken
         // Snapshot sizes with the doc: a relayout landing between queue and
         // render must not change the expected buffer size under this render.
@@ -2521,6 +2537,70 @@ private class NativeReaderSession(private val appContext: Context) {
             null
         }
         view.setSelection(rects, handles)
+    }
+
+    // The page whose text the controller's cursor walks through. In continuous mode, the one at the
+    // center of the screen can be another by now.
+    private var cursorPage = 0
+
+    private val cursorTarget = object : TextCursorTarget {
+        override val page get() = loadedSpine to pageIndex
+
+        override val viewport get() = container?.boundsInWindow() ?: Rect.Zero
+
+        override fun glyphs(): List<CursorGlyph> {
+            cursorPage = if (continuous) scrollCurrentPage else pageIndex
+            return synchronized(lock) {
+                if (documentHandle == 0L) return emptyList()
+                val scrollLength = if (vertical) contentWidth else contentHeight
+                epubCursorGlyphs(documentHandle, loadedSpine, cursorPage, vertical, scrollLength.takeIf { continuous })
+            }
+        }
+
+        override fun toWindow(rect: Rect): Rect {
+            val view = (if (continuous) scrollSlots[cursorPage] else this@NativeReaderSession.page) ?: return Rect.Zero
+            val margin = if (continuous) Offset.Zero else Offset(marginX.toFloat(), marginY.toFloat())
+            return rect.translate(view.boundsInWindow().topLeft + margin)
+        }
+
+        override fun reveal(rect: Rect) {
+            // Turning to a page already scrolls all of it into view.
+            if (!continuous || suppressPageTurned) return
+            val shown = viewport.run { Rect(left + marginX, top + marginY, right - marginX, bottom - marginY) }
+            val distance = shown.distanceTo(toWindow(rect))
+            // Not a manual scroll, which would close the popup.
+            suppressPageTurned = true
+            if (vertical) hScrollView?.scrollBy(distance.x.toInt(), 0) else scrollView?.scrollBy(0, distance.y.toInt())
+            suppressPageTurned = false
+        }
+
+        override fun lookup(glyph: CursorGlyph) {
+            val at = glyph.rect.center
+            // A second tap on the same word would close the popup.
+            val selected = selBegin
+            selBegin = -1
+            val view = this@NativeReaderSession.page
+            view?.isHapticFeedbackEnabled = false
+            val found = if (continuous) {
+                tryScrollTapLookup(cursorPage, at.x, at.y)
+            } else {
+                tryTapLookup(at.x + marginX, at.y + marginY)
+            }
+            view?.isHapticFeedbackEnabled = true
+            if (!found) selBegin = selected
+        }
+
+        override fun turnPage(forward: Boolean) {
+            if (continuous) scrollCurrentPage = cursorPage
+            if (forward) turnForward() else turnBackward()
+            if (continuous && cursorPage != scrollCurrentPage) bridge?.cursor?.onTextChanged()
+        }
+    }
+
+    fun detachCursor() {
+        if (bridge?.cursorTarget !== cursorTarget) return
+        bridge?.cursorTarget = null
+        bridge?.cursor?.onTextChanged()
     }
 }
 
