@@ -23,6 +23,26 @@ class ListeningChapterTest {
     }
 
     @Test
+    fun `word taps select only the cue covering the glyph even with another active cue on the same page`() {
+        val chapter = chapter("first line second line extra")
+        val lines = cues("first line", "second line")
+        fun tap(offset: Int, active: Int) = chapter.find(lines, active, offset..offset, ahead = false, tapped = true)
+        tap(32, 1)?.line shouldBe 0
+        tap(41, 1)?.line shouldBe 0
+        tap(43, 0)?.line shouldBe 1
+        tap(56, 1) shouldBe null
+    }
+
+    @Test
+    fun `an explicit tap can choose nearby repeated dialogue without changing normal Play matching`() {
+        val chapter = chapter("はい。")
+        val lines = cues("はい", "unrelated", "はい")
+        chapter.find(lines, 2, 35..35, ahead = false) shouldBe null
+        chapter.find(lines, 2, 35..35, ahead = false, tapped = true)?.line shouldBe 2
+        chapter.find(lines, 0, 35..35, ahead = false, tapped = true)?.line shouldBe 0
+    }
+
+    @Test
     fun `start from the visible line, including lines spanning a native page boundary`() {
         val chapter = chapter("今日は晴れ。", "そして明日。", "終わり。")
         val lines = cues("今日は晴れ", "そして明日", "終わり")

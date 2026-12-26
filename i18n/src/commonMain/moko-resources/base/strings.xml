@@ -610,6 +610,7 @@
     <string name="listening_move_right">Move right</string>
     <string name="listening_move_centre">Move to centre</string>
     <string name="listening_hint">Hold Play to jump to the current playback position. Hold Previous or Next to change chapters. Drag the bar left, right or to the centre. Swipe up to expand it.</string>
+    <string name="listening_no_word_match">No matching audio for this word</string>
     <string name="listening_no_match">No more matching audio in this book</string>
     <string name="listening_files">Audio files</string>
     <string name="listening_overwrite">Overwrite existing files?</string>

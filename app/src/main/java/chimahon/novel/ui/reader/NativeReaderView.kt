@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
+import chimahon.novel.audio.AudioController
 import chimahon.novel.audio.ListeningBridge
 import chimahon.novel.audio.ListeningChapter
 import chimahon.novel.audio.listeningScrollOffset
@@ -47,10 +48,14 @@ import androidx.compose.ui.viewinterop.AndroidView
 import chimahon.nativeepub.LongPressGate
 import chimahon.nativeepub.NativeEpub
 import chimahon.novel.data.epub.EpubBook
+import eu.kanade.tachiyomi.util.system.toast
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import tachiyomi.i18n.MR
 import java.io.File
 import java.nio.ByteBuffer
 import kotlin.math.abs
@@ -65,9 +70,10 @@ import kotlin.math.abs
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun NativeReaderView(
+internal fun NativeReaderView(
     modifier: Modifier = Modifier,
     bridge: ReaderBridge,
+    wordPlayback: AudioController?,
     viewModel: ReaderViewModel,
     readerSettings: ReaderSettings,
     onNextChapter: () -> Boolean,
@@ -93,7 +99,7 @@ fun NativeReaderView(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val session = remember { NativeReaderSession(context.applicationContext) }
+    val session = remember { NativeReaderSession(context.applicationContext, scope) }
 
     // (Re)open the book when the ViewModel/document changes. Opening is
     // native-side and quick; layouts happen per chapter on the views below.
@@ -223,6 +229,7 @@ fun NativeReaderView(
                 }
             },
             update = { view ->
+                session.wordPlayback = wordPlayback
                 session.updateSettings(viewModel, readerSettings, isPopupActive, hudVisible, swipeThresholdPx, scanWholeWord)
             },
         )
@@ -231,7 +238,10 @@ fun NativeReaderView(
 
 // â”€â”€â”€ Session: book handle + per-chapter document, all native work off-main â”€
 
-private class NativeReaderSession(private val appContext: Context) {
+private class NativeReaderSession(private val appContext: Context, private val scope: CoroutineScope) {
+    var wordPlayback: AudioController? = null
+    private var wordSeek: Job? = null
+
     // Serializes native handle access: layout/render run on IO, gestures on
     // main, close from disposal â€” all touch the same document handle.
     private val lock = Any()
@@ -392,6 +402,7 @@ private class NativeReaderSession(private val appContext: Context) {
         page.pagedView.flingThresholdPx = swipeThresholdPx
         page.pagedView.tapListener = object : NativePageView.TapListener {
             override fun onTap(x: Float, y: Float) = handleTap(x, y)
+            override fun wordAction(x: Float, y: Float) = wordActionAt(pageIndex, x - marginX, y - marginY)
             override fun onSwipeForward() = turnForward()
             override fun onSwipeBackward() = turnBackward()
         }
@@ -1341,7 +1352,8 @@ private class NativeReaderSession(private val appContext: Context) {
             bitmap,
             page,
             verticalWriting = vertical,
-            onTap = { p, x, y -> handleScrollTap(p, x, y) },
+            onTap = ::handleScrollTap,
+            wordAction = ::wordActionAt,
             onLongPress = { _, _, _ -> },
             selectionCallbacks = object : NativeScrollPageView.SelectionCallbacks {
                 override fun onSelectStart(page: Int, x: Float, y: Float): Boolean =
@@ -1943,6 +1955,43 @@ private class NativeReaderSession(private val appContext: Context) {
     }
 
     /** Tap lookup: forward phrase, strict hit. */
+    // Only defer dictionary taps on rendered text. Use the first glyph's source offset:
+    // wordAt returns the rest of the sentence, which may contain several subtitle lines.
+    private fun wordActionAt(page: Int, x: Float, y: Float): (() -> Unit)? {
+        val audio = wordPlayback ?: return null
+        val layout = installedLayout
+        val hit = synchronized(lock) {
+            if (documentHandle == 0L) return null
+            NativeEpub.wordAt(documentHandle, page, x, y, 1)
+        }
+        if (hit == -1L) return null
+        val start = (hit shr 32).toInt()
+        val source = audio.lines
+        return {
+            wordSeek?.cancel()
+            wordSeek = scope.launch {
+                fun valid() = audio === wordPlayback && audio.lines === source && installedLayout == layout &&
+                    hasLayout(viewModel?.index ?: -1)
+                if (!valid()) return@launch
+                clearSelection()
+                onDismissPopupRequested()
+                val chapter = chapterForListening() ?: return@launch
+                val lines = audio.readingLines
+                val active = audio.activeIndex
+                val match = withContext(Dispatchers.Default) {
+                    chapter.find(lines, active, start..start, ahead = false, tapped = true)
+                }
+                if (!valid()) return@launch
+                if (match == null) {
+                    appContext.toast(MR.strings.listening_no_word_match)
+                    return@launch
+                }
+                audioCursor = match
+                audio.playFromWord(match.line)
+            }
+        }
+    }
+
     private fun tryTapLookup(x: Float, y: Float): Boolean {
         if (documentHandle == 0L) return false
         val mode = if (scanWholeWord) 2 else 1
@@ -2693,6 +2742,7 @@ private class NativePageView(context: Context) : View(context) {
 
     interface TapListener {
         fun onTap(x: Float, y: Float)
+        fun wordAction(x: Float, y: Float): (() -> Unit)?
         fun onSwipeForward()
         fun onSwipeBackward()
     }
@@ -2741,12 +2791,10 @@ private class NativePageView(context: Context) : View(context) {
     /** Fling distance floor in px, from Chimahon's chapterSwipeDistance. */
     var flingThresholdPx: Int = 96
 
-    private val detector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
-        override fun onDown(e: MotionEvent): Boolean = true
-        override fun onSingleTapUp(e: MotionEvent): Boolean {
-            tapListener?.onTap(e.x, e.y)
-            performClick()
-            return true
+    private val detector = GestureDetector(context, object : ReaderTapListener(this) {
+        override fun wordAction(x: Float, y: Float) = tapListener?.wordAction(x, y)
+        override fun singleTap(x: Float, y: Float) {
+            tapListener?.onTap(x, y)
         }
 
         // WebView parity: a fling (not a slow drag) turns the page, with a

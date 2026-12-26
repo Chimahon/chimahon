@@ -426,6 +426,7 @@ internal fun ReaderScreen(
                         NativeReaderView(
                             modifier = Modifier.fillMaxWidth(),
                             bridge = viewModel.bridge,
+                            wordPlayback = listening?.wordPlayback,
                             viewModel = viewModel,
                             readerSettings = currentSettings.copy(eInkMode = eInkMode),
                             onNextChapter = {

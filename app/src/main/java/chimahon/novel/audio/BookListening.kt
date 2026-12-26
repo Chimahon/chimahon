@@ -69,6 +69,7 @@ internal class BookListening private constructor(
     val active get() = entry == Entry.ON || entry == Entry.AUTOMATIC
     val barPinned get() = active && pinned
     val choosingFiles get() = audio.draft != null
+    val wordPlayback get() = audio.takeIf { active && it.ready && !choosingFiles }
 
     fun withAudio(lookup: ReaderLookup): ReaderLookup {
         if (!active || !audio.ready) {

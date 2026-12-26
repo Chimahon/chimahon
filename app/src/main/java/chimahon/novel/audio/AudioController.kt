@@ -478,6 +478,13 @@ internal class AudioController(
 
     // ---------------------------------------------------------------- line selection
 
+    /** A deliberate word tap always restarts the cue, even in Manual or mid-playback. */
+    fun playFromWord(index: Int) {
+        if (!ready || index !in lines.indices) return
+        revealLine()
+        selectLine(index, play = true)
+    }
+
     private fun selectLine(index: Int, play: Boolean) {
         pause()
         persist(state.copy(lineIndex = index, positionMs = null))

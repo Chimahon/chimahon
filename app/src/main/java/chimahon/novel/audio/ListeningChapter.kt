@@ -33,7 +33,7 @@ internal class ListeningChapter(glyphs: IntArray) {
     data class Match(val line: Int, val at: Int, val source: IntRange)
     private fun match(line: Int, at: Int, length: Int) = Match(line, at, starts[at] until ends[at + length - 1])
 
-    fun find(lines: List<SrtLine>, active: Int, visible: IntRange, ahead: Boolean): Match? {
+    fun find(lines: List<SrtLine>, active: Int, visible: IntRange, ahead: Boolean, tapped: Boolean = false): Match? {
         val keys = lines.map { it.matchText }
         val longest = keys.maxOfOrNull { it.length } ?: return null
         // A line may straddle either edge of the viewport.
@@ -57,14 +57,16 @@ internal class ListeningChapter(glyphs: IntArray) {
                 ).count { it == true }
                 if (score == 0) {
                     if (insideWord(at) || insideWord(end)) continue
-                    if (key.length < 3 && ((at > 0 && blocks[at - 1] == blocks[at]) ||
+                    if (!tapped && key.length < 3 && ((at > 0 && blocks[at - 1] == blocks[at]) ||
                             (end < text.length && blocks[end] == blocks[end - 1]))) continue
                 }
                 val old = candidates[at]
                 if (old == null || score > old.score || (score == old.score && key.length > old.length)) {
                     candidates[at] = Candidate(line, score, key.length)
                 } else if (score == old.score && key.length == old.length) {
-                    candidates[at] = old.copy(line = -1)
+                    // Only an explicit tap allows a best guess for otherwise identical dialogue.
+                    if (!tapped) candidates[at] = old.copy(line = -1)
+                    else if (abs(line - active) < abs(old.line - active)) candidates[at] = old.copy(line = line)
                 }
             }
         }
