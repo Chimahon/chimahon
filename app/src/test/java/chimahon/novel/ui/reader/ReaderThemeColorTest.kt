@@ -1,7 +1,10 @@
 package chimahon.novel.ui.reader
 
+import androidx.compose.ui.graphics.Color
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class ReaderThemeColorTest {
@@ -133,5 +136,47 @@ class ReaderThemeColorTest {
         assertNull(parseColorInput("rgba(1, 2, 3, 300)"))
         assertNull(parseColorInput("#12"))
         assertNull(parseColorInput("not-a-color"))
+    }
+
+    @Test
+    fun transparentTextHasNoContrastAndFailsThreshold() {
+        val background = Color(0xFFFFFFFF.toInt())
+        // RGB that would look dark if alpha were ignored (old false pass).
+        val transparentText = Color(0x005D7D63)
+        val ratio = contrastRatio(transparentText, background)
+        assertEquals(1.0, ratio, 0.001)
+        assertFalse(ratio >= 4.5)
+    }
+
+    @Test
+    fun opaqueBlackOnWhiteHasMaximumContrast() {
+        val ratio = contrastRatio(Color(0xFF000000.toInt()), Color(0xFFFFFFFF.toInt()))
+        assertEquals(21.0, ratio, 0.01)
+        assertTrue(ratio >= 4.5)
+    }
+
+    @Test
+    fun translucentTextReducesContrast() {
+        val background = Color(0xFFFFFFFF.toInt())
+        val opaqueTextRatio = contrastRatio(Color(0xFF000000.toInt()), background)
+        val translucentTextRatio = contrastRatio(Color(0x80000000.toInt()), background)
+
+        assertTrue(translucentTextRatio < opaqueTextRatio)
+        assertTrue(translucentTextRatio > 1.0)
+    }
+
+    @Test
+    fun translucentBackgroundUsesOpaqueReaderBaseForContrast() {
+        val black = Color(0xFF000000.toInt())
+        val white = Color(0xFFFFFFFF.toInt())
+        // A fully transparent white background is composited over the
+        // deterministic light base, so black text keeps its full contrast.
+        val transparentWhite = Color(0x00FFFFFF)
+        assertEquals(21.0, contrastRatio(black, transparentWhite), 0.01)
+        // A transparent black background resolves to the dark base.
+        assertEquals(1.0, contrastRatio(black, Color(0x00000000)), 0.01)
+        assertTrue(contrastRatio(black, white) >= 4.5)
+        // Low-alpha text over that background no longer passes.
+        assertTrue(contrastRatio(Color(0x005D7D63), transparentWhite) < 4.5)
     }
 }

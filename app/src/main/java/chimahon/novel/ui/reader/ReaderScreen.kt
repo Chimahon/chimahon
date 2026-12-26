@@ -855,7 +855,7 @@ private fun ReaderMessage(
     }
 }
 
-private fun opaqueReaderBackground(color: Color): Color {
+internal fun opaqueReaderBackground(color: Color): Color {
     if (color.alpha >= 1f) return color
     val base = if (color.luminance() >= 0.5f) Color.White else Color.Black
     return color.compositeOver(base)

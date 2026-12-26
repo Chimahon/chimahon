@@ -70,6 +70,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
@@ -1159,9 +1160,13 @@ private val inkPresetColors = listOf(
     0xFFFFFFFF.toInt(),
 )
 
-private fun contrastRatio(foreground: Color, background: Color): Double {
-    val l1 = maxOf(foreground.luminance(), background.luminance()).toDouble()
-    val l2 = minOf(foreground.luminance(), background.luminance()).toDouble()
+internal fun contrastRatio(foreground: Color, background: Color): Double {
+    // Judge the colors as actually painted: an opaque base behind the
+    // background, then the foreground (including its alpha) over that.
+    val effectiveBg = opaqueReaderBackground(background)
+    val effectiveFg = foreground.compositeOver(effectiveBg)
+    val l1 = maxOf(effectiveFg.luminance(), effectiveBg.luminance()).toDouble()
+    val l2 = minOf(effectiveFg.luminance(), effectiveBg.luminance()).toDouble()
     return (l1 + 0.05) / (l2 + 0.05)
 }
 
@@ -1204,7 +1209,8 @@ private fun CustomThemeDialog(
         syncingFromInput = false
     }
 
-    val ratio = remember(previewBg, previewTxt) { contrastRatio(previewTxt, previewBg) }
+    val effectivePreviewBg = remember(previewBg) { opaqueReaderBackground(previewBg) }
+    val ratio = remember(effectivePreviewBg, previewTxt) { contrastRatio(previewTxt, effectivePreviewBg) }
     val contrastGood = ratio >= 4.5
     val presets = if (editingTarget == 0) paperPresetColors else inkPresetColors
 
@@ -1221,7 +1227,7 @@ private fun CustomThemeDialog(
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp),
-                    color = previewBg,
+                    color = effectivePreviewBg,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 ) {
                     Column(
@@ -1242,7 +1248,7 @@ private fun CustomThemeDialog(
                             Surface(
                                 shape = CircleShape,
                                 color = if (contrastGood) {
-                                    previewTxt.copy(alpha = 0.12f)
+                                    MaterialTheme.colorScheme.secondaryContainer
                                 } else {
                                     MaterialTheme.colorScheme.errorContainer
                                 },
@@ -1250,7 +1256,11 @@ private fun CustomThemeDialog(
                                 Text(
                                     text = "%.1f:1".format(ratio),
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (contrastGood) previewTxt else MaterialTheme.colorScheme.onErrorContainer,
+                                    color = if (contrastGood) {
+                                        MaterialTheme.colorScheme.onSecondaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onErrorContainer
+                                    },
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                                 )
                             }
@@ -1263,7 +1273,7 @@ private fun CustomThemeDialog(
                         Text(
                             text = stringResource(KMR.strings.novel_theme_sample_text),
                             style = MaterialTheme.typography.bodySmall,
-                            color = previewTxt.copy(alpha = 0.78f),
+                            color = previewTxt.copy(alpha = previewTxt.alpha * 0.78f),
                         )
                     }
                 }
