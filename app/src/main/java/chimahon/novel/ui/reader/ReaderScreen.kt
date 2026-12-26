@@ -57,7 +57,7 @@ private sealed interface ReaderLoadState {
 }
 
 enum class ActiveSheet {
-    Appearance, Chapters, Statistics, Highlights, Search
+    Appearance, Chapters, Statistics, Highlights, Search, Listening
 }
 
 private data class SelectionActionState(
@@ -547,7 +547,7 @@ internal fun ReaderScreen(
                 0.0
             }
             NovelReaderFooter(
-                visible = !showHud && !isSliderPreviewing && listening?.active != true && readyVm.showPageNumber,
+                visible = !showHud && !isSliderPreviewing && listening?.barPinned != true && readyVm.showPageNumber,
                 continuousMode = readyVm.continuousMode,
                 chapterIndex = readyVm.index,
                 format = readyVm.progressFormat,
@@ -585,9 +585,12 @@ internal fun ReaderScreen(
                 onOpenChapters = { activeSheet = ActiveSheet.Chapters },
                 onOpenHighlights = { activeSheet = ActiveSheet.Highlights },
                 onOpenStatistics = { activeSheet = ActiveSheet.Statistics },
+                listeningActive = listening?.active == true,
                 listeningToggle = { listening?.ListeningToggle(it) },
                 transport = {
-                    if (listening?.active == true && !isSliderPreviewing) listening.Transport(readyVm)
+                    if (listening?.active == true && !isSliderPreviewing && (showHud || listening.barPinned)) {
+                        listening.Transport(readyVm) { activeSheet = ActiveSheet.Listening }
+                    }
                 },
                 onOpenSettings = { activeSheet = ActiveSheet.Appearance },
                 onToggleContinuousMode = { readyVm.updateContinuousMode(!readyVm.continuousMode) },
@@ -761,7 +764,6 @@ internal fun ReaderScreen(
                     when (sheet) {
                         ActiveSheet.Appearance -> AppearanceSheet(
                             viewModel = viewModel,
-                            leadingSettings = { listening?.Settings { activeSheet = null } },
                             additionalSettings = additionalSettings,
                             onPreviewStateChanged = { hideHud, showTapZones ->
                                 isSliderPreviewing = hideHud
@@ -769,6 +771,7 @@ internal fun ReaderScreen(
                             },
                             onDismiss = { activeSheet = null },
                         )
+                        ActiveSheet.Listening -> listening?.Settings { activeSheet = null }
                         ActiveSheet.Chapters -> ChapterListSheet(viewModel) { activeSheet = null }
                         ActiveSheet.Statistics -> StatisticsSheet(viewModel) { activeSheet = null }
                         ActiveSheet.Highlights -> HighlightsSheet(viewModel) { activeSheet = null }

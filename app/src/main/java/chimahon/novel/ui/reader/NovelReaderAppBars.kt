@@ -79,6 +79,7 @@ fun NovelReaderAppBars(
     onToggleContinuousMode: () -> Unit,
     onToggleVerticalWriting: () -> Unit,
     modifier: Modifier = Modifier,
+    listeningActive: Boolean = false,
     listeningToggle: @Composable (Color) -> Unit = {},
     transport: @Composable () -> Unit = {},
 ) {
@@ -131,11 +132,36 @@ fun NovelReaderAppBars(
 
         Spacer(modifier = Modifier.weight(1f))
 
-        Box(
-            modifier = Modifier.align(Alignment.CenterHorizontally)
-                .windowInsetsPadding(if (visible) WindowInsets(0, 0, 0, 0) else WindowInsets.navigationBars),
-        ) {
-            transport()
+        if (listeningActive) {
+            Box(
+                modifier = Modifier.fillMaxWidth()
+                    .windowInsetsPadding(if (visible) WindowInsets(0, 0, 0, 0) else WindowInsets.navigationBars),
+            ) {
+                transport()
+            }
+        } else {
+            AnimatedVisibility(
+                visible = visible,
+                enter = slideInVertically(initialOffsetY = { it }, animationSpec = novelBarsSlideSpec) +
+                    fadeIn(animationSpec = novelBarsFadeSpec),
+                exit = slideOutVertically(targetOffsetY = { it }, animationSpec = novelBarsSlideSpec) +
+                    fadeOut(animationSpec = novelBarsFadeSpec),
+            ) {
+                Box(Modifier.padding(bottom = MaterialTheme.padding.small)) {
+                    ChapterNavigator(
+                        isRtl = verticalWriting,
+                        isVerticalSlider = false,
+                        onNextChapter = onNextChapter,
+                        enabledNext = enabledNext,
+                        onPreviousChapter = onPreviousChapter,
+                        enabledPrevious = enabledPrevious,
+                        currentPage = safeCurrentPage,
+                        currentPageText = safeCurrentPage.toString(),
+                        totalPages = safeTotalPages,
+                        onPageIndexChange = onSeekPage,
+                    )
+                }
+            }
         }
 
         AnimatedVisibility(
@@ -145,73 +171,58 @@ fun NovelReaderAppBars(
             exit = slideOutVertically(targetOffsetY = { it }, animationSpec = novelBarsSlideSpec) +
                 fadeOut(animationSpec = novelBarsFadeSpec),
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.padding.small)) {
-                ChapterNavigator(
-                    isRtl = verticalWriting,
-                    isVerticalSlider = false,
-                    onNextChapter = onNextChapter,
-                    enabledNext = enabledNext,
-                    onPreviousChapter = onPreviousChapter,
-                    enabledPrevious = enabledPrevious,
-                    currentPage = safeCurrentPage,
-                    currentPageText = safeCurrentPage.toString(),
-                    totalPages = safeTotalPages,
-                    onPageIndexChange = onSeekPage,
-                )
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(backgroundColor)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                        ) { onToggleHud() }
-                        .padding(horizontal = MaterialTheme.padding.small)
-                        .windowInsetsPadding(WindowInsets.navigationBars),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    listeningToggle(iconColor)
-                    IconButton(onClick = onOpenChapters) {
-                        Icon(
-                            imageVector = Icons.Outlined.FormatListNumbered,
-                            contentDescription = stringResource(MR.strings.chapters),
-                            tint = iconColor,
-                        )
-                    }
-                    IconButton(onClick = onToggleContinuousMode) {
-                        Icon(
-                            imageVector = if (continuousMode) Icons.Outlined.ViewStream else Icons.Outlined.AutoStories,
-                            contentDescription = stringResource(
-                                if (continuousMode) KMR.strings.novel_mode_continuous else KMR.strings.novel_mode_paginated,
-                            ),
-                            tint = iconColor,
-                        )
-                    }
-                    IconButton(onClick = onToggleVerticalWriting) {
-                        Icon(
-                            imageVector = if (verticalWriting) Icons.Outlined.ViewColumn else Icons.Outlined.ViewDay,
-                            contentDescription = stringResource(
-                                if (verticalWriting) KMR.strings.novel_writing_vertical else KMR.strings.novel_writing_horizontal,
-                            ),
-                            tint = iconColor,
-                        )
-                    }
-                    IconButton(onClick = onOpenStatistics) {
-                        Icon(
-                            imageVector = Icons.Outlined.QueryStats,
-                            contentDescription = stringResource(MR.strings.label_stats),
-                            tint = iconColor,
-                        )
-                    }
-                    IconButton(onClick = onOpenSettings) {
-                        Icon(
-                            imageVector = Icons.Outlined.Settings,
-                            contentDescription = stringResource(MR.strings.action_settings),
-                            tint = iconColor,
-                        )
-                    }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(backgroundColor)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) { onToggleHud() }
+                    .padding(horizontal = MaterialTheme.padding.small)
+                    .windowInsetsPadding(WindowInsets.navigationBars),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                listeningToggle(iconColor)
+                IconButton(onClick = onOpenChapters) {
+                    Icon(
+                        imageVector = Icons.Outlined.FormatListNumbered,
+                        contentDescription = stringResource(MR.strings.chapters),
+                        tint = iconColor,
+                    )
+                }
+                IconButton(onClick = onToggleContinuousMode) {
+                    Icon(
+                        imageVector = if (continuousMode) Icons.Outlined.ViewStream else Icons.Outlined.AutoStories,
+                        contentDescription = stringResource(
+                            if (continuousMode) KMR.strings.novel_mode_continuous else KMR.strings.novel_mode_paginated,
+                        ),
+                        tint = iconColor,
+                    )
+                }
+                IconButton(onClick = onToggleVerticalWriting) {
+                    Icon(
+                        imageVector = if (verticalWriting) Icons.Outlined.ViewColumn else Icons.Outlined.ViewDay,
+                        contentDescription = stringResource(
+                            if (verticalWriting) KMR.strings.novel_writing_vertical else KMR.strings.novel_writing_horizontal,
+                        ),
+                        tint = iconColor,
+                    )
+                }
+                IconButton(onClick = onOpenStatistics) {
+                    Icon(
+                        imageVector = Icons.Outlined.QueryStats,
+                        contentDescription = stringResource(MR.strings.label_stats),
+                        tint = iconColor,
+                    )
+                }
+                IconButton(onClick = onOpenSettings) {
+                    Icon(
+                        imageVector = Icons.Outlined.Settings,
+                        contentDescription = stringResource(MR.strings.action_settings),
+                        tint = iconColor,
+                    )
                 }
             }
         }

@@ -41,8 +41,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -127,7 +125,6 @@ private enum class PreviewSlider {
 @Composable
 fun AppearanceSheet(
     viewModel: ReaderViewModel,
-    leadingSettings: @Composable () -> Unit = {},
     additionalSettings: @Composable ColumnScope.() -> Unit = {},
     onPreviewStateChanged: (hideHud: Boolean, showTapZones: Boolean) -> Unit = { _, _ -> },
     onDismiss: () -> Unit,
@@ -213,14 +210,6 @@ fun AppearanceSheet(
                     .verticalScroll(rememberScrollState(), enabled = !isPreviewing)
                     .padding(vertical = TabbedDialogPaddings.Vertical),
             ) {
-                if (page == 0) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 16.dp).graphicsLayer { alpha = chromeAlpha },
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        leadingSettings()
-                    }
-                }
                 when (page) {
                     0 -> AppearanceTab(
                         viewModel = viewModel,
@@ -1440,25 +1429,5 @@ internal fun ReaderSettingsSheet(title: String, onDismiss: () -> Unit, content: 
             )
             content()
         }
-    }
-}
-
-
-@Composable
-internal fun ReaderSettingsDisclosure(title: String, expanded: Boolean, onClick: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(vertical = 4.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-    ) {
-        Text(title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-        Icon(
-            imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-            contentDescription = if (expanded) "Collapse" else "Expand",
-            tint = MaterialTheme.colorScheme.primary,
-        )
     }
 }

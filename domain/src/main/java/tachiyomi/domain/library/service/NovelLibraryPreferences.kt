@@ -25,6 +25,10 @@ class NovelLibraryPreferences(
 
     fun automaticListening() = preferenceStore.getEnum("novel_automatic_listening", AutomaticListening.NEVER)
 
+    fun compactListeningHintShown() = preferenceStore.getBoolean("compact_listening_hint_shown", false)
+
+    fun listeningBarPosition() = preferenceStore.getInt("listening_bar_position", 1)
+
     fun copyAudioFiles() = preferenceStore.getBoolean("copy_local_novel_audiobook_files", false)
 
     fun audioDefaultSpeed() = preferenceStore.getFloat("novel_audiobook_default_speed", 1f)

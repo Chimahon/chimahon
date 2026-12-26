@@ -7,6 +7,8 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Headphones
+import androidx.compose.material.icons.outlined.OpenInFull
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.IconToggleButton
@@ -29,6 +31,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import chimahon.novel.data.BookMetadata
 import chimahon.novel.ui.reader.ReaderLookup
+import chimahon.novel.ui.reader.ReaderSettingsSheet
 import chimahon.novel.ui.reader.ReaderViewModel
 import tachiyomi.domain.library.service.NovelLibraryPreferences
 import kotlinx.coroutines.CompletableDeferred
@@ -53,7 +56,14 @@ internal class BookListening private constructor(
     private var entry by mutableStateOf(saved.get<Entry>("entry"))
     val active get() = entry == Entry.ON || entry == Entry.AUTOMATIC
 
-    val toggleAvailable get() = audio.restored && (audio.filesAvailable || active)
+    private var compact by mutableStateOf(saved["compact"] ?: false)
+    private var pinned by mutableStateOf(saved["pinned"] ?: true)
+    val barPinned get() = active && pinned
+
+    private fun changeCompact(value: Boolean) {
+        compact = value
+        saved["compact"] = value
+    }
     val choosingFiles get() = audio.draft != null
 
     private fun updateEntry(next: Entry) {
@@ -71,9 +81,15 @@ internal class BookListening private constructor(
 
     @Composable
     fun ListeningToggle(contentColor: Color) {
-        if (!toggleAvailable) return
+        if (active && compact) {
+            IconButton(onClick = { changeCompact(false) }) {
+                Icon(Icons.Outlined.OpenInFull, "Expand listening bar", tint = contentColor)
+            }
+            return
+        }
         IconToggleButton(
             checked = active,
+            enabled = audio.restored,
             colors = IconButtonDefaults.filledTonalIconToggleButtonColors(
                 containerColor = Color.Transparent,
                 contentColor = contentColor,
@@ -82,7 +98,10 @@ internal class BookListening private constructor(
             ),
             onCheckedChange = { enabled ->
                 updateEntry(if (enabled) Entry.ON else Entry.OFF)
-                if (!enabled) {
+                if (enabled) {
+                    changeCompact(false)
+                    if (audio.state.filesUnlinked) audio.changeFiles()
+                } else {
                     audio.leavePlayback()
                     audio.rememberListening(false)
                 }
@@ -97,19 +116,36 @@ internal class BookListening private constructor(
 
     @Composable
     fun Settings(close: () -> Unit) {
-        AudioSettings(audio, active) {
-            updateEntry(if (active) Entry.ON else Entry.OFF)
-            close()
-            audio.changeFiles()
+        ReaderSettingsSheet(stringResource(MR.strings.pref_listening), close) {
+            AudioSettings(audio) {
+                close()
+                audio.changeFiles()
+            }
         }
     }
 
     @Composable
-    fun Transport(reader: ReaderViewModel) {
+    fun Transport(reader: ReaderViewModel, openSettings: () -> Unit) {
         val context = LocalContext.current
         val scope = rememberCoroutineScope()
         var search by remember(reader) { mutableStateOf<Job?>(null) }
-        AudioPlaybackPill(audio) {
+        ListeningBar(
+            controller = audio,
+            compact = compact,
+            pinned = pinned,
+            onCompact = ::changeCompact,
+            onPin = {
+                pinned = !pinned
+                saved["pinned"] = pinned
+            },
+            onSettings = openSettings,
+            previousChapter = if (reader.index > 0) {
+                { search?.cancel(); reader.previousChapter() }
+            } else null,
+            nextChapter = if (reader.index < reader.chapterCount - 1) {
+                { search?.cancel(); reader.nextChapter() }
+            } else null,
+        ) {
             search?.cancel()
             if (audio.isPlaying) {
                 audio.togglePlay()
@@ -177,11 +213,11 @@ internal class BookListening private constructor(
         LaunchedEffect(this, showHud) { if (showHud) audio.checkFiles() }
         if (active) {
             LaunchedEffect(this) { audio.prepare() }
-            LaunchedEffect(audio.ready, audio.state.filesUnlinked) {
+            LaunchedEffect(audio.ready, audio.state.filesUnlinked, choosingFiles) {
                 if (audio.ready) {
                     updateEntry(Entry.ON)
                     audio.rememberListening(true)
-                } else if (audio.state.filesUnlinked) {
+                } else if (audio.state.filesUnlinked && !choosingFiles) {
                     updateEntry(Entry.OFF)
                 }
             }

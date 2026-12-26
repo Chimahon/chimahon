@@ -3,30 +3,16 @@ package chimahon.novel.audio
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.SkipNext
-import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -38,16 +24,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.dp
 import chimahon.novel.ui.reader.ReaderFileActions
 import chimahon.novel.ui.reader.ReaderSettingsChoice
-import chimahon.novel.ui.reader.ReaderSettingsDisclosure
 import chimahon.novel.ui.reader.ReaderSettingsSheet
 import eu.kanade.tachiyomi.ui.player.getFileName
 import kotlinx.coroutines.Dispatchers
@@ -168,12 +151,8 @@ private fun SetupPane(controller: AudioController, onDismiss: () -> Unit) {
 @Composable
 internal fun AudioSettings(
     controller: AudioController,
-    active: Boolean,
     onChooseFiles: () -> Unit,
 ) {
-    var expanded by remember(active) { mutableStateOf(active) }
-    ReaderSettingsDisclosure(stringResource(MR.strings.pref_listening), expanded) { expanded = !expanded }
-    if (!expanded) return
     if (controller.filesAvailable) {
         ReaderSettingsChoice("Playback mode", PlayMode.entries.map { it.label }, controller.mode.ordinal, controller.mode.description) {
             controller.setMode(PlayMode.entries[it])
@@ -187,53 +166,6 @@ internal fun AudioSettings(
         Text(stringResource(MR.strings.pref_novel_audio), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
         OutlinedButton(onClick = onChooseFiles, enabled = !controller.loading, modifier = Modifier.fillMaxWidth()) {
             Text(if (controller.filesAvailable) "Change audio files" else "Choose audio files")
-        }
-    }
-}
-
-@Composable
-internal fun AudioPlaybackPill(controller: AudioController, onPlayPause: () -> Unit) {
-    Surface(
-        shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-    ) {
-        Row {
-            IconButton(enabled = controller.ready, onClick = {
-                controller.revealLine()
-                controller.step(-1)
-            }) {
-                Icon(Icons.Filled.SkipPrevious, "Previous line", Modifier.size(20.dp))
-            }
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer)
-                    .combinedClickable(
-                        enabled = controller.ready,
-                        role = Role.Button,
-                        onClick = onPlayPause,
-                        onLongClickLabel = "Show current audio line",
-                        onLongClick = controller::revealLine,
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                val playing = controller.isPlaying
-                Icon(
-                    if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                    if (playing) stringResource(MR.strings.action_pause) else "Play line",
-                    Modifier.size(20.dp),
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                )
-            }
-            IconButton(enabled = controller.ready, onClick = {
-                controller.revealLine()
-                controller.step(1)
-            }) {
-                Icon(Icons.Filled.SkipNext, "Next line", Modifier.size(20.dp))
-            }
         }
     }
 }
