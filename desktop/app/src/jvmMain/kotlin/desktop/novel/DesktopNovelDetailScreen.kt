@@ -523,7 +523,7 @@ fun DesktopNovelDetailScreen(params: NovelDetailScreenParams) {
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text(
-                                    text = "$totalChapters chapters",
+                                    text = if (totalChapters == 1) "1 chapter" else "$totalChapters chapters",
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                                     color = MaterialTheme.colorScheme.onBackground,
                                 )

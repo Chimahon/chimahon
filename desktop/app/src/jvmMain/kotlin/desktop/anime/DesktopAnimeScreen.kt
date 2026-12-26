@@ -534,7 +534,7 @@ fun DesktopAnimeScreen(params: AnimeScreenParams) {
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(
-                                text = "$totalEpisodes episodes",
+                                text = if (totalEpisodes == 1) "1 episode" else "$totalEpisodes episodes",
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                                 color = MaterialTheme.colorScheme.onBackground,
                             )
