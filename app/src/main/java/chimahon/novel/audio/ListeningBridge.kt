@@ -1,0 +1,50 @@
+package chimahon.novel.audio
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+
+/** Requests persist until the target chapter has a layout, including across image-only chapters. */
+internal class ListeningBridge {
+    data class FindVisibleAudioLine(val lines: List<String>, val active: Int, val ahead: Boolean, val onResult: (Int?) -> Unit)
+    enum class CueNavigation { HIGHLIGHT, ADVANCE, REVEAL }
+    data class FollowCue(
+        val text: String?,
+        val index: Int,
+        val before: String,
+        val after: String,
+        val navigation: CueNavigation = CueNavigation.HIGHLIGHT,
+        val targetUrl: String? = null,
+        val onChapterNeeded: ((Boolean) -> Unit)? = null,
+    )
+
+    var find by mutableStateOf<FindVisibleAudioLine?>(null)
+        private set
+    var cue by mutableStateOf<FollowCue?>(null)
+        private set
+
+    fun send(request: FindVisibleAudioLine) {
+        find?.onResult?.invoke(null)
+        find = request
+    }
+
+    fun send(request: FollowCue) {
+        cue?.let { it.onChapterNeeded?.invoke(it.targetUrl != null) }
+        cue = request.takeIf { it.text != null }
+    }
+
+    fun found(request: FindVisibleAudioLine, index: Int?) {
+        if (find !== request) return
+        find = null
+        request.onResult(index)
+    }
+
+    fun followed(request: FollowCue, url: String?, chapterNeeded: Boolean) {
+        if (cue !== request) return
+        // Keep the highlight on relayout, consuming navigation and its callback exactly once.
+        if (request.navigation != CueNavigation.HIGHLIGHT || request.onChapterNeeded != null || request.targetUrl == null) {
+            cue = request.copy(navigation = CueNavigation.HIGHLIGHT, targetUrl = url, onChapterNeeded = null)
+        }
+        request.onChapterNeeded?.invoke(chapterNeeded)
+    }
+}

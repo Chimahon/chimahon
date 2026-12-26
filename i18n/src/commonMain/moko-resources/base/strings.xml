@@ -591,6 +591,17 @@
 
     <string name="default_category">Default category</string>
     <string name="default_anime_category">Default anime category</string>
+    <string name="pref_novel_audio">Audio</string>
+    <string name="listening_mode">Listening mode</string>
+    <string name="toggle_reader_controls">Toggle reader controls</string>
+    <string name="pref_listening">Listening</string>
+    <string name="pref_automatic_listening">Automatically enable listening mode</string>
+    <string name="listening_remember">Remember</string>
+    <string name="listening_never_summary">Never · Turn on manually</string>
+    <string name="listening_always_summary">Always · Turn on when audio and subtitles are available</string>
+    <string name="listening_remember_summary">Remember · Use each book’s last setting</string>
+    <string name="pref_copy_novel_audio">Copy audio files for local novels</string>
+    <string name="pref_copy_novel_audio_summary">Save the selected audio and subtitles in the book folder.</string>
     <string name="default_novel_category">Default novel category</string>
     <string name="default_category_summary">Always ask</string>
     <string name="categorized_display_settings">Per-category settings for sort</string>
@@ -1510,7 +1521,7 @@
     <string name="pref_player_subtitle">Subtitles</string>
     <string name="pref_player_subtitle_summary">Preferred languages, whitelist, blacklist</string>
     <string name="pref_subtitle_audio_padding">Subtitle audio padding</string>
-    <string name="pref_subtitle_audio_padding_summary">Extra audio before and after subtitle cues</string>
+    <string name="pref_subtitle_audio_padding_summary">Extra audio before and after each subtitle line</string>
     <string name="subtitle_audio_padding_before">Before %1$d ms</string>
     <string name="subtitle_audio_padding_after">After %1$d ms</string>
     <string name="pref_player_subtitle_lang">Preferred languages</string>
