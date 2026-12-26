@@ -352,7 +352,18 @@ public abstract class GenDesktopStubsTask extends DefaultTask {
                 sb.append("        @JvmStatic\n");
                 sb.append("        fun inflate(inflater: LayoutInflater): ").append(className).append(" {\n");
                 sb.append("            val binding = ").append(className).append("()\n");
-                sb.append("            binding.root = RecyclerView(inflater.context)\n");
+                sb.append("            val ctx = inflater.context\n");
+                sb.append("            binding.root = RecyclerView(ctx)\n");
+                for (Map.Entry<String, String> e : fields.entrySet()) {
+                    String t = e.getValue();
+                    if (t.equals("eu.kanade.tachiyomi.ui.player.AniyomiMPVView")
+                        || t.equals("eu.kanade.tachiyomi.ui.reader.ReaderNavigationOverlayView")
+                        || t.equals("androidx.cardview.widget.CardView")
+                        || t.equals("androidx.constraintlayout.widget.ConstraintLayout")) {
+                        continue;
+                    }
+                    sb.append("            try { binding.").append(e.getKey()).append(" = ").append(t).append("(ctx) } catch (_: Throwable) {}\n");
+                }
                 sb.append("            return binding\n");
                 sb.append("        }\n\n");
                 sb.append("        @JvmStatic\n");
