@@ -80,7 +80,7 @@ fun NativeReaderView(
     tapZonePercent: Int = 20,
     isPopupActive: Boolean = false,
     hudVisible: Boolean = false,
-    onTextSelected: (word: String, sentence: String, sentenceOffset: Int, x: Float, y: Float, w: Float, h: Float) -> Unit = { _, _, _, _, _, _, _ -> },
+    onTextSelected: (ReaderLookup) -> Unit = {},
     onSelectionActionsRequested: (begin: Int, end: Int, text: String, x: Float, y: Float, w: Float, h: Float) -> Unit = { _, _, _, _, _, _, _ -> },
     onSelectionCleared: () -> Unit = {},
     onSentenceReady: (sentence: String) -> Unit = {},
@@ -270,7 +270,7 @@ private class NativeReaderSession(private val appContext: Context) {
     private var tapZonePercent = 20
     private var popupActive = false
     private var hudVisible = false
-    private var onTextSelected: (String, String, Int, Float, Float, Float, Float) -> Unit = { _, _, _, _, _, _, _ -> }
+    private var onTextSelected: (ReaderLookup) -> Unit = {}
     private var storedHighlights: List<tachiyomi.domain.novel.model.NovelHighlight> = emptyList()
     private var onSelectionActionsRequested: (begin: Int, end: Int, text: String, x: Float, y: Float, w: Float, h: Float) -> Unit = { _, _, _, _, _, _, _ -> }
     private var onSelectionCleared: () -> Unit = {}
@@ -341,7 +341,7 @@ private class NativeReaderSession(private val appContext: Context) {
         swipeThresholdPx: Int,
         tapZonePercent: Int,
         isPopupActive: Boolean,
-        onTextSelected: (String, String, Int, Float, Float, Float, Float) -> Unit,
+        onTextSelected: (ReaderLookup) -> Unit,
         onSentenceReady: (String) -> Unit,
         onDismissPopupRequested: () -> Unit,
         onInternalLinkClicked: (String) -> Unit,
@@ -2150,7 +2150,7 @@ private class NativeReaderSession(private val appContext: Context) {
                 val w = lastRect?.getOrElse(2) { 0f } ?: 0f
                 val h = lastRect?.getOrElse(3) { 0f } ?: 0f
                 if (fromLookup) {
-                    onTextSelected(word, sentence, obj?.optInt("offset") ?: 0, x, y, w, h)
+                    onTextSelected(ReaderLookup(word, sentence, obj?.optInt("offset") ?: 0, x, y, w, h, fromReader = true))
                 } else if (word.isNotBlank()) {
                     val winLoc = IntArray(2)
                     slot.getLocationInWindow(winLoc)
@@ -2362,7 +2362,7 @@ private class NativeReaderSession(private val appContext: Context) {
                 val w = lastRect?.getOrElse(2) { 0f } ?: 0f
                 val h = lastRect?.getOrElse(3) { 0f } ?: 0f
                 if (fromLookup) {
-                    onTextSelected(word, sentence, obj?.optInt("offset") ?: 0, x, y, w, h)
+                    onTextSelected(ReaderLookup(word, sentence, obj?.optInt("offset") ?: 0, x, y, w, h, fromReader = true))
                 } else if (word.isNotBlank()) {
                     val winLoc = IntArray(2)
                     view.getLocationInWindow(winLoc)

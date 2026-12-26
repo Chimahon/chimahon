@@ -3,23 +3,48 @@ package chimahon.novel.audio
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.FastRewind
-import androidx.compose.material.icons.outlined.FastForward
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.outlined.CloseFullscreen
+import androidx.compose.material.icons.outlined.FastForward
+import androidx.compose.material.icons.outlined.FastRewind
 import androidx.compose.material.icons.outlined.MyLocation
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.SkipNext
 import androidx.compose.material.icons.outlined.SkipPrevious
 import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.IconToggleButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.surfaceColorAtElevation
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -28,6 +53,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
@@ -91,8 +117,8 @@ internal fun ListeningBar(
             if (compact) {
                 CompactControls(prefs, onExpand = { onCompact(false) }, content = transport)
             } else {
-                val pinLabel = if (pinned) "Unpin listening bar" else "Pin listening bar"
-                val jumpLabel = "Jump to current play position"
+                val pinLabel = stringResource(if (pinned) MR.strings.action_unpin else MR.strings.action_pin)
+                val jumpLabel = stringResource(MR.strings.listening_jump)
                 val buttonColors = IconButtonDefaults.filledIconButtonColors(
                     containerColor = surface,
                     contentColor = colors.primary,
@@ -106,11 +132,11 @@ internal fun ListeningBar(
                         var expanded by remember { mutableStateOf(false) }
                         Box {
                             FilledIconButton(onClick = { expanded = true }, colors = buttonColors) {
-                                Icon(Icons.Filled.MoreVert, "Listening actions")
+                                Icon(Icons.Filled.MoreVert, stringResource(MR.strings.listening_actions))
                             }
                             DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
                                 DropdownMenuItem(
-                                    text = { Text("Listening settings") },
+                                    text = { Text(stringResource(MR.strings.listening_settings)) },
                                     onClick = { expanded = false; onSettings() },
                                 )
                                 DropdownMenuItem(
@@ -127,7 +153,7 @@ internal fun ListeningBar(
                         transport()
                     } else {
                         FilledIconButton(onClick = onSettings, colors = buttonColors) {
-                            Icon(Icons.Outlined.Tune, "Listening settings")
+                            Icon(Icons.Outlined.Tune, stringResource(MR.strings.listening_settings))
                         }
                         Surface(shape = CircleShape, color = surface, contentColor = colors.primary) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -146,7 +172,7 @@ internal fun ListeningBar(
                         }
                     }
                     FilledIconButton(onClick = shrink, colors = buttonColors) {
-                        Icon(Icons.Outlined.CloseFullscreen, "Shrink listening bar")
+                        Icon(Icons.Outlined.CloseFullscreen, stringResource(MR.strings.listening_shrink))
                     }
                 }
             }
@@ -155,12 +181,11 @@ internal fun ListeningBar(
     if (hint) {
         AlertDialog(
             onDismissRequest = { hint = false },
-            title = { Text("Compact listening bar") },
+            title = { Text(stringResource(MR.strings.listening_compact)) },
             text = {
-                Text("Hold Play to jump to the current playback position. Hold Previous or Next to change chapters. " +
-                        "Drag the bar left, right or to the centre. Swipe up to expand it.")
+                Text(stringResource(MR.strings.listening_hint))
             },
-            confirmButton = { TextButton(onClick = { hint = false }) { Text("Got it") } },
+            confirmButton = { TextButton(onClick = { hint = false }) { Text(stringResource(MR.strings.action_ok)) } },
         )
     }
 }
@@ -177,18 +202,22 @@ private fun CompactControls(
         position = next
         preference.set(next)
     }
+    val moveLeft = stringResource(MR.strings.listening_move_left)
+    val moveCentre = stringResource(MR.strings.listening_move_centre)
+    val moveRight = stringResource(MR.strings.listening_move_right)
+    val expand = stringResource(MR.strings.listening_expand)
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val travel = (constraints.maxWidth - with(androidx.compose.ui.platform.LocalDensity.current) { 144.dp.toPx() }).coerceAtLeast(0f)
+        val travel = (constraints.maxWidth - with(LocalDensity.current) { 144.dp.toPx() }).coerceAtLeast(0f)
         val start = position * travel / 2f
         var drag by remember(travel) { mutableStateOf(Offset.Zero) }
         Box(
             Modifier.offset { IntOffset((start + drag.x).coerceIn(0f, travel).roundToInt(), 0) }
                 .semantics {
                     customActions = listOf(
-                        CustomAccessibilityAction("Move left") { dock(0); true },
-                        CustomAccessibilityAction("Move to centre") { dock(1); true },
-                        CustomAccessibilityAction("Move right") { dock(2); true },
-                        CustomAccessibilityAction("Expand listening bar") { onExpand(); true },
+                        CustomAccessibilityAction(moveLeft) { dock(0); true },
+                        CustomAccessibilityAction(moveCentre) { dock(1); true },
+                        CustomAccessibilityAction(moveRight) { dock(2); true },
+                        CustomAccessibilityAction(expand) { onExpand(); true },
                     )
                 }
                 .pointerInput(start, travel) {
@@ -241,14 +270,14 @@ private fun TransportButtons(
                         enabled = controller.ready,
                         role = Role.Button,
                         onClick = onPlayPause,
-                        onLongClickLabel = "Jump to current play position",
+                        onLongClickLabel = stringResource(MR.strings.listening_jump),
                         onLongClick = controller::revealLine,
                     ),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     if (controller.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                    if (controller.isPlaying) stringResource(MR.strings.action_pause) else "Play line",
+                    stringResource(if (controller.isPlaying) MR.strings.action_pause else MR.strings.listening_play_line),
                     tint = colors.onPrimaryContainer,
                 )
             }
@@ -269,10 +298,7 @@ private fun LineButton(controller: AudioController, delta: Int, chapterLabel: St
             .combinedClickable(
                 enabled = controller.ready,
                 role = Role.Button,
-                onClick = {
-                    controller.revealLine()
-                    controller.step(delta)
-                },
+                onClick = { controller.step(delta) },
                 onLongClickLabel = chapterLabel,
                 // Consume holds even at a chapter boundary so they never step a line.
                 onLongClick = { onChapter?.invoke() },
@@ -281,7 +307,7 @@ private fun LineButton(controller: AudioController, delta: Int, chapterLabel: St
     ) {
         Icon(
             if (delta < 0) Icons.Outlined.SkipPrevious else Icons.Outlined.SkipNext,
-            if (delta < 0) "Previous line" else "Next line",
+            stringResource(if (delta < 0) MR.strings.listening_previous_line else MR.strings.listening_next_line),
             tint = if (controller.ready) MaterialTheme.colorScheme.primary
                 else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
         )

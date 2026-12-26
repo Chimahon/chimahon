@@ -7,7 +7,6 @@ import android.net.Uri
 import android.util.Log
 import chimahon.novel.data.epub.EpubParser
 import chimahon.novel.source.LocalNovelFiles
-import chimahon.novel.source.isAudioOrSubtitleFile
 import chimahon.novel.source.recoverOverwrites
 import chimahon.novel.source.userAttachments
 import com.hippo.unifile.UniFile
@@ -195,7 +194,7 @@ object BookImporter {
         if (publicRoot != null) {
             val directory = publicRoot.findFile(id)?.takeIf { it.isDirectory }
                 ?: publicRoot.createDirectory(id) ?: error("Could not create book folder")
-            replaceCatalogEpub(directory, id, epub)
+            replacePublicEpub(directory, "$id.epub", epub)
             invalidateExtraction(context, id)
         } else {
             val root = targetRoot ?: BookStorage.getBooksDirectory(context).apply { mkdirs() }
@@ -209,53 +208,44 @@ object BookImporter {
     }
 
     internal fun importPublicEpub(directory: UniFile, name: String, epub: File, context: Context? = null): Boolean {
-        directory.recoverOverwrites(context)
-        val files = checkNotNull(directory.listFiles())
-        files.filterNot {
-            it.isFile && (
-                isAudioOrSubtitleFile(it.name) || it.name?.lowercase() in LocalNovelFiles.CUSTOM_COVER_NAMES ||
-                    (it.name != name && it.name?.endsWith(".epub", true) == true)
-                )
-        }.forEach { runCatching { it.delete() } }
-        val written = runCatching {
-            val output = directory.createFile(name) ?: error("Could not create EPUB")
-            epub.inputStream().use { input -> output.openOutputStream().use { input.copyTo(it) } }
-            directory.findFile(name) != null
-        }.getOrDefault(false)
-        if (!written) {
-            directory.findFile(name)?.delete()
-            if (directory.listFiles()?.isEmpty() == true) directory.delete()
+        val written = runCatching { replacePublicEpub(directory, name, epub) }.isSuccess
+        if (written) {
+            LocalNovelFiles.pruneExtractedFiles(directory, context)
+        } else if (directory.listFiles()?.isEmpty() == true) {
+            directory.delete()
         }
         return written
     }
 
-    internal fun replaceCatalogEpub(directory: UniFile, id: String, epub: File) {
+    /** Shared by ordinary reimports and OPDS catalog refreshes. */
+    internal fun replacePublicEpub(directory: UniFile, name: String, epub: File) {
         val transaction = java.util.UUID.randomUUID()
-        val name = "$id.epub"
-        val staged = directory.createFile("$transaction.part") ?: error("Could not stage book")
         val previous = directory.findFile(name)
-        var backedUp = false
-        var committed = false
+        check(previous == null || previous.isFile) { "Book destination is not a file" }
+        // Some providers cannot rename. A fresh import can write directly to the final name.
+        val stagingName = if (previous == null) name else "$transaction.part"
+        val staged = directory.createFile(stagingName) ?: error("Could not stage book")
         try {
             epub.inputStream().use { input ->
-                staged.openOutputStream()?.use { output -> input.copyTo(output) }
-                    ?: error("Could not write EPUB")
+                staged.openOutputStream().use { output -> input.copyTo(output) }
             }
             check(staged.length() == epub.length()) { "Incomplete EPUB copy" }
             if (previous != null) {
                 check(previous.renameTo("$transaction.backup")) { "Could not preserve previous EPUB" }
-                backedUp = true
+                try {
+                    check(staged.renameTo(name)) { "Could not finish EPUB import" }
+                } catch (error: Throwable) {
+                    previous.renameTo(name)
+                    throw error
+                }
+            } else {
+                check(directory.findFile(name) != null) { "Missing EPUB after copy" }
             }
-            check(staged.renameTo(name)) { "Could not finish EPUB import" }
-            committed = true
-            if (backedUp) previous?.delete()
         } catch (error: Throwable) {
-            if (!committed && backedUp) previous?.renameTo(name)
+            staged.delete()
             throw error
-        } finally {
-            // After rename, the UniFile points to the final EPUB; delete only a remaining staging file.
-            directory.findFile("$transaction.part")?.delete()
         }
+        previous?.delete()
         // Older fork releases could leave a marker hiding this filename.
         directory.findFile(LocalNovelFiles.importMarker(name))?.delete()
     }

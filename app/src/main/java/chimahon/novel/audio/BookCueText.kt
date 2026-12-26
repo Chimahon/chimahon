@@ -8,7 +8,7 @@ internal fun audioBody(html: String) = Jsoup.parse(html).body().apply {
 
 /** Matches locally available book text to cue indices. Audio and timing stay attached to the original cue. */
 internal class BookCueText(lines: List<SrtLine>) {
-    private val keys = lines.map { it.text.audioMatchText() }
+    private val keys = lines.map { it.matchText }
     private val indices = keys.indices.filter { keys[it].isNotEmpty() }.groupBy { keys[it] }
     private val byPrefix = indices.keys.groupBy { it.take(4) }
     private val prefixLengths = byPrefix.keys.map { it.length }.distinct()

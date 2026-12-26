@@ -22,6 +22,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import tachiyomi.core.common.i18n.stringResource
+import tachiyomi.i18n.MR
 
 internal data class ListeningMediaInfo(val title: String, val cover: String?, val reader: PendingIntent)
 
@@ -56,7 +58,6 @@ class ListeningService : Service() {
         private fun skip(delta: Int) {
             val audio = active ?: return
             render(audio, foreground = true)
-            audio.revealLine()
             audio.step(delta)
             render(audio)
         }
@@ -149,12 +150,12 @@ class ListeningService : Service() {
             .setOnlyAlertOnce(true)
             .setOngoing(playing)
             .setDeleteIntent(command(STOP))
-            .addAction(action(R.drawable.ic_skip_previous_24dp, "Previous line", PREVIOUS))
+            .addAction(action(R.drawable.ic_skip_previous_24dp, stringResource(MR.strings.listening_previous_line), PREVIOUS))
             .addAction(
-                if (playing) action(R.drawable.ic_pause_24dp, "Pause", PAUSE)
-                else action(R.drawable.ic_play_arrow_24dp, "Play", PLAY),
+                if (playing) action(R.drawable.ic_pause_24dp, stringResource(MR.strings.action_pause), PAUSE)
+                else action(R.drawable.ic_play_arrow_24dp, stringResource(MR.strings.action_play), PLAY),
             )
-            .addAction(action(R.drawable.ic_skip_next_24dp, "Next line", NEXT))
+            .addAction(action(R.drawable.ic_skip_next_24dp, stringResource(MR.strings.listening_next_line), NEXT))
             .setStyle(Notification.MediaStyle().setMediaSession(session.sessionToken).setShowActionsInCompactView(0, 1, 2))
             .build()
         if (foreground) {

@@ -445,9 +445,8 @@ internal fun ReaderScreen(
                             tapZonePercent = viewModel.tapZonePercent,
                             isPopupActive = isPopupActive,
                             hudVisible = showHud,
-                            onTextSelected = { word, sentence, sentenceOffset, x, y, w, h ->
+                            onTextSelected = { lookup ->
                                 selectionAction = null
-                                val lookup = ReaderLookup(word, sentence, sentenceOffset, x, y, w, h, fromReader = true)
                                 onLookupRequested(currentListening?.withAudio(lookup) ?: lookup)
                             },
                             onSelectionActionsRequested = { begin, end, text, x, y, w, h ->

@@ -74,8 +74,9 @@ object LocalNovelFiles {
         val publicFiles = publicRootUni(context)?.findFile(stableId)
             ?.takeIf { it.isDirectory }
             ?.let { dir -> runCatching { dir.listFiles() }.getOrNull() }
-            ?.filter { it.isFile && it.name?.endsWith(".epub", ignoreCase = true) == true }
+            ?.let { eligibleEpubs(it.asList()) }
             ?.mapNotNull { file -> file.name?.let { LocalVolumeFile(fileName = it, uniFile = file) } }
+            ?.toList()
             .orEmpty()
         if (publicFiles.isNotEmpty()) {
             return publicFiles.sortedWith(compareBy(LocalVolumeOrder.comparator) { it.fileName })
@@ -130,17 +131,15 @@ object LocalNovelFiles {
             return bookUni.findFile(volumeFileName)
                 ?.takeIf { it.isFile && it.name?.endsWith(".epub", ignoreCase = true) == true }
         }
-        return bookUni.listFiles()
-            ?.filter { it.isFile && it.name?.endsWith(".epub", ignoreCase = true) == true }
-            ?.sortedWith(compareBy(LocalVolumeOrder.comparator) { it.name.orEmpty() })
-            ?.firstOrNull()
+        return sourceEpub(bookUni.listFiles().orEmpty().asList())
     }
 
     internal fun volumeHash(fileName: String) = UUID.nameUUIDFromBytes(fileName.toByteArray()).toString()
 
     internal fun importMarker(name: String) = ".chimahon-import-${UUID.nameUUIDFromBytes(name.encodeToByteArray())}.part"
 
-    internal fun sourceEpub(files: List<UniFile>): UniFile? = eligibleEpubs(files).maxByOrNull { it.length() }
+    internal fun sourceEpub(files: List<UniFile>): UniFile? = eligibleEpubs(files)
+        .minWithOrNull(compareBy(LocalVolumeOrder.comparator) { it.name.orEmpty() })
 
     internal fun eligibleEpubs(files: List<UniFile>): Sequence<UniFile> {
         val markers = files.filter { it.name?.startsWith(".chimahon-import-") == true }.associateBy { it.name }

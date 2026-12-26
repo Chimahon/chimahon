@@ -33,8 +33,8 @@ internal class ListeningChapter(glyphs: IntArray) {
     data class Match(val line: Int, val at: Int, val source: IntRange)
     private fun match(line: Int, at: Int, length: Int) = Match(line, at, starts[at] until ends[at + length - 1])
 
-    fun find(lines: List<String>, active: Int, visible: IntRange, ahead: Boolean): Match? {
-        val keys = lines.map(String::audioMatchText)
+    fun find(lines: List<SrtLine>, active: Int, visible: IntRange, ahead: Boolean): Match? {
+        val keys = lines.map { it.matchText }
         val longest = keys.maxOfOrNull { it.length } ?: return null
         // A line may straddle either edge of the viewport.
         val first = if (ahead) starts.upperBound(visible.last) else ends.upperBound(visible.first)

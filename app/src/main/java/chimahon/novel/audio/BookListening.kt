@@ -8,8 +8,8 @@ import androidx.activity.ComponentActivity
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.OpenInFull
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.IconToggleButton
 import androidx.compose.runtime.Composable
@@ -31,12 +31,12 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import chimahon.novel.data.BookMetadata
 import chimahon.novel.ui.reader.ReaderLookup
-import chimahon.novel.ui.reader.ReaderSettingsSheet
 import chimahon.novel.ui.reader.ReaderViewModel
-import tachiyomi.domain.library.service.NovelLibraryPreferences
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import tachiyomi.core.common.i18n.stringResource
+import tachiyomi.domain.library.service.NovelLibraryPreferences
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.i18n.stringResource
 import uy.kohesive.injekt.Injekt
@@ -83,7 +83,7 @@ internal class BookListening private constructor(
     fun ListeningToggle(contentColor: Color) {
         if (active && compact) {
             IconButton(onClick = { changeCompact(false) }) {
-                Icon(Icons.Outlined.OpenInFull, "Expand listening bar", tint = contentColor)
+                Icon(Icons.Outlined.OpenInFull, stringResource(MR.strings.listening_expand), tint = contentColor)
             }
             return
         }
@@ -116,7 +116,7 @@ internal class BookListening private constructor(
 
     @Composable
     fun Settings(close: () -> Unit) {
-        ReaderSettingsSheet(stringResource(MR.strings.pref_listening), close) {
+        ListeningSettingsSheet(stringResource(MR.strings.pref_listening), close) {
             AudioSettings(audio) {
                 close()
                 audio.changeFiles()
@@ -152,16 +152,17 @@ internal class BookListening private constructor(
             } else {
                 search = scope.launch {
                     val lines = audio.readingLines
+                    val source = audio.lines
                     val chapter = reader.index
                     val previous = audio.activeIndex
                     val mode = audio.mode
                     fun canStart(at: Int) = active && audio.ready && !audio.isPlaying && !choosingFiles &&
-                        reader.index == at && audio.readingLines === lines && audio.activeIndex == previous && audio.mode == mode
+                        reader.index == at && audio.lines === source &&
+                        audio.activeIndex == previous && audio.mode == mode
 
-                    val texts = lines.map { it.text }
                     suspend fun findInChapter(ahead: Boolean): Int? {
                         val result = CompletableDeferred<Int?>()
-                        reader.bridge.listening.send(ListeningBridge.FindVisibleAudioLine(texts, previous, ahead) { result.complete(it) })
+                        reader.bridge.listening.send(ListeningBridge.FindVisibleAudioLine(lines, previous, ahead) { result.complete(it) })
                         return result.await()
                     }
 
@@ -182,7 +183,7 @@ internal class BookListening private constructor(
                     val next = ReaderAudioText(reader).nextVoicedChapter(chapter, lines)
                     if (!canStart(chapter)) return@launch
                     if (next == null) {
-                        Toast.makeText(context, "No more matching audio in this book", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, context.stringResource(MR.strings.listening_no_match), Toast.LENGTH_SHORT).show()
                         return@launch
                     }
                     val (target, index) = next

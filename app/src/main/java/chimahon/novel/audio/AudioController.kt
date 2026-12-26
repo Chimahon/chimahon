@@ -27,8 +27,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.domain.library.service.AutomaticListening
 import tachiyomi.domain.library.service.NovelLibraryPreferences
+import tachiyomi.i18n.MR
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 
@@ -39,7 +41,7 @@ import uy.kohesive.injekt.api.get
  * Must be created and used on the main thread ([scope] should be a main-thread scope,
  * e.g. the one from rememberCoroutineScope()).
  */
-class AudioController(
+internal class AudioController(
     private val context: Context,
     private val bookKey: String,
     internal val isLocalBook: Boolean,
@@ -298,7 +300,7 @@ class AudioController(
                     }
                 }
                 if (candidate == null) {
-                    if (!recovery?.rejected.isNullOrEmpty()) error = "Could not open the audio or subtitles."
+                    if (!recovery?.rejected.isNullOrEmpty()) error = context.stringResource(MR.strings.listening_open_error)
                     discovered = null
                     draft = state
                     return@launch
@@ -308,7 +310,7 @@ class AudioController(
                 val srt = Uri.parse(candidate.srtUri)
                 val parsed = withContext(Dispatchers.IO) { SrtParser.parse(readText(srt)) }
                 if (parsed.isEmpty()) {
-                    error("No timed lines found in this subtitle file.")
+                    error(context.stringResource(MR.strings.listening_no_lines))
                 }
                 opening = candidate.audioUri
                 val mp = createPlayer(audio)
@@ -351,7 +353,7 @@ class AudioController(
                     return@launch
                 }
                 if (draft == null) draft = state
-                error = "Could not open audio. ${e.localizedMessage.orEmpty()}"
+                error = context.stringResource(MR.strings.listening_audio_error, e.localizedMessage.orEmpty())
             } finally {
                 try {
                     if (transaction.created.isNotEmpty()) {
@@ -373,7 +375,7 @@ class AudioController(
 
     private suspend fun readText(uri: Uri): String {
         return context.contentResolver.openInputStream(uri)?.use { SrtParser.readText(it) }
-            ?: error("Could not read subtitles")
+            ?: error(context.stringResource(MR.strings.listening_read_error))
     }
 
     private suspend fun createPlayer(uri: Uri): ListeningPlayer {
@@ -403,7 +405,7 @@ class AudioController(
             }
             .build()
         if (audioManager.requestAudioFocus(request) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
-            Toast.makeText(context, "Audio playback is unavailable right now.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, context.stringResource(MR.strings.listening_unavailable), Toast.LENGTH_SHORT).show()
             return false
         }
         focusRequest = request
@@ -451,7 +453,7 @@ class AudioController(
         mp.seek(startMs)
         watchdogJob = scope.launch {
             delay(SEEK_TIMEOUT_MS)
-            playbackFailed("Timed out seeking in the audio. Reopen the audio to retry.")
+            playbackFailed(context.stringResource(MR.strings.listening_timeout))
         }
     }
 
@@ -489,7 +491,7 @@ class AudioController(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: IllegalStateException) {
-                    playbackFailed("Could not read the audio position (${e.message})")
+                    playbackFailed(context.stringResource(MR.strings.listening_position_error, e.message.orEmpty()))
                     break
                 }
                 if (mode.continuous) {
@@ -539,6 +541,8 @@ class AudioController(
 
     /** Previous/next buttons: move by [delta] lines, obeying the play mode. */
     fun step(delta: Int) {
+        if (!ready) return
+        revealLine()
         val target = (activeIndex + delta).coerceIn(0, (lines.size - 1).coerceAtLeast(0))
         if (target != activeIndex) jumpTo(target)
     }
@@ -614,7 +618,7 @@ class AudioController(
                 appliedSpeed = previous
                 state = state.copy(speed = previous)
                 persist()
-                Toast.makeText(context, "This recording does not support that playback speed.", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, context.stringResource(MR.strings.listening_unsupported_speed), Toast.LENGTH_SHORT).show()
             }
         }
     }

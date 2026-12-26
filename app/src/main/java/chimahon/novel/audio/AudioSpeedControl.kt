@@ -37,9 +37,12 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.core.common.preference.minusAssign
 import tachiyomi.core.common.preference.plusAssign
 import tachiyomi.domain.library.service.NovelLibraryPreferences
+import tachiyomi.i18n.MR
+import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.util.collectAsState
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
@@ -68,7 +71,7 @@ internal fun AudioSpeedControl(speed: Float, onChange: (Float) -> Unit, modifier
     fun makeDefault() {
         if (percent !in choices) presets += percent.toString()
         preferences.audioDefaultSpeed().set(speed)
-        notify("Default audio speed: ${speedLabel(percent)}")
+        notify(context.stringResource(MR.strings.listening_speed_default, speedLabel(percent)))
     }
 
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -77,7 +80,7 @@ internal fun AudioSpeedControl(speed: Float, onChange: (Float) -> Unit, modifier
                 onClick = { onChange((percent - 5).coerceAtLeast(50) / 100f) },
                 enabled = percent > 50,
             ) {
-                Icon(Icons.Default.Remove, contentDescription = "Decrease speed", modifier = Modifier.size(16.dp))
+                Icon(Icons.Default.Remove, contentDescription = stringResource(MR.strings.listening_decrease_speed), modifier = Modifier.size(16.dp))
             }
             Box(
                 modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
@@ -89,9 +92,9 @@ internal fun AudioSpeedControl(speed: Float, onChange: (Float) -> Unit, modifier
                 onClick = { onChange((percent + 5).coerceAtMost(300) / 100f) },
                 enabled = percent < 300,
             ) {
-                Icon(Icons.Default.Add, contentDescription = "Increase speed", modifier = Modifier.size(16.dp))
+                Icon(Icons.Default.Add, contentDescription = stringResource(MR.strings.listening_increase_speed), modifier = Modifier.size(16.dp))
             }
-            OutlinedButton(onClick = ::makeDefault) { Text("Make default") }
+            OutlinedButton(onClick = ::makeDefault) { Text(stringResource(MR.strings.player_sheets_speed_make_default)) }
         }
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -102,13 +105,13 @@ internal fun AudioSpeedControl(speed: Float, onChange: (Float) -> Unit, modifier
                     val active = percent == choice
                     val removing = pendingRemoval == choice
                     AudioSpeedChip(
-                        label = if (removing) "Remove ${speedLabel(choice)}" else speedLabel(choice),
+                        label = if (removing) stringResource(MR.strings.listening_remove_speed, speedLabel(choice)) else speedLabel(choice),
                         active = active,
                         onClick = {
                             pendingRemoval = null
                             if (removing) presets -= choice.toString() else onChange(choice / 100f)
                         },
-                        onLongClickLabel = if (removing) "Cancel removal" else "Mark preset for removal",
+                        onLongClickLabel = stringResource(if (removing) MR.strings.listening_cancel_removal else MR.strings.listening_mark_removal),
                         onLongClick = { pendingRemoval = choice.takeUnless { removing } },
                     )
                 }
@@ -116,20 +119,20 @@ internal fun AudioSpeedControl(speed: Float, onChange: (Float) -> Unit, modifier
             if (percent !in choices && choices.size < MANUAL_PRESET_LIMIT) {
                 val save = {
                     presets += percent.toString()
-                    notify("Saved ${speedLabel(percent)} preset")
+                    notify(context.stringResource(MR.strings.listening_saved_speed, speedLabel(percent)))
                 }
                 AudioSpeedChip(
                     label = "+ ${speedLabel(percent)}",
                     active = false,
                     onClick = save,
-                    onLongClickLabel = "Save current speed as a preset",
+                    onLongClickLabel = stringResource(MR.strings.listening_save_speed),
                     onLongClick = save,
                 )
             }
         }
         Text(
-            if (pendingRemoval != null) "Tap Remove to confirm, or hold it again to cancel."
-            else "Hold a preset to remove it.",
+            if (pendingRemoval != null) stringResource(MR.strings.listening_confirm_removal)
+            else stringResource(MR.strings.listening_hold_remove),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

@@ -2,25 +2,28 @@ package chimahon.novel.audio
 
 import android.content.Context
 import androidx.core.util.AtomicFile
+import dev.icerock.moko.resources.StringResource
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import tachiyomi.i18n.MR
+import tachiyomi.i18n.kmk.KMR
 import java.io.File
 import java.util.WeakHashMap
 
 /** How playback responds when a line is selected. */
 enum class PlayMode(
-    val label: String,
-    val description: String,
+    val label: StringResource,
+    val description: StringResource,
     val playOnStep: Boolean,
     val continuous: Boolean,
 ) {
-    CONTINUOUS("Continuous", "Play through following lines. Previous and Next start playback.", true, true),
-    ALL("Pause", "Play one line, then pause. Previous and Next play the selected line.", true, false),
-    MANUAL("Manual", "Browse silently with Previous and Next. Press Play to hear one line.", false, false),
+    CONTINUOUS(KMR.strings.novel_mode_continuous, MR.strings.listening_continuous_summary, playOnStep = true, continuous = true),
+    ALL(MR.strings.action_pause, MR.strings.listening_pause_summary, playOnStep = true, continuous = false),
+    MANUAL(MR.strings.listening_manual, MR.strings.listening_manual_summary, playOnStep = false, continuous = false),
 }
 
 /** Everything remembered about a book's audio. Stored as one small JSON file. */

@@ -6,7 +6,7 @@ import androidx.compose.runtime.setValue
 
 /** Requests persist until the target chapter has a layout, including across image-only chapters. */
 internal class ListeningBridge {
-    data class FindVisibleAudioLine(val lines: List<String>, val active: Int, val ahead: Boolean, val onResult: (Int?) -> Unit)
+    data class FindVisibleAudioLine(val lines: List<SrtLine>, val active: Int, val ahead: Boolean, val onResult: (Int?) -> Unit)
     enum class CueNavigation { HIGHLIGHT, ADVANCE, REVEAL }
     data class FollowCue(
         val text: String?,

@@ -4,6 +4,7 @@ import android.net.Uri
 import android.text.TextUtils
 import chimahon.novel.data.BookImporter
 import chimahon.novel.source.LocalNovelFiles
+import chimahon.novel.source.LocalVolumeOrder
 import chimahon.novel.source.recoverOverwrites
 import com.hippo.unifile.UniFile
 import io.kotest.matchers.shouldBe
@@ -110,7 +111,8 @@ class AudioFolderTest {
         File(dir, "Novel.epub").readText() shouldBe "second"
         epub.delete()
         BookImporter.importPublicEpub(folder, "Novel.epub", epub) shouldBe false
-        dir.list()?.toSet() shouldBe setOf("voice.mp3", "voice.srt", "Second.epub", "cover.jpg")
+        File(dir, "Novel.epub").readText() shouldBe "second"
+        dir.list()?.toSet() shouldBe setOf("Novel.epub", "voice.mp3", "voice.srt", "Second.epub", "cover.jpg")
         audio.readText() shouldBe "voice"
         srt.readText() shouldBe "subtitles"
     }
@@ -122,11 +124,24 @@ class AudioFolderTest {
         val companion = File(dir, "companion.epub").apply { writeText("larger companion") }
         val incoming = File(dir, "download.tmp").apply { writeText("new") }
         val folder = checkNotNull(UniFile.fromFile(dir))
-        BookImporter.replaceCatalogEpub(folder, id, incoming)
+        BookImporter.replacePublicEpub(folder, "$id.epub", incoming)
         edition.readText() shouldBe "new"
         companion.readText() shouldBe "larger companion"
         val files = checkNotNull(folder.listFiles()).asList()
-        LocalNovelFiles.sourceEpub(files)?.name shouldBe "companion.epub"
+        LocalNovelFiles.sourceEpub(files)?.name shouldBe listOf(edition.name, companion.name).minWith(LocalVolumeOrder.comparator)
+    }
+
+    @Test
+    fun `automatic narration follows reader volume order instead of file size`(@TempDir dir: File) {
+        val folder = checkNotNull(UniFile.fromFile(dir))
+        for (stem in listOf("Volume 10", "Volume 2")) {
+            File(dir, "$stem.epub").writeText(if (stem == "Volume 10") "larger edition" else "small")
+            File(dir, "$stem.mp3").createNewFile()
+            File(dir, "$stem.srt").createNewFile()
+        }
+        val result = folder.discover(AudioState())
+        result?.audioName shouldBe "Volume 2.mp3"
+        result?.srtName shouldBe "Volume 2.srt"
     }
 
     @Test

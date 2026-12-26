@@ -27,7 +27,7 @@ class ListeningBridgeTest {
     fun `an old native layout cannot answer a newer play request`() {
         val bridge = ListeningBridge()
         val replies = mutableListOf<Int?>()
-        fun request() = ListeningBridge.FindVisibleAudioLine(listOf("a", "b"), 0, false) { replies += it }
+        fun request() = ListeningBridge.FindVisibleAudioLine(listOf(SrtLine(0, 0, 100, "a"), SrtLine(1, 100, 200, "b")), 0, false) { replies += it }
         val first = request()
         val second = request()
         bridge.send(first)
