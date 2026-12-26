@@ -593,7 +593,6 @@
     <string name="default_anime_category">Default anime category</string>
     <string name="listening_mode">Listening mode</string>
     <string name="listening_playback_mode">Playback mode</string>
-    <string name="listening_flow">Flow</string>
     <string name="listening_set_default">Set default</string>
     <string name="listening_file_pair">2 files</string>
     <string name="listening_manual">Manual</string>

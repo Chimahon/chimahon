@@ -20,7 +20,7 @@ enum class PlayMode(
     val playOnStep: Boolean,
     val continuous: Boolean,
 ) {
-    CONTINUOUS(MR.strings.listening_flow, MR.strings.listening_continuous_summary, playOnStep = true, continuous = true),
+    CONTINUOUS(MR.strings.label_auto, MR.strings.listening_continuous_summary, playOnStep = true, continuous = true),
     ALL(MR.strings.action_pause, MR.strings.listening_pause_summary, playOnStep = true, continuous = false),
     MANUAL(MR.strings.listening_manual, MR.strings.listening_manual_summary, playOnStep = false, continuous = false),
 }
