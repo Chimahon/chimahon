@@ -78,4 +78,60 @@ class ReaderThemeColorTest {
         assertNull(parseHexColor("#-12345"))
         assertNull(parseHexColor("red"))
     }
+
+    @Test
+    fun parseColorInputAcceptsHexAndRgbForms() {
+        assertEquals(0x80123456.toInt(), parseColorInput("  #80123456  "))
+        assertEquals(0xFF112233.toInt(), parseColorInput("#112233"))
+        assertEquals(0xFF112233.toInt(), parseColorInput("rgb(17, 34, 51)"))
+        assertEquals(0x80123456.toInt(), parseColorInput("rgba(18, 52, 86, 128)"))
+    }
+
+    @Test
+    fun parsesRgbFunctionAsOpaque() {
+        assertEquals(0xFF112233.toInt(), parseRgbColor("rgb(17, 34, 51)"))
+        assertEquals(0xFF000000.toInt(), parseRgbColor("rgb(0, 0, 0)"))
+        assertEquals(0xFFFFFFFF.toInt(), parseRgbColor("rgb(255, 255, 255)"))
+        assertEquals(0xFFFF0080.toInt(), parseRgbColor("  RGB ( 255 , 0 , 128 )  "))
+    }
+
+    @Test
+    fun parsesRgbaAlphaChannel() {
+        assertEquals(0x00123456, parseRgbColor("rgba(18, 52, 86, 0)"))
+        assertEquals(0x01123456, parseRgbColor("rgba(18, 52, 86, 1)"))
+        assertEquals(0x80123456.toInt(), parseRgbColor("RGBA(18,52,86,128)"))
+        assertEquals(0xFE123456.toInt(), parseRgbColor("rgba(18, 52, 86, 254)"))
+        assertEquals(0xFF123456.toInt(), parseRgbColor("rgba(18, 52, 86, 255)"))
+    }
+
+    @Test
+    fun rejectsInvalidRgbAndRgbaValues() {
+        assertNull(parseRgbColor(""))
+        assertNull(parseRgbColor("   "))
+        assertNull(parseRgbColor("rgb()"))
+        assertNull(parseRgbColor("rgb(1, 2)"))
+        assertNull(parseRgbColor("rgb(1, 2, 3, 4)"))
+        assertNull(parseRgbColor("rgba(1, 2, 3)"))
+        assertNull(parseRgbColor("rgba(1, 2, 3, 4, 5)"))
+        assertNull(parseRgbColor("rgb(256, 0, 0)"))
+        assertNull(parseRgbColor("rgb(-1, 0, 0)"))
+        assertNull(parseRgbColor("rgba(0, 0, 0, 256)"))
+        assertNull(parseRgbColor("rgba(0, 0, 0, -1)"))
+        assertNull(parseRgbColor("rgba(0, 0, 0, 0.5)"))
+        assertNull(parseRgbColor("rgb(1, 2, 3) trailing"))
+        assertNull(parseRgbColor("rgb(1, 2, 3,)"))
+        assertNull(parseRgbColor("rgb(a, b, c)"))
+        assertNull(parseRgbColor("red"))
+    }
+
+    @Test
+    fun parseColorInputRejectsInvalidValues() {
+        assertNull(parseColorInput(""))
+        assertNull(parseColorInput("   "))
+        assertNull(parseColorInput("rgb(1, 2, 3, 4)"))
+        assertNull(parseColorInput("rgb(1, 2)"))
+        assertNull(parseColorInput("rgba(1, 2, 3, 300)"))
+        assertNull(parseColorInput("#12"))
+        assertNull(parseColorInput("not-a-color"))
+    }
 }

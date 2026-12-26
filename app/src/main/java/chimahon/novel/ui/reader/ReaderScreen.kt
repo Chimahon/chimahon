@@ -101,6 +101,7 @@ fun ReaderScreen(
     var isSliderPreviewing by remember { mutableStateOf(false) }
     var isAdjustingTapZone by remember { mutableStateOf(false) }
     var wallpaperOpacityPreview by remember { mutableStateOf<Float?>(null) }
+    var wallpaperImporting by remember { mutableStateOf(false) }
     var tappedImageUri by remember { mutableStateOf<String?>(null) }
     var selectionAction by remember {
         mutableStateOf<SelectionActionState?>(null)
@@ -306,11 +307,11 @@ fun ReaderScreen(
         initialSettings
     }
 
-    LaunchedEffect(currentSettings.backgroundColor) {
-        onThemeChanged(currentSettings.backgroundColor)
-    }
-
     val bgColor = Color(currentSettings.backgroundColor)
+    // A translucent custom background must not blend with the Activity window
+    // theme (which can change with system light/dark). Composite it once over
+    // a deterministic base derived from its own brightness instead.
+    val opaqueBgColor = remember(bgColor) { opaqueReaderBackground(bgColor) }
     val wallpaper by settings.wallpaper.collectAsState(initial = "")
     val opacity by settings.wallpaperOpacity.collectAsState(initial = 30)
     var wallpaperFailed by remember(wallpaper) { mutableStateOf(false) }
@@ -330,11 +331,22 @@ fun ReaderScreen(
     val pageBackground = if (hasWallpaper || bgColor.alpha < 1f) 0 else currentSettings.backgroundColor
 
     ReaderThemedArea(currentSettings) {
+        // System bar icons sit over the HUD app bars when visible, so drive
+        // their polarity from the actual bar surface composited onto the
+        // reader background rather than raw (possibly translucent) theme RGB.
+        val appBarSurface = MaterialTheme.colorScheme.surfaceColorAtElevation(3.dp)
+        val systemBarBackground = appBarSurface
+            .copy(alpha = if (appBarSurface.luminance() < 0.5f) 0.9f else 0.95f)
+            .compositeOver(opaqueBgColor)
+            .toArgb()
+        LaunchedEffect(systemBarBackground) {
+            onThemeChanged(systemBarBackground)
+        }
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .onGloballyPositioned { rootPosInWindow = it.positionInWindow() }
-                .background(bgColor),
+                .background(opaqueBgColor),
         ) {
             if (hasWallpaper) {
                 coil3.compose.AsyncImage(
@@ -777,6 +789,10 @@ fun ReaderScreen(
                             },
                             onWallpaperOpacityPreview = { wallpaperOpacityPreview = it },
                             onDismiss = { activeSheet = null },
+                            wallpaperFailed = wallpaperFailed,
+                            wallpaperImporting = wallpaperImporting,
+                            onWallpaperImportingChange = { wallpaperImporting = it },
+                            wallpaperImportScope = scope,
                         )
                         ActiveSheet.Chapters -> ChapterListSheet(viewModel) { activeSheet = null }
                         ActiveSheet.Statistics -> StatisticsSheet(viewModel) { activeSheet = null }
@@ -837,6 +853,12 @@ private fun ReaderMessage(
         Spacer(modifier = Modifier.padding(8.dp))
         Text(text, style = MaterialTheme.typography.bodyLarge)
     }
+}
+
+private fun opaqueReaderBackground(color: Color): Color {
+    if (color.alpha >= 1f) return color
+    val base = if (color.luminance() >= 0.5f) Color.White else Color.Black
+    return color.compositeOver(base)
 }
 
 @Composable

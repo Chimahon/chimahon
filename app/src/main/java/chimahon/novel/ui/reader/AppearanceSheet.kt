@@ -88,6 +88,7 @@ import chimahon.novel.data.NovelProgressFormat
 import chimahon.novel.data.NovelTapHudZone
 import chimahon.novel.data.StatisticsAutostartMode
 import chimahon.novel.data.Theme
+import com.github.skydoves.colorpicker.compose.AlphaSlider
 import com.github.skydoves.colorpicker.compose.BrightnessSlider
 import com.github.skydoves.colorpicker.compose.HsvColorPicker
 import com.github.skydoves.colorpicker.compose.rememberColorPickerController
@@ -95,6 +96,7 @@ import dev.icerock.moko.resources.StringResource
 import eu.kanade.presentation.components.TabbedDialog
 import eu.kanade.presentation.components.TabbedDialogPaddings
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.kmk.KMR
@@ -126,9 +128,14 @@ fun AppearanceSheet(
     onPreviewStateChanged: (hideHud: Boolean, showTapZones: Boolean) -> Unit = { _, _ -> },
     onWallpaperOpacityPreview: (Float?) -> Unit = {},
     onDismiss: () -> Unit,
+    wallpaperFailed: Boolean = false,
+    wallpaperImporting: Boolean = false,
+    onWallpaperImportingChange: (Boolean) -> Unit = {},
+    wallpaperImportScope: CoroutineScope? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val wallpaperScope = wallpaperImportScope ?: scope
 
     var importedFonts by remember { mutableStateOf(FontManager.getImportedFonts(context)) }
     val allFonts = remember(importedFonts) { FontManager.defaultFonts + importedFonts }
@@ -244,6 +251,10 @@ fun AppearanceSheet(
                         onDeleteTheme = { theme -> deleteTarget = theme },
                         onWallpaperPreviewChange = { isWallpaperPreviewing = it },
                         onWallpaperOpacityPreview = onWallpaperOpacityPreview,
+                        wallpaperFailed = wallpaperFailed,
+                        wallpaperImporting = wallpaperImporting,
+                        onWallpaperImportingChange = onWallpaperImportingChange,
+                        wallpaperImportScope = wallpaperScope,
                     )
 
                     1 -> LayoutTab(
@@ -361,6 +372,10 @@ private fun AppearanceTab(
     onDeleteTheme: (CustomReaderTheme) -> Unit,
     onWallpaperPreviewChange: (Boolean) -> Unit,
     onWallpaperOpacityPreview: (Float?) -> Unit,
+    wallpaperFailed: Boolean,
+    wallpaperImporting: Boolean,
+    onWallpaperImportingChange: (Boolean) -> Unit,
+    wallpaperImportScope: CoroutineScope,
 ) {
     Column(modifier = Modifier.graphicsLayer { alpha = chromeAlpha }) {
         HeadingItem(MR.strings.pref_reader_theme)
@@ -428,6 +443,10 @@ private fun AppearanceTab(
 
         ReaderWallpaperControls(
             settings = viewModel.settings,
+            importScope = wallpaperImportScope,
+            wallpaperFailed = wallpaperFailed,
+            importing = wallpaperImporting,
+            onImportingChange = onWallpaperImportingChange,
             onOpacityPreview = onWallpaperOpacityPreview,
             onPreviewingChange = onWallpaperPreviewChange,
         )
@@ -932,7 +951,7 @@ private val readerThemeOptions = listOf(
 
 internal fun colorToHex(color: Int): String = "#%08X".format(color)
 
-private fun parseColorInput(value: String): Int? {
+internal fun parseColorInput(value: String): Int? {
     val input = value.trim()
     if (input.isEmpty()) return null
     return parseHexColor(input) ?: parseRgbColor(input)
@@ -956,20 +975,25 @@ internal fun parseHexColor(input: String): Int? {
     }
 }
 
-private fun parseRgbColor(input: String): Int? {
-    val body = Regex("""rgba?\((.*)\)""", RegexOption.IGNORE_CASE)
-        .matchEntire(input)
-        ?.groupValues
-        ?.get(1)
-        ?: input
-    val channels = Regex("""\d{1,3}""")
-        .findAll(body)
-        .mapNotNull { it.value.toIntOrNull() }
-        .take(3)
-        .toList()
-    if (channels.size != 3 || channels.any { it !in 0..255 }) return null
-    val (red, green, blue) = channels
-    return 0xFF000000.toInt() or (red shl 16) or (green shl 8) or blue
+private val rgbColorRegex = Regex(
+    """rgb\s*\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)""",
+    RegexOption.IGNORE_CASE,
+)
+private val rgbaColorRegex = Regex(
+    """rgba\s*\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)""",
+    RegexOption.IGNORE_CASE,
+)
+
+internal fun parseRgbColor(input: String): Int? {
+    val trimmed = input.trim()
+    val match = rgbColorRegex.matchEntire(trimmed) ?: rgbaColorRegex.matchEntire(trimmed) ?: return null
+    val channels = match.groupValues.drop(1).map { it.toIntOrNull() ?: return null }
+    if (channels.any { it !in 0..255 }) return null
+    val red = channels[0]
+    val green = channels[1]
+    val blue = channels[2]
+    val alpha = if (channels.size == 4) channels[3] else 255
+    return (alpha shl 24) or (red shl 16) or (green shl 8) or blue
 }
 
 @Composable
@@ -1306,13 +1330,22 @@ private fun CustomThemeDialog(
                         initialColor = Color(activeColorInt),
                         onColorChanged = { envelope ->
                             if (envelope.fromUser && !syncingFromInput) {
-                                onActiveInput(colorToHex(envelope.color.copy(alpha = Color(activeColorInt).alpha).toArgb()))
+                                onActiveInput(colorToHex(envelope.color.toArgb()))
                             }
                         },
                     )
                 }
 
                 BrightnessSlider(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(24.dp),
+                    controller = controller,
+                    borderRadius = 12.dp,
+                    initialColor = Color(activeColorInt),
+                )
+
+                AlphaSlider(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(24.dp),
@@ -1344,7 +1377,8 @@ private fun CustomThemeDialog(
                         },
                         modifier = Modifier.width(146.dp),
                         singleLine = true,
-                        label = { Text("#AARRGGBB") },
+                        label = { Text(stringResource(KMR.strings.novel_theme_hex)) },
+                        placeholder = { Text("#AARRGGBB") },
                         isError = !activeValid,
                     )
                 }

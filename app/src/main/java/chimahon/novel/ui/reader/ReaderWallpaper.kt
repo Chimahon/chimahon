@@ -27,7 +27,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -36,6 +35,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import chimahon.novel.data.NovelReaderSettings
 import chimahon.novel.data.WallpaperImportResult
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import tachiyomi.i18n.kmk.KMR
 import tachiyomi.presentation.core.components.SettingsItemsPaddings
@@ -48,34 +49,43 @@ internal fun wallpaperOpacityPercent(value: Float): Int =
 @Composable
 internal fun ReaderWallpaperControls(
     settings: NovelReaderSettings,
+    importScope: CoroutineScope,
+    wallpaperFailed: Boolean = false,
+    importing: Boolean = false,
+    onImportingChange: (Boolean) -> Unit = {},
     onOpacityPreview: (Float?) -> Unit,
     onPreviewingChange: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val current by settings.wallpaper.collectAsState(initial = "")
     val percent by settings.wallpaperOpacity.collectAsState(initial = 30)
-    var importing by remember { mutableStateOf(false) }
 
     val importFailedMessage = stringResource(KMR.strings.novel_wallpaper_import_failed)
     val removeFailedMessage = stringResource(KMR.strings.novel_wallpaper_remove_failed)
     val tooLargeMessage = stringResource(KMR.strings.novel_wallpaper_too_large)
     val invalidImageMessage = stringResource(KMR.strings.novel_wallpaper_invalid)
+    val loadFailedMessage = stringResource(KMR.strings.novel_wallpaper_load_failed)
+
+    val currentOnImportingChange by rememberUpdatedState(onImportingChange)
+    val currentOnOpacityPreview by rememberUpdatedState(onOpacityPreview)
+    val currentOnPreviewingChange by rememberUpdatedState(onPreviewingChange)
 
     val choose = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
-            importing = true
-            scope.launch {
+            currentOnImportingChange(true)
+            // Use the reader's scope so closing the Appearance sheet does not
+            // cancel the internal copy halfway through.
+            importScope.launch {
                 try {
                     val result = try {
                         settings.importWallpaper(uri)
-                    } catch (e: kotlinx.coroutines.CancellationException) {
+                    } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
                         WallpaperImportResult.Failed
                     }
                     when (result) {
-                        is WallpaperImportResult.Success -> onOpacityPreview(null)
+                        is WallpaperImportResult.Success -> currentOnOpacityPreview(null)
                         WallpaperImportResult.TooLarge ->
                             Toast.makeText(context, tooLargeMessage, Toast.LENGTH_SHORT).show()
                         WallpaperImportResult.InvalidImage ->
@@ -84,14 +94,12 @@ internal fun ReaderWallpaperControls(
                             Toast.makeText(context, importFailedMessage, Toast.LENGTH_SHORT).show()
                     }
                 } finally {
-                    importing = false
+                    currentOnImportingChange(false)
                 }
             }
         }
     }
 
-    val currentOnOpacityPreview by rememberUpdatedState(onOpacityPreview)
-    val currentOnPreviewingChange by rememberUpdatedState(onPreviewingChange)
     DisposableEffect(Unit) {
         onDispose {
             currentOnPreviewingChange(false)
@@ -99,7 +107,8 @@ internal fun ReaderWallpaperControls(
         }
     }
 
-    val hasWallpaper = current.isNotBlank()
+    val hasStoredWallpaper = current.isNotBlank()
+    val hasWallpaper = hasStoredWallpaper && !wallpaperFailed
 
     Column(
         modifier = Modifier
@@ -120,18 +129,18 @@ internal fun ReaderWallpaperControls(
                 }
                 Text(
                     stringResource(
-                        if (hasWallpaper) KMR.strings.novel_wallpaper_change else KMR.strings.novel_wallpaper_choose,
+                        if (hasStoredWallpaper) KMR.strings.novel_wallpaper_change else KMR.strings.novel_wallpaper_choose,
                     ),
                 )
             }
-            if (hasWallpaper) {
+            if (hasStoredWallpaper) {
                 TextButton(
                     onClick = {
-                        onOpacityPreview(null)
-                        scope.launch {
+                        currentOnOpacityPreview(null)
+                        importScope.launch {
                             try {
                                 settings.removeWallpaper()
-                            } catch (e: kotlinx.coroutines.CancellationException) {
+                            } catch (e: CancellationException) {
                                 throw e
                             } catch (_: Exception) {
                                 Toast.makeText(context, removeFailedMessage, Toast.LENGTH_SHORT).show()
@@ -145,20 +154,37 @@ internal fun ReaderWallpaperControls(
             }
         }
 
+        if (hasStoredWallpaper && wallpaperFailed) {
+            Text(
+                text = loadFailedMessage,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+
         if (hasWallpaper) {
-            var slider by remember(percent) { mutableFloatStateOf(percent.toFloat()) }
+            var slider by remember { mutableFloatStateOf(percent.toFloat()) }
+            var pendingPercent by remember { mutableStateOf<Int?>(null) }
+            var pendingRequest by remember { mutableStateOf(0) }
             var wasPreviewing by remember { mutableStateOf(false) }
             val interactionSource = remember { MutableInteractionSource() }
             val isDragged by interactionSource.collectIsDraggedAsState()
             val isPressed by interactionSource.collectIsPressedAsState()
             val isAdjusting = isDragged || isPressed
 
+            LaunchedEffect(percent, isAdjusting) {
+                if (!isAdjusting && (pendingPercent == null || pendingPercent == percent)) {
+                    slider = percent.toFloat()
+                    pendingPercent = null
+                }
+            }
+
             LaunchedEffect(isAdjusting) {
                 if (isAdjusting) {
-                    onPreviewingChange(true)
+                    currentOnPreviewingChange(true)
                     wasPreviewing = true
                 } else if (wasPreviewing) {
-                    onPreviewingChange(false)
+                    currentOnPreviewingChange(false)
                     wasPreviewing = false
                 }
             }
@@ -177,18 +203,35 @@ internal fun ReaderWallpaperControls(
                 interactionSource = interactionSource,
                 onValueChange = { value ->
                     slider = value
-                    onOpacityPreview(value)
+                    pendingPercent = null
+                    pendingRequest++
+                    currentOnOpacityPreview(value)
                 },
                 onValueChangeFinished = {
                     val rounded = wallpaperOpacityPercent(slider)
+                    val request = ++pendingRequest
                     slider = rounded.toFloat()
-                    onOpacityPreview(rounded.toFloat())
-                    scope.launch {
-                        settings.setWallpaperOpacity(rounded)
-                        // Usually ReaderScreen clears the preview as soon as the
-                        // persisted value arrives. Clear here too when the value
-                        // did not change (so DataStore emits nothing).
-                        if (rounded == percent) onOpacityPreview(null)
+                    pendingPercent = rounded
+                    currentOnOpacityPreview(rounded.toFloat())
+                    importScope.launch {
+                        try {
+                            settings.setWallpaperOpacity(rounded)
+                            // Usually ReaderScreen clears the preview as soon as the
+                            // persisted value arrives. Clear here too when the value
+                            // did not change (so DataStore emits nothing).
+                            if (pendingRequest == request && rounded == percent) {
+                                currentOnOpacityPreview(null)
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            // Ignore a stale failure if a newer drag already superseded it.
+                            if (pendingRequest == request) {
+                                pendingPercent = null
+                                slider = percent.toFloat()
+                                currentOnOpacityPreview(null)
+                            }
+                        }
                     }
                 },
             )

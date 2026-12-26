@@ -330,8 +330,30 @@ open class NovelReaderActivity : ComponentActivity() {
 
     private fun updateSystemBarsTheme(backgroundColor: Int) {
         val windowInsetsController = androidx.core.view.WindowInsetsControllerCompat(window, window.decorView)
-        val isLight = androidx.core.graphics.ColorUtils.calculateLuminance(backgroundColor) > 0.5
+        val isLight = ColorUtils.calculateLuminance(compositeSystemBarColor(backgroundColor)) > 0.5
         windowInsetsController.isAppearanceLightStatusBars = isLight
         windowInsetsController.isAppearanceLightNavigationBars = isLight
+    }
+
+    private fun compositeSystemBarColor(backgroundColor: Int): Int {
+        val alpha = android.graphics.Color.alpha(backgroundColor)
+        if (alpha == 255) return backgroundColor
+        // Never judge a translucent color against the Activity's light/dark
+        // window background; composite over a deterministic base matching the
+        // color's own brightness instead.
+        val opaqueRgb = backgroundColor or 0xFF000000.toInt()
+        val base = if (ColorUtils.calculateLuminance(opaqueRgb) > 0.5) {
+            0xFFFFFFFF.toInt()
+        } else {
+            0xFF000000.toInt()
+        }
+        val inverse = 255 - alpha
+        val red = (android.graphics.Color.red(backgroundColor) * alpha +
+            android.graphics.Color.red(base) * inverse + 127) / 255
+        val green = (android.graphics.Color.green(backgroundColor) * alpha +
+            android.graphics.Color.green(base) * inverse + 127) / 255
+        val blue = (android.graphics.Color.blue(backgroundColor) * alpha +
+            android.graphics.Color.blue(base) * inverse + 127) / 255
+        return android.graphics.Color.argb(255, red, green, blue)
     }
 }

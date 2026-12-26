@@ -12,9 +12,11 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 
 val Context.novelReaderDataStore: DataStore<Preferences> by preferencesDataStore(name = "novel_reader_settings")
 
@@ -137,42 +139,65 @@ class NovelReaderSettings(private val context: Context, private val namespace: S
     suspend fun importWallpaper(uri: Uri): WallpaperImportResult {
         val result = ReaderWallpaperStore.import(context, namespace, uri)
         if (result !is WallpaperImportResult.Success) return result
+        var previous: String? = null
         var stored = false
+        var cancellation: CancellationException? = null
         try {
-            val previous = dataStore.data.first()[keys.WALLPAPER]
-            dataStore.edit { it[keys.WALLPAPER] = result.fileName }
+            dataStore.edit { prefs ->
+                previous = prefs[keys.WALLPAPER]
+                prefs[keys.WALLPAPER] = result.fileName
+            }
             stored = true
-            if (!previous.isNullOrBlank() && previous != result.fileName) {
+        } catch (e: CancellationException) {
+            cancellation = e
+        } catch (_: Exception) {
+            // The edit itself may have committed before the failure surfaced;
+            // reconcile against the stored value before deleting anything.
+        }
+        withContext(NonCancellable) {
+            if (!stored) {
+                val current = runCatching { dataStore.data.first()[keys.WALLPAPER] }
+                if (current.isSuccess) {
+                    stored = current.getOrNull() == result.fileName
+                    if (!stored) ReaderWallpaperStore.delete(context, result.fileName)
+                }
+            }
+            if (stored && !previous.isNullOrBlank() && previous != result.fileName) {
                 ReaderWallpaperStore.delete(context, previous)
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            return WallpaperImportResult.Failed
-        } finally {
-            if (!stored) ReaderWallpaperStore.delete(context, result.fileName)
         }
-        return result
+        cancellation?.let { throw it }
+        return if (stored) result else WallpaperImportResult.Failed
     }
 
     suspend fun removeWallpaper() {
-        val previous = try {
-            dataStore.data.first()[keys.WALLPAPER]
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            null
-        }
+        var previous: String? = null
+        var removed = false
+        var failure: Exception? = null
+        var cancellation: CancellationException? = null
         try {
-            dataStore.edit { it.remove(keys.WALLPAPER) }
+            dataStore.edit { prefs ->
+                previous = prefs[keys.WALLPAPER]
+                prefs.remove(keys.WALLPAPER)
+            }
+            removed = true
         } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            return
+            cancellation = e
+        } catch (e: Exception) {
+            // Check whether the edit still committed before cleaning up.
+            failure = e
         }
-        if (!previous.isNullOrBlank()) {
-            ReaderWallpaperStore.delete(context, previous)
+        withContext(NonCancellable) {
+            if (!removed) {
+                val current = runCatching { dataStore.data.first()[keys.WALLPAPER] }
+                removed = current.isSuccess && current.getOrNull() == null
+            }
+            if (removed && !previous.isNullOrBlank()) {
+                ReaderWallpaperStore.delete(context, previous)
+            }
         }
+        cancellation?.let { throw it }
+        if (!removed) throw failure ?: IllegalStateException("Failed to remove wallpaper")
     }
 
     suspend fun setWallpaperOpacity(percent: Int) {

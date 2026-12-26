@@ -230,6 +230,7 @@ void blend_mask(std::vector<std::uint8_t>& rgba,unsigned width,unsigned height,
                 const Mask& b,double pen_x,double baseline_y,std::uint32_t color){
   if(b.pixels.size()<std::size_t(b.width)*b.height)throw std::invalid_argument("short glyph mask");
   if(b.width==0||b.height==0)return;
+  if((color&255u)==0u)return;
   const int ix=int(pen_x+b.left);
   const int iy=int(baseline_y-b.top);
   const int gx0=ix<0?-ix:0;
@@ -245,18 +246,7 @@ void blend_mask(std::vector<std::uint8_t>& rgba,unsigned width,unsigned height,
     for(int gx=gx0;gx<gx1;++gx,++src,dst+=4){
       const unsigned alpha=(*src*(color & 255u)+127u)/255u;
       if(!alpha)continue;
-      if(alpha==255u){
-        dst[0]=std::uint8_t(fg0);
-        dst[1]=std::uint8_t(fg1);
-        dst[2]=std::uint8_t(fg2);
-        dst[3]=255;
-      }else{
-        const unsigned inv=255u-alpha;
-        dst[0]=std::uint8_t(((fg0*alpha+dst[0]*inv+128u)*0x8081u)>>23);
-        dst[1]=std::uint8_t(((fg1*alpha+dst[1]*inv+128u)*0x8081u)>>23);
-        dst[2]=std::uint8_t(((fg2*alpha+dst[2]*inv+128u)*0x8081u)>>23);
-        dst[3]=std::uint8_t(alpha + (dst[3]*inv+127u)/255u);
-      }
+      blend_pixel(dst,fg0,fg1,fg2,alpha);
     }
   }
 }
