@@ -47,6 +47,7 @@ object NativeEpub {
         hideFurigana: Boolean,
         sanitizedSheets: String?,
         baseCss: String?,
+        continuous: Boolean = false,
     ): Long = openDocumentNative(
         book,
         spine,
@@ -61,6 +62,7 @@ object NativeEpub {
         hideFurigana,
         sanitizedSheets,
         baseCss,
+        continuous,
     )
 
     @JvmStatic
@@ -78,6 +80,7 @@ object NativeEpub {
         hideFurigana: Boolean,
         sanitizedSheets: String?,
         baseCss: String?,
+        continuous: Boolean = false,
     ): Long
 
     @JvmStatic external fun pageCount(document: Long): Int

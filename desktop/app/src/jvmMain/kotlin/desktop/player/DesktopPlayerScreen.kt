@@ -164,8 +164,8 @@ import eu.kanade.tachiyomi.ui.player.utils.JimakuFile
 import eu.kanade.tachiyomi.ui.player.utils.JimakuMediaGuess
 import eu.kanade.tachiyomi.ui.player.utils.displayName
 import eu.kanade.tachiyomi.ui.player.utils.guessJimakuMedia
-import eu.kanade.tachiyomi.ui.player.utils.matchedSrtFiles
-import eu.kanade.tachiyomi.ui.player.utils.selectBestJimakuEntry
+import eu.kanade.tachiyomi.ui.player.utils.matchedSubtitleFiles
+import eu.kanade.tachiyomi.ui.player.utils.selectJimakuEntries
 import eu.kanade.tachiyomi.ui.reader.viewer.OcrLookupPopup
 import eu.kanade.tachiyomi.ui.reader.viewer.extractOcrLookupString
 import eu.kanade.tachiyomi.util.system.toast
@@ -817,13 +817,13 @@ fun DesktopPlayerScreen(
         guess: JimakuMediaGuess,
     ): List<JimakuFile> {
         return jimakuApi.getFiles(apiKey, entry.id, guess.episode)
-            .matchedSrtFiles(guess, episodeFiltered = guess.episode != null)
+            .matchedSubtitleFiles(guess, episodeFiltered = guess.episode != null)
             .ifEmpty {
                 if (guess.episode == null) {
                     emptyList()
                 } else {
                     jimakuApi.getFiles(apiKey, entry.id, null)
-                        .matchedSrtFiles(guess, episodeFiltered = false)
+                        .matchedSubtitleFiles(guess, episodeFiltered = false)
                 }
             }
             .distinctBy { it.url }
@@ -848,7 +848,7 @@ fun DesktopPlayerScreen(
                     jimakuState = JimakuUiState.Error("No Jimaku entries found for \"${guess.title}\"")
                     return@launch
                 }
-                val entry = selectBestJimakuEntry(entries, guess.title) ?: entries.first()
+                val entry = selectJimakuEntries(entries, guess.title).firstOrNull() ?: entries.first()
                 jimakuState = JimakuUiState.LoadingFiles(entry)
                 val files = withContext(Dispatchers.IO) { loadJimakuFilesForGuess(apiKey, entry, guess) }
                 jimakuState = if (files.isEmpty()) {
