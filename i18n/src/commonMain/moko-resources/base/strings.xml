@@ -605,11 +605,12 @@
     <string name="listening_settings">Listening settings</string>
     <string name="listening_expand">Expand listening bar</string>
     <string name="listening_shrink">Shrink listening bar</string>
-    <string name="listening_compact">Compact listening bar</string>
+    <string name="listening_double_tap">Double-tap to play</string>
+    <string name="listening_gestures">Listening gestures</string>
     <string name="listening_move_left">Move left</string>
     <string name="listening_move_right">Move right</string>
     <string name="listening_move_centre">Move to centre</string>
-    <string name="listening_hint">Hold Play to jump to the current playback position. Hold Previous or Next to change chapters. Drag the bar left, right or to the centre. Swipe up to expand it.</string>
+    <string name="listening_hint">When double-tap is enabled, double-tap a word to play its sentence in any listening mode. Tap once to look up a word.\n\nHold Play to jump to the current playback position. Hold Previous or Next to change chapters.\n\nDrag the compact bar left, right or to the centre. Swipe up to expand it.</string>
     <string name="listening_no_word_match">No matching audio for this word</string>
     <string name="listening_no_match">No more matching audio in this book</string>
     <string name="listening_files">Audio files</string>

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -22,6 +23,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -34,6 +36,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
@@ -41,9 +44,11 @@ import androidx.compose.ui.unit.dp
 import eu.kanade.tachiyomi.ui.player.getFileName
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import tachiyomi.core.common.preference.Preference
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.components.LabeledCheckbox
 import tachiyomi.presentation.core.i18n.stringResource
+import tachiyomi.presentation.core.util.collectAsState
 
 @Composable
 internal fun AudioFilesSheet(controller: AudioController, onDismiss: () -> Unit) {
@@ -162,8 +167,31 @@ private fun SetupPane(controller: AudioController, onDismiss: () -> Unit) {
 @Composable
 internal fun AudioSettings(
     controller: AudioController,
+    doubleTapToPlay: Preference<Boolean>,
     onChooseFiles: () -> Unit,
 ) {
+    val enabled by doubleTapToPlay.collectAsState()
+    var showHelp by rememberSaveable { mutableStateOf(false) }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.weight(1f).toggleable(enabled, role = Role.Switch, onValueChange = doubleTapToPlay::set),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(stringResource(MR.strings.listening_double_tap), modifier = Modifier.weight(1f))
+            Switch(checked = enabled, onCheckedChange = null)
+        }
+        TextButton(onClick = { showHelp = true }) { Text(stringResource(MR.strings.label_help)) }
+    }
+    if (showHelp) {
+        AlertDialog(
+            onDismissRequest = { showHelp = false },
+            title = { Text(stringResource(MR.strings.listening_gestures)) },
+            text = {
+                Text(stringResource(MR.strings.listening_hint), modifier = Modifier.verticalScroll(rememberScrollState()))
+            },
+            confirmButton = { TextButton(onClick = { showHelp = false }) { Text(stringResource(MR.strings.action_ok)) } },
+        )
+    }
     if (controller.filesAvailable) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(stringResource(MR.strings.listening_playback_mode), style = MaterialTheme.typography.labelLarge)

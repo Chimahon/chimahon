@@ -25,7 +25,6 @@ import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.SkipNext
 import androidx.compose.material.icons.outlined.SkipPrevious
 import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledIconButton
@@ -36,7 +35,6 @@ import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.surfaceColorAtElevation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -45,7 +43,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -87,18 +84,10 @@ internal fun ListeningBar(
     onPlayPause: () -> Unit,
 ) {
     val prefs = remember { Injekt.get<NovelLibraryPreferences>() }
-    var hint by rememberSaveable { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     val surface = colors.surfaceColorAtElevation(3.dp)
         .copy(alpha = if (colors.background.luminance() < 0.5f) 0.9f else 0.95f)
     val padding = if (isTabletUi()) 24.dp else 8.dp
-    val shrink = {
-        onCompact(true)
-        if (!prefs.compactListeningHintShown().get()) {
-            hint = true
-            prefs.compactListeningHintShown().set(true)
-        }
-    }
 
     // Playback order and physical docking positions are independent of book direction.
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
@@ -171,22 +160,12 @@ internal fun ListeningBar(
                             }
                         }
                     }
-                    FilledIconButton(onClick = shrink, colors = buttonColors) {
+                    FilledIconButton(onClick = { onCompact(true) }, colors = buttonColors) {
                         Icon(Icons.Outlined.CloseFullscreen, stringResource(MR.strings.listening_shrink))
                     }
                 }
             }
         }
-    }
-    if (hint) {
-        AlertDialog(
-            onDismissRequest = { hint = false },
-            title = { Text(stringResource(MR.strings.listening_compact)) },
-            text = {
-                Text(stringResource(MR.strings.listening_hint))
-            },
-            confirmButton = { TextButton(onClick = { hint = false }) { Text(stringResource(MR.strings.action_ok)) } },
-        )
     }
 }
 

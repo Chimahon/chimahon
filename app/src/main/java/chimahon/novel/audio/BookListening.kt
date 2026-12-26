@@ -38,6 +38,7 @@ import kotlinx.coroutines.launch
 import tachiyomi.domain.library.service.NovelLibraryPreferences
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.i18n.stringResource
+import tachiyomi.presentation.core.util.collectAsState
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 
@@ -69,7 +70,14 @@ internal class BookListening private constructor(
     val active get() = entry == Entry.ON || entry == Entry.AUTOMATIC
     val barPinned get() = active && pinned
     val choosingFiles get() = audio.draft != null
-    val wordPlayback get() = audio.takeIf { active && it.ready && !choosingFiles }
+
+    private val doubleTapToPlay = Injekt.get<NovelLibraryPreferences>().doubleTapToPlay()
+    val wordPlayback: AudioController?
+        @Composable get() {
+            if (!active || !audio.ready || choosingFiles) return null
+            val enabled by doubleTapToPlay.collectAsState()
+            return audio.takeIf { enabled }
+        }
 
     fun withAudio(lookup: ReaderLookup): ReaderLookup {
         if (!active || !audio.ready) {
@@ -117,7 +125,7 @@ internal class BookListening private constructor(
     @Composable
     fun Settings(close: () -> Unit) {
         ListeningSettingsSheet(stringResource(MR.strings.pref_listening), close) {
-            AudioSettings(audio) {
+            AudioSettings(audio, doubleTapToPlay) {
                 close()
                 audio.changeFiles()
             }
