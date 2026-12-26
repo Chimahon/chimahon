@@ -477,7 +477,6 @@
     <string name="pref_controller_start_estimated">Estimated from reading speed</string>
     <string name="pref_controller_start_first">First character</string>
     <string name="pref_controller_start_middle">Middle character</string>
-    <string name="pref_controller_fallback_speed">Reading speed</string>
     <string name="pref_controller_fallback_speed_summary">Characters per hour, used until there are reading statistics</string>
     <string name="pref_controller_popup">Popup and buttons</string>
     <string name="pref_controller_popup_scroll">Popup scrolling</string>
@@ -488,7 +487,6 @@
     <string name="pref_controller_hold_release">When it is let go</string>
     <string name="pref_controller_bindings">Button bindings</string>
     <string name="pref_controller_bindings_summary">Choose what each button does</string>
-    <string name="pref_controller_reset_all">Reset all</string>
     <string name="pref_controller_reset_situation">Reset this tab</string>
     <string name="pref_controller_waits">Because of a hold or combo, a press on %s only acts when you let go</string>
     <string name="pref_controller_inherit">Inherit</string>
@@ -511,7 +509,6 @@
     <string name="controller_situation_app">Everywhere</string>
     <string name="controller_situation_reader_player">Reader/Player</string>
     <string name="controller_situation_lookup_cursor">Cursor</string>
-    <string name="controller_situation_dictionary_popup">Popup</string>
     <string name="controller_situation_definition_cursor">Popup cursor</string>
     <string name="controller_situation_definition_selection">Popup selection</string>
     <string name="controller_situation_player_lookup_cursor">Player cursor</string>

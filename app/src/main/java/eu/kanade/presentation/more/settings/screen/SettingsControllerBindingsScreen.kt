@@ -83,7 +83,7 @@ class SettingsControllerBindingsScreen : Screen() {
                     navigateUp = navigator::pop,
                     actions = {
                         TextButton(onClick = preference::delete, enabled = bindings.isNotEmpty()) {
-                            Text(stringResource(KMR.strings.pref_controller_reset_all))
+                            Text(stringResource(MR.strings.player_reset_all))
                         }
                     },
                     scrollBehavior = it,

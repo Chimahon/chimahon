@@ -50,6 +50,7 @@ import eu.kanade.tachiyomi.ui.controller.CursorGlyph
 import eu.kanade.tachiyomi.ui.controller.TextCursorTarget
 import eu.kanade.tachiyomi.ui.controller.boundsInWindow
 import eu.kanade.tachiyomi.ui.controller.distanceTo
+import eu.kanade.tachiyomi.ui.controller.leaveDpadToController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -2551,7 +2552,8 @@ private class NativeReaderSession(private val appContext: Context) {
             cursorPage = if (continuous) scrollCurrentPage else pageIndex
             return synchronized(lock) {
                 if (documentHandle == 0L) return emptyList()
-                epubCursorGlyphs(documentHandle, loadedSpine, cursorPage, vertical)
+                val scrollLength = if (vertical) contentWidth else contentHeight
+                epubCursorGlyphs(documentHandle, loadedSpine, cursorPage, vertical, scrollLength.takeIf { continuous })
             }
         }
 

@@ -33,7 +33,7 @@ enum class Situation(val titleRes: StringResource, val parent: Situation?, val h
     READER_PLAYER(KMR.strings.controller_situation_reader_player, APP),
     LOOKUP_CURSOR(KMR.strings.controller_situation_lookup_cursor, READER_PLAYER, Host.READER),
     PLAYER_LOOKUP_CURSOR(KMR.strings.controller_situation_player_lookup_cursor, READER_PLAYER, Host.PLAYER),
-    DICTIONARY_POPUP(KMR.strings.controller_situation_dictionary_popup, LOOKUP_CURSOR),
+    DICTIONARY_POPUP(MR.strings.pref_dict_recursive_mode_popup, LOOKUP_CURSOR),
     DEFINITION_CURSOR(KMR.strings.controller_situation_definition_cursor, DICTIONARY_POPUP),
     DEFINITION_SELECTION(KMR.strings.controller_situation_definition_selection, DEFINITION_CURSOR),
     ;

@@ -2,11 +2,17 @@ package eu.kanade.tachiyomi.ui.controller
 
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.core.view.children
 import eu.kanade.tachiyomi.ui.home.HomeScreen
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.get
 
 /** The actions that work the same on every screen. */
 fun ComponentActivity.performNavigation(action: ControllerAction): Boolean {
@@ -36,6 +42,16 @@ fun ComponentActivity.appController() = ControllerInput(
 
 /** While typing, all keys belong to the text field. */
 val ComponentActivity.isTyping get() = currentFocus?.onCheckIsTextEditor() == true
+
+private val isEnabled get() = Injekt.get<ControllerPreferences>().enabled().get()
+
+/** The D-pad would only see this as one big button, not those on it. */
+fun Modifier.leaveDpadToContent() = focusProperties { if (isEnabled) canFocus = false }
+
+/** The first D-pad press after a touch would focus a scroll view, which jumps to its start. */
+fun ViewGroup.leaveDpadToController() {
+    if (isEnabled) children.forEach { it.isFocusable = false }
+}
 
 fun View.boundsInWindow(): Rect {
     val at = IntArray(2).also(::getLocationInWindow)

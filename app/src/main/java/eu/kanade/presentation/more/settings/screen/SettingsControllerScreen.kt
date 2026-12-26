@@ -13,11 +13,13 @@ import eu.kanade.tachiyomi.ui.controller.CursorStyle
 import eu.kanade.tachiyomi.ui.controller.HoldFireOn
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableMap
+import tachiyomi.i18n.MR
 import tachiyomi.i18n.kmk.KMR
 import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.util.collectAsState
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
+import java.text.NumberFormat
 
 private val POPUP_SCROLL_PERCENT = 10..100 step 5
 private val HOLD_RANGE_MS = 200..1_000 step 50
@@ -52,6 +54,7 @@ object SettingsControllerScreen : SearchableSettings {
         val navigator = LocalNavigator.currentOrThrow
         val scrollPercent by preferences.popupScrollPercent().collectAsState()
         val holdMs by preferences.holdMs().collectAsState()
+        val percentFormat = remember { NumberFormat.getPercentInstance() }
         return Preference.PreferenceGroup(
             title = stringResource(KMR.strings.pref_controller_popup),
             enabled = enabled,
@@ -65,7 +68,7 @@ object SettingsControllerScreen : SearchableSettings {
                     value = scrollPercent,
                     title = stringResource(KMR.strings.pref_controller_popup_scroll),
                     subtitle = stringResource(KMR.strings.pref_controller_popup_scroll_summary),
-                    valueString = "$scrollPercent%",
+                    valueString = percentFormat.format(scrollPercent / 100f),
                     valueRange = POPUP_SCROLL_PERCENT,
                     steps = POPUP_SCROLL_PERCENT.sliderSteps,
                     onValueChanged = { preferences.popupScrollPercent().set(it) },
@@ -73,7 +76,7 @@ object SettingsControllerScreen : SearchableSettings {
                 Preference.PreferenceItem.SliderPreference(
                     value = holdMs,
                     title = stringResource(KMR.strings.pref_controller_hold_ms),
-                    valueString = "$holdMs ms",
+                    valueString = stringResource(MR.strings.pref_flash_duration_summary, holdMs),
                     valueRange = HOLD_RANGE_MS,
                     steps = HOLD_RANGE_MS.sliderSteps,
                     onValueChanged = { preferences.holdMs().set(it) },
@@ -126,7 +129,7 @@ object SettingsControllerScreen : SearchableSettings {
                 ),
                 Preference.PreferenceItem.SliderPreference(
                     value = charsPerHour,
-                    title = stringResource(KMR.strings.pref_controller_fallback_speed),
+                    title = stringResource(KMR.strings.novel_stats_reading_speed),
                     subtitle = stringResource(KMR.strings.pref_controller_fallback_speed_summary),
                     valueRange = READING_SPEED_CHARS_PER_HOUR,
                     steps = READING_SPEED_CHARS_PER_HOUR.sliderSteps,

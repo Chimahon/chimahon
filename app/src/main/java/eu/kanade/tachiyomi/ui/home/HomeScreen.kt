@@ -204,7 +204,7 @@ object HomeScreen : Screen() {
             LaunchedEffect(navbarTabs) {
                 cycleTabEvent.receiveAsFlow().collectLatest { forward ->
                     val next = navbarTabs.indexOf(tabNavigator.current) + if (forward) 1 else -1
-                    tabNavigator.current = navbarTabs[next.mod(navbarTabs.size)]
+                    tabNavigator.switchTo(navbarTabs[next.mod(navbarTabs.size)])
                     // Selecting hides it, and that stays behind in the tab.
                     showBottomNav(true)
                 }
@@ -266,8 +266,7 @@ object HomeScreen : Screen() {
         val selected = tabNavigator.current::class == tab::class
         val onClickTab: () -> Unit = {
             if (!selected) {
-                if (tab == BrowseTab && tabNavigator.current == LibraryTab) syncBrowseMode()
-                tabNavigator.current = tab
+                tabNavigator.switchTo(tab)
             } else {
                 scope.launch { tab.onReselect(navigator) }
             }
@@ -412,8 +411,7 @@ object HomeScreen : Screen() {
             selected = selected,
             onClick = {
                 if (!selected) {
-                    if (tab == BrowseTab && tabNavigator.current == LibraryTab) syncBrowseMode()
-                    tabNavigator.current = tab
+                    tabNavigator.switchTo(tab)
                 } else {
                     scope.launch { tab.onReselect(navigator) }
                 }
@@ -521,6 +519,11 @@ object HomeScreen : Screen() {
             // KMK <--
         ) : Tab
     }
+}
+
+private fun TabNavigator.switchTo(tab: eu.kanade.presentation.util.Tab) {
+    if (tab == BrowseTab && current == LibraryTab) syncBrowseMode()
+    current = tab
 }
 
 private fun syncBrowseMode() {
