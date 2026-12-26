@@ -1089,6 +1089,63 @@ Java_chimahon_nativeepub_NativeEpub_textAround(JNIEnv* env, jclass, jlong handle
   }
 }
 
+// Packed Unicode scalar, source start, source end and block for each rendered base character.
+// Use the layout used by selection and search; ruby annotations have no separate spoken line.
+JNIEXPORT jintArray JNICALL
+Java_chimahon_nativeepub_NativeEpub_listeningText(JNIEnv* env, jclass, jlong handle) {
+  try {
+    const auto* doc = from_doc(handle);
+    const auto bytes = doc->book->read_resource(doc->href);
+    std::string text;
+    std::vector<std::size_t> sources;
+    native_epub::stream_search_text({reinterpret_cast<const char*>(bytes.data()), bytes.size()}, text, &sources);
+
+    // The layout omits spaces and may reorder glyphs for presentation. Join search text to
+    // rendered fragments by source offset to keep inline word boundaries, ruby bases and entities.
+    std::vector<const epub::Fragment*> fragments;
+    for (const auto& slice : doc->page_layouts) {
+      for (const auto& f : slice.fragments)
+        if (!f.ruby && f.source_end > f.source_begin) fragments.push_back(&f);
+    }
+    std::sort(fragments.begin(), fragments.end(), [](const auto* a, const auto* b) {
+      return a->source_begin < b->source_begin;
+    });
+    std::vector<jint> chars;
+    std::size_t fragment = 0;
+    for (std::size_t p = 0, len = 0; p < text.size(); p += len) {
+      const auto cp = epub::decode_utf8_at(text, p, len);
+      const auto start = sources[p];
+      while (fragment < fragments.size() && fragments[fragment]->source_end <= start) ++fragment;
+      if (fragment == fragments.size()) break;
+      const auto& f = *fragments[fragment];
+      if (cp != ' ' && start < f.source_begin) continue;
+      // A match ending inside a ligature paints its rendered cluster.
+      chars.insert(chars.end(), {jint(cp), jint(start), jint(f.source_end), jint(f.block)});
+    }
+    auto out = env->NewIntArray(jsize(chars.size()));
+    if (out && !chars.empty()) env->SetIntArrayRegion(out, 0, jsize(chars.size()), chars.data());
+    return out;
+  } catch (const std::exception&) {
+    return env->NewIntArray(0);
+  }
+}
+
+JNIEXPORT jlong JNICALL
+Java_chimahon_nativeepub_NativeEpub_visibleTextBounds(JNIEnv*, jclass, jlong handle, jint page,
+                                                     jint x, jint y, jint width, jint height) {
+  auto* doc = from_doc(handle);
+  if (page < 0 || page >= doc->pages) return -1;
+  int begin = INT32_MAX, end = -1;
+  for (const auto& f : doc->page_layouts[page].fragments) {
+    const auto& r = f.bounds;
+    if (f.ruby || f.source_begin >= f.source_end || r.x >= x + width || r.y >= y + height ||
+        r.x + r.width <= x || r.y + r.height <= y) continue;
+    begin = std::min(begin, int(f.source_begin));
+    end = std::max(end, int(f.source_end));
+  }
+  return end < 0 ? -1 : (jlong(begin) << 32) | std::uint32_t(end);
+}
+
 // Caret (source offset) at a content-space point, for drag selection.
 JNIEXPORT jint JNICALL
 Java_chimahon_nativeepub_NativeEpub_caretAt(JNIEnv*, jclass, jlong handle, jint page, jfloat x,
@@ -1458,20 +1515,28 @@ Java_chimahon_nativeepub_NativeEpub_selectionLookup(JNIEnv* env, jclass, jlong h
       if (vis[i]->source_end > std::size_t(begin)) { s_begin = starts[i]; have_begin = true; break; }
     }
     if (!have_begin) s_begin = starts.front();
+    const auto selection_start = s_begin;
     s_end = s_begin;
     for (std::size_t i = 0; i < vis.size(); ++i) {
       if (vis[i]->source_begin < std::size_t(end)) s_end = ends[i];
     }
     // Expand to sentence delimiters (bounded, matching the old 240 limit).
     const std::size_t limit = 240;
-    while (s_begin > 0 && s_end - s_begin < limit && !boundary(joined, s_begin - 1)) --s_begin;
-    while (s_end < joined.size() && s_end - s_begin < limit && !boundary(joined, s_end)) ++s_end;
-    if (s_end < joined.size()) ++s_end;  // keep the sentence mark (single byte marks only below)
+    while (s_begin > 0 && s_end - s_begin < limit) {
+      auto prev = s_begin - 1;
+      while (prev > 0 && (static_cast<unsigned char>(joined[prev]) & 0xc0) == 0x80) --prev;
+      if (boundary(joined, prev)) break;
+      s_begin = prev;
+    }
+    while (s_end < joined.size() && s_end - s_begin < limit) {
+      const bool stop = boundary(joined, s_end);
+      std::size_t length;
+      epub::decode_utf8_at(joined, s_end, length);
+      s_end += length;
+      if (stop) break;
+    }
     while (s_begin < s_end && joined[s_begin] == ' ') ++s_begin;
     while (s_end > s_begin && joined[s_end - 1] == ' ') --s_end;
-    // Snap mid-character cuts (marks above are multi-byte for CJK).
-    while (s_begin < s_end && (static_cast<unsigned char>(joined[s_begin]) & 0xc0) == 0x80) ++s_begin;
-    while (s_end > s_begin && (static_cast<unsigned char>(joined[s_end - 1]) & 0xc0) == 0x80) --s_end;
 
     std::string word;
     {
@@ -1493,12 +1558,19 @@ Java_chimahon_nativeepub_NativeEpub_selectionLookup(JNIEnv* env, jclass, jlong h
       }
     }
     const std::string sentence = joined.substr(s_begin, s_end - s_begin);
+    int sentence_offset = 0;
+    for (auto p = s_begin; p < selection_start;) {
+      std::size_t len = 0;
+      const auto cp = epub::decode_utf8_at(joined, p, len);
+      sentence_offset += cp > 0xffff ? 2 : 1;
+      p += len;
+    }
 
     const auto rects = epub::selection_rects(fragments, std::size_t(std::max(0, int(begin))),
                                              std::size_t(std::max(0, int(end))), doc->vertical);
     std::ostringstream out;
     out << "{\"word\":" << json_string(word)
-        << ",\"sentence\":" << json_string(sentence) << ",\"rects\":[";
+        << ",\"sentence\":" << json_string(sentence) << ",\"offset\":" << sentence_offset << ",\"rects\":[";
     bool first = true;
     for (const auto& rect : rects) {
       if (!first) out << ',';

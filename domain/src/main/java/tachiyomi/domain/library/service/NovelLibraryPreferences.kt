@@ -6,6 +6,8 @@ import tachiyomi.core.common.preference.TriState
 import tachiyomi.core.common.preference.getEnum
 import tachiyomi.domain.library.model.LibraryDisplayMode
 
+enum class AutomaticListening { NEVER, ALWAYS, REMEMBER }
+
 class NovelLibraryPreferences(
     private val preferenceStore: PreferenceStore,
 ) {
@@ -20,6 +22,21 @@ class NovelLibraryPreferences(
     fun portraitColumns() = preferenceStore.getInt("pref_novel_library_columns_portrait_key", 2)
 
     fun landscapeColumns() = preferenceStore.getInt("pref_novel_library_columns_landscape_key", 0)
+
+    fun automaticListening() = preferenceStore.getEnum("novel_automatic_listening", AutomaticListening.NEVER)
+
+    fun doubleTapToPlay() = preferenceStore.getBoolean("novel_listening_double_tap_to_play", true)
+
+    fun listeningBarPosition() = preferenceStore.getInt("listening_bar_position", 1)
+
+    fun copyAudioFiles() = preferenceStore.getBoolean("copy_local_novel_audiobook_files", false)
+
+    fun audioDefaultSpeed() = preferenceStore.getFloat("novel_audiobook_default_speed", 1f)
+
+    fun audioSpeedPresets() = preferenceStore.getStringSet(
+        "novel_listening_speed_presets",
+        setOf("75", "100", "125", "150", "200"),
+    )
 
     fun categoryTabs() = preferenceStore.getBoolean("display_novel_category_tabs", true)
 

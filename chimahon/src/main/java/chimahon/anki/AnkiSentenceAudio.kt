@@ -59,6 +59,7 @@ enum class AnkiSentenceAudioInputSource {
     ORIGINAL_VIDEO,
     MPV_PLAYABLE_VIDEO,
     MPV_EXTERNAL_AUDIO,
+    NOVEL_AUDIO,
 }
 
 enum class AnkiSentenceAudioPlayableFallback {
@@ -83,7 +84,8 @@ sealed interface AnkiSentenceAudioPreparation {
 }
 
 fun interface LazyAnkiSentenceAudioProvider {
-    suspend fun prepare(): AnkiSentenceAudioPreparation
+    /** Null when this lookup has no corresponding audio. */
+    suspend fun prepare(): AnkiSentenceAudioPreparation?
 }
 
 data class AnkiMediaRequest(

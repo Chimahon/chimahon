@@ -13,6 +13,37 @@ import android.view.View
 import android.view.ViewConfiguration
 import chimahon.nativeepub.LongPressGate
 
+/** Use Android's double-tap timing and distance. All other taps remain immediate. */
+internal abstract class ReaderTapListener(private val view: View) : GestureDetector.SimpleOnGestureListener() {
+    private var pending: (() -> Unit)? = null
+
+    abstract fun wordAction(x: Float, y: Float): (() -> Unit)?
+    abstract fun singleTap(x: Float, y: Float)
+
+    override fun onDown(e: MotionEvent) = true
+
+    override fun onSingleTapUp(e: MotionEvent): Boolean {
+        pending = wordAction(e.x, e.y)
+        if (pending == null) singleTap(e.x, e.y)
+        view.performClick()
+        return true
+    }
+
+    override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+        if (pending != null && view.isAttachedToWindow) singleTap(e.x, e.y)
+        pending = null
+        return true
+    }
+
+    override fun onDoubleTapEvent(e: MotionEvent): Boolean {
+        if (e.actionMasked == MotionEvent.ACTION_UP) {
+            pending?.invoke()
+            pending = null
+        }
+        return true
+    }
+}
+
 /** A stored-highlight rect with its paint color (ARGB, alpha pre-applied). */
 data class HighlightRect(val rect: RectF, val color: Int)
 
@@ -22,6 +53,7 @@ class NativeScrollPageView(
     val pageIndex: Int,
     private val verticalWriting: Boolean,
     private val onTap: (page: Int, x: Float, y: Float) -> Unit,
+    private val wordAction: (Int, Float, Float) -> (() -> Unit)?,
     private val onLongPress: (page: Int, x: Float, y: Float) -> Unit,
     private val selectionCallbacks: SelectionCallbacks? = null,
 ) : View(context) {
@@ -64,14 +96,14 @@ class NativeScrollPageView(
     private val swipeThreshold = resources.displayMetrics.density * 56f
     private var longPressFired = false
 
-    private val detector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
-        override fun onDown(e: MotionEvent): Boolean = true
+    private val detector = GestureDetector(context, object : ReaderTapListener(this) {
+        override fun wordAction(x: Float, y: Float) = mapPoint(x, y)?.let {
+            this@NativeScrollPageView.wordAction(pageIndex, it.first, it.second)
+        }
 
-        override fun onSingleTapUp(e: MotionEvent): Boolean {
-            val point = mapPoint(e.x, e.y) ?: return false
+        override fun singleTap(x: Float, y: Float) {
+            val point = mapPoint(x, y) ?: return
             onTap(pageIndex, point.first, point.second)
-            performClick()
-            return true
         }
     })
 

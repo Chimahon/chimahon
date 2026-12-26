@@ -47,6 +47,8 @@ object NativeEpub {
         continuous: Boolean = false,
     ): Long
 
+    @JvmStatic external fun listeningText(document: Long): IntArray
+    @JvmStatic external fun visibleTextBounds(document: Long, page: Int, x: Int, y: Int, width: Int, height: Int): Long
     @JvmStatic external fun pageCount(document: Long): Int
     @JvmStatic external fun pageAnchor(document: Long, page: Int): Int
     @JvmStatic external fun pageForSource(document: Long, source: Int): Int
