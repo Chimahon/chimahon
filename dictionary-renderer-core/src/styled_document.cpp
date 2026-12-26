@@ -2811,9 +2811,13 @@ struct SourceCompiler {
             if(elements[i].hidden || elements[i].parent==none)continue;
             if(property(output.computed[elements[i].style],"position")=="absolute")continue;
             const auto display=output.info[elements[i].style].display;
+            const auto pdisp=output.info[elements[elements[i].parent].style].display;
+            const bool parent_row_flex=(pdisp=="flex" || pdisp=="inline-flex") &&
+                property(output.computed[elements[elements[i].parent].style],"flex-direction")!="column" &&
+                property(output.computed[elements[elements[i].parent].style],"flex-direction")!="column-reverse";
             const bool block=display!="inline" && display!="inline-block" && display!="inline-flex" &&
                 display!="flex" && display!="ruby" && display!="ruby-text" && display!="contents";
-            if(block || block_descendants[i])block_descendants[elements[i].parent]=true;
+            if((block && !parent_row_flex) || block_descendants[i])block_descendants[elements[i].parent]=true;
         }
         dc_profile::close(styled_hidden);
         dc_profile::add("styled.hidden", styled_hidden.total);

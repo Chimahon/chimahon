@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material3.Card
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -102,6 +103,7 @@ fun SubtitleListPanel(
     timing: SubtitleListTiming,
     onSelectTrack: (SubtitleListTrack) -> Unit,
     onSelectCue: (Int) -> Unit,
+    onSyncCue: (Int) -> Unit,
     onLookupWord: (SubtitleLookupRequest) -> Unit,
     onDismissRequest: () -> Unit,
     modifier: Modifier = Modifier,
@@ -144,6 +146,7 @@ fun SubtitleListPanel(
             timing = timing,
             onSelectTrack = onSelectTrack,
             onSelectCue = onSelectCue,
+            onSyncCue = onSyncCue,
             onLookupWord = onLookupWord,
             onClose = onDismissRequest,
             modifier = panelModifier.align(if (isPortrait) Alignment.BottomCenter else Alignment.CenterEnd),
@@ -163,6 +166,7 @@ private fun SubtitleSideListCard(
     timing: SubtitleListTiming,
     onSelectTrack: (SubtitleListTrack) -> Unit,
     onSelectCue: (Int) -> Unit,
+    onSyncCue: (Int) -> Unit,
     onLookupWord: (SubtitleLookupRequest) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
@@ -219,6 +223,7 @@ private fun SubtitleSideListCard(
                 emptyReason = emptyReason,
                 timing = timing,
                 onSelectCue = onSelectCue,
+                onSyncCue = onSyncCue,
                 onLookupWord = onLookupWord,
                 modifier = Modifier.weight(1f),
             )
@@ -360,6 +365,7 @@ private fun SubtitleCueLazyList(
     emptyReason: SubtitleListEmptyReason,
     timing: SubtitleListTiming,
     onSelectCue: (Int) -> Unit,
+    onSyncCue: (Int) -> Unit,
     onLookupWord: (SubtitleLookupRequest) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -431,6 +437,7 @@ private fun SubtitleCueLazyList(
                         autoFollow = true
                         onSelectCue(cue.index)
                     },
+                    onSync = { onSyncCue(cue.index) },
                     onCopy = { copyCue(cue) },
                     onLookupWord = onLookupWord,
                 )
@@ -496,6 +503,7 @@ private fun SubtitleCueSideRow(
     selected: Boolean,
     timing: SubtitleListTiming,
     onSelect: () -> Unit,
+    onSync: () -> Unit,
     onCopy: () -> Unit,
     onLookupWord: (SubtitleLookupRequest) -> Unit,
     modifier: Modifier = Modifier,
@@ -557,6 +565,13 @@ private fun SubtitleCueSideRow(
                     )
                 },
         )
+        IconButton(onClick = onSync, modifier = Modifier.size(36.dp)) {
+            Icon(
+                imageVector = Icons.Outlined.Sync,
+                contentDescription = stringResource(MR.strings.player_sync_cue_here),
+                modifier = Modifier.size(18.dp),
+            )
+        }
         if (selected) {
             IconButton(
                 onClick = onCopy,

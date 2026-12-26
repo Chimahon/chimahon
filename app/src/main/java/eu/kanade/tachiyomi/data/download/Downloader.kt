@@ -448,21 +448,13 @@ class Downloader(
                 download.source,
             )
 
-            // Only rename the directory if it's downloaded
-            if (downloadPreferences.saveChaptersAsCBZ().get()) {
+            val finalChapterDir = if (downloadPreferences.saveChaptersAsCBZ().get()) {
                 archiveChapter(mangaDir, chapterDirname, tmpDir)
             } else {
-                tmpDir.renameTo(chapterDirname)
+                DiskUtil.createNoMediaFile(tmpDir, context)
+                mangaDir.publishDownload(tmpDir, chapterDirname)
             }
             cache.addChapter(chapterDirname, mangaDir, download.manga)
-
-            DiskUtil.createNoMediaFile(tmpDir, context)
-
-            val finalChapterDir = if (downloadPreferences.saveChaptersAsCBZ().get()) {
-                mangaDir.findFile("$chapterDirname.cbz")
-            } else {
-                mangaDir.findFile(chapterDirname)
-            }
             mokuroSidecarCopier.onDownloadComplete(download, finalChapterDir)
 
             val promotedQueuedOcr = ocrManager.markChapterReadyForOcr(download.manga, download.chapter)
@@ -557,7 +549,9 @@ class Downloader(
             try {
                 response.body.source().saveTo(file.openOutputStream())
                 val extension = getImageExtension(response, file)
-                file.renameTo("$filename.$extension")
+                check(file.length() > 0 && file.renameTo("$filename.$extension")) {
+                    "Could not save downloaded page $filename"
+                }
             } catch (e: Exception) {
                 response.close()
                 file.delete()
@@ -594,10 +588,12 @@ class Downloader(
                 input.copyTo(output)
             }
         }
-        val extension = ImageUtil.findImageType(cacheFile.inputStream()) ?: return tmpFile
-        tmpFile.renameTo("$filename.${extension.extension}")
+        val extension = cacheFile.inputStream().use { ImageUtil.findImageType(it) }
+            ?: error("Could not identify cached page $filename")
+        check(tmpFile.length() == cacheFile.length()) { "Incomplete cached page $filename" }
+        val published = tmpDir.publishDownload(tmpFile, "$filename.${extension.extension}")
         cacheFile.delete()
-        return tmpFile
+        return published
     }
 
     /**
@@ -672,20 +668,22 @@ class Downloader(
         mangaDir: UniFile,
         dirname: String,
         tmpDir: UniFile,
-    ) {
+    ): UniFile {
         // SY -->
         val encrypt = CbzCrypto.getPasswordProtectDlPref() && CbzCrypto.isPasswordSet()
         // SY <--
 
         val zip = mangaDir.createFile("$dirname.cbz$TMP_DIR_SUFFIX")
         if (zip?.isFile != true) throw Exception("Failed to create CBZ file for downloaded chapter")
+        val files = checkNotNull(tmpDir.listFiles()) { "Could not list pages for CBZ" }
+        check(files.isNotEmpty()) { "No pages to archive" }
         ZipWriter(context, zip, /* SY --> */ encrypt /* SY <-- */).use { writer ->
-            tmpDir.listFiles()?.forEach { file ->
-                writer.write(file)
-            }
+            files.forEach { file -> writer.write(file) }
         }
-        zip.renameTo("$dirname.cbz")
+        check(zip.length() > 0) { "Empty CBZ archive" }
+        val result = mangaDir.publishDownload(zip, "$dirname.cbz")
         tmpDir.delete()
+        return result
     }
 
     /**

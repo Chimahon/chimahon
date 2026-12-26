@@ -14,6 +14,7 @@ import tachiyomi.data.MemoColumnAdapter
 import tachiyomi.data.UpdateStrategyColumnAdapter
 import tachiyomi.core.common.preference.PreferenceStore
 import tachiyomi.data.handlers.anime.AnimeDatabaseHandler
+import tachiyomi.domain.source.anime.service.AnimeSourceManager
 import tachiyomi.domain.source.service.SourceManager
 import tachiyomi.domain.manga.repository.CustomMangaRepository
 import java.util.Date
@@ -29,7 +30,8 @@ import kotlin.math.max
 interface DriveSyncStore {
     suspend fun getAppliedDeltaSeqs(): Map<String, Long>
     suspend fun hasLocalData(): Boolean = false
-    suspend fun clearOutboxUpTo(mainMaxTs: Long, animeMaxTs: Long)
+    suspend fun clearOutboxUpToSeq(mainMaxSeq: Long, animeMaxSeq: Long)
+    suspend fun commitSyncKv(updates: Map<String, String>, nowMs: Long) {}
     suspend fun pruneOldTombstones(cutoffMs: Long)
     suspend fun exportDirtyDelta(
         deviceId: String,
@@ -42,7 +44,7 @@ interface DriveSyncStore {
         seq: Long,
         nowMs: Long,
         settings: SyncSettings,
-    ): DriveDeltaPacket
+    ): DriveSyncLocalStore.ExportedDelta
     suspend fun applyRemotePackets(
         packets: List<DriveDeltaPacket>,
         settings: SyncSettings,
@@ -58,6 +60,7 @@ class DriveSyncLocalStore(
     private val animeHandler: AnimeDatabaseHandler,
     private val preferenceStore: PreferenceStore,
     private val sourceManager: SourceManager,
+    private val animeSourceManager: AnimeSourceManager,
     private val customMangaRepository: CustomMangaRepository,
 ) : DriveSyncStore {
     private val auxiliaryStore = DriveSyncAuxiliaryStore(
@@ -66,12 +69,14 @@ class DriveSyncLocalStore(
         animeHandler = animeHandler,
         preferenceStore = preferenceStore,
         sourceManager = sourceManager,
+        animeSourceManager = animeSourceManager,
         customMangaRepository = customMangaRepository,
     )
     data class ExportedDelta(
         val packet: DriveDeltaPacket,
-        val mainMaxOutboxTs: Long,
-        val animeMaxOutboxTs: Long,
+        val mainMaxOutboxSeq: Long = 0L,
+        val animeMaxOutboxSeq: Long = 0L,
+        val pendingKvUpdates: Map<String, String> = emptyMap(),
     )
 
     override suspend fun getAppliedDeltaSeqs(): Map<String, Long> {
@@ -99,15 +104,24 @@ class DriveSyncLocalStore(
         }
     }
 
-    override suspend fun clearOutboxUpTo(mainMaxTs: Long, animeMaxTs: Long) {
-        if (mainMaxTs > 0L) {
+    override suspend fun clearOutboxUpToSeq(mainMaxSeq: Long, animeMaxSeq: Long) {
+        if (mainMaxSeq > 0L) {
             mainHandler.await(inTransaction = true) {
-                drive_syncQueries.clearOutboxEntriesUpTo(mainMaxTs)
+                drive_syncQueries.clearOutboxEntriesUpToSeq(mainMaxSeq)
             }
         }
-        if (animeMaxTs > 0L) {
+        if (animeMaxSeq > 0L) {
             animeHandler.await(inTransaction = true) {
-                anime_drive_syncQueries.clearAnimeOutboxEntriesUpTo(animeMaxTs)
+                anime_drive_syncQueries.clearAnimeOutboxEntriesUpToSeq(animeMaxSeq)
+            }
+        }
+    }
+
+    override suspend fun commitSyncKv(updates: Map<String, String>, nowMs: Long) {
+        if (updates.isEmpty()) return
+        mainHandler.await(inTransaction = true) {
+            updates.forEach { (k, v) ->
+                drive_syncQueries.upsertSyncKv(k, v, nowMs)
             }
         }
     }
@@ -201,6 +215,8 @@ class DriveSyncLocalStore(
 
         var mainMaxTs = 0L
         var animeMaxTs = 0L
+        var mainMaxSeq = 0L
+        var animeMaxSeq = 0L
         val dirtyMangaTrackIds = mutableSetOf<Long>()
         val dirtyMangaScanlatorIds = mutableSetOf<Long>()
         val dirtyAnimeTrackIds = mutableSetOf<Long>()
@@ -229,6 +245,7 @@ class DriveSyncLocalStore(
             val outbox = drive_syncQueries.getAllOutboxEntries().executeAsList()
             if (outbox.isEmpty()) return@await
             mainMaxTs = outbox.maxOf { it.updated_at }
+            mainMaxSeq = outbox.maxOf { it.seq }
 
             val byType = outbox.groupBy { it.entity_type }
             byType["manga_track"].orEmpty().forEach { dirtyMangaTrackIds.add(it.local_id) }
@@ -239,17 +256,22 @@ class DriveSyncLocalStore(
             val syncState = drive_syncQueries.getSyncState().executeAsOne()
 
             if (settings.categories && byType.containsKey("manga_category")) {
+                val dirtyCatIds = byType["manga_category"].orEmpty().map { it.local_id }.toSet()
                 val catById = categoriesQueries.getCategories().executeAsList().associateBy { it.id }
                 val syncRows = drive_syncQueries.getCategorySyncByDomain(DOMAIN_MANGA).executeAsList()
                 syncRows.forEach { row ->
+                    val isDirty = (row.category_id != null && row.category_id in dirtyCatIds) ||
+                        row.deleted_at != null
+                    if (!isDirty) return@forEach
                     val live = row.category_id?.let { catById[it] }
+                    val ts = if (row.updated_at > 0L) row.updated_at else mainMaxTs
                     mangaCategories.add(
                         DriveCategoryOp(
                             syncId = row.sync_id,
                             name = live?.name ?: row.name,
                             flags = live?.flags ?: 0L,
                             hidden = (live?.hidden ?: 0L) != 0L,
-                            updatedAt = max(row.updated_at, mainMaxTs),
+                            updatedAt = ts,
                             deletedAt = row.deleted_at,
                         ),
                     )
@@ -355,14 +377,18 @@ class DriveSyncLocalStore(
                     val ch = chaptersQueries.getChapterById(entry.local_id).executeAsOneOrNull() ?: return@forEach
                     val m = mangasQueries.getMangaById(ch.manga_id).executeAsOneOrNull() ?: return@forEach
                     val h = historyQueries.getHistoryByChapterUrl(m._id, ch.url).executeAsList().firstOrNull()
-                        ?: return@forEach
+                    val lastReadMs = h?.last_read?.time ?: 0L
+                    if (lastReadMs == 0L) {
+                        drive_syncQueries.upsertEntityTimestamp("history", ch._id, "reset", entry.updated_at)
+                    }
                     mangaHistory.add(
                         DriveHistoryOp(
                             parentSource = m.source,
                             parentUrl = m.url,
                             itemUrl = ch.url,
-                            lastRead = h.last_read?.time ?: 0L,
-                            timeRead = h.time_read,
+                            lastRead = lastReadMs,
+                            timeRead = h?.time_read ?: 0L,
+                            updatedAt = entry.updated_at,
                         ),
                     )
                 }
@@ -377,15 +403,20 @@ class DriveSyncLocalStore(
                     .associate { it.category_id!! to it.sync_id }
 
                 if (settings.categories && byType.containsKey("novel_category")) {
+                    val dirtyCatIds = byType["novel_category"].orEmpty().map { it.local_id }.toSet()
                     novelSyncRows.forEach { row ->
+                        val isDirty = (row.category_id != null && row.category_id in dirtyCatIds) ||
+                            row.deleted_at != null
+                        if (!isDirty) return@forEach
                         val live = row.category_id?.let { novelCatById[it] }
+                        val ts = if (row.updated_at > 0L) row.updated_at else mainMaxTs
                         novelCategories.add(
                             DriveCategoryOp(
                                 syncId = row.sync_id,
                                 name = live?.name ?: row.name,
                                 flags = live?.flags ?: 0L,
                                 hidden = (live?.hidden ?: 0L) != 0L,
-                                updatedAt = max(row.updated_at, mainMaxTs),
+                                updatedAt = ts,
                                 deletedAt = if (live == null) row.deleted_at else null,
                             ),
                         )
@@ -518,6 +549,7 @@ class DriveSyncLocalStore(
                 val outbox = anime_drive_syncQueries.getAllAnimeOutboxEntries().executeAsList()
                 if (outbox.isEmpty()) return@await
                 animeMaxTs = outbox.maxOf { it.updated_at }
+                animeMaxSeq = outbox.maxOf { it.seq }
 
                 val byType = outbox.groupBy { it.entity_type }
                 byType["anime_track"].orEmpty().forEach { dirtyAnimeTrackIds.add(it.local_id) }
@@ -526,16 +558,21 @@ class DriveSyncLocalStore(
                 val syncState = anime_drive_syncQueries.getAnimeSyncState().executeAsOne()
 
                 if (settings.categories && byType.containsKey("anime_category")) {
+                    val dirtyCatIds = byType["anime_category"].orEmpty().map { it.local_id }.toSet()
                     val catById = categoriesQueries.getCategories().executeAsList().associateBy { it.id }
                     anime_drive_syncQueries.getAllAnimeCategorySync().executeAsList().forEach { row ->
+                        val isDirty = (row.category_id != null && row.category_id in dirtyCatIds) ||
+                            row.deleted_at != null
+                        if (!isDirty) return@forEach
                         val live = row.category_id?.let { catById[it] }
+                        val ts = if (row.updated_at > 0L) row.updated_at else animeMaxTs
                         animeCategories.add(
                             DriveCategoryOp(
                                 syncId = row.sync_id,
                                 name = live?.name ?: row.name,
                                 flags = live?.flags ?: 0L,
                                 hidden = (live?.hidden ?: 0L) != 0L,
-                                updatedAt = max(row.updated_at, animeMaxTs),
+                                updatedAt = ts,
                                 deletedAt = row.deleted_at,
                             ),
                         )
@@ -643,14 +680,18 @@ class DriveSyncLocalStore(
                         val ep = episodesQueries.getEpisodeById(entry.local_id).executeAsOneOrNull() ?: return@forEach
                         val a = animesQueries.getAnimeById(ep.anime_id).executeAsOneOrNull() ?: return@forEach
                         val h = animehistoryQueries.getHistoryByEpisodeUrl(ep.url).executeAsList().firstOrNull()
-                            ?: return@forEach
+                        val lastSeenMs = h?.last_seen?.time ?: 0L
+                        if (lastSeenMs == 0L) {
+                            anime_drive_syncQueries.upsertAnimeEntityTimestamp("anime_history", ep._id, "reset", entry.updated_at)
+                        }
                         animeHistory.add(
                             DriveHistoryOp(
                                 parentSource = a.source,
                                 parentUrl = a.url,
                                 itemUrl = ep.url,
-                                lastRead = h.last_seen?.time ?: 0L,
-                                timeRead = h.watch_duration,
+                                lastRead = lastSeenMs,
+                                timeRead = h?.watch_duration ?: 0L,
+                                updatedAt = entry.updated_at,
                             ),
                         )
                     }
@@ -720,7 +761,12 @@ class DriveSyncLocalStore(
             customButtons = aux.customButtons,
         )
 
-        return ExportedDelta(packet = packet, mainMaxOutboxTs = mainMaxTs, animeMaxOutboxTs = animeMaxTs)
+        return ExportedDelta(
+            packet = packet,
+            mainMaxOutboxSeq = mainMaxSeq,
+            animeMaxOutboxSeq = animeMaxSeq,
+            pendingKvUpdates = aux.pendingKvUpdates,
+        )
     }
 
     /**
@@ -731,9 +777,11 @@ class DriveSyncLocalStore(
         seq: Long,
         nowMs: Long,
         settings: SyncSettings,
-    ): DriveDeltaPacket {
+    ): ExportedDelta {
         ensureCategorySyncIds(nowMs)
 
+        var mainMaxSeq = 0L
+        var animeMaxSeq = 0L
         val mangaCategories = mutableListOf<DriveCategoryOp>()
         var mangaCategoryOrder: DriveCategoryOrderOp? = null
         val mangas = mutableListOf<DriveMangaOp>()
@@ -742,6 +790,7 @@ class DriveSyncLocalStore(
         val mangaHistory = mutableListOf<DriveHistoryOp>()
 
         mainHandler.await(inTransaction = true) {
+            mainMaxSeq = drive_syncQueries.getAllOutboxEntries().executeAsList().maxOfOrNull { it.seq } ?: 0L
             val syncState = drive_syncQueries.getSyncState().executeAsOne()
             val catById = categoriesQueries.getCategories().executeAsList().associateBy { it.id }
             val syncRows = drive_syncQueries.getCategorySyncByDomain(DOMAIN_MANGA).executeAsList()
@@ -776,7 +825,7 @@ class DriveSyncLocalStore(
                 val syncByLocal = syncRows
                     .filter { it.category_id != null && it.deleted_at == null }
                     .associateBy { it.category_id!! }
-                mangasQueries.getMangasWithFavoriteTimestamp().executeAsList().forEach { m ->
+                drive_syncQueries.getSyncableMangas().executeAsList().forEach { m ->
                     val metaTs = drive_syncQueries.getEntityTimestamp("manga", m._id, "meta")
                         .executeAsOneOrNull() ?: (m.last_modified_at * 1000L)
                     mangas.add(
@@ -817,10 +866,13 @@ class DriveSyncLocalStore(
                     }
                     if (settings.chapters) {
                         chaptersQueries.getChaptersByMangaId(m._id, 0L, 0L, 0L).executeAsList()
-                            .filter { it.read || it.bookmark || it.last_page_read > 0L || it.memo.isNotEmpty() }
                             .forEach { ch ->
-                                val chTs = drive_syncQueries.getEntityTimestamp("chapter", ch._id, "progress")
-                                    .executeAsOneOrNull() ?: (ch.last_modified_at * 1000L)
+                                val explicitTs = drive_syncQueries.getEntityTimestamp("chapter", ch._id, "progress")
+                                    .executeAsOneOrNull()
+                                if (!ch.read && !ch.bookmark && ch.last_page_read <= 0L && ch.memo.isEmpty() && explicitTs == null) {
+                                    return@forEach
+                                }
+                                val chTs = explicitTs ?: (ch.last_modified_at * 1000L)
                                 chapters.add(
                                     DriveChapterOp(
                                         mangaSource = m.source,
@@ -844,14 +896,17 @@ class DriveSyncLocalStore(
                     if (settings.history) {
                         chaptersQueries.getChaptersByMangaId(m._id, 0L, 0L, 0L).executeAsList().forEach { ch ->
                             val h = historyQueries.getHistoryByChapterUrl(m._id, ch.url).executeAsList().firstOrNull()
-                            if (h != null && (h.last_read?.time ?: 0L) > 0L) {
+                            val resetTs = drive_syncQueries.getEntityTimestamp("history", ch._id, "reset").executeAsOneOrNull() ?: 0L
+                            val lastReadMs = h?.last_read?.time ?: 0L
+                            if (lastReadMs > 0L || resetTs > 0L) {
                                 mangaHistory.add(
                                     DriveHistoryOp(
                                         parentSource = m.source,
                                         parentUrl = m.url,
                                         itemUrl = ch.url,
-                                        lastRead = h.last_read?.time ?: 0L,
-                                        timeRead = h.time_read,
+                                        lastRead = lastReadMs,
+                                        timeRead = h?.time_read ?: 0L,
+                                        updatedAt = max(lastReadMs, resetTs),
                                     ),
                                 )
                             }
@@ -869,6 +924,7 @@ class DriveSyncLocalStore(
 
         if (settings.animeEntries) {
             animeHandler.await(inTransaction = true) {
+                animeMaxSeq = anime_drive_syncQueries.getAllAnimeOutboxEntries().executeAsList().maxOfOrNull { it.seq } ?: 0L
                 val syncState = anime_drive_syncQueries.getAnimeSyncState().executeAsOne()
                 val catById = categoriesQueries.getCategories().executeAsList().associateBy { it.id }
                 val syncRows = anime_drive_syncQueries.getAllAnimeCategorySync().executeAsList()
@@ -902,7 +958,7 @@ class DriveSyncLocalStore(
                 val syncByLocal = syncRows
                     .filter { it.category_id != null && it.deleted_at == null }
                     .associateBy { it.category_id!! }
-                animesQueries.getAnimesWithFavoriteTimestamp().executeAsList().forEach { a ->
+                anime_drive_syncQueries.getSyncableAnimes().executeAsList().forEach { a ->
                     val parent = a.parent_id?.let { animesQueries.getAnimeById(it).executeAsOneOrNull() }
                     val metaTs = anime_drive_syncQueries.getAnimeEntityTimestamp("anime", a._id, "meta")
                         .executeAsOneOrNull() ?: (a.last_modified_at * 1000L)
@@ -947,10 +1003,13 @@ class DriveSyncLocalStore(
                         )
                     }
                     episodesQueries.getEpisodesByAnimeId(a._id, 0L).executeAsList()
-                        .filter { it.seen || it.bookmark || it.fillermark || it.last_second_seen > 0L }
                         .forEach { ep ->
-                            val epTs = anime_drive_syncQueries.getAnimeEntityTimestamp("episode", ep._id, "progress")
-                                .executeAsOneOrNull() ?: (ep.last_modified_at * 1000L)
+                            val explicitTs = anime_drive_syncQueries.getAnimeEntityTimestamp("episode", ep._id, "progress")
+                                .executeAsOneOrNull()
+                            if (!ep.seen && !ep.bookmark && !ep.fillermark && ep.last_second_seen <= 0L && explicitTs == null) {
+                                return@forEach
+                            }
+                            val epTs = explicitTs ?: (ep.last_modified_at * 1000L)
                             episodes.add(
                                 DriveEpisodeOp(
                                     animeSource = a.source,
@@ -982,14 +1041,17 @@ class DriveSyncLocalStore(
                 animeById.values.forEach { a ->
                     episodesQueries.getEpisodesByAnimeId(a._id, 0L).executeAsList().forEach { ep ->
                         val h = animehistoryQueries.getHistoryByEpisodeUrl(ep.url).executeAsList().firstOrNull()
-                        if (h != null && (h.last_seen?.time ?: 0L) > 0L) {
+                        val resetTs = anime_drive_syncQueries.getAnimeEntityTimestamp("anime_history", ep._id, "reset").executeAsOneOrNull() ?: 0L
+                        val lastSeenMs = h?.last_seen?.time ?: 0L
+                        if (lastSeenMs > 0L || resetTs > 0L) {
                             animeHistory.add(
                                 DriveHistoryOp(
                                     parentSource = a.source,
                                     parentUrl = a.url,
                                     itemUrl = ep.url,
-                                    lastRead = h.last_seen?.time ?: 0L,
-                                    timeRead = h.watch_duration,
+                                    lastRead = lastSeenMs,
+                                    timeRead = h?.watch_duration ?: 0L,
+                                    updatedAt = max(lastSeenMs, resetTs),
                                 ),
                             )
                         }
@@ -1040,8 +1102,8 @@ class DriveSyncLocalStore(
                     }
                 }
 
-                val favNovels = novelsQueries.getFavorites().executeAsList()
-                favNovels.forEach { n ->
+                val syncableNovels = drive_syncQueries.getSyncableNovels().executeAsList()
+                syncableNovels.forEach { n ->
                     val metaTs = drive_syncQueries.getEntityTimestamp("novel", n._id, "meta")
                         .executeAsOneOrNull() ?: (n.last_modified_at * 1000L)
                     val favTs = (n.favorite_modified_at ?: 0L).let { if (it > 0L) it * 1000L else metaTs }
@@ -1080,10 +1142,13 @@ class DriveSyncLocalStore(
 
                     if (settings.chapters) {
                         novel_chaptersQueries.getChaptersByNovelId(n._id).executeAsList()
-                            .filter { it.read != 0L || it.bookmark != 0L || it.last_page_read > 0L || it.progress > 0.0 }
                             .forEach { ch ->
-                                val chTs = drive_syncQueries.getEntityTimestamp("novel_chapter", ch._id, "progress")
-                                    .executeAsOneOrNull() ?: (ch.last_modified_at * 1000L)
+                                val explicitTs = drive_syncQueries.getEntityTimestamp("novel_chapter", ch._id, "progress")
+                                    .executeAsOneOrNull()
+                                if (ch.read == 0L && ch.bookmark == 0L && ch.last_page_read <= 0L && ch.progress <= 0.0 && explicitTs == null) {
+                                    return@forEach
+                                }
+                                val chTs = explicitTs ?: (ch.last_modified_at * 1000L)
                                 novelChapters.add(
                                     DriveNovelChapterOp(
                                         novelSource = n.source,
@@ -1144,7 +1209,7 @@ class DriveSyncLocalStore(
             fullSnapshot = true,
         )
 
-        return DriveDeltaPacket(
+        val snapshotPacket = DriveDeltaPacket(
             deviceId = deviceId,
             seq = seq,
             createdAt = nowMs,
@@ -1190,6 +1255,12 @@ class DriveSyncLocalStore(
             feeds = aux.feeds,
             searchHistory = aux.searchHistory,
             customButtons = aux.customButtons,
+        )
+        return ExportedDelta(
+            packet = snapshotPacket,
+            mainMaxOutboxSeq = mainMaxSeq,
+            animeMaxOutboxSeq = animeMaxSeq,
+            pendingKvUpdates = aux.pendingKvUpdates,
         )
     }
 
@@ -1252,6 +1323,9 @@ class DriveSyncLocalStore(
                                         hidden = if (op.hidden) 1L else 0L,
                                     )
                                     categoriesQueries.selectLastInsertedRowId().executeAsOne()
+                                }
+                                if (existingSync?.category_id == null && existingCatId != null && existingCatId > 0L) {
+                                    drive_syncQueries.deleteCategorySyncByLocalId(DOMAIN_MANGA, existingCatId)
                                 }
                                 drive_syncQueries.upsertCategorySync(
                                     domain = DOMAIN_MANGA,
@@ -1335,11 +1409,15 @@ class DriveSyncLocalStore(
                                 )
                                 val insertedId = mangasQueries.selectLastInsertedRowId().executeAsOne()
                                 drive_syncQueries.upsertEntityTimestamp("manga", insertedId, "meta", op.updatedAt)
+                                if (op.favoriteUpdatedAt > 0L) {
+                                    drive_syncQueries.setMangaFavoriteModifiedAt(op.favoriteUpdatedAt / 1000L, insertedId)
+                                }
                             } else {
                                 val localFavTs = existing.favorite_modified_at?.times(1000L) ?: 0L
                                 val localMetaTs = drive_syncQueries.getEntityTimestamp("manga", existing._id, "meta")
                                     .executeAsOneOrNull() ?: (existing.last_modified_at * 1000L)
-                                val newFav = if (op.favoriteUpdatedAt >= localFavTs) op.favorite else existing.favorite
+                                val useRemoteFav = op.favoriteUpdatedAt >= localFavTs
+                                val newFav = if (useRemoteFav) op.favorite else existing.favorite
                                 val useRemoteMeta = op.updatedAt >= localMetaTs
                                 if (newFav != existing.favorite || useRemoteMeta) {
                                     mangasQueries.update(
@@ -1366,11 +1444,14 @@ class DriveSyncLocalStore(
                                         version = null,
                                         isSyncing = 1L,
                                         notes = if (useRemoteMeta) op.notes else null,
-                                        memo = if (useRemoteMeta) op.memo?.encodeToByteArray() else null,
+                                        memo = if (useRemoteMeta) (op.memo ?: "{}").encodeToByteArray() else null,
                                     )
                                     if (useRemoteMeta) {
                                         drive_syncQueries.upsertEntityTimestamp("manga", existing._id, "meta", op.updatedAt)
                                     }
+                                }
+                                if (useRemoteFav && op.favoriteUpdatedAt > localFavTs) {
+                                    drive_syncQueries.setMangaFavoriteModifiedAt(op.favoriteUpdatedAt / 1000L, existing._id)
                                 }
                             }
                         }
@@ -1448,7 +1529,7 @@ class DriveSyncLocalStore(
                                         chapterId = existing._id,
                                         version = null,
                                         isSyncing = 1L,
-                                        memo = chOp.memo?.encodeToByteArray(),
+                                        memo = (chOp.memo ?: "{}").encodeToByteArray(),
                                         ocrReady = null,
                                     )
                                     drive_syncQueries.upsertEntityTimestamp("chapter", existing._id, "progress", chOp.updatedAt)
@@ -1465,9 +1546,19 @@ class DriveSyncLocalStore(
                                 .executeAsOneOrNull() ?: return@forEach
                             val existing = historyQueries.getHistoryByChapterUrl(manga._id, ch.url)
                                 .executeAsList().firstOrNull()
-                            val mergedLastRead = max(existing?.last_read?.time ?: 0L, hOp.lastRead)
+                            val localLastRead = existing?.last_read?.time ?: 0L
+                            val localResetTs = drive_syncQueries.getEntityTimestamp("history", ch._id, "reset")
+                                .executeAsOneOrNull() ?: 0L
                             val mergedTimeRead = max(existing?.time_read ?: 0L, hOp.timeRead)
-                            if (mergedLastRead > 0L) {
+                            if (hOp.lastRead == 0L && hOp.updatedAt > 0L) {
+                                if (hOp.updatedAt >= max(localLastRead, localResetTs)) {
+                                    if (existing != null) {
+                                        historyQueries.upsert(ch._id, Date(0L), mergedTimeRead)
+                                    }
+                                    drive_syncQueries.upsertEntityTimestamp("history", ch._id, "reset", hOp.updatedAt)
+                                }
+                            } else if (hOp.lastRead > 0L && hOp.lastRead >= localResetTs) {
+                                val mergedLastRead = max(localLastRead, hOp.lastRead)
                                 historyQueries.upsert(ch._id, Date(mergedLastRead), mergedTimeRead)
                             }
                         }
@@ -1516,6 +1607,9 @@ class DriveSyncLocalStore(
                                             hidden = if (op.hidden) 1L else 0L,
                                         )
                                         novel_categoriesQueries.selectLastInsertedNovelCategoryId().executeAsOne()
+                                    }
+                                    if (existingSync?.category_id == null && existingCatId != null && existingCatId > 0L) {
+                                        drive_syncQueries.deleteCategorySyncByLocalId(DOMAIN_NOVEL, existingCatId)
                                     }
                                     drive_syncQueries.upsertCategorySync(
                                         domain = DOMAIN_NOVEL,
@@ -1599,12 +1693,16 @@ class DriveSyncLocalStore(
                                 )
                                 val insertedId = novelsQueries.selectLastInsertedRowId().executeAsOne()
                                 drive_syncQueries.upsertEntityTimestamp("novel", insertedId, "meta", op.updatedAt)
+                                if (op.favoriteUpdatedAt > 0L) {
+                                    drive_syncQueries.setNovelFavoriteModifiedAt(op.favoriteUpdatedAt / 1000L, insertedId)
+                                }
                             } else {
                                 val localFavTs = existing.favorite_modified_at?.times(1000L) ?: 0L
                                 val localMetaTs = drive_syncQueries.getEntityTimestamp("novel", existing._id, "meta")
                                     .executeAsOneOrNull() ?: (existing.last_modified_at * 1000L)
                                 val existingFav = existing.favorite != 0L
-                                val newFav = if (op.favoriteUpdatedAt >= localFavTs) op.favorite else existingFav
+                                val useRemoteFav = op.favoriteUpdatedAt >= localFavTs
+                                val newFav = if (useRemoteFav) op.favorite else existingFav
                                 val useRemoteMeta = op.updatedAt >= localMetaTs
                                 if (newFav != existingFav || useRemoteMeta) {
                                     novelsQueries.update(
@@ -1639,6 +1737,9 @@ class DriveSyncLocalStore(
                                     if (useRemoteMeta) {
                                         drive_syncQueries.upsertEntityTimestamp("novel", existing._id, "meta", op.updatedAt)
                                     }
+                                }
+                                if (useRemoteFav && op.favoriteUpdatedAt > localFavTs) {
+                                    drive_syncQueries.setNovelFavoriteModifiedAt(op.favoriteUpdatedAt / 1000L, existing._id)
                                 }
                             }
                         }
@@ -1786,14 +1887,6 @@ class DriveSyncLocalStore(
                             )
                         }
                     }
-
-                    if (packet.deviceId.isNotBlank() && packet.seq > 0L) {
-                        val currentSeq = drive_syncQueries.getAppliedDeltaSeq(packet.deviceId)
-                            .executeAsOneOrNull() ?: 0L
-                        if (packet.seq > currentSeq) {
-                            drive_syncQueries.upsertAppliedDelta(packet.deviceId, packet.seq, nowMs)
-                        }
-                    }
                 }
                 mangasQueries.resetIsSyncing()
                 chaptersQueries.resetIsSyncing()
@@ -1848,6 +1941,9 @@ class DriveSyncLocalStore(
                                             categoriesQueries.update(null, null, null, 1L, id)
                                         }
                                         id
+                                    }
+                                    if (existingSync?.category_id == null && existingCatId != null && existingCatId > 0L) {
+                                        anime_drive_syncQueries.deleteAnimeCategorySyncByLocalId(existingCatId)
                                     }
                                     anime_drive_syncQueries.upsertAnimeCategorySync(
                                         syncId = op.syncId,
@@ -1918,7 +2014,7 @@ class DriveSyncLocalStore(
                                     updateStrategy = UpdateStrategy.ALWAYS_UPDATE,
                                     calculateInterval = 0L,
                                     version = 0L,
-                                    fetchType = FetchType.Episodes,
+                                    fetchType = FetchType.entries.getOrNull(op.fetchType.toInt()) ?: FetchType.Episodes,
                                     parentId = resolvedParentId,
                                     seasonFlags = op.seasonFlags,
                                     seasonNumber = op.seasonNumber,
@@ -1928,11 +2024,15 @@ class DriveSyncLocalStore(
                                 )
                                 val insertedId = animesQueries.selectLastInsertedRowId().executeAsOne()
                                 anime_drive_syncQueries.upsertAnimeEntityTimestamp("anime", insertedId, "meta", op.updatedAt)
+                                if (op.favoriteUpdatedAt > 0L) {
+                                    anime_drive_syncQueries.setAnimeFavoriteModifiedAt(op.favoriteUpdatedAt / 1000L, insertedId)
+                                }
                             } else {
                                 val localFavTs = existing.favorite_modified_at?.times(1000L) ?: 0L
                                 val localMetaTs = anime_drive_syncQueries.getAnimeEntityTimestamp("anime", existing._id, "meta")
                                     .executeAsOneOrNull() ?: (existing.last_modified_at * 1000L)
-                                val newFav = if (op.favoriteUpdatedAt >= localFavTs) op.favorite else existing.favorite
+                                val useRemoteFav = op.favoriteUpdatedAt >= localFavTs
+                                val newFav = if (useRemoteFav) op.favorite else existing.favorite
                                 val useRemoteMeta = op.updatedAt >= localMetaTs
                                 if (newFav != existing.favorite || useRemoteMeta) {
                                     animesQueries.update(
@@ -1958,7 +2058,7 @@ class DriveSyncLocalStore(
                                         updateStrategy = null,
                                         version = null,
                                         isSyncing = 1L,
-                                        fetchType = null,
+                                        fetchType = if (useRemoteMeta) op.fetchType else null,
                                         parentId = resolvedParentId,
                                         seasonFlags = if (useRemoteMeta) op.seasonFlags else null,
                                         seasonNumber = if (useRemoteMeta) op.seasonNumber else null,
@@ -1969,6 +2069,9 @@ class DriveSyncLocalStore(
                                     if (useRemoteMeta) {
                                         anime_drive_syncQueries.upsertAnimeEntityTimestamp("anime", existing._id, "meta", op.updatedAt)
                                     }
+                                }
+                                if (useRemoteFav && op.favoriteUpdatedAt > localFavTs) {
+                                    anime_drive_syncQueries.setAnimeFavoriteModifiedAt(op.favoriteUpdatedAt / 1000L, existing._id)
                                 }
                             }
                         }
@@ -2064,9 +2167,19 @@ class DriveSyncLocalStore(
                                     .executeAsOneOrNull() ?: return@forEach
                                 val existing = animehistoryQueries.getHistoryByEpisodeUrl(ep.url)
                                     .executeAsList().firstOrNull()
-                                val mergedLastSeen = max(existing?.last_seen?.time ?: 0L, hOp.lastRead)
+                                val localLastSeen = existing?.last_seen?.time ?: 0L
+                                val localResetTs = anime_drive_syncQueries.getAnimeEntityTimestamp("anime_history", ep._id, "reset")
+                                    .executeAsOneOrNull() ?: 0L
                                 val mergedDuration = max(existing?.watch_duration ?: 0L, hOp.timeRead)
-                                if (mergedLastSeen > 0L) {
+                                if (hOp.lastRead == 0L && hOp.updatedAt > 0L) {
+                                    if (hOp.updatedAt >= max(localLastSeen, localResetTs)) {
+                                        if (existing != null) {
+                                            animehistoryQueries.upsert(ep._id, Date(0L), mergedDuration)
+                                        }
+                                        anime_drive_syncQueries.upsertAnimeEntityTimestamp("anime_history", ep._id, "reset", hOp.updatedAt)
+                                    }
+                                } else if (hOp.lastRead > 0L && hOp.lastRead >= localResetTs) {
+                                    val mergedLastSeen = max(localLastSeen, hOp.lastRead)
                                     animehistoryQueries.upsert(ep._id, Date(mergedLastSeen), mergedDuration)
                                 }
                             }
@@ -2082,6 +2195,19 @@ class DriveSyncLocalStore(
 
         // 3. Auxiliary tables, Anki profiles, profile overrides, preferences, and remapped stats
         auxiliaryStore.applyAuxiliary(packets, settings, nowMs)
+
+        // 4. Mark packets as applied ONLY after Main DB, Anime DB, and Auxiliary Store all succeed
+        mainHandler.await(inTransaction = true) {
+            packets.forEach { packet ->
+                if (packet.deviceId.isNotBlank() && packet.seq > 0L) {
+                    val currentSeq = drive_syncQueries.getAppliedDeltaSeq(packet.deviceId)
+                        .executeAsOneOrNull() ?: 0L
+                    if (packet.seq > currentSeq) {
+                        drive_syncQueries.upsertAppliedDelta(packet.deviceId, packet.seq, nowMs)
+                    }
+                }
+            }
+        }
     }
 
     override suspend fun resetLocalSyncState() {

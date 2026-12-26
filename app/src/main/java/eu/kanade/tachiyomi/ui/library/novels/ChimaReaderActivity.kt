@@ -553,7 +553,10 @@ class ChimaReaderActivity : NovelReaderActivity() {
         val mediaInfo = readerViewModel?.let { vm ->
             chimahon.MediaInfo(
                 mangaTitle = vm.document.title ?: "",
-                chapterName = vm.getCurrentChapterTitle() ?: ""
+                chapterName = vm.getCurrentChapterTitle() ?: "",
+                page = (vm.bridge.pageIndex + 1).takeIf { !vm.continuousMode && it in 1..vm.bridge.pageCount },
+                pageCount = vm.bridge.pageCount.takeIf { !vm.continuousMode && it > 0 },
+                progress = vm.totalCharacters.takeIf { it > 0 }?.let { vm.currentCharacter.toDouble() / it },
             )
         }
         eu.kanade.presentation.theme.TachiyomiTheme {

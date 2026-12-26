@@ -198,6 +198,7 @@ data class DriveHistoryOp(
     @ProtoNumber(3) val itemUrl: String,
     @ProtoNumber(4) val lastRead: Long = 0L,
     @ProtoNumber(5) val timeRead: Long = 0L,
+    @ProtoNumber(6) val updatedAt: Long = 0L,
 )
 
 @Serializable

@@ -996,7 +996,8 @@ void apply_decl(ComputedStyle& c, PropId prop, std::string_view v, double parent
         double n = 0;
         std::size_t used = 0;
         if (parse_double_prefix(tv, n, used)) {
-          c.line_height = (used == tv.size() && c.font_size > 0) ? n : number(tv, c.font_size) / c.font_size;
+          if (used == tv.size()) c.line_height = std::max(0.0, n);
+          else c.line_height = c.font_size > 0 ? std::max(0.0, number(tv, c.font_size) / c.font_size) : 0;
         } else {
           c.line_height = 0;
         }

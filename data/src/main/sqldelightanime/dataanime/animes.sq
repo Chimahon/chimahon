@@ -45,6 +45,7 @@ CREATE INDEX animes_fetch_type ON animes(fetch_type);
 
 CREATE TRIGGER update_last_favorite_at_animes
 AFTER UPDATE OF favorite ON animes
+WHEN new.favorite != old.favorite AND COALESCE((SELECT is_applying_remote FROM anime_drive_sync_state WHERE id = 1), 0) = 0
 BEGIN
   UPDATE animes
   SET favorite_modified_at = strftime('%s', 'now')

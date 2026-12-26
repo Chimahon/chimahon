@@ -373,7 +373,7 @@ class AppModule(val app: Application) : InjektModule {
         addSingletonFactory<chimahon.sync.drive.DriveTransport> {
             chimahon.sync.drive.DriveRestClient(app, get<NetworkHelper>().client, get())
         }
-        addSingletonFactory<chimahon.sync.drive.DriveSyncStore> { chimahon.sync.drive.DriveSyncLocalStore(app, get(), get(), get(), get(), get()) }
+        addSingletonFactory<chimahon.sync.drive.DriveSyncStore> { chimahon.sync.drive.DriveSyncLocalStore(app, get(), get(), get(), get(), get(), get()) }
         addSingletonFactory {
             chimahon.sync.drive.DriveSyncEngine(
                 transport = get(),
@@ -381,29 +381,7 @@ class AppModule(val app: Application) : InjektModule {
                 syncPreferences = get(),
                 protoBuf = get(),
                 legacyBackupImporter = { legacyBytes, syncSettings ->
-                    val tempFile = java.io.File(app.cacheDir, "drive_v2_legacy_bootstrap.proto.gz")
-                    try {
-                        tempFile.writeBytes(legacyBytes)
-                        val restoreOptions = eu.kanade.tachiyomi.data.backup.restore.RestoreOptions(
-                            libraryEntries = syncSettings.libraryEntries,
-                            categories = syncSettings.categories,
-                            appSettings = syncSettings.appSettings,
-                            extensionStores = syncSettings.extensionStores,
-                            sourceSettings = syncSettings.sourceSettings,
-                            savedSearchesFeeds = syncSettings.savedSearchesFeeds,
-                            novels = syncSettings.novels,
-                            sourceNovelLibrary = syncSettings.sourceNovelLibrary,
-                            history = syncSettings.history,
-                            animeEntries = syncSettings.animeEntries,
-                        )
-                        eu.kanade.tachiyomi.data.backup.restore.BackupRestorer(
-                            context = app,
-                            notifier = eu.kanade.tachiyomi.data.backup.BackupNotifier(app),
-                            isSync = true,
-                        ).restore(android.net.Uri.fromFile(tempFile), restoreOptions)
-                    } finally {
-                        tempFile.delete()
-                    }
+                    eu.kanade.tachiyomi.data.sync.SyncManager(app).importLegacyDriveBackup(legacyBytes, syncSettings)
                 },
             )
         }

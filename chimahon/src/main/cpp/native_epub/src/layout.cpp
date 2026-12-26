@@ -211,8 +211,11 @@ std::vector<Cluster> build_clusters_text(const std::string& text,const std::vect
     Cluster c;
     c.begin=a;c.end=b;c.src_begin=source[a];c.src_end=source[b];
     c.text=text.substr(a,b-a);
-    c.space=whitespace(c.text)||ideographic_space(c.text);
-    c.overhang_space=c.space||space_separator(first_codepoint(c.text));
+    // CSS Text 3 §4.1.1: U+3000 (ideographic space) is non-collapsible and
+    // must be preserved at paragraph start (standard Japanese indentation).
+    const bool is_ideographic_sp=ideographic_space(c.text);
+    c.space=whitespace(c.text);
+    c.overhang_space=c.space||is_ideographic_sp||space_separator(first_codepoint(c.text));
     {
       const std::uint32_t cp=first_codepoint(c.text);
       const bool hangul=(cp>=0x1100&&cp<=0x11ff)||(cp>=0x3130&&cp<=0x318f)||
@@ -226,6 +229,7 @@ std::vector<Cluster> build_clusters_text(const std::string& text,const std::vect
       c.advance+=std::abs(direction==text::Direction::Vertical?glyphs[k].y_advance:glyphs[k].x_advance);
       c.glyphs.push_back(glyphs[k]);
     }
+    if(is_ideographic_sp&&c.advance<=0)c.advance=size;
     if(c.space&&c.advance<=0)c.advance=space;
     if(c.text=="\t")c.advance=size;
     c.advance+=c.space?word_spacing:letter_spacing;
@@ -520,6 +524,14 @@ double next_space_advance(const Node& n,double size,const Flow& flow,const FontL
   return 0;
 }
 
+// Vertical ruby (CSS Ruby 1 §4.4, ruby-position: over = right of the base in
+// vertical-rl): the 0.5em annotation occupies the leading between adjacent
+// columns (line-height - 1em). The column only widens by the part that does
+// not fit, so line-height >= 1.5 keeps the WebView column pitch unchanged.
+double vertical_ruby_extra(double size,double line){
+  return std::max(0.0,size*0.5-(line-size));
+}
+
 std::size_t ruby_base_at(const LayoutResult& out,std::size_t first,double pos){
   for(std::size_t i=first;i<out.fragments.size();++i){
     const auto& f=out.fragments[i];
@@ -553,7 +565,12 @@ void shaped_ruby(const Node& n,LayoutResult& out,double w,double h,Flow& flow,
       if(horizontal){
         const auto am=face_for(flow,lookup,size*0.5,bold,italic).metrics();
         extra=am.ascent+am.descent+size*0.08;
-      }else extra=size*0.8;
+      }else{
+        // CSS Ruby 1 §4.4: annotations sit in the leading between columns and
+        // only widen the line box by what does not fit there.
+        const double base_line=flow.line_mult>0?flow.line_mult*size:std::max<double>(face_for(flow,lookup,size,bold,italic).metrics().line_height,size*1.15);
+        extra=vertical_ruby_extra(size,base_line);
+      }
       flow.extra=extra;
     }
   }
@@ -861,7 +878,7 @@ void shaped_visit(const Node& n,LayoutResult& out,double w,double h,Flow& flow,
       content_line=line;
       if(flow.ruby_nodes?flow.ruby_nodes->count(&n)>0:contains_ruby(n)){
         if(horizontal){const auto am=face_for(flow,lookup,size*0.5,bold,italic).metrics();flow.extra=am.ascent+am.descent+size*0.08;}
-        else flow.extra=size*0.8;
+        else flow.extra=vertical_ruby_extra(size,line);
       }else flow.extra=0;
       const double avail_l=flow.container_inline;
       const double avail_r=flow.inline_limit>0?flow.inline_limit:(flow.container_inline_end>0?flow.container_inline_end:w);
@@ -1072,7 +1089,31 @@ void shaped_visit(const Node& n,LayoutResult& out,double w,double h,Flow& flow,
       const double max_h=resolve(st.max_height,st.max_height_percent,base_h);
       if(max_w>0&&target_w>max_w){target_h*=max_w/target_w;target_w=max_w;}
       if(max_h>0&&target_h>max_h){target_w*=max_h/target_h;target_h=max_h;}
-      if(st.display_mode==4&&!flow.rtl_line){
+      const bool rl=mode==WritingMode::vertical_rl;
+      // Atomic inline in vertical text (CSS Writing Modes 4 §4.2): centered on
+      // the central baseline; an image wider than the column widens it away
+      // from the previous column (rl: leftward), never over earlier text.
+      auto place_in_column=[&](double text_colw,double limit_y,bool is_inline){
+        const double column_w=std::max(target_w,text_colw);
+        double col_right=flow.x+text_colw;
+        if(flow.y>flow.line_start_y&&flow.y+target_h>limit_y+1e-6){
+          flow.y=flow.line_start_y;
+          flow.x+=rl?-column_w:column_w;
+          col_right=flow.x+column_w;
+          flow.cur_column_width=0;flow.cur_line_height=0;
+        }
+        const double ix=rl?col_right-(column_w+target_w)*0.5:flow.x+(column_w-target_w)*0.5;
+        out.images.push_back({{ix,flow.y,target_w,target_h},resource,link,flow.block,is_inline});
+        flow.y+=target_h;
+        flow.cur_column_width=std::max(flow.cur_column_width,column_w);
+        flow.cur_line_height=std::max(flow.cur_line_height,column_w);
+        flow.last_line=std::max(flow.last_line,column_w);
+        flow.line_has_content=true;
+      };
+      // A vertical inline-block wider than half the page cannot share a page
+      // with text columns; lay it out as a block (CSS 2.1 §9.2.1 block box).
+      const bool large_vertical_fit=!horizontal&&base_w>0&&target_w>=base_w*0.5;
+      if(st.display_mode==4&&!flow.rtl_line&&!large_vertical_fit){
         // display:inline-block images (.fit illustrations) flow inline: they
         // occupy space in the current line/column instead of becoming a
         // page-centered block that tears the surrounding text apart.
@@ -1094,15 +1135,7 @@ void shaped_visit(const Node& n,LayoutResult& out,double w,double h,Flow& flow,
         if(target_h>limit_y&&limit_y>0){target_w*=limit_y/target_h;target_h=limit_y;}
         const double text_colw=flow.cur_column_width>0?flow.cur_column_width
           :std::max(flow.line_mult*size,size*1.2)+flow.extra;
-        const double column_w=std::max(target_w,text_colw);
-        if(flow.y>flow.line_start_y&&flow.y+target_h>limit_y+1e-6){
-          flow.y=flow.line_start_y;
-          flow.x+=mode==WritingMode::vertical_rl?-column_w:column_w;
-        }
-        const double ix=flow.x+(text_colw-target_w)*0.5;
-        out.images.push_back({{ix,flow.y,target_w,target_h},resource,link,flow.block,true});
-        flow.y+=target_h;
-        flow.line_has_content=true;
+        place_in_column(text_colw,limit_y,true);
         return;
       }
       if(inline_image&&st.display_mode!=2&&
@@ -1178,25 +1211,34 @@ void shaped_visit(const Node& n,LayoutResult& out,double w,double h,Flow& flow,
           // the top of the current column and text continues below it in the
           // same column. Treating it as a full-page block pushed the rest of
           // the chapter off the left edge of the page.
-          const double column_w=std::max(target_w,size*1.5);
-          if(flow.y>0&&flow.y+target_h>base_h+1e-6){
-            flow.y=flow.line_start_y;
-            flow.x+=mode==WritingMode::vertical_rl?-column_w:column_w;
-          }
-          const double ix=flow.x+(column_w-target_w)*0.5;
-          out.images.push_back({{ix,flow.y,target_w,target_h},resource,link,flow.block});
-          flow.y+=target_h;
-          flow.line_has_content=true;
+          place_in_column(std::max(flow.cur_column_width,size*1.5),base_h,false);
           return;
         }
-        if(flow.y>0){flow.x-=base_w;flow.y=0;}
-        if(flow.x<=0)flow.x=w-size*1.2;
-        const double page_index=base_w>0?std::floor((w-flow.x)/base_w):0.0;
-        const double page_right=std::max(base_w,w-page_index*base_w);
-        const double image_x=page_right-base_w;
-        out.images.push_back({{image_x+(base_w-target_w)*0.5,(base_h-target_h)*0.5,target_w,target_h},resource,link,flow.block});
-        flow.x=image_x;
-        flow.y=0;
+        // Block-level image in vertical flow: a block box stacked after the
+        // current column in the block direction (rl: right to left), centered
+        // on the inline axis. Pagination (fragment.cpp, break-inside: avoid)
+        // moves it to the next page when it does not fit beside the text.
+        const double text_colw=(flow.line_mult>0?flow.line_mult*size:size*1.2)+flow.extra;
+        const double draw_y=std::max(0.0,(base_h-target_h)*0.5);
+        if(rl){
+          // Column box: [flow.x, flow.x+width]; an open column ends at flow.x,
+          // a fresh block's first column has not been filled yet.
+          const double right=flow.line_has_content?flow.x:flow.x+text_colw;
+          out.images.push_back({{right-target_w,draw_y,target_w,target_h},resource,link,flow.block});
+          // The next block advances by its own column width from here, so its
+          // first column ends exactly at the image's left edge.
+          flow.x=right-target_w;
+          flow.line_has_content=true;
+        }else{
+          const double left=flow.line_has_content?flow.x+std::max(flow.cur_column_width,text_colw):flow.x;
+          out.images.push_back({{left,draw_y,target_w,target_h},resource,link,flow.block});
+          flow.x=left+target_w;
+          flow.line_has_content=false;
+        }
+        flow.y=flow.line_start_y;
+        flow.cur_column_width=0;flow.cur_line_height=0;
+        flow.last_line=0;
+        return;
       }
       flow.line_has_content=false;
       return;

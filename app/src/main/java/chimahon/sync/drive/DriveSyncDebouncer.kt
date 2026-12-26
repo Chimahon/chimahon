@@ -34,6 +34,7 @@ class DriveSyncDebouncer(
 ) {
     private val lock = Any()
     private var pendingTimerJob: Job? = null
+    private var inFlightCount = 0
     private var observerStarted = false
 
     fun scheduleSync(immediate: Boolean = false, delayMs: Long = debounceMs) {
@@ -45,12 +46,18 @@ class DriveSyncDebouncer(
             pendingTimerJob?.cancel()
             pendingTimerJob = scope.launch {
                 if (!immediate && delayMs > 0L) delay(delayMs)
-                synchronized(lock) { pendingTimerJob = null }
+                val selfJob = kotlin.coroutines.coroutineContext[Job]
+                synchronized(lock) {
+                    if (pendingTimerJob === selfJob) pendingTimerJob = null
+                    inFlightCount++
+                }
                 withContext(NonCancellable) {
                     try {
                         engine.sync()
                     } catch (e: Exception) {
                         logcat(LogPriority.ERROR, e) { "Debounced Google Drive sync failed: ${e.message}" }
+                    } finally {
+                        synchronized(lock) { inFlightCount = (inFlightCount - 1).coerceAtLeast(0) }
                     }
                 }
             }
@@ -58,19 +65,19 @@ class DriveSyncDebouncer(
     }
 
     /**
-     * Immediately hands off any pending debounced sync to WorkManager when the app moves to
-     * background so Android guarantees completion even if the process is frozen/suspended.
+     * Immediately hands off any pending or in-flight debounced sync to WorkManager when the
+     * app moves to background so Android guarantees completion even if the process is frozen.
      */
     fun flushPendingToBackground(context: android.content.Context) {
-        val hadPending = synchronized(lock) {
+        val shouldHandOff = synchronized(lock) {
             val active = pendingTimerJob?.isActive == true
             if (active) {
                 pendingTimerJob?.cancel()
                 pendingTimerJob = null
             }
-            active
+            active || inFlightCount > 0
         }
-        if (hadPending) {
+        if (shouldHandOff) {
             eu.kanade.tachiyomi.data.sync.SyncDataJob.startNow(context, manual = false)
         }
     }
@@ -118,22 +125,28 @@ class DriveSyncDebouncer(
 
         private val MAIN_LIBRARY_ENTITY_TYPES = setOf(
             "manga",
+            "manga_category",
+            "manga_categories_link",
+            "manga_category_order",
             "novel",
-            "novel_highlight",
-            "category",
             "novel_category",
+            "novel_categories_link",
+            "novel_category_order",
+            "novel_highlight",
             "manga_track",
             "merged_manga",
-            "excluded_scanlators",
+            "manga_excluded_scanlators",
             "flat_metadata",
         )
 
         private val ANIME_LIBRARY_ENTITY_TYPES = setOf(
             "anime",
             "anime_category",
+            "anime_categories_link",
+            "anime_category_order",
             "anime_track",
             "merged_anime",
-            "excluded_anime_scanlators",
+            "anime_excluded_scanlators",
         )
     }
 }

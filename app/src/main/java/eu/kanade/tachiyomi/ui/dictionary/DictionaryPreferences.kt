@@ -350,6 +350,7 @@ class DictionaryPreferences(
     // Word Audio Preferences (Implementing WordAudioPreferences interface)
     // -------------------------------------------------------------------------
 
+    override fun wordAudioLanguage() = profileStore.getActiveProfile().languageCode
     override fun wordAudioEnabled() = preferenceStore.getBoolean("pref_word_audio_enabled", true)
     override fun wordAudioAutoplay() = preferenceStore.getBoolean("pref_word_audio_autoplay", false)
     

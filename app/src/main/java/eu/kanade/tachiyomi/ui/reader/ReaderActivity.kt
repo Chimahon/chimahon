@@ -1739,7 +1739,8 @@ class ReaderActivity : BaseActivity() {
 
     private fun setDoublePageMode(viewer: PagerViewer) {
         val currentOrientation = resources.configuration.orientation
-        viewer.config.doublePages = currentOrientation == Configuration.ORIENTATION_LANDSCAPE
+        viewer.config.doublePages = currentOrientation == Configuration.ORIENTATION_LANDSCAPE &&
+            !readerPreferences.dualPageSplitPaged().get()
         viewModel.setDoublePages(viewer.config.doublePages)
     }
 
@@ -2609,7 +2610,15 @@ class ReaderActivity : BaseActivity() {
     ) = runOnUiThread {
         val state = viewModel.state.value
         val mediaInfo = if (state.manga != null && state.currentChapter != null) {
-            chimahon.MediaInfo(mangaTitle = state.manga!!.title, chapterName = state.currentChapter!!.chapter.name)
+            val chapter = sourcePage?.chapter ?: state.currentChapter!!
+            val count = chapter.pages?.size?.takeIf { it > 0 }
+            chimahon.MediaInfo(
+                mangaTitle = state.manga!!.title,
+                chapterName = chapter.chapter.name,
+                page = sourcePage?.number,
+                pageCount = count,
+                progress = if (count != null && sourcePage != null) sourcePage.number.toDouble() / count else null,
+            )
         } else null
         chimahon.diagnostics.LookupProfiler.mark(profilingId, "host.popup.publish")
         ocrPopupState = OcrPopupState(

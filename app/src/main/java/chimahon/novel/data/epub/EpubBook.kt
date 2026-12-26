@@ -87,12 +87,22 @@ data class EpubBook(
             return 0
         }
 
+        // Virtual/web-source books have no local package files; unloaded chapters
+        // contribute 0 without opening a non-existent ZIP and throwing per spine item.
+        if (extractedDir == null && zipPath.isBlank()) {
+            return 0
+        }
+
         return try {
-            val content = EpubParser().parseChapter(this, index) ?: return 0
+            val content = EpubParser().parseChapter(this, index) ?: run {
+                chapterLengthCache[index] = 0
+                return 0
+            }
             val charCount = countCharacters(content)
             chapterLengthCache[index] = charCount
             charCount
         } catch(e: Exception) {
+            chapterLengthCache[index] = 0
             0
         }
     }

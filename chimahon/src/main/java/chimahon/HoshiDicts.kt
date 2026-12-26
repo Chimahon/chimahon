@@ -54,6 +54,9 @@ data class Cloze(
 data class MediaInfo(
     val mangaTitle: String,
     val chapterName: String,
+    val page: Int? = null,
+    val pageCount: Int? = null,
+    val progress: Double? = null,
 )
 
 data class TermResult(

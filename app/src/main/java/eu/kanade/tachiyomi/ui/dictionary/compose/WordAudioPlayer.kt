@@ -28,9 +28,11 @@ object WordAudioPlayer {
 
     private val service: WordAudioService by Injekt.injectLazy()
 
+    fun availableSources() = service.getEnabledSources()
+
     /** Look up the first available audio URL for [term]/[reading] (suspend). */
-    suspend fun findAudio(term: String, reading: String): String? =
-        runCatching { service.findWordAudio(term, reading).firstOrNull()?.url }.getOrNull()
+    suspend fun findAudio(term: String, reading: String, sourceId: String? = null): String? =
+        runCatching { service.findWordAudio(term, reading, sourceId).firstOrNull()?.url }.getOrNull()
 
     /** Play a resolved audio [url]; handles `chimahon-local://` file descriptors. */
     fun playUrl(url: String) {

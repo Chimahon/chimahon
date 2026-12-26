@@ -714,7 +714,8 @@ Java_chimahon_nativeepub_NativeEpub_openDocument(JNIEnv* env, jclass, jlong hand
                                             jfloat font_scale, jfloat line_height,
                                             jint text_color, jint background_color,
                                             jstring vertical_override, jboolean hide_furigana,
-                                            jstring sanitized_sheets, jstring base_css) {
+                                            jstring sanitized_sheets, jstring base_css,
+                                            jboolean continuous) {
   try {
     auto* book_handle = from_handle(handle);
     const auto& spine_items = book_handle->book->spine();
@@ -933,8 +934,11 @@ Java_chimahon_nativeepub_NativeEpub_openDocument(JNIEnv* env, jclass, jlong hand
                                               doc->width, doc->height,
                                               font_scale, to_rgba(text_color), false,
                                               doc->family_lookup);
-    doc->page_layouts = epub::fragment_pages(std::move(doc->layout), doc->vertical, doc->vertical_rtl,
-                                             doc->width, doc->height);
+    doc->page_layouts = continuous
+        ? epub::tile_continuous(std::move(doc->layout), doc->vertical, doc->vertical_rtl,
+                                doc->width, doc->height)
+        : epub::fragment_pages(std::move(doc->layout), doc->vertical, doc->vertical_rtl,
+                               doc->width, doc->height);
     doc->pages = int(doc->page_layouts.size());
     doc->page_first_anchor.assign(std::size_t(doc->pages), -1);
     doc->page_min_source.assign(std::size_t(doc->pages), std::numeric_limits<int>::max());
@@ -1638,8 +1642,8 @@ Java_chimahon_nativeepub_NativeEpub_renderPageInto(JNIEnv* env, jclass, jlong ha
     const auto copy_ms = std::chrono::duration_cast<std::chrono::milliseconds>(finished - drawn).count();
     __android_log_print(
         ANDROID_LOG_DEBUG, "NativeEpub",
-        "native page %d: %zu fragments, %zu glyphs, %zu masks, draw=%lldms copy=%lldms",
-        int(page), slice.fragments.size(), glyph_count,
+        "native page %d: %zu fragments, %zu images, %zu glyphs, %zu masks, draw=%lldms copy=%lldms",
+        int(page), slice.fragments.size(), slice.images.size(), glyph_count,
         doc->fonts ? doc->fonts->maskCount() : 0,
         static_cast<long long>(draw_ms), static_cast<long long>(copy_ms));
     return jint(canvas.rgba.size());
