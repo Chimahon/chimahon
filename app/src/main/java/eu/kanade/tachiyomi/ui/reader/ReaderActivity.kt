@@ -1720,7 +1720,8 @@ class ReaderActivity : BaseActivity() {
 
     private fun setDoublePageMode(viewer: PagerViewer) {
         val currentOrientation = resources.configuration.orientation
-        viewer.config.doublePages = currentOrientation == Configuration.ORIENTATION_LANDSCAPE
+        viewer.config.doublePages = currentOrientation == Configuration.ORIENTATION_LANDSCAPE &&
+            !readerPreferences.dualPageSplitPaged().get()
         viewModel.setDoublePages(viewer.config.doublePages)
     }
 
