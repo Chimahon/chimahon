@@ -2,6 +2,7 @@ package chimahon.novel.data
 
 import android.content.Context
 import android.graphics.Color
+import android.net.Uri
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -10,8 +11,12 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 
 val Context.novelReaderDataStore: DataStore<Preferences> by preferencesDataStore(name = "novel_reader_settings")
 
@@ -123,6 +128,81 @@ class NovelReaderSettings(private val context: Context, private val namespace: S
         prefs[keys.SYSTEM_LIGHT_SEPIA] ?: false
     }
 
+
+    val wallpaper = dataStore.data.map { prefs ->
+        ReaderWallpaperStore.uriFor(context, prefs[keys.WALLPAPER])
+    }
+    val wallpaperOpacity = dataStore.data.map { prefs ->
+        (prefs[keys.WALLPAPER_OPACITY] ?: 30).coerceIn(0, 100)
+    }
+
+    suspend fun importWallpaper(uri: Uri): WallpaperImportResult {
+        val result = ReaderWallpaperStore.import(context, namespace, uri)
+        if (result !is WallpaperImportResult.Success) return result
+        var previous: String? = null
+        var stored = false
+        var cancellation: CancellationException? = null
+        try {
+            dataStore.edit { prefs ->
+                previous = prefs[keys.WALLPAPER]
+                prefs[keys.WALLPAPER] = result.fileName
+            }
+            stored = true
+        } catch (e: CancellationException) {
+            cancellation = e
+        } catch (_: Exception) {
+            // The edit itself may have committed before the failure surfaced;
+            // reconcile against the stored value before deleting anything.
+        }
+        withContext(NonCancellable) {
+            if (!stored) {
+                val current = runCatching { dataStore.data.first()[keys.WALLPAPER] }
+                if (current.isSuccess) {
+                    stored = current.getOrNull() == result.fileName
+                    if (!stored) ReaderWallpaperStore.delete(context, result.fileName)
+                }
+            }
+            if (stored && !previous.isNullOrBlank() && previous != result.fileName) {
+                ReaderWallpaperStore.delete(context, previous)
+            }
+        }
+        cancellation?.let { throw it }
+        return if (stored) result else WallpaperImportResult.Failed
+    }
+
+    suspend fun removeWallpaper() {
+        var previous: String? = null
+        var removed = false
+        var failure: Exception? = null
+        var cancellation: CancellationException? = null
+        try {
+            dataStore.edit { prefs ->
+                previous = prefs[keys.WALLPAPER]
+                prefs.remove(keys.WALLPAPER)
+            }
+            removed = true
+        } catch (e: CancellationException) {
+            cancellation = e
+        } catch (e: Exception) {
+            // Check whether the edit still committed before cleaning up.
+            failure = e
+        }
+        withContext(NonCancellable) {
+            if (!removed) {
+                val current = runCatching { dataStore.data.first()[keys.WALLPAPER] }
+                removed = current.isSuccess && current.getOrNull() == null
+            }
+            if (removed && !previous.isNullOrBlank()) {
+                ReaderWallpaperStore.delete(context, previous)
+            }
+        }
+        cancellation?.let { throw it }
+        if (!removed) throw failure ?: IllegalStateException("Failed to remove wallpaper")
+    }
+
+    suspend fun setWallpaperOpacity(percent: Int) {
+        dataStore.edit { it[keys.WALLPAPER_OPACITY] = percent.coerceIn(0, 100) }
+    }
 
     val customBackgroundColor: Flow<Int> = dataStore.data.map { prefs ->
         prefs[keys.CUSTOM_BACKGROUND_COLOR] ?: 0xFFF2E2C9.toInt()
@@ -603,6 +683,8 @@ class NovelReaderSettings(private val context: Context, private val namespace: S
     private inner class PreferencesKeys {
         val THEME = stringKey("theme")
         val SYSTEM_LIGHT_SEPIA = booleanKey("system_light_sepia")
+        val WALLPAPER = stringKey("reader_wallpaper")
+        val WALLPAPER_OPACITY = intKey("reader_wallpaper_opacity")
         val CUSTOM_BACKGROUND_COLOR = intKey("custom_background_color")
         val CUSTOM_TEXT_COLOR = intKey("custom_text_color")
         val customThemes = stringKey("custom_themes")

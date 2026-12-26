@@ -933,7 +933,7 @@ Java_chimahon_nativeepub_NativeEpub_openDocument(JNIEnv* env, jclass, jlong hand
                                               doc->resolve, doc->image_size,
                                               doc->width, doc->height,
                                               font_scale, to_rgba(text_color), false,
-                                              doc->family_lookup);
+                                              doc->family_lookup, true);
     doc->page_layouts = continuous
         ? epub::tile_continuous(std::move(doc->layout), doc->vertical, doc->vertical_rtl,
                                 doc->width, doc->height)

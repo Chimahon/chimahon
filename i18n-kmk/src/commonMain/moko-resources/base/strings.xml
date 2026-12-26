@@ -363,6 +363,15 @@
     <string name="novel_theme_text">Text</string>
     <string name="novel_theme_hex">Hex</string>
     <string name="novel_theme_sample_text">Sample reader text</string>
+    <string name="novel_wallpaper_choose">Choose background image</string>
+    <string name="novel_wallpaper_change">Change background image</string>
+    <string name="novel_wallpaper_remove">Remove</string>
+    <string name="novel_wallpaper_opacity">Image opacity · %1$d%%</string>
+    <string name="novel_wallpaper_remove_failed">Couldn\'t remove the background image</string>
+    <string name="novel_wallpaper_import_failed">Couldn\'t save that image</string>
+    <string name="novel_wallpaper_too_large">That image is too large to use as a background</string>
+    <string name="novel_wallpaper_invalid">That file isn\'t a supported image</string>
+    <string name="novel_wallpaper_load_failed">Couldn\'t load the saved background image</string>
     <string name="novel_system_uses_sepia">System uses Sepia</string>
     <string name="novel_typography">Typography</string>
     <string name="novel_font_family">Font Family</string>

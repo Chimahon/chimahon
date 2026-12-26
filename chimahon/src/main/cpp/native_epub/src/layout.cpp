@@ -273,7 +273,7 @@ struct FloatRect {
   double left_edge{}, right_edge{}, top{}, bottom{};
 };
 
-struct Flow { double x{},y{}; bool paragraph_seen{}, clipped{}; double last_line{}, extra{}, line_mult{}, last_space{}; double page_w{},page_h{}; double font_scale{1.0}; std::uint32_t text_color{}; bool snap_pages{}; int block{}; double prev_block_end_margin{}; double inline_limit{}; double line_start_x{}, line_start_y{};
+struct Flow { double x{},y{}; bool paragraph_seen{}, clipped{}; double last_line{}, extra{}, line_mult{}, last_space{}; double page_w{},page_h{}; double font_scale{1.0}; std::uint32_t text_color{}; bool has_text_color{}; bool snap_pages{}; int block{}; double prev_block_end_margin{}; double inline_limit{}; double line_start_x{}, line_start_y{};
   // Tallest inline box / ascent on the current line or column. Mixed-size
   // inline content (drop caps, big numerals) shares one line box, so later
   // text nodes must not shrink it back to their own size.
@@ -576,7 +576,7 @@ void shaped_ruby(const Node& n,LayoutResult& out,double w,double h,Flow& flow,
   }
   const auto ruby_style=style_of(n);
   const auto& ts=ruby_style;
-  color=(flow.text_color&&!ruby_style.color_set)?flow.text_color:ruby_style.color;bold=ruby_style.font_weight>=600;italic=ruby_style.italic;
+  color=(flow.has_text_color&&!ruby_style.color_set)?flow.text_color:ruby_style.color;bold=ruby_style.font_weight>=600;italic=ruby_style.italic;
   const bool overhang=ruby_style.ruby_overhang_spaces;
   const int ruby_align=ruby_style.ruby_align;
   const double left_space=overhang?flow.last_space:0;
@@ -768,7 +768,7 @@ void shaped_visit(const Node& n,LayoutResult& out,double w,double h,Flow& flow,
       flow.font_family=st.font_family;
     }
     mode=st.writing;size=std::max(1.0,st.font_size*flow.font_scale);
-    color=(flow.text_color&&!st.color_set)?flow.text_color:st.color;
+    color=(flow.has_text_color&&!st.color_set)?flow.text_color:st.color;
     bold=st.font_weight>=600;italic=st.italic;
     if(n.tag=="a"){
       const auto href=n.attr("href");
@@ -1800,11 +1800,11 @@ LayoutResult layout_shaped_document(const Node& root,double width,double height,
                                     const ResourceResolver& resolve_resource,const ImageSizeLookup& image_size,
                                     double page_width,double page_height,
                                     double font_scale,std::uint32_t text_color,bool snap_pages,
-                                    const FamilyFontLookup& font_for_family){
+                                    const FamilyFontLookup& font_for_family,bool has_text_color){
   clear_style_cache();
   LayoutResult r;if(width<=0||height<=0)throw std::invalid_argument("viewport dimensions must be positive");
   Flow flow{};flow.page_w=page_width>0?page_width:width;flow.page_h=page_height>0?page_height:height;
-  flow.font_scale=font_scale>0?font_scale:1.0;flow.text_color=text_color;flow.snap_pages=snap_pages;
+  flow.font_scale=font_scale>0?font_scale:1.0;flow.text_color=text_color;flow.has_text_color=has_text_color;flow.snap_pages=snap_pages;
   flow.family_lookup=font_for_family?&font_for_family:nullptr;
   {
     // One post-order pass marking every node whose subtree contains <ruby>.
