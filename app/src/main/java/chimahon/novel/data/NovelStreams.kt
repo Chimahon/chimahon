@@ -6,17 +6,44 @@ import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.EOFException
 import java.io.InputStream
+import java.io.OutputStream
+import java.security.MessageDigest
+
+private inline fun InputStream.forEachChunk(checkActive: () -> Unit, consume: (ByteArray, Int) -> Unit) {
+    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+    while (true) {
+        checkActive()
+        val count = read(buffer)
+        if (count < 0) return
+        consume(buffer, count)
+    }
+}
 
 internal suspend fun InputStream.readLimited(limit: Int, overflowMessage: String): ByteArray {
     val output = ByteArrayOutputStream()
-    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-    while (true) {
-        currentCoroutineContext().ensureActive()
-        val count = read(buffer)
-        if (count < 0) return output.toByteArray()
+    val job = currentCoroutineContext()
+    forEachChunk({ job.ensureActive() }) { buffer, count ->
         require(count <= limit - output.size()) { overflowMessage }
         output.write(buffer, 0, count)
     }
+    return output.toByteArray()
+}
+
+/** Hash the exact bytes staged for publication. Recovery checks the same digest before deletion. */
+internal fun InputStream.audioDigest(
+    output: OutputStream? = null,
+    limit: Long = Long.MAX_VALUE,
+    checkActive: () -> Unit = {},
+): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    var size = 0L
+    forEachChunk(checkActive) { buffer, count ->
+        size += count
+        require(size <= limit) { "Subtitle file exceeds 4 MiB" }
+        digest.update(buffer, 0, count)
+        output?.write(buffer, 0, count)
+    }
+    return digest.digest().joinToString("") { "%02x".format(it) }
 }
 
 /** Compares across provider-specific read sizes without loading a whole recording into memory. */

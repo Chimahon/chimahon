@@ -56,6 +56,15 @@ class AudioFilesTest {
     }
 
     @Test
+    fun `rediscovering an edition resumes it but a new selection resets playback`() {
+        val saved = AudioState("audio", "sub", "book.mp3", "book.srt", lineIndex = 12, positionMs = 45_000)
+        val moved = saved.copy(audioUri = "moved")
+        saved.withRecording(moved, selected = null, lastIndex = 14) shouldBe moved
+        saved.withRecording(moved, selected = moved, lastIndex = 14) shouldBe moved.copy(lineIndex = 0, positionMs = null)
+        saved.withRecording(moved, selected = saved, lastIndex = 10) shouldBe moved.copy(lineIndex = 10)
+    }
+
+    @Test
     fun `options saved before first playback survive a new default and a discovered selection`(@TempDir dir: File): Unit = runBlocking {
         val context = mockk<Context>()
         every { context.applicationContext } returns context
@@ -107,7 +116,7 @@ class AudioFilesTest {
         controller.changeFiles()
         val replacement = mockk<Uri>(relaxed = true)
         every { replacement.toString() } returns "content://replacement"
-        controller.setSrt(replacement, "replacement.srt")
+        controller.setFile(true, replacement, "replacement.srt")
         controller.draft?.srtUri shouldBe "content://replacement"
         controller.cancelChanges()
         controller.release()
@@ -125,14 +134,14 @@ class AudioFilesTest {
         val controller = AudioController(context, "book", isLocalBook = true, scope = this)
         controller.checkFiles()
         controller.changeFiles()
-        controller.removeFile(subtitle = false)
+        controller.setFile(subtitle = false, uri = null, name = null)
         controller.draft?.srtUri shouldBe saved.srtUri
         controller.cancelChanges()
         controller.state shouldBe saved
         controller.changeFiles()
-        controller.removeFile(subtitle = true)
+        controller.setFile(subtitle = true, uri = null, name = null)
         controller.draft?.audioUri shouldBe saved.audioUri
-        controller.removeFile(subtitle = false)
+        controller.setFile(subtitle = false, uri = null, name = null)
         controller.applyFiles()
         controller.release()
 

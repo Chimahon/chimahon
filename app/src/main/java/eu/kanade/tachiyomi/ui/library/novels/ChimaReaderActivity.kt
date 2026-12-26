@@ -8,7 +8,6 @@ import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.Log
-import android.webkit.WebView
 import chimahon.novel.data.BookStorage
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
@@ -23,7 +22,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -71,7 +69,6 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.core.common.util.system.UrlUtils
 import tachiyomi.i18n.MR
@@ -82,9 +79,7 @@ import uy.kohesive.injekt.injectLazy
 import java.io.File
 
 /**
- * App-side subclass of [NovelReaderActivity] that wires text-selection events
- * from the EPUB reader WebView into the [OcrLookupPopup] â€” no screenshot needed,
- * no OCR bitmap involved: just a plain text selection â†’ dictionary lookup.
+ * Opens dictionary lookups for native reader selections and image OCR results.
  *
  * [NovelReaderActivity.activityClass] is pointed at this class from [AppModule]
  * so that `NovelReaderActivity.launch()` calls automatically land here.
@@ -233,47 +228,6 @@ class ChimaReaderActivity : NovelReaderActivity() {
         return chimahon.ocr.shouldScanWholeWord(profile.scanResolution, profile.languageCode)
     }
 
-    private fun showLookupAtSelection(json: String) {
-        pendingLookupRects.clear()
-        var minX = Double.MAX_VALUE
-        var minY = Double.MAX_VALUE
-        var maxR = Double.MIN_VALUE
-        var maxB = Double.MIN_VALUE
-        try {
-            val arr = JSONArray(json)
-            for (i in 0 until arr.length()) {
-                val obj = arr.getJSONObject(i)
-                val x = obj.getDouble("x")
-                val y = obj.getDouble("y")
-                val w = obj.getDouble("width")
-                val h = obj.getDouble("height")
-                pendingLookupRects.add(SelectionRect(x.toFloat(), y.toFloat(), w.toFloat(), h.toFloat()))
-                val r = x + w
-                val b = y + h
-                if (x < minX) minX = x
-                if (y < minY) minY = y
-                if (r > maxR) maxR = r
-                if (b > maxB) maxB = b
-            }
-            if (arr.length() > 0) {
-                lookupState = lookupState?.copy(
-                    anchorX = minX.toFloat(),
-                    anchorY = minY.toFloat(),
-                    anchorWidth = (maxR - minX).toFloat(),
-                    anchorHeight = (maxB - minY).toFloat(),
-                )
-            }
-        } catch (_: Exception) {}
-
-        val elapsed = SystemClock.elapsedRealtime() - lookupStartTime
-        if (elapsed > 0) {
-            Log.i("DictionaryLookup", "rects_ms=$elapsed rects=${pendingLookupRects.size}")
-        }
-
-        popupVisible = true
-        isPopupActive = true
-    }
-
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
         if (isPopupActive && event.action == android.view.KeyEvent.ACTION_DOWN) {
             when (event.keyCode) {
@@ -349,13 +303,6 @@ class ChimaReaderActivity : NovelReaderActivity() {
     private var popupVisible by mutableStateOf(false)
     private var isVerticalWriting = true
 
-    /** Selection rects received from JS for Compose highlight overlay. */
-    private data class SelectionRect(val x: Float, val y: Float, val width: Float, val height: Float)
-    private val selectionRects = mutableStateListOf<SelectionRect>()
-
-    /** Pending rects â€” applied to [selectionRects] only when popup content is ready. */
-    private val pendingLookupRects = mutableStateListOf<SelectionRect>()
-
     private data class LookupState(
         val word: String,
         val sentence: String,
@@ -387,9 +334,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
         val word = lookup.lookupText
         val (profile, termPaths) = getOrRefreshLookupPaths()
         cancelActiveLookup()
-        selectionRects.clear()
         lookupStartTime = SystemClock.elapsedRealtime()
-        pendingLookupRects.clear()
         // Set preliminary state with tap coordinates; refined to exact
         // character position when rects arrive from the reader (match path).
         lookupState = LookupState(
@@ -415,10 +360,18 @@ class ChimaReaderActivity : NovelReaderActivity() {
             if (firstMatched != null && lookup.fromReader && bridge != null) {
                 val offset = word.indexOf(firstMatched).coerceAtLeast(0)
                 bridge.send(
-                    chimahon.novel.ui.reader.ReaderCommand.GetSelectionRects(firstMatched.codePointCount(0, firstMatched.length), offset) { json ->
-                        // The reader can reply after another tap or dismissal. Ignore old coordinates
-                        // so they can't move the next lookup's popup or reopen a dismissed one.
-                        if (lookupGeneration == generation) showLookupAtSelection(json)
+                    chimahon.novel.ui.reader.ReaderCommand.GetSelectionBounds(
+                        firstMatched.codePointCount(0, firstMatched.length), offset,
+                    ) { bounds ->
+                        // A late reply must not reopen a dismissed popup or move the next lookup.
+                        if (lookupGeneration == generation) {
+                            if (bounds != null) lookupState = lookupState?.copy(
+                                anchorX = bounds.left, anchorY = bounds.top,
+                                anchorWidth = bounds.width(), anchorHeight = bounds.height(),
+                            )
+                            popupVisible = true
+                            isPopupActive = true
+                        }
                     },
                 )
             } else if (lookup.fromReader) {
@@ -444,8 +397,6 @@ class ChimaReaderActivity : NovelReaderActivity() {
     override fun onDismissPopupRequested() {
         super.onDismissPopupRequested()
         popupVisible = false
-        selectionRects.clear()
-        pendingLookupRects.clear()
         cancelActiveLookup()
         isPopupActive = false
     }
@@ -456,14 +407,10 @@ class ChimaReaderActivity : NovelReaderActivity() {
         lookupJob = null
     }
 
-    /** Apply pending rects to highlight only when popup content is ready. */
     private fun onPopupContentReady(ready: Boolean) {
-        if (ready && pendingLookupRects.isNotEmpty()) {
-            val elapsed = SystemClock.elapsedRealtime() - lookupStartTime
-            Log.i("DictionaryLookup", "pipeline_ms=$elapsed")
-            selectionRects.clear()
-            selectionRects.addAll(pendingLookupRects)
-            pendingLookupRects.clear()
+        if (ready && lookupStartTime > 0) {
+            Log.i("DictionaryLookup", "pipeline_ms=${SystemClock.elapsedRealtime() - lookupStartTime}")
+            lookupStartTime = 0
         }
     }
 
@@ -476,13 +423,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
     override fun PopupOverlay() {
         val repo = remember { Injekt.get<DictionaryRepository>() }
 
-        BackHandler(enabled = popupVisible) {
-            popupVisible = false
-            selectionRects.clear()
-            pendingLookupRects.clear()
-            cancelActiveLookup()
-            isPopupActive = false
-        }
+        BackHandler(enabled = popupVisible, onBack = ::onDismissPopupRequested)
 
         val mediaInfo = readerViewModel?.let { vm ->
             chimahon.MediaInfo(
@@ -503,13 +444,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
                     lookupString = if (popupVisible) popupState.word else "",
                     fullText = popupState.sentence,
                     charOffset = popupState.sentenceOffset,
-                    onDismiss = {
-                        popupVisible = false
-                        selectionRects.clear()
-                        pendingLookupRects.clear()
-                        cancelActiveLookup()
-                        isPopupActive = false
-                    },
+                    onDismiss = ::onDismissPopupRequested,
                     repository = repo,
                     anchorX = popupState.anchorX,
                     anchorY = popupState.anchorY,
@@ -626,8 +561,6 @@ class ChimaReaderActivity : NovelReaderActivity() {
         super.onDestroy()
         cancelActiveLookup()
         lookupState = null
-        selectionRects.clear()
-        pendingLookupRects.clear()
     }
 
     private suspend fun resolveNovelCoverBytes(): ByteArray? {

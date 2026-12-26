@@ -2,11 +2,11 @@ package chimahon.novel.source
 
 import android.content.Context
 import android.provider.DocumentsContract
+import chimahon.novel.data.audioDigest
 import chimahon.novel.data.sameContent
 import com.hippo.unifile.UniFile
 import java.io.DataInputStream
 import java.io.File
-import java.security.MessageDigest
 import java.util.zip.ZipFile
 
 internal val audioExtensions = setOf("audio", "mp3", "m4b", "m4a", "aac", "ogg", "oga", "opus", "wav", "flac", "mp4", "webm", "amr", "3gp")
@@ -16,10 +16,10 @@ internal fun isAudioOrSubtitleFile(name: String?): Boolean {
     return extension != null && (extension == "srt" || extension in audioExtensions)
 }
 
-private val abandonedCopyName = Regex("""\.chimahon-audio-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.part""")
 private const val STAGING_RETENTION_MS = 24 * 60 * 60 * 1000L
 
 private const val TRANSACTION_ID = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+private val abandonedCopyName = Regex("""\.chimahon-audio-$TRANSACTION_ID\.part""")
 private val backupName = Regex("""\.chimahon-audio-($TRANSACTION_ID)\.(.+)\.backup""")
 private val creationName = Regex("""\.chimahon-audio-($TRANSACTION_ID)\.$TRANSACTION_ID\.new""")
 private val commitName = Regex("""\.chimahon-audio-($TRANSACTION_ID)\.commit""")
@@ -65,16 +65,7 @@ internal fun UniFile.recoverOverwrites(context: Context? = null): List<Pair<Stri
             val targets = named.filter { it.first == target }
             check(targets.size <= 1) { "Multiple files named $target" }
             targets.singleOrNull()?.second?.takeIf { named.none { (name, _) -> name == staging } }?.let { file ->
-                val hash = MessageDigest.getInstance("SHA-256")
-                file.openInputStream().use { input ->
-                    val buffer = ByteArray(64 * 1024)
-                    while (true) {
-                        val size = input.read(buffer)
-                        if (size < 0) break
-                        hash.update(buffer, 0, size)
-                    }
-                }
-                if (hash.digest().joinToString("") { "%02x".format(it) } == digest) {
+                if (file.openInputStream().use { it.audioDigest() } == digest) {
                     check(file.delete()) { "Could not roll back $target" }
                 }
             }

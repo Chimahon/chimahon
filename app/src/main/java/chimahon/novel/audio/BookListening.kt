@@ -3,7 +3,6 @@ package chimahon.novel.audio
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Headphones
@@ -32,10 +31,10 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import chimahon.novel.data.BookMetadata
 import chimahon.novel.ui.reader.ReaderLookup
 import chimahon.novel.ui.reader.ReaderViewModel
+import eu.kanade.tachiyomi.util.system.toast
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.domain.library.service.NovelLibraryPreferences
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.i18n.stringResource
@@ -54,22 +53,22 @@ internal class BookListening private constructor(
     private val audio = AudioController(context, key, local, viewModelScope)
 
     private var entry by mutableStateOf(saved.get<Entry>("entry"))
-    val active get() = entry == Entry.ON || entry == Entry.AUTOMATIC
-
     private var compact by mutableStateOf(saved["compact"] ?: false)
     private var pinned by mutableStateOf(saved["pinned"] ?: true)
-    val barPinned get() = active && pinned
+
+    private fun updateEntry(value: Entry) {
+        entry = value
+        saved["entry"] = value
+    }
 
     private fun changeCompact(value: Boolean) {
         compact = value
         saved["compact"] = value
     }
-    val choosingFiles get() = audio.draft != null
 
-    private fun updateEntry(next: Entry) {
-        entry = next
-        saved["entry"] = next
-    }
+    val active get() = entry == Entry.ON || entry == Entry.AUTOMATIC
+    val barPinned get() = active && pinned
+    val choosingFiles get() = audio.draft != null
 
     fun withAudio(lookup: ReaderLookup): ReaderLookup {
         if (!active || !audio.ready) {
@@ -160,30 +159,22 @@ internal class BookListening private constructor(
                         reader.index == at && audio.lines === source &&
                         audio.activeIndex == previous && audio.mode == mode
 
-                    suspend fun findInChapter(ahead: Boolean): Int? {
+                    for (ahead in listOf(false, true)) {
                         val result = CompletableDeferred<Int?>()
                         reader.bridge.listening.send(ListeningBridge.FindVisibleAudioLine(lines, previous, ahead) { result.complete(it) })
-                        return result.await()
-                    }
-
-                    val visible = findInChapter(false)
-                    if (!canStart(chapter)) return@launch
-                    if (visible != null) {
-                        audio.togglePlay(visible)
-                        return@launch
-                    }
-                    val ahead = findInChapter(true)
-                    if (!canStart(chapter)) return@launch
-                    if (ahead != null) {
-                        audio.revealLine()
-                        audio.togglePlay(ahead)
-                        return@launch
+                        val index = result.await()
+                        if (!canStart(chapter)) return@launch
+                        if (index != null) {
+                            if (ahead) audio.revealLine()
+                            audio.togglePlay(index)
+                            return@launch
+                        }
                     }
 
                     val next = ReaderAudioText(reader).nextVoicedChapter(chapter, lines)
                     if (!canStart(chapter)) return@launch
                     if (next == null) {
-                        Toast.makeText(context, context.stringResource(MR.strings.listening_no_match), Toast.LENGTH_SHORT).show()
+                        context.toast(MR.strings.listening_no_match)
                         return@launch
                     }
                     val (target, index) = next
@@ -207,9 +198,7 @@ internal class BookListening private constructor(
         LaunchedEffect(this) {
             if (entry == null) {
                 val start = audio.shouldStartListening(Injekt.get<NovelLibraryPreferences>().automaticListening().get())
-                if (entry == null) {
-                    updateEntry(if (start) Entry.AUTOMATIC else Entry.OFF)
-                }
+                if (entry == null) updateEntry(if (start) Entry.AUTOMATIC else Entry.OFF)
             }
         }
         LaunchedEffect(this, showHud) { if (showHud) audio.checkFiles() }

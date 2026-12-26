@@ -4,32 +4,27 @@ import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
 import chimahon.novel.data.BookStorage
+import chimahon.novel.data.audioDigest
 import chimahon.novel.data.sameContent
-import chimahon.novel.source.isAudioOrSubtitleFile
+import chimahon.novel.source.LocalNovelFiles
+import chimahon.novel.source.audioExtensions
 import com.hippo.unifile.UniFile
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.io.DataOutputStream
 import java.io.File
 import java.nio.file.Files
-import java.security.MessageDigest
 import java.util.UUID
 
 internal data class AudioConflict(val name: String, val subtitle: Boolean, val uri: Uri, val digest: String)
 
 private suspend fun UniFile.contentDigest(): String {
     val job = currentCoroutineContext()
-    val digest = MessageDigest.getInstance("SHA-256")
-    openInputStream().use { input ->
-        val buffer = ByteArray(64 * 1024)
-        while (true) {
-            job.ensureActive()
-            val count = input.read(buffer)
-            if (count < 0) break
-            digest.update(buffer, 0, count)
-        }
-    }
-    return java.util.Base64.getEncoder().encodeToString(digest.digest())
+    return openInputStream().use { it.audioDigest { job.ensureActive() } }
 }
 
 internal class ConfirmAudioOverwrite(val files: List<AudioConflict>) : Exception()
@@ -46,6 +41,18 @@ private data class CopyTarget(
         val file = existing ?: return null
         if (sameFile != null) return null
         return AudioConflict(checkNotNull(file.name), subtitle, file.uri, file.contentDigest())
+    }
+}
+
+/** Hold the folder lock through validation and rollback, including on cancellation. */
+internal suspend fun withAudioCopy(block: suspend (AudioCopy) -> Unit) {
+    LocalNovelFiles.mutationLock.withLock {
+        val copy = AudioCopy()
+        try {
+            block(copy)
+        } finally {
+            if (copy.created.isNotEmpty()) withContext(NonCancellable + Dispatchers.IO) { copy.finish() }
+        }
     }
 }
 
@@ -114,7 +121,7 @@ internal suspend fun UniFile.copySelection(
             "srt"
         } else {
             original.substringAfterLast('.', "").lowercase()
-                .takeIf { isAudioOrSubtitleFile("file.$it") && it != "srt" } ?: "audio"
+                .takeIf { it in audioExtensions } ?: "audio"
         }
         val documentId = if (DocumentsContract.isDocumentUri(context, uri)) DocumentsContract.getDocumentId(uri) else null
         val same = files.firstOrNull {
@@ -142,24 +149,12 @@ internal suspend fun UniFile.copySelection(
             }
             if (same == true) return { existing }
         }
-        val output = createFile(".chimahon-audio-${java.util.UUID.randomUUID()}.part") ?: error("Could not stage $base.$extension")
+        val output = createFile(".chimahon-audio-${UUID.randomUUID()}.part") ?: error("Could not stage $base.$extension")
         transaction.created += output
-        val digest = MessageDigest.getInstance("SHA-256")
-        context.contentResolver.openInputStream(uri)?.use { input ->
+        val limit = if (subtitle) SrtParser.MAX_BYTES.toLong() else Long.MAX_VALUE
+        val digest = context.contentResolver.openInputStream(uri)?.use { input ->
             output.openOutputStream().use { stream ->
-                val buffer = ByteArray(64 * 1024)
-                var size = 0L
-                while (true) {
-                    job.ensureActive()
-                    val count = input.read(buffer)
-                    if (count < 0) break
-                    if (subtitle) {
-                        size += count
-                        require(size <= SrtParser.MAX_BYTES) { "Subtitle file exceeds 4 MiB" }
-                    }
-                    digest.update(buffer, 0, count)
-                    stream.write(buffer, 0, count)
-                }
+                input.audioDigest(stream, limit) { job.ensureActive() }
             }
         } ?: error("Could not read $base.$extension")
         // Both streams must finish before either new file becomes visible to discovery.
@@ -177,7 +172,7 @@ internal suspend fun UniFile.copySelection(
                 counter++
                 name = "$base ($counter).$extension"
             }
-            transaction.recordCreation(this, name, checkNotNull(output.name), digest.digest().joinToString("") { "%02x".format(it) })
+            transaction.recordCreation(this, name, checkNotNull(output.name), digest)
             if (this.uri.scheme == "file") {
                 val targetFile = File(checkNotNull(this.uri.path), name)
                 Files.move(File(checkNotNull(output.uri.path)).toPath(), targetFile.toPath())

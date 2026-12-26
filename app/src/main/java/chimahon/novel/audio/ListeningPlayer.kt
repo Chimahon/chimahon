@@ -44,13 +44,7 @@ internal class ListeningPlayer(
             media = mp
             mp.setWakeMode(context, android.os.PowerManager.PARTIAL_WAKE_LOCK)
             mp.setAudioAttributes(attributes)
-            context.openRecording(uri).use { source ->
-                if (source.declaredLength < 0) {
-                    mp.setDataSource(source.fileDescriptor)
-                } else {
-                    mp.setDataSource(source.fileDescriptor, source.startOffset, source.declaredLength)
-                }
-            }
+            context.openRecording(uri).use { mp.setDataSource(it) }
             suspendCancellableCoroutine<Unit> { ready ->
                 mp.setOnPreparedListener { ready.resume(Unit) }
                 mp.setOnErrorListener { _, what, extra ->
@@ -105,13 +99,12 @@ internal class ListeningPlayer(
     fun pause() = command { if (isPlaying) this.pause() }
 
     fun setSpeed(speed: Float, onRejected: (Float) -> Unit) = command {
+        if (playbackSpeed == speed) return@command
         try {
             playbackParams = playbackParams.setSpeed(speed)
             playbackSpeed = speed
-        } catch (_: IllegalArgumentException) {
-            val previous = playbackSpeed
-            notifyReader { onRejected(previous) }
-        } catch (_: IllegalStateException) {
+        } catch (e: RuntimeException) {
+            if (e !is IllegalArgumentException && e !is IllegalStateException) throw e
             val previous = playbackSpeed
             notifyReader { onRejected(previous) }
         }

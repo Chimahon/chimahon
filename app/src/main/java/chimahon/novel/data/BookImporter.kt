@@ -165,8 +165,7 @@ object BookImporter {
             Log.e(TAG, "Import failed", e)
             return@withContext ImportResult(error = "Import failed: ${e.message}")
         } finally {
-            // Success paths consume their temps (rename/delete + nulled vars);
-            // whatever remains is failed-import debris in cache — drop it.
+            // A same-filesystem move may already have consumed the extraction.
             tempFile?.takeIf { it.exists() }?.delete()
             tempExtractDir?.takeIf { it.exists() }?.deleteRecursively()
         }
@@ -199,7 +198,7 @@ object BookImporter {
         } else {
             val root = targetRoot ?: BookStorage.getBooksDirectory(context).apply { mkdirs() }
             val destination = File(root, id)
-            replaceStagedBook(destination, extracted, epub, attachmentsIn(destination))
+            replaceLocalBook(destination, extracted, epub)
         }
         return ImportResult(metadata = BookMetadata(
             id = id, title = title, author = author, folder = id,
@@ -251,30 +250,8 @@ object BookImporter {
     }
 
     internal fun replaceLocalBook(destination: File, extracted: File, epub: File) {
-        val attachments = attachmentsIn(destination)
-        if (attachments.isNotEmpty()) {
-            replaceStagedBook(destination, extracted, epub, attachments)
-            return
-        }
-        if (destination.exists()) destination.deleteRecursively()
-        val moved = extracted.renameTo(destination) || runCatching {
-            extracted.copyRecursively(destination, overwrite = true)
-            extracted.deleteRecursively()
-            true
-        }.getOrDefault(false)
-        if (!moved || !BookStorage.hasImportedBookContent(destination)) {
-            destination.deleteRecursively()
-            error("Could not write book files")
-        }
-        runCatching { epub.copyTo(File(destination, "${destination.name}.epub"), overwrite = true) }
-    }
-
-    private fun attachmentsIn(directory: File): List<File> {
-        if (directory.isDirectory) checkNotNull(UniFile.fromFile(directory)).recoverOverwrites()
-        return directory.userAttachments()
-    }
-
-    private fun replaceStagedBook(destination: File, extracted: File, epub: File, attachments: List<File>) {
+        if (destination.isDirectory) checkNotNull(UniFile.fromFile(destination)).recoverOverwrites()
+        val attachments = destination.userAttachments()
         val transaction = java.util.UUID.randomUUID()
         val root = destination.parentFile
         val id = destination.name
@@ -283,7 +260,8 @@ object BookImporter {
         var backedUp = false
         var committed = false
         try {
-            extracted.copyRecursively(staged, overwrite = false)
+            // The extraction is temporary. Keep the fast same-filesystem move for ordinary imports.
+            if (!extracted.renameTo(staged)) extracted.copyRecursively(staged, overwrite = false)
             attachments.forEach {
                 val target = File(staged, it.name)
                 if (target.exists()) {

@@ -73,8 +73,7 @@ internal fun AudioFilesSheet(controller: AudioController, onDismiss: () -> Unit)
             },
             dismissButton = { TextButton(onClick = controller::dismissOverwrite) { Text(stringResource(MR.strings.action_cancel)) } },
         )
-    }
-    if (controller.conflicts.isEmpty()) {
+    } else {
         ListeningSettingsSheet(stringResource(MR.strings.listening_files), onDismiss) {
             if (controller.loading) {
                 CircularProgressIndicator()
@@ -93,22 +92,14 @@ internal fun AudioFilesSheet(controller: AudioController, onDismiss: () -> Unit)
 @Composable
 private fun SetupPane(controller: AudioController, onDismiss: () -> Unit) {
     val context = LocalContext.current
-    var pickedAudio by rememberSaveable { mutableStateOf<Uri?>(null) }
-    var pickedSrt by rememberSaveable { mutableStateOf<Uri?>(null) }
-    val audioPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        pickedAudio = uri
-    }
-    val srtPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        pickedSrt = uri
-    }
-
-    val picked = pickedAudio ?: pickedSrt
-    if (picked != null) {
-        LaunchedEffect(picked) {
-            val name = withContext(Dispatchers.IO) { picked.getFileName(context) ?: picked.lastPathSegment }
-            if (pickedAudio != null) controller.setAudio(picked, name) else controller.setSrt(picked, name)
-            pickedAudio = null
-            pickedSrt = null
+    var subtitle by rememberSaveable { mutableStateOf(false) }
+    var picked by rememberSaveable { mutableStateOf<Uri?>(null) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { picked = it }
+    picked?.let { uri ->
+        LaunchedEffect(uri) {
+            val name = withContext(Dispatchers.IO) { uri.getFileName(context) ?: uri.lastPathSegment }
+            controller.setFile(subtitle, uri, name)
+            picked = null
         }
         CircularProgressIndicator()
         return
@@ -120,20 +111,31 @@ private fun SetupPane(controller: AudioController, onDismiss: () -> Unit) {
         verticalArrangement = Arrangement.spacedBy(8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        files.audioName?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
-        ReaderFileActions(
-            chooseLabel = stringResource(MR.strings.listening_choose_audio),
-            onChoose = { audioPicker.launch(arrayOf("audio/*", "application/octet-stream")) },
-            removeLabel = stringResource(MR.strings.listening_remove_audio),
-            onRemove = if (files.audioUri != null) ({ controller.removeFile(false) }) else null,
-        )
-        files.srtName?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
-        ReaderFileActions(
-            chooseLabel = stringResource(MR.strings.listening_choose_srt),
-            onChoose = { srtPicker.launch(arrayOf("*/*")) },
-            removeLabel = stringResource(MR.strings.listening_remove_srt),
-            onRemove = if (files.srtUri != null) ({ controller.removeFile(true) }) else null,
-        )
+        for (isSubtitle in listOf(false, true)) {
+            val name = if (isSubtitle) files.srtName else files.audioName
+            val uri = if (isSubtitle) files.srtUri else files.audioUri
+            name?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = {
+                        subtitle = isSubtitle
+                        picker.launch(if (isSubtitle) arrayOf("*/*") else arrayOf("audio/*", "application/octet-stream"))
+                    },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(stringResource(if (isSubtitle) MR.strings.listening_choose_srt else MR.strings.listening_choose_audio))
+                }
+                if (uri != null) {
+                    OutlinedButton(
+                        onClick = { controller.setFile(isSubtitle, null, null) },
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    ) {
+                        Text(stringResource(if (isSubtitle) MR.strings.listening_remove_srt else MR.strings.listening_remove_audio))
+                    }
+                }
+            }
+        }
         controller.error?.let {
             Text(
                 it,
@@ -146,7 +148,7 @@ private fun SetupPane(controller: AudioController, onDismiss: () -> Unit) {
             if (controller.ready) {
                 TextButton(onClick = onDismiss) { Text(stringResource(MR.strings.action_cancel)) }
             }
-            val complete = files.audioUri != null && files.srtUri != null
+            val complete = files.hasFiles
             Button(
                 enabled = files.filesUnlinked || complete,
                 onClick = controller::applyFiles,
@@ -185,29 +187,6 @@ internal fun AudioSettings(
         Text(stringResource(MR.strings.pref_player_audio), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
         OutlinedButton(onClick = onChooseFiles, enabled = !controller.loading, modifier = Modifier.fillMaxWidth()) {
             Text(stringResource(if (controller.filesAvailable) MR.strings.listening_change_files else MR.strings.listening_choose_files))
-        }
-    }
-}
-
-@Composable
-private fun ReaderFileActions(
-    chooseLabel: String,
-    onChoose: () -> Unit,
-    removeLabel: String,
-    onRemove: (() -> Unit)?,
-) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(onClick = onChoose, modifier = Modifier.weight(1f)) {
-            Text(chooseLabel)
-        }
-        if (onRemove != null) {
-            OutlinedButton(
-                onClick = onRemove,
-                modifier = Modifier.weight(1f),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-            ) {
-                Text(removeLabel)
-            }
         }
     }
 }

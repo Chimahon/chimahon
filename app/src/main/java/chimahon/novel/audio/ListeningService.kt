@@ -1,7 +1,6 @@
 package chimahon.novel.audio
 
 import android.app.Notification
-import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
@@ -18,6 +17,8 @@ import coil3.request.allowHardware
 import coil3.toBitmap
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.data.notification.Notifications
+import eu.kanade.tachiyomi.util.system.cancelNotification
+import eu.kanade.tachiyomi.util.system.notificationManager
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
@@ -37,30 +38,22 @@ class ListeningService : Service() {
     private var coverLoad: Job? = null
 
     private val transport = object : MediaSession.Callback() {
-        override fun onPlay() {
+        // Headset commands can arrive with the screen off. Restore foreground status
+        // before the player requests focus, then reflect the resulting play state.
+        private fun transport(action: AudioController.() -> Unit) {
             val audio = active ?: return
-            if (!audio.isPlaying) {
-                // A paused session can receive a headset command with the screen off.
-                // Regain foreground status before the player requests audio focus.
-                render(audio, foreground = true)
-                audio.togglePlay()
-                render(audio)
-            }
+            render(audio, foreground = true)
+            audio.action()
+            render(audio)
         }
 
+        override fun onPlay() = transport { if (!isPlaying) togglePlay() }
         override fun onPause() {
             active?.takeIf { it.isPlaying }?.togglePlay()
         }
 
-        override fun onSkipToPrevious() = skip(-1)
-        override fun onSkipToNext() = skip(1)
-
-        private fun skip(delta: Int) {
-            val audio = active ?: return
-            render(audio, foreground = true)
-            audio.step(delta)
-            render(audio)
-        }
+        override fun onSkipToPrevious() = transport { step(-1) }
+        override fun onSkipToNext() = transport { step(1) }
 
         override fun onStop() {
             active?.let {
@@ -162,7 +155,7 @@ class ListeningService : Service() {
             startForeground(Notifications.ID_NOVEL_PLAYBACK, notification)
         } else {
             stopForeground(STOP_FOREGROUND_DETACH)
-            getSystemService(NotificationManager::class.java).notify(Notifications.ID_NOVEL_PLAYBACK, notification)
+            notificationManager.notify(Notifications.ID_NOVEL_PLAYBACK, notification)
         }
     }
 
@@ -178,7 +171,7 @@ class ListeningService : Service() {
     override fun onDestroy() {
         scope.cancel()
         session.release()
-        getSystemService(NotificationManager::class.java).cancel(Notifications.ID_NOVEL_PLAYBACK)
+        cancelNotification(Notifications.ID_NOVEL_PLAYBACK)
         if (controller === active) {
             active?.pause()
             active = null

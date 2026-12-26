@@ -23,6 +23,18 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 class AudioFolderTest {
+    @Test
+    fun `failed private reimport preserves the old book even without attachments`(@TempDir root: File) {
+        val book = File(root, "Novel").apply { mkdir() }
+        val original = File(book, "Novel.epub").apply { writeText("original") }
+        val incoming = File(root, "extracted").apply { mkdir() }
+        assertThrows<java.io.IOException> {
+            BookImporter.replaceLocalBook(book, incoming, File(root, "missing.epub"))
+        }
+        original.readText() shouldBe "original"
+        root.listFiles()!!.toList() shouldBe listOf(book)
+    }
+
     @BeforeEach
     fun androidFileHelpers() {
         mockkStatic(TextUtils::class, Uri::class)

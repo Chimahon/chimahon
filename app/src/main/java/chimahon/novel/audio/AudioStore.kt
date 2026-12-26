@@ -40,6 +40,21 @@ data class AudioState(
     val listening: Boolean = false,
     val filesUnlinked: Boolean = false,
 ) {
+    internal val hasFiles get() = audioUri != null && srtUri != null
+
+    /** A rediscovered edition may have moved. A manual replacement at a new URI starts over. */
+    internal fun withRecording(files: AudioState, selected: AudioState?, lastIndex: Int): AudioState {
+        val chosen = selected ?: files
+        val sameNames = selected == null && audioName != null && srtName != null &&
+            audioName == files.audioName && srtName == files.srtName
+        val resume = sameNames || (audioUri == chosen.audioUri && srtUri == chosen.srtUri)
+        return withFilesFrom(files).copy(
+            lineIndex = if (resume) lineIndex.coerceIn(0, lastIndex) else 0,
+            positionMs = positionMs.takeIf { resume },
+            filesUnlinked = false,
+        )
+    }
+
     internal fun withFilesFrom(selection: AudioState) = copy(
         audioUri = selection.audioUri,
         audioName = selection.audioName,

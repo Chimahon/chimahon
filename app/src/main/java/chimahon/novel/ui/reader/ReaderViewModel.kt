@@ -1,6 +1,7 @@
 package chimahon.novel.ui.reader
 
 import android.content.Context
+import android.graphics.RectF
 import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
@@ -67,7 +68,7 @@ sealed interface ReaderCommand {
     data class SeekPage(val pageIndex: Int) : ReaderCommand
     data object ClearSelection : ReaderCommand
     data class HighlightSelection(val charCount: Int) : ReaderCommand
-    data class GetSelectionRects(val charCount: Int, val startOffset: Int, val onResult: (String) -> Unit) : ReaderCommand
+    data class GetSelectionBounds(val charCount: Int, val startOffset: Int, val onResult: (RectF?) -> Unit) : ReaderCommand
     data class AddHighlight(val spine: Int, val begin: Int, val end: Int, val text: String, val color: Int) : ReaderCommand
     data class DeleteHighlight(val id: Long) : ReaderCommand
     data class SetHighlights(val highlights: List<tachiyomi.domain.novel.model.NovelHighlight>) : ReaderCommand

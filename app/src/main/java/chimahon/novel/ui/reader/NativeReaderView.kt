@@ -158,8 +158,8 @@ fun NativeReaderView(
                     is ReaderCommand.ChangeMode -> Unit // continuous handled by ReaderScreen choice
                     is ReaderCommand.UpdateTextColor -> Unit
                     is ReaderCommand.HighlightSelection -> session.highlightSelection(cmd.charCount)
-                    is ReaderCommand.GetSelectionRects -> {
-                        cmd.onResult(withContext(Dispatchers.IO) { session.selectionRectsJson(cmd.charCount, cmd.startOffset) })
+                    is ReaderCommand.GetSelectionBounds -> {
+                        cmd.onResult(withContext(Dispatchers.IO) { session.selectionBounds(cmd.charCount, cmd.startOffset) })
                     }
                     is ReaderCommand.AddHighlight ->
                         viewModel.addHighlight(cmd.spine, cmd.begin, cmd.end, cmd.text, cmd.color)
@@ -2614,14 +2614,14 @@ private class NativeReaderSession(private val appContext: Context) {
         if (continuous) refreshScrollSelectionVisuals() else refreshSelectionRects()
     }
 
-    fun selectionRectsJson(charCount: Int, startOffset: Int): String {
+    fun selectionBounds(charCount: Int, startOffset: Int): RectF? {
         val oldBegin = selBegin
         val oldEnd = selEnd
-        if (oldBegin < 0 || oldEnd <= oldBegin) return "[]"
+        if (oldBegin < 0 || oldEnd <= oldBegin) return null
         val pg = if (continuous) scrollSelPage.coerceAtLeast(0) else pageIndex
         val (rectBegin, rectEnd, rects) = synchronized(lock) {
             val doc = documentHandle
-            if (doc == 0L) return "[]"
+            if (doc == 0L) return null
             val packed = NativeEpub.selectionTrim(
                 doc, pg, oldBegin, oldEnd, startOffset.coerceAtLeast(0), charCount,
             )
@@ -2643,18 +2643,13 @@ private class NativeReaderSession(private val appContext: Context) {
         anchorView?.getLocationOnScreen(loc)
         val ox = loc[0].toFloat() + if (continuous) 0f else marginX.toFloat()
         val oy = loc[1].toFloat() + if (continuous) 0f else marginY.toFloat()
-        val sb = StringBuilder("[")
-        var i = 0
-        while (i + 3 <= rects.lastIndex) {
-            if (i > 0) sb.append(',')
-            sb.append("{\"x\":").append(rects[i] + ox)
-                .append(",\"y\":").append(rects[i + 1] + oy)
-                .append(",\"width\":").append(rects[i + 2])
-                .append(",\"height\":").append(rects[i + 3])
-                .append('}')
-            i += 4
+        val bounds = RectF()
+        for (i in 0..rects.size - 4 step 4) {
+            val x = rects[i] + ox
+            val y = rects[i + 1] + oy
+            bounds.union(x, y, x + rects[i + 2], y + rects[i + 3])
         }
-        return sb.append(']').toString()
+        return bounds.takeUnless { it.isEmpty }
     }
 
     private fun selectionRects(begin: Int, end: Int): List<FloatArray> {

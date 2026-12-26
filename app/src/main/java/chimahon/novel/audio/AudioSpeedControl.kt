@@ -1,8 +1,5 @@
 package chimahon.novel.audio
 
-import android.widget.Toast
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,20 +7,17 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Remove
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -33,10 +27,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import eu.kanade.presentation.components.SuggestionChip
+import eu.kanade.presentation.components.SuggestionChipDefaults
+import eu.kanade.tachiyomi.util.system.toast
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.core.common.preference.minusAssign
 import tachiyomi.core.common.preference.plusAssign
@@ -66,12 +63,11 @@ internal fun AudioSpeedControl(speed: Float, onChange: (Float) -> Unit, modifier
     val choices = remember(saved) { speedPresetPercents(saved) }
     val percent = (speed * 100).roundToInt()
     var pendingRemoval by remember(percent, saved) { mutableStateOf<Int?>(null) }
-    fun notify(message: String) = Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
 
     fun makeDefault() {
         if (percent !in choices) presets += percent.toString()
         preferences.audioDefaultSpeed().set(speed)
-        notify(context.stringResource(MR.strings.listening_speed_default, speedLabel(percent)))
+        context.toast(context.stringResource(MR.strings.listening_speed_default, speedLabel(percent)))
     }
 
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -117,9 +113,9 @@ internal fun AudioSpeedControl(speed: Float, onChange: (Float) -> Unit, modifier
                 }
             }
             if (percent !in choices && choices.size < MANUAL_PRESET_LIMIT) {
-                val save = {
+                val save: () -> Unit = {
                     presets += percent.toString()
-                    notify(context.stringResource(MR.strings.listening_saved_speed, speedLabel(percent)))
+                    context.toast(context.stringResource(MR.strings.listening_saved_speed, speedLabel(percent)))
                 }
                 AudioSpeedChip(
                     label = "+ ${speedLabel(percent)}",
@@ -139,37 +135,28 @@ internal fun AudioSpeedControl(speed: Float, onChange: (Float) -> Unit, modifier
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AudioSpeedChip(
     label: String,
     active: Boolean,
     onClick: () -> Unit,
     onLongClickLabel: String,
-    onLongClick: (() -> Unit)?,
+    onLongClick: () -> Unit,
 ) {
-    Surface(
-        modifier = Modifier.minimumInteractiveComponentSize(),
+    val colors = MaterialTheme.colorScheme
+    SuggestionChip(
+        label = { Text(label, maxLines = 1) },
+        onClick = onClick,
+        onLongClick = onLongClick,
+        modifier = Modifier.semantics {
+            selected = active
+            onLongClick(label = onLongClickLabel, action = null)
+        },
         shape = CircleShape,
-        color = if (active) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface,
-        border = BorderStroke(
-            1.dp,
-            if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+        colors = SuggestionChipDefaults.suggestionChipColors(
+            containerColor = if (active) colors.secondaryContainer else colors.surface,
+            labelColor = if (active) colors.onSecondaryContainer else colors.onSurface,
         ),
-    ) {
-        Box(
-            modifier = Modifier
-                .combinedClickable(
-                    role = Role.Button,
-                    onClick = onClick,
-                    onLongClickLabel = onLongClickLabel,
-                    onLongClick = onLongClick,
-                )
-                .semantics { selected = active }
-                .defaultMinSize(minWidth = 48.dp, minHeight = ButtonDefaults.MinHeight)
-                .padding(horizontal = 10.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1)
-        }
-    }
+    )
 }

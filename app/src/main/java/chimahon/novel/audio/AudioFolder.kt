@@ -8,6 +8,7 @@ import chimahon.novel.source.LocalNovelFiles
 import chimahon.novel.source.audioExtensions
 import chimahon.novel.source.recoverOverwrites
 import com.hippo.unifile.UniFile
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 
 // Single books keep the original key. Upstream stores each volume under
@@ -22,16 +23,44 @@ internal fun listeningKey(root: File, cache: File): String {
     }
 }
 
-internal fun audioFolder(context: Context, key: String): UniFile? {
-    if (key.isBlank() || key in setOf(".", "..") || File(key).name != key) return null
-    val publicRoot = if (BookStorage.isSourceBook(key)) null else LocalNovelFiles.publicRootUni(context)
-    return publicRoot?.findFile(key)?.takeIf { it.isDirectory }
-        ?: File(BookStorage.getBooksDirectory(context), key).takeIf { it.isDirectory }?.let(UniFile::fromFile)
-}
+/** Resolve the volume's attachments on the IO dispatcher. Never retain a provider listing. */
+internal class AudioFolder(private val context: Context, bookKey: String) {
+    private val key = bookKey.substringBefore("/volumes/")
+    private val volume = bookKey.substringAfter("/volumes/", "").ifEmpty { null }
 
-internal fun UniFile.recoverLinkedAudio(context: Context, selection: AudioState?) {
-    val links = listOfNotNull(selection?.audioUri, selection?.srtUri)
-    if (links.isEmpty() || links.any { mayContain(context, Uri.parse(it)) }) recoverOverwrites(context)
+    private fun canRead(value: String?): Boolean = value != null && runCatching {
+        context.contentResolver.openInputStream(Uri.parse(value))?.use { true } == true
+    }.getOrDefault(false)
+
+    private fun directory(): UniFile? {
+        if (key.isBlank() || key in setOf(".", "..") || File(key).name != key) return null
+        val root = if (BookStorage.isSourceBook(key)) null else LocalNovelFiles.publicRootUni(context)
+        return root?.findFile(key)?.takeIf { it.isDirectory }
+            ?: File(BookStorage.getBooksDirectory(context), key).takeIf { it.isDirectory }?.let(UniFile::fromFile)
+    }
+
+    suspend fun checkFiles(state: AudioState): AudioState? {
+        val audio = canRead(state.audioUri)
+        val srt = canRead(state.srtUri)
+        if (audio && srt) return state
+        return LocalNovelFiles.mutationLock.withLock {
+            runCatching { recovered()?.discover(state, audio, srt, volumeHash = volume) }.getOrNull()
+        }
+    }
+
+    fun recovered() = directory()?.also { it.recoverOverwrites(context) }
+
+    fun find(state: AudioState, rejected: Set<String>, restoreLinks: Boolean): AudioState? {
+        fun survives(uri: String?) = restoreLinks && uri !in rejected && canRead(uri)
+        return recovered()?.discover(state, survives(state.audioUri), survives(state.srtUri), rejected, volume)
+    }
+
+    fun link(state: AudioState): AudioState {
+        val folder = directory() ?: return state
+        val links = listOfNotNull(state.audioUri, state.srtUri)
+        if (links.any { folder.mayContain(context, Uri.parse(it)) }) folder.recoverOverwrites(context)
+        return state
+    }
 }
 
 // A provider may use opaque document IDs. If it cannot establish ancestry, recover first.

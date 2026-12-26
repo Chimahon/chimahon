@@ -8,14 +8,13 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.net.Uri
-import android.widget.Toast
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import chimahon.anki.LazyAnkiSentenceAudioProvider
-import chimahon.novel.source.LocalNovelFiles
+import eu.kanade.tachiyomi.util.system.toast
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -43,7 +42,7 @@ import uy.kohesive.injekt.api.get
  */
 internal class AudioController(
     private val context: Context,
-    private val bookKey: String,
+    bookKey: String,
     internal val isLocalBook: Boolean,
     private val scope: CoroutineScope,
 ) {
@@ -53,25 +52,20 @@ internal class AudioController(
         private set
     var readingLines by mutableStateOf<List<SrtLine>>(emptyList())
         private set
-    var activeIndex by mutableIntStateOf(0)
-        private set
+    val activeIndex get() = state.lineIndex
     var isPlaying by mutableStateOf(false)
         private set
     var loading by mutableStateOf(true)
         private set
-    var ready by mutableStateOf(false)
-        private set
+    private var player by mutableStateOf<ListeningPlayer?>(null)
+    val ready get() = player != null
     var error by mutableStateOf<String?>(null)
         private set
 
     val mode: PlayMode
         get() = runCatching { PlayMode.valueOf(state.mode) }.getOrDefault(PlayMode.ALL)
 
-    val hasFiles: Boolean
-        get() = state.audioUri != null && state.srtUri != null
-
     internal var mediaInfo: ListeningMediaInfo? = null
-    private var player: ListeningPlayer? = null
     private var loadJob: Job? = null
     private var pollJob: Job? = null
     private var watchdogJob: Job? = null
@@ -79,7 +73,6 @@ internal class AudioController(
     private var pendingStartMs: Long? = null
     private var seekingToMs: Long? = null
     private var resumeOnPlay = false
-    private var appliedSpeed = 1f
 
     private val audioAttributes by lazy {
         AudioAttributes.Builder()
@@ -98,22 +91,17 @@ internal class AudioController(
     var draft by mutableStateOf<AudioState?>(null)
         private set
 
-    private val folderKey = bookKey.substringBefore("/volumes/")
-    private val volumeHash = bookKey.substringAfter("/volumes/", "").ifEmpty { null }
+    private val folder = AudioFolder(context, bookKey)
     private val storeSession = AudioStore.open(bookKey)
     var restored by mutableStateOf(false)
         private set
-    private val restoreJob: Job
-
-    init {
-        restoreJob = scope.launch(start = CoroutineStart.LAZY) {
-            state = AudioStore.load(context, bookKey) {
-                AudioState(speed = Injekt.get<NovelLibraryPreferences>().audioDefaultSpeed().get())
-            }
-            activeIndex = state.lineIndex.coerceAtLeast(0)
-            restored = true
-            loading = false
+    private val restoreJob = scope.launch(start = CoroutineStart.LAZY) {
+        val saved = AudioStore.load(context, bookKey) {
+            AudioState(speed = Injekt.get<NovelLibraryPreferences>().audioDefaultSpeed().get())
         }
+        state = saved.copy(lineIndex = saved.lineIndex.coerceAtLeast(0))
+        restored = true
+        loading = false
     }
 
     private var discovered by mutableStateOf<AudioState?>(null)
@@ -125,19 +113,7 @@ internal class AudioController(
         restoreJob.join()
         if (ready || loading || draft != null || state.filesUnlinked) return
         val saved = state
-        val selection = withContext(Dispatchers.IO) {
-            val audio = canRead(saved.audioUri)
-            val srt = canRead(saved.srtUri)
-            if (audio && srt) return@withContext saved
-            LocalNovelFiles.mutationLock.withLock {
-                runCatching {
-                    audioFolder(context, folderKey)?.run {
-                        recoverLinkedAudio(context, null)
-                        discover(saved, audio, srt, volumeHash = volumeHash)
-                    }
-                }.getOrNull()
-            }
-        }
+        val selection = withContext(Dispatchers.IO) { folder.checkFiles(saved) }
         if (!ready && !loading && state == saved) {
             discovered = selection
             if (draft == saved && selection != null) draft = selection
@@ -154,8 +130,7 @@ internal class AudioController(
 
     fun rememberListening(enabled: Boolean) {
         if (state.listening == enabled) return
-        state = state.copy(listening = enabled)
-        persist()
+        persist(state.copy(listening = enabled))
     }
 
     internal var revealRequest by mutableIntStateOf(0)
@@ -167,28 +142,22 @@ internal class AudioController(
     }
 
     internal var following by mutableStateOf(false)
+        private set
     private var playbackActive = false
 
     suspend fun prepare() {
         playbackActive = true
         restoreJob.join()
-        if (!ready && !loading && draft == null) load(state.takeIf { hasFiles })
+        if (!ready && !loading && draft == null) load(state.takeIf { it.hasFiles })
     }
 
-    fun setAudio(uri: Uri, name: String?) {
-        draft = (draft ?: state).copy(audioUri = uri.toString(), audioName = name)
-    }
-
-    fun setSrt(uri: Uri, name: String?) {
-        draft = (draft ?: state).copy(srtUri = uri.toString(), srtName = name)
-    }
-
-    fun removeFile(subtitle: Boolean) {
+    fun setFile(subtitle: Boolean, uri: Uri?, name: String?) {
         val files = draft ?: state
+        val unlinked = uri == null || files.filesUnlinked
         draft = if (subtitle) {
-            files.copy(srtUri = null, srtName = null, filesUnlinked = true)
+            files.copy(srtUri = uri?.toString(), srtName = name, filesUnlinked = unlinked)
         } else {
-            files.copy(audioUri = null, audioName = null, filesUnlinked = true)
+            files.copy(audioUri = uri?.toString(), audioName = name, filesUnlinked = unlinked)
         }
     }
 
@@ -229,17 +198,14 @@ internal class AudioController(
 
     fun applyFiles() {
         val files = draft ?: state
-        if (files.filesUnlinked && (files.audioUri == null || files.srtUri == null)) {
+        if (files.filesUnlinked && !files.hasFiles) {
             listOfNotNull(files.audioUri, files.srtUri).forEach { keepAccess(Uri.parse(it)) }
             leavePlayback()
             releasePlayer()
-            ready = false
             discovered = null
             lines = emptyList()
             readingLines = emptyList()
-            activeIndex = 0
-            state = files.copy(listening = false, positionMs = null)
-            persist()
+            persist(files.copy(lineIndex = 0, listening = false, positionMs = null))
             cancelChanges()
         } else {
             load(files, manual = draft != null)
@@ -247,24 +213,18 @@ internal class AudioController(
     }
 
     private fun keepAccess(uri: Uri) {
-        runCatching {
-            context.contentResolver.takePersistableUriPermission(
-                uri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION,
-            )
-        }
+        runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
     }
 
     // ---------------------------------------------------------------- loading
 
     fun useFolder() = load(null)
 
-    private data class Recovery(val rejected: Set<String>, val restoreLinkedFiles: Boolean)
-
     private fun load(
         selection: AudioState?,
         manual: Boolean = false,
-        recovery: Recovery? = null,
+        rejected: Set<String> = emptySet(),
+        restoreLinks: Boolean = selection != null,
         decisions: Map<AudioConflict, Boolean>? = null,
     ) {
         pause()
@@ -272,113 +232,69 @@ internal class AudioController(
         error = null
         loadJob?.cancel()
         loadJob = scope.launch {
-            val transaction = AudioCopy()
             var opening: String? = null
-            LocalNovelFiles.mutationLock.lock()
             try {
-                val candidate = withContext(Dispatchers.IO) {
+                withAudioCopy { transaction ->
                     val copy = manual && isLocalBook && Injekt.get<NovelLibraryPreferences>().copyAudioFiles().get()
-                    val folder = audioFolder(context, folderKey)
-                    folder?.recoverLinkedAudio(context, selection.takeUnless { copy })
-                    when {
-                        selection == null -> {
-                            val rejected = recovery?.rejected.orEmpty()
-                            val restoreLinks = recovery?.restoreLinkedFiles == true
-                            folder?.discover(
-                                state,
-                                survivingAudio = restoreLinks && state.audioUri !in rejected && canRead(state.audioUri),
-                                survivingSrt = restoreLinks && state.srtUri !in rejected && canRead(state.srtUri),
-                                rejected = rejected,
-                                volumeHash = volumeHash,
-                            )
+                    val candidate = withContext(Dispatchers.IO) {
+                        when {
+                            selection == null -> folder.find(state, rejected, restoreLinks)
+                            copy -> checkNotNull(folder.recovered()) { "Book folder unavailable" }
+                                .copySelection(context, selection, transaction, decisions)
+                            else -> folder.link(selection)
                         }
-                        copy -> {
-                            checkNotNull(folder) { "Book folder unavailable" }
-                            folder.copySelection(context, selection, transaction, decisions)
-                        }
-                        else -> selection
                     }
+                    if (candidate == null) {
+                        if (rejected.isNotEmpty()) error = context.stringResource(MR.strings.listening_open_error)
+                        discovered = null
+                        draft = state
+                        return@withAudioCopy
+                    }
+                    opening = candidate.srtUri
+                    val audio = Uri.parse(candidate.audioUri)
+                    val srt = Uri.parse(candidate.srtUri)
+                    val parsed = withContext(Dispatchers.IO) { subtitles(srt) }
+                    check(parsed.isNotEmpty()) { context.stringResource(MR.strings.listening_no_lines) }
+                    opening = candidate.audioUri
+                    val mp = createPlayer(audio, transaction)
+                    releasePlayer()
+                    player = mp
+                    lines = parsed
+                    readingLines = parsed
+                    if (manual || selection == null) {
+                        keepAccess(audio)
+                        keepAccess(srt)
+                        persist(state.withRecording(candidate, selection, parsed.lastIndex))
+                    } else {
+                        state = state.copy(lineIndex = activeIndex.coerceIn(parsed.indices))
+                    }
+                    draft = null
                 }
-                if (candidate == null) {
-                    if (!recovery?.rejected.isNullOrEmpty()) error = context.stringResource(MR.strings.listening_open_error)
-                    discovered = null
-                    draft = state
-                    return@launch
-                }
-                opening = candidate.srtUri
-                val audio = Uri.parse(candidate.audioUri)
-                val srt = Uri.parse(candidate.srtUri)
-                val parsed = withContext(Dispatchers.IO) { SrtParser.parse(readText(srt)) }
-                if (parsed.isEmpty()) {
-                    error(context.stringResource(MR.strings.listening_no_lines))
-                }
-                opening = candidate.audioUri
-                val mp = createPlayer(audio)
-                try {
-                    withContext(Dispatchers.IO) { transaction.commit() }
-                } catch (e: Exception) {
-                    mp.release()
-                    throw e
-                }
-                releasePlayer()
-                player = mp
-                appliedSpeed = 1f
-                lines = parsed
-                readingLines = parsed
-                val chosen = selection ?: candidate
-                val sameEdition = !manual && chosen.audioName != null && chosen.srtName != null &&
-                    chosen.audioName == state.audioName && chosen.srtName == state.srtName
-                val changed = !sameEdition && (chosen.srtUri != state.srtUri || chosen.audioUri != state.audioUri)
-                activeIndex = if (changed) 0 else activeIndex.coerceIn(0, parsed.lastIndex)
-                if (manual || selection == null) {
-                    keepAccess(audio)
-                    keepAccess(srt)
-                    state = state.withFilesFrom(candidate).copy(
-                        positionMs = state.positionMs.takeUnless { changed },
-                        filesUnlinked = false,
-                    )
-                    persist()
-                }
-                draft = null
-                ready = true
             } catch (prompt: ConfirmAudioOverwrite) {
                 conflicts = prompt.files
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 val failed = opening
-                if (!manual && failed != null && failed !in recovery?.rejected.orEmpty()) {
-                    val restoreLinks = selection != null || recovery?.restoreLinkedFiles == true
-                    load(null, recovery = Recovery(recovery?.rejected.orEmpty() + failed, restoreLinks))
+                if (!manual && failed != null && failed !in rejected) {
+                    load(null, rejected = rejected + failed, restoreLinks = restoreLinks)
                     return@launch
                 }
                 if (draft == null) draft = state
                 error = context.stringResource(MR.strings.listening_audio_error, e.localizedMessage.orEmpty())
             } finally {
-                try {
-                    if (transaction.created.isNotEmpty()) {
-                        withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
-                            transaction.finish()
-                        }
-                    }
-                } finally {
-                    LocalNovelFiles.mutationLock.unlock()
-                }
                 if (isActive) loading = false
             }
         }
     }
 
-    private fun canRead(value: String?): Boolean = value != null && runCatching {
-        context.contentResolver.openInputStream(Uri.parse(value))?.use { true } == true
-    }.getOrDefault(false)
-
-    private suspend fun readText(uri: Uri): String {
-        return context.contentResolver.openInputStream(uri)?.use { SrtParser.readText(it) }
+    private suspend fun subtitles(uri: Uri): List<SrtLine> {
+        val input = context.contentResolver.openInputStream(uri)
             ?: error(context.stringResource(MR.strings.listening_read_error))
+        return input.use { SrtParser.parse(SrtParser.readText(it)) }
     }
 
-    private suspend fun createPlayer(uri: Uri): ListeningPlayer {
+    private suspend fun createPlayer(uri: Uri, transaction: AudioCopy): ListeningPlayer {
         val mp = ListeningPlayer(
             seekComplete = ::finishSeek,
             complete = { if (it === player) pause() },
@@ -386,6 +302,7 @@ internal class AudioController(
         )
         try {
             mp.prepare(context, uri, audioAttributes)
+            withContext(Dispatchers.IO) { transaction.commit() }
             return mp
         } catch (e: Throwable) {
             mp.release()
@@ -405,7 +322,7 @@ internal class AudioController(
             }
             .build()
         if (audioManager.requestAudioFocus(request) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
-            Toast.makeText(context, context.stringResource(MR.strings.listening_unavailable), Toast.LENGTH_SHORT).show()
+            context.toast(MR.strings.listening_unavailable)
             return false
         }
         focusRequest = request
@@ -435,11 +352,12 @@ internal class AudioController(
     private fun playLine(index: Int, positionMs: Long? = null) {
         val mp = player ?: return
         val line = lines.getOrNull(index) ?: return
+        val next = lines.getOrNull(index + 1)
         pausePlayer()
         if (!beginPlayback()) return
-        currentEndMs = line.playbackEnd(lines.getOrNull(index + 1))
+        currentEndMs = line.playbackEnd(next)
         val start = positionMs?.takeIf {
-            it >= line.startMs && it < (lines.getOrNull(index + 1)?.startMs ?: mp.duration.toLong())
+            it >= line.startMs && it < (next?.startMs ?: mp.duration.toLong())
         } ?: line.startMs
         pendingStartMs = start
         isPlaying = true
@@ -468,7 +386,6 @@ internal class AudioController(
 
     private fun playbackFailed(message: String) {
         releasePlayer()
-        ready = false
         if (playbackActive && draft == null) draft = state
         error = message
     }
@@ -476,13 +393,9 @@ internal class AudioController(
     private fun startPlayer(mp: ListeningPlayer) {
         pendingStartMs = null
         // Setting playbackParams on a prepared MediaPlayer can start it.
-        if (appliedSpeed != state.speed) applySpeed(mp, state.speed)
+        applySpeed(mp, state.speed)
         mp.start()
         isPlaying = true
-        startPolling(mp)
-    }
-
-    private fun startPolling(mp: ListeningPlayer) {
         pollJob?.cancel()
         pollJob = scope.launch {
             while (isActive) {
@@ -495,13 +408,7 @@ internal class AudioController(
                     break
                 }
                 if (mode.continuous) {
-                    var next = activeIndex
-                    while (next < lines.lastIndex && lines[next + 1].startMs <= position) next++
-                    if (next != activeIndex || position - (state.positionMs ?: 0L) >= 5000) {
-                        activeIndex = next
-                        state = state.copy(positionMs = position.toLong())
-                        persist()
-                    }
+                    rememberPosition(position.toLong())
                 } else if (position >= currentEndMs) {
                     pause()
                     break
@@ -519,14 +426,17 @@ internal class AudioController(
         isPlaying = false
     }
 
+    private fun rememberPosition(position: Long, force: Boolean = false) {
+        var next = activeIndex
+        while (next < lines.lastIndex && lines[next + 1].startMs <= position) next++
+        if (force || next != activeIndex || position - (state.positionMs ?: 0L) >= 5000) {
+            persist(state.copy(lineIndex = next, positionMs = position))
+        }
+    }
+
     fun pause() {
         if (isPlaying && pendingStartMs == null && mode.continuous) {
-            val position = runCatching { player?.position?.toLong() }.getOrNull()
-            if (position != null) {
-                while (activeIndex < lines.lastIndex && lines[activeIndex + 1].startMs <= position) activeIndex++
-                state = state.copy(positionMs = position)
-                persist()
-            }
+            player?.let { rememberPosition(it.position.toLong(), force = true) }
         }
         pausePlayer()
         abandonAudioFocus()
@@ -543,8 +453,8 @@ internal class AudioController(
     fun step(delta: Int) {
         if (!ready) return
         revealLine()
-        val target = (activeIndex + delta).coerceIn(0, (lines.size - 1).coerceAtLeast(0))
-        if (target != activeIndex) jumpTo(target)
+        val target = activeIndex + delta
+        if (target in lines.indices) selectLine(target, play = mode.playOnStep)
     }
 
     fun togglePlay(index: Int = activeIndex) {
@@ -556,10 +466,7 @@ internal class AudioController(
         }
         following = true
         if (index != activeIndex) {
-            activeIndex = index
-            state = state.copy(positionMs = null)
-            persist()
-            playLine(index)
+            selectLine(index, play = true)
         } else if (resumeOnPlay) {
             if (!beginPlayback()) return
             resumeOnPlay = false
@@ -571,13 +478,10 @@ internal class AudioController(
 
     // ---------------------------------------------------------------- line selection
 
-    private fun jumpTo(index: Int) {
-        if (index !in lines.indices) return
+    private fun selectLine(index: Int, play: Boolean) {
         pause()
-        activeIndex = index
-        state = state.copy(positionMs = null)
-        persist()
-        if (mode.playOnStep) playLine(index)
+        persist(state.copy(lineIndex = index, positionMs = null))
+        if (play) playLine(index)
     }
 
     fun applyBookText(source: List<SrtLine>, passages: Map<Int, String>) {
@@ -588,10 +492,7 @@ internal class AudioController(
     fun selectSentence(sentence: String, offset: Int): SrtLine? {
         val cue = readingLines.cueAt(sentence, offset, activeIndex) ?: return null
         if (isPlaying) return cue
-        pause()
-        if (cue.index != activeIndex) state = state.copy(positionMs = null)
-        activeIndex = cue.index
-        persist()
+        if (cue.index != activeIndex) selectLine(cue.index, play = false) else pause()
         return cue
     }
 
@@ -600,25 +501,20 @@ internal class AudioController(
     fun setMode(next: PlayMode) {
         if (next == mode) return
         pause()
-        state = state.copy(mode = next.name, positionMs = null)
-        persist()
+        persist(state.copy(mode = next.name, positionMs = null))
     }
 
     fun setSpeed(next: Float) {
         val mp = player
         if (mp != null && isPlaying && pendingStartMs == null) applySpeed(mp, next)
-        state = state.copy(speed = next)
-        persist()
+        persist(state.copy(speed = next))
     }
 
     private fun applySpeed(mp: ListeningPlayer, speed: Float) {
-        appliedSpeed = speed
         mp.setSpeed(speed) { previous ->
             if (mp === player && state.speed == speed) {
-                appliedSpeed = previous
-                state = state.copy(speed = previous)
-                persist()
-                Toast.makeText(context, context.stringResource(MR.strings.listening_unsupported_speed), Toast.LENGTH_SHORT).show()
+                persist(state.copy(speed = previous))
+                context.toast(MR.strings.listening_unsupported_speed)
             }
         }
     }
@@ -630,7 +526,7 @@ internal class AudioController(
 
     internal fun linkedSentenceAudio(sentence: String, offset: Int): LazyAnkiSentenceAudioProvider? {
         val linked = state.takeIf { restored }
-        if (linked != null && !hasFiles) return null
+        if (linked != null && !linked.hasFiles) return null
         val loadedCues = readingLines.takeIf { ready && linked != null }
         return LazyAnkiSentenceAudioProvider {
             val files = linked ?: run {
@@ -638,11 +534,11 @@ internal class AudioController(
                 state
             }
             val recording = files.audioUri ?: return@LazyAnkiSentenceAudioProvider null
-            val subtitles = files.srtUri ?: return@LazyAnkiSentenceAudioProvider null
+            val subtitleUri = files.srtUri ?: return@LazyAnkiSentenceAudioProvider null
             withContext(Dispatchers.IO) {
                 val cues = loadedCues ?: exportSubtitleLock.withLock {
-                    exportSubtitles?.takeIf { it.first == subtitles }?.second ?: run {
-                        SrtParser.parse(readText(Uri.parse(subtitles))).also { exportSubtitles = subtitles to it }
+                    exportSubtitles?.takeIf { it.first == subtitleUri }?.second ?: run {
+                        subtitles(Uri.parse(subtitleUri)).also { exportSubtitles = subtitleUri to it }
                     }
                 }
                 val cue = cues.cueAt(sentence, offset) ?: return@withContext null
@@ -659,22 +555,19 @@ internal class AudioController(
 
     // ---------------------------------------------------------------- lifecycle
 
-    private fun persist() {
-        state = state.copy(lineIndex = activeIndex)
-        AudioStore.save(context, storeSession, state)
+    private fun persist(next: AudioState = state) {
+        state = next
+        AudioStore.save(context, storeSession, next)
     }
 
     private fun releasePlayer() {
         ListeningService.close(context, this)
         abandonAudioFocus()
-        pollJob?.cancel()
+        pausePlayer()
         watchdogJob?.cancel()
         seekingToMs = null
-        pendingStartMs = null
-        resumeOnPlay = false
-        runCatching { player?.release() }
+        player?.release()
         player = null
-        isPlaying = false
     }
 
     /** Call when the audio reader closes. Saves position and frees the player. */
