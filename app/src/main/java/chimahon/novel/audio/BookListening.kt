@@ -124,7 +124,7 @@ internal class BookListening private constructor(
 
     @Composable
     fun Settings(close: () -> Unit) {
-        ListeningSettingsSheet(stringResource(MR.strings.pref_listening), close) {
+        ListeningSettingsSheet(stringResource(MR.strings.pref_listening), close, compact = true) {
             AudioSettings(audio, doubleTapToPlay) {
                 close()
                 audio.changeFiles()

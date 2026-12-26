@@ -1,23 +1,30 @@
 package chimahon.novel.audio
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Remove
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -27,12 +34,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import eu.kanade.presentation.components.SuggestionChip
-import eu.kanade.presentation.components.SuggestionChipDefaults
+import androidx.compose.ui.unit.sp
 import eu.kanade.tachiyomi.util.system.toast
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.core.common.preference.minusAssign
@@ -70,93 +77,123 @@ internal fun AudioSpeedControl(speed: Float, onChange: (Float) -> Unit, modifier
         context.toast(context.stringResource(MR.strings.listening_speed_default, speedLabel(percent)))
     }
 
-    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    val colors = MaterialTheme.colorScheme
+    Column(modifier = modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                stringResource(MR.strings.player_playback_speed),
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.onSurfaceVariant,
+            )
+            TextButton(onClick = ::makeDefault) {
+                Text(stringResource(MR.strings.listening_set_default), style = MaterialTheme.typography.labelMedium)
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().background(colors.surfaceContainerHigh, CircleShape),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
             IconButton(
                 onClick = { onChange((percent - 5).coerceAtLeast(50) / 100f) },
                 enabled = percent > 50,
             ) {
-                Icon(Icons.Default.Remove, contentDescription = stringResource(MR.strings.listening_decrease_speed), modifier = Modifier.size(16.dp))
+                Icon(Icons.Default.Remove, stringResource(MR.strings.listening_decrease_speed), modifier = Modifier.size(16.dp))
             }
-            Box(
-                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(speedLabel(percent), style = MaterialTheme.typography.labelLarge)
-            }
+            Text(speedLabel(percent), style = MaterialTheme.typography.labelLarge)
             IconButton(
                 onClick = { onChange((percent + 5).coerceAtMost(300) / 100f) },
                 enabled = percent < 300,
             ) {
-                Icon(Icons.Default.Add, contentDescription = stringResource(MR.strings.listening_increase_speed), modifier = Modifier.size(16.dp))
-            }
-            OutlinedButton(onClick = ::makeDefault) { Text(stringResource(MR.strings.player_sheets_speed_make_default)) }
-        }
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            choices.forEach { choice ->
-                key(choice) {
-                    val active = percent == choice
-                    val removing = pendingRemoval == choice
-                    AudioSpeedChip(
-                        label = if (removing) stringResource(MR.strings.listening_remove_speed, speedLabel(choice)) else speedLabel(choice),
-                        active = active,
-                        onClick = {
-                            pendingRemoval = null
-                            if (removing) presets -= choice.toString() else onChange(choice / 100f)
-                        },
-                        onLongClickLabel = stringResource(if (removing) MR.strings.listening_cancel_removal else MR.strings.listening_mark_removal),
-                        onLongClick = { pendingRemoval = choice.takeUnless { removing } },
-                    )
-                }
-            }
-            if (percent !in choices && choices.size < MANUAL_PRESET_LIMIT) {
-                val save: () -> Unit = {
-                    presets += percent.toString()
-                    context.toast(context.stringResource(MR.strings.listening_saved_speed, speedLabel(percent)))
-                }
-                AudioSpeedChip(
-                    label = "+ ${speedLabel(percent)}",
-                    active = false,
-                    onClick = save,
-                    onLongClickLabel = stringResource(MR.strings.listening_save_speed),
-                    onLongClick = save,
-                )
+                Icon(Icons.Default.Add, stringResource(MR.strings.listening_increase_speed), modifier = Modifier.size(16.dp))
             }
         }
-        Text(
-            if (pendingRemoval != null) stringResource(MR.strings.listening_confirm_removal)
-            else stringResource(MR.strings.listening_hold_remove),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        val canSave = percent !in choices && choices.size < MANUAL_PRESET_LIMIT
+        if (choices.isNotEmpty() || canSave) {
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val count = choices.size + if (canSave) 1 else 0
+                val gap = 6.dp
+                val minWidth = with(LocalDensity.current) { 48.sp.toDp().coerceAtLeast(48.dp) }
+                val width = maxOf(maxWidth, minWidth * count + gap * (count - 1))
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()).width(width),
+                    horizontalArrangement = Arrangement.spacedBy(gap),
+                ) {
+                    choices.forEach { choice ->
+                        key(choice) {
+                            AudioSpeedChip(
+                                label = speedLabel(choice),
+                                active = percent == choice,
+                                modifier = Modifier.weight(1f),
+                                onClick = { onChange(choice / 100f) },
+                                onRemove = { pendingRemoval = choice },
+                            )
+                        }
+                    }
+                    if (canSave) {
+                        AudioSpeedChip(
+                            label = "+ ${speedLabel(percent)}",
+                            active = false,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                presets += percent.toString()
+                                context.toast(context.stringResource(MR.strings.listening_saved_speed, speedLabel(percent)))
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+    pendingRemoval?.let { choice ->
+        AlertDialog(
+            onDismissRequest = { pendingRemoval = null },
+            title = { Text(stringResource(MR.strings.listening_remove_speed, speedLabel(choice))) },
+            confirmButton = {
+                TextButton(onClick = {
+                    presets -= choice.toString()
+                    pendingRemoval = null
+                }) { Text(stringResource(MR.strings.action_remove)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRemoval = null }) { Text(stringResource(MR.strings.action_cancel)) }
+            },
         )
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AudioSpeedChip(
     label: String,
     active: Boolean,
+    modifier: Modifier,
     onClick: () -> Unit,
-    onLongClickLabel: String,
-    onLongClick: () -> Unit,
+    onRemove: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
-    SuggestionChip(
-        label = { Text(label, maxLines = 1) },
-        onClick = onClick,
-        onLongClick = onLongClick,
-        modifier = Modifier.semantics {
-            selected = active
-            onLongClick(label = onLongClickLabel, action = null)
-        },
-        shape = CircleShape,
-        colors = SuggestionChipDefaults.suggestionChipColors(
-            containerColor = if (active) colors.secondaryContainer else colors.surface,
-            labelColor = if (active) colors.onSecondaryContainer else colors.onSurface,
-        ),
-    )
+    Box(
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .semantics { selected = active }
+            .combinedClickable(
+                role = Role.Button,
+                onClick = onClick,
+                onClickLabel = if (onRemove == null) stringResource(MR.strings.listening_save_speed) else null,
+                onLongClickLabel = stringResource(MR.strings.listening_mark_removal),
+                onLongClick = onRemove,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = if (active) colors.secondaryContainer else colors.surfaceContainerLow,
+            contentColor = if (active) colors.onSecondaryContainer else colors.onSurfaceVariant,
+            border = if (active) null else BorderStroke(1.dp, colors.outlineVariant),
+        ) {
+            Box(Modifier.fillMaxWidth().heightIn(min = 30.dp), contentAlignment = Alignment.Center) {
+                Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+            }
+        }
+    }
 }

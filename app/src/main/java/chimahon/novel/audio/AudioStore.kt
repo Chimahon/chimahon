@@ -10,7 +10,6 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import tachiyomi.i18n.MR
-import tachiyomi.i18n.kmk.KMR
 import java.io.File
 import java.util.WeakHashMap
 
@@ -21,7 +20,7 @@ enum class PlayMode(
     val playOnStep: Boolean,
     val continuous: Boolean,
 ) {
-    CONTINUOUS(KMR.strings.novel_mode_continuous, MR.strings.listening_continuous_summary, playOnStep = true, continuous = true),
+    CONTINUOUS(MR.strings.listening_flow, MR.strings.listening_continuous_summary, playOnStep = true, continuous = true),
     ALL(MR.strings.action_pause, MR.strings.listening_pause_summary, playOnStep = true, continuous = false),
     MANUAL(MR.strings.listening_manual, MR.strings.listening_manual_summary, playOnStep = false, continuous = false),
 }
