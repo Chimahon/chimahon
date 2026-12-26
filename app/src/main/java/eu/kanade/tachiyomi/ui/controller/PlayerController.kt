@@ -50,7 +50,7 @@ class PlayerController(
 
     override val pageSituation
         get() = when {
-            covered -> Situation.APP.takeUnless { activity.isTyping }
+            covered -> Situation.APP
             cursor.active -> Situation.PLAYER_LOOKUP_CURSOR
             else -> Situation.READER_PLAYER
         }

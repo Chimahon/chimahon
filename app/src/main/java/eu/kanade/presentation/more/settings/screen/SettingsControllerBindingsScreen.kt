@@ -313,6 +313,6 @@ private fun Trigger.describe(): String {
     }
 }
 
-private fun buttonName(keyCode: Int) = KeyEvent.keyCodeToString(keyCode)
-    .removePrefix("KEYCODE_").removePrefix("BUTTON_")
-    .replace('_', ' ').lowercase().replaceFirstChar(Char::uppercase)
+/** Such as "Button A" on a gamepad and "A" on a keyboard. */
+private fun buttonName(keyCode: Int) = KeyEvent.keyCodeToString(keyCode).removePrefix("KEYCODE_").split('_')
+    .joinToString(" ") { it.lowercase().replaceFirstChar(Char::uppercase) }

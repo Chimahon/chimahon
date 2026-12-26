@@ -110,6 +110,12 @@ class ControllerTest {
             repeat(2) { device.swipe(width / 5, y, width * 4 / 5, y, 10) }
             enter(Situation.LOOKUP_CURSOR, A)
 
+            // Every step goes on, also where a line is on two pages.
+            repeat(15) {
+                val line = onMain { offset() }
+                press(LEFT)
+                eventually(true) { offset() > line }
+            }
             // Back over the start of a page, which the popup survives.
             press(R1)
             poll(INPUT_RETRY_MS) { (onMain { cursor.glyph?.codePoint?.toChar() } == '図').also { if (!it) press(R2) } }
@@ -157,6 +163,28 @@ class ControllerTest {
         press(B)
         popupStaysClosed()
         press(B)
+        isIn(Situation.READER_PLAYER)
+    }
+
+    @Test
+    fun keyboard() = openNovel {
+        enter(Situation.LOOKUP_CURSOR, KeyEvent.KEYCODE_ENTER)
+        isAt('猫')
+        press(KeyEvent.KEYCODE_D)
+        isAt('は')
+        press(KeyEvent.KEYCODE_A)
+        isAt('猫')
+        press(KeyEvent.KEYCODE_ENTER)
+        popupLoads()
+        sends("猫", "", KeyEvent.KEYCODE_W)
+        enter(Situation.DEFINITION_CURSOR, KeyEvent.KEYCODE_S)
+        press(KeyEvent.KEYCODE_S)
+        isIn(Situation.DEFINITION_SELECTION)
+        repeat(2) { press(KeyEvent.KEYCODE_ESCAPE) }
+        isIn(Situation.DICTIONARY_POPUP)
+        press(KeyEvent.KEYCODE_X)
+        isIn(Situation.LOOKUP_CURSOR)
+        press(KeyEvent.KEYCODE_ESCAPE)
         isIn(Situation.READER_PLAYER)
     }
 
@@ -410,7 +438,7 @@ class ControllerTest {
             assertEquals("There is nothing to inherit", false, device.hasObject(By.text(inherit)))
             send(KeyEvent.ACTION_UP, X, opening)
             // The dialog names the button once it has it.
-            poll(INPUT_RETRY_MS) { device.hasObject(By.text("Y")).also { if (!it) press(Y) } }
+            poll(INPUT_RETRY_MS) { device.hasObject(By.text("Button Y")).also { if (!it) press(Y) } }
             tap(MR.strings.action_save)
             eventually(listOf(Y)) {
                 val reader = fixtures.preferences.bindings().get().of(Situation.READER_PLAYER)
@@ -419,7 +447,7 @@ class ControllerTest {
             tap(KMR.strings.controller_action_nav_back)
             tap(KMR.strings.pref_controller_inherit)
             tap(MR.strings.action_save)
-            eventually(listOf(B)) {
+            eventually(listOf(B, KeyEvent.KEYCODE_ESCAPE)) {
                 fixtures.preferences.bindings().get().resolve(Situation.READER_PLAYER, Host.READER)
                     .find { it.action == ControllerAction.NAV_BACK }?.trigger?.inputs
             }

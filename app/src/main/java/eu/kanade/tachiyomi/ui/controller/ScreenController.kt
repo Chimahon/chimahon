@@ -46,14 +46,14 @@ abstract class ScreenController(
     val situation get() = if (popupVisible) popupControls?.situation ?: Situation.DICTIONARY_POPUP else pageSituation
 
     /** While no popup is open. */
-    protected open val pageSituation: Situation?
+    protected open val pageSituation: Situation
         get() = if (cursor.visible && !covered) Situation.LOOKUP_CURSOR else Situation.READER_PLAYER
 
     private val input = ControllerInput(
         host = host,
         // The player has a situation of its own for this.
         inMenu = { host == Host.READER && covered },
-        situation = { situation },
+        situation = { situation.takeUnless { activity.isTyping } },
         perform = ::perform,
     )
 

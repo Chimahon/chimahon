@@ -191,10 +191,23 @@ fun Situation.actions(): Map<Situation, List<ControllerAction>> {
         .filterValues { it.isNotEmpty() }
 }
 
-private fun press(vararg keys: Int) = Trigger(keys.toList())
+/** The key that does the same as a button. Next to each other for previous and next: Q and E, A and D, W and S. */
+private val keyboard = mapOf(
+    KeyEvent.KEYCODE_BUTTON_A to KeyEvent.KEYCODE_ENTER,
+    KeyEvent.KEYCODE_BUTTON_B to KeyEvent.KEYCODE_ESCAPE,
+    KeyEvent.KEYCODE_BUTTON_X to KeyEvent.KEYCODE_X,
+    KeyEvent.KEYCODE_BUTTON_Y to KeyEvent.KEYCODE_C,
+    KeyEvent.KEYCODE_BUTTON_L1 to KeyEvent.KEYCODE_Q,
+    KeyEvent.KEYCODE_BUTTON_R1 to KeyEvent.KEYCODE_E,
+    KeyEvent.KEYCODE_BUTTON_L2 to KeyEvent.KEYCODE_A,
+    KeyEvent.KEYCODE_BUTTON_R2 to KeyEvent.KEYCODE_D,
+    KeyEvent.KEYCODE_BUTTON_SELECT to KeyEvent.KEYCODE_W,
+    KeyEvent.KEYCODE_BUTTON_START to KeyEvent.KEYCODE_S,
+)
 
-private val confirm = press(KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_ENTER)
+private fun press(vararg buttons: Int) = Trigger(buttons.toList() + buttons.map(keyboard::getValue))
 
+/** The arrow keys of a keyboard too. */
 private val dpad = Trigger(Direction.entries.map { it.dpadKeyCode })
 
 /**
@@ -204,13 +217,13 @@ private val dpad = Trigger(Direction.entries.map { it.dpadKeyCode })
 val DefaultBindings: ControllerBindings = mapOf(
     Situation.APP to mapOf(
         ControllerAction.NAV_BACK to press(KeyEvent.KEYCODE_BUTTON_B),
-        ControllerAction.NAV_ACTIVATE to confirm,
+        ControllerAction.NAV_ACTIVATE to press(KeyEvent.KEYCODE_BUTTON_A),
         ControllerAction.TAB_PREV to press(KeyEvent.KEYCODE_BUTTON_L1),
         ControllerAction.TAB_NEXT to press(KeyEvent.KEYCODE_BUTTON_R1),
     ),
     Situation.READER_PLAYER to mapOf(
         ControllerAction.CURSOR_SHOW_OR_PAGE_TURN to dpad,
-        ControllerAction.CURSOR_SHOW to confirm,
+        ControllerAction.CURSOR_SHOW to press(KeyEvent.KEYCODE_BUTTON_A),
         ControllerAction.PAGE_PREV to press(KeyEvent.KEYCODE_BUTTON_L1),
         ControllerAction.PAGE_NEXT to press(KeyEvent.KEYCODE_BUTTON_R1),
         ControllerAction.CHAPTER_PREV to press(KeyEvent.KEYCODE_BUTTON_L2),
@@ -232,14 +245,14 @@ val DefaultBindings: ControllerBindings = mapOf(
         ControllerAction.PARAGRAPH_NEXT to press(KeyEvent.KEYCODE_BUTTON_START),
         ControllerAction.PAGE_PREV to null,
         ControllerAction.PAGE_NEXT to null,
-        ControllerAction.LOOKUP_TOGGLE to confirm,
+        ControllerAction.LOOKUP_TOGGLE to press(KeyEvent.KEYCODE_BUTTON_A),
         ControllerAction.CURSOR_HIDE to press(KeyEvent.KEYCODE_BUTTON_X, KeyEvent.KEYCODE_BUTTON_B),
     ),
     Situation.PLAYER_LOOKUP_CURSOR to mapOf(
         ControllerAction.CURSOR_MOVE to dpad,
         ControllerAction.SUBTITLE_PREV to null,
         ControllerAction.SUBTITLE_NEXT to null,
-        ControllerAction.LOOKUP_TOGGLE to confirm,
+        ControllerAction.LOOKUP_TOGGLE to press(KeyEvent.KEYCODE_BUTTON_A),
         ControllerAction.PLAYER_CLOSE_AND_RESUME to press(KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_BUTTON_START),
         ControllerAction.CURSOR_HIDE to press(KeyEvent.KEYCODE_BUTTON_X),
     ),
@@ -260,14 +273,13 @@ val DefaultBindings: ControllerBindings = mapOf(
         ControllerAction.DEF_CURSOR_MOVE to dpad,
         ControllerAction.DEF_WORD_PREV to press(KeyEvent.KEYCODE_BUTTON_X),
         ControllerAction.DEF_WORD_NEXT to press(KeyEvent.KEYCODE_BUTTON_Y),
-        ControllerAction.DEF_LOOKUP_RECURSIVE to confirm,
+        ControllerAction.DEF_LOOKUP_RECURSIVE to press(KeyEvent.KEYCODE_BUTTON_A),
         ControllerAction.DEF_SELECTION_TOGGLE to press(KeyEvent.KEYCODE_BUTTON_START),
         ControllerAction.DEF_CURSOR_EXIT to press(KeyEvent.KEYCODE_BUTTON_B),
     ),
     Situation.DEFINITION_SELECTION to mapOf(
         ControllerAction.DEF_SELECTION_EXTEND to dpad,
-        ControllerAction.DEF_SELECTION_CONFIRM_ANKI to
-            press(KeyEvent.KEYCODE_BUTTON_SELECT, KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_ENTER),
+        ControllerAction.DEF_SELECTION_CONFIRM_ANKI to press(KeyEvent.KEYCODE_BUTTON_SELECT, KeyEvent.KEYCODE_BUTTON_A),
         ControllerAction.DEF_SELECTION_CANCEL to press(KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_BUTTON_START),
     ),
 )
