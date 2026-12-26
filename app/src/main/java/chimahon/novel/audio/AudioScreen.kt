@@ -170,6 +170,25 @@ internal fun AudioSettings(
     doubleTapToPlay: Preference<Boolean>,
     onChooseFiles: () -> Unit,
 ) {
+    if (controller.filesAvailable) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(stringResource(MR.strings.listening_playback_mode), style = MaterialTheme.typography.labelLarge)
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                PlayMode.entries.forEach { mode ->
+                    SegmentedButton(
+                        selected = controller.mode == mode,
+                        onClick = { controller.setMode(mode) },
+                        shape = SegmentedButtonDefaults.itemShape(mode.ordinal, PlayMode.entries.size),
+                    ) { Text(stringResource(mode.label)) }
+                }
+            }
+            Text(stringResource(controller.mode.description), style = MaterialTheme.typography.bodyMedium)
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(stringResource(MR.strings.player_playback_speed), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+            AudioSpeedControl(controller.state.speed, controller::setSpeed)
+        }
+    }
     val enabled by doubleTapToPlay.collectAsState()
     var showHelp by rememberSaveable { mutableStateOf(false) }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -191,25 +210,6 @@ internal fun AudioSettings(
             },
             confirmButton = { TextButton(onClick = { showHelp = false }) { Text(stringResource(MR.strings.action_ok)) } },
         )
-    }
-    if (controller.filesAvailable) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(stringResource(MR.strings.listening_playback_mode), style = MaterialTheme.typography.labelLarge)
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                PlayMode.entries.forEach { mode ->
-                    SegmentedButton(
-                        selected = controller.mode == mode,
-                        onClick = { controller.setMode(mode) },
-                        shape = SegmentedButtonDefaults.itemShape(mode.ordinal, PlayMode.entries.size),
-                    ) { Text(stringResource(mode.label)) }
-                }
-            }
-            Text(stringResource(controller.mode.description), style = MaterialTheme.typography.bodyMedium)
-        }
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(stringResource(MR.strings.player_playback_speed), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-            AudioSpeedControl(controller.state.speed, controller::setSpeed)
-        }
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(stringResource(MR.strings.pref_player_audio), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
