@@ -154,8 +154,9 @@ internal class BookListening private constructor(
                     val lines = audio.readingLines
                     val chapter = reader.index
                     val previous = audio.activeIndex
+                    val mode = audio.mode
                     fun canStart(at: Int) = active && audio.ready && !audio.isPlaying && !choosingFiles &&
-                        reader.index == at && audio.readingLines === lines && audio.activeIndex == previous
+                        reader.index == at && audio.readingLines === lines && audio.activeIndex == previous && audio.mode == mode
 
                     val texts = lines.map { it.text }
                     suspend fun findInChapter(ahead: Boolean): Int? {
@@ -234,12 +235,11 @@ internal class BookListening private constructor(
                 DisposableEffect(reader) {
                     onDispose { reader.bridge.listening.send(ListeningBridge.FollowCue(null, -1, "", "")) }
                 }
-                LaunchedEffect(matcher, lines, index, audio.revealRequest) {
-                    val navigation = when {
-                        matcher.lastRevealRequest != audio.revealRequest -> ListeningBridge.CueNavigation.REVEAL
-                        audio.isPlaying && audio.mode == PlayMode.CONTINUOUS -> ListeningBridge.CueNavigation.ADVANCE
-                        else -> ListeningBridge.CueNavigation.HIGHLIGHT
-                    }
+                LaunchedEffect(matcher, lines, index, audio.revealRequest, audio.mode) {
+                    val navigation = audio.mode.navigation(
+                        playing = audio.isPlaying,
+                        reveal = matcher.lastRevealRequest != audio.revealRequest,
+                    )
                     matcher.lastRevealRequest = audio.revealRequest
                     lines.getOrNull(index)?.let {
                         matcher.followAudioCue(it, lines.getOrNull(index - 1)?.text.orEmpty(), lines.getOrNull(index + 1)?.text.orEmpty(), navigation)

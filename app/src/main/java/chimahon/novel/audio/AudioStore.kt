@@ -12,10 +12,15 @@ import java.io.File
 import java.util.WeakHashMap
 
 /** How playback responds when a line is selected. */
-enum class PlayMode(val label: String, val description: String) {
-    CONTINUOUS("Continuous", "Keep playing through the following lines."),
-    ALL("Pause", "Play the selected line, then pause."),
-    MANUAL("Manual", "Browse silently. Press Play to hear the selected line."),
+enum class PlayMode(
+    val label: String,
+    val description: String,
+    val playOnStep: Boolean,
+    val continuous: Boolean,
+) {
+    CONTINUOUS("Continuous", "Play through following lines. Previous and Next start playback.", true, true),
+    ALL("Pause", "Play one line, then pause. Previous and Next play the selected line.", true, false),
+    MANUAL("Manual", "Browse silently with Previous and Next. Press Play to hear one line.", false, false),
 }
 
 /** Everything remembered about a book's audio. Stored as one small JSON file. */

@@ -39,10 +39,13 @@ internal class ListeningBridge {
         request.onResult(index)
     }
 
-    fun followed(request: FollowCue, url: String?, chapterNeeded: Boolean) {
+    fun followed(request: FollowCue, url: String?, chapterNeeded: Boolean, matched: Boolean = !chapterNeeded) {
         if (cue !== request) return
         // Keep the highlight on relayout, consuming navigation and its callback exactly once.
-        if (request.navigation != CueNavigation.HIGHLIGHT || request.onChapterNeeded != null || request.targetUrl == null) {
+        // Replaying a failed ADVANCE as HIGHLIGHT would wrap to earlier dialogue.
+        if (!matched) {
+            cue = null
+        } else if (request.navigation != CueNavigation.HIGHLIGHT || request.onChapterNeeded != null || request.targetUrl == null) {
             cue = request.copy(navigation = CueNavigation.HIGHLIGHT, targetUrl = url, onChapterNeeded = null)
         }
         request.onChapterNeeded?.invoke(chapterNeeded)

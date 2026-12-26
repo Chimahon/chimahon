@@ -435,7 +435,7 @@ class AudioController(
         val line = lines.getOrNull(index) ?: return
         pausePlayer()
         if (!beginPlayback()) return
-        currentEndMs = line.endMs + TAIL_MS
+        currentEndMs = line.playbackEnd(lines.getOrNull(index + 1))
         val start = positionMs?.takeIf {
             it >= line.startMs && it < (lines.getOrNull(index + 1)?.startMs ?: mp.duration.toLong())
         } ?: line.startMs
@@ -492,7 +492,7 @@ class AudioController(
                     playbackFailed("Could not read the audio position (${e.message})")
                     break
                 }
-                if (mode == PlayMode.CONTINUOUS) {
+                if (mode.continuous) {
                     var next = activeIndex
                     while (next < lines.lastIndex && lines[next + 1].startMs <= position) next++
                     if (next != activeIndex || position - (state.positionMs ?: 0L) >= 5000) {
@@ -504,7 +504,7 @@ class AudioController(
                     pause()
                     break
                 }
-                delay(if (mode == PlayMode.CONTINUOUS) 80L else POLL_MS)
+                delay(if (mode.continuous) 80L else POLL_MS)
             }
         }
     }
@@ -518,7 +518,7 @@ class AudioController(
     }
 
     fun pause() {
-        if (isPlaying && pendingStartMs == null && mode == PlayMode.CONTINUOUS) {
+        if (isPlaying && pendingStartMs == null && mode.continuous) {
             val position = runCatching { player?.position?.toLong() }.getOrNull()
             if (position != null) {
                 while (activeIndex < lines.lastIndex && lines[activeIndex + 1].startMs <= position) activeIndex++
@@ -532,7 +532,7 @@ class AudioController(
 
     private fun pauseNarration() {
         if (!isPlaying) return
-        val canResume = mode == PlayMode.CONTINUOUS && pendingStartMs == null
+        val canResume = mode.continuous && pendingStartMs == null
         pause()
         resumeOnPlay = canResume
     }
@@ -561,7 +561,7 @@ class AudioController(
             resumeOnPlay = false
             startPlayer(mp)
         } else {
-            playLine(activeIndex, state.positionMs.takeIf { mode == PlayMode.CONTINUOUS })
+            playLine(activeIndex, state.positionMs.takeIf { mode.continuous })
         }
     }
 
@@ -573,7 +573,7 @@ class AudioController(
         activeIndex = index
         state = state.copy(positionMs = null)
         persist()
-        if (mode != PlayMode.MANUAL) playLine(index)
+        if (mode.playOnStep) playLine(index)
     }
 
     fun applyBookText(source: List<SrtLine>, passages: Map<Int, String>) {
@@ -683,7 +683,6 @@ class AudioController(
     }
 
     companion object {
-        private const val TAIL_MS = 120L
         private const val POLL_MS = 20L
         private const val SEEK_TIMEOUT_MS = 30_000L
     }

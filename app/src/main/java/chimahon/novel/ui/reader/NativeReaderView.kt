@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import chimahon.novel.audio.ListeningBridge
 import chimahon.novel.audio.ListeningChapter
+import chimahon.novel.audio.listeningScrollOffset
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -188,7 +189,9 @@ fun NativeReaderView(
                 session.clearAudioLine()
             } else if (session.hasLayout(chapter)) {
                 val needsChapter = session.followAudioLine(cue)
-                if (session.installedLayout == layout && session.hasLayout(chapter)) audio.followed(cue, url, needsChapter)
+                if (session.installedLayout == layout && session.hasLayout(chapter)) {
+                    audio.followed(cue, url, needsChapter, matched = session.hasListeningHighlight)
+                }
             }
         }
     }
@@ -1447,7 +1450,7 @@ private class NativeReaderSession(private val appContext: Context) {
         }
     }
 
-    private fun scrollByPageTo(target: Int, intraFraction: Float = 0f) {
+    private fun scrollByPageTo(target: Int, intraFraction: Float = 0f, absoluteOffset: Int? = null) {
         if (pageCount <= 0) return
         pinnedRestorePos = null
         val t = target.coerceIn(0, pageCount - 1)
@@ -1462,9 +1465,9 @@ private class NativeReaderSession(private val appContext: Context) {
                 documentHandle != 0L && NativeEpub.isVerticalRtl(documentHandle)
             }
             val signedIntraX = if (rtl) -intraX else intraX
-            hScrollView?.scrollTo((scrollXForPage(t) + signedIntraX).coerceAtLeast(0), 0)
+            hScrollView?.scrollTo(absoluteOffset ?: (scrollXForPage(t) + signedIntraX).coerceAtLeast(0), 0)
         } else {
-            scrollView?.scrollTo(0, scrollYForPage(t) + intraY)
+            scrollView?.scrollTo(0, absoluteOffset ?: (scrollYForPage(t) + intraY))
         }
         suppressPageTurned = false
         lastReportedProgress = -1.0
@@ -2414,7 +2417,10 @@ private class NativeReaderSession(private val appContext: Context) {
         for (pg in pages) {
             val x = if (continuous && vertical) (hScrollView?.scrollX ?: 0) - scrollXForPage(pg) else 0
             val y = if (continuous && !vertical) (scrollView?.scrollY ?: 0) - scrollYForPage(pg) else 0
-            val bounds = NativeEpub.visibleTextBounds(doc, pg, x, y, contentWidth, contentHeight)
+            // Continuous pages draw through the scroll-axis padding (clipToPadding = false).
+            val bounds = NativeEpub.visibleTextBounds(
+                doc, pg, x - marginX, y - marginY, viewportWidth, viewportHeight,
+            )
             if (bounds >= 0) {
                 first = minOf(first, (bounds ushr 32).toInt())
                 end = maxOf(end, bounds.toInt())
@@ -2454,9 +2460,41 @@ private class NativeReaderSession(private val appContext: Context) {
         val reveal = request.navigation == ListeningBridge.CueNavigation.REVEAL
         if (match == null) return reveal || (advancing && chapter.lastSource in visible)
         if (reveal || (advancing && match.at > previous.at && !isVisible(match.source))) {
-            jumpToOffset(loadedSpine, match.source.first)
+            revealAudioLine(match.source)
         }
         return false
+    }
+
+    private fun revealAudioLine(source: IntRange) {
+        if (!continuous) {
+            jumpToOffset(loadedSpine, source.first)
+            return
+        }
+        // Byte distance between page anchors is unrelated to the position of text after
+        // ruby, markup or illustrations. Use the same first rectangle as the highlight.
+        val (target, rect) = synchronized(lock) {
+            val doc = documentHandle
+            if (doc == 0L || listeningSpine != loadedSpine) return
+            val pg = NativeEpub.pageForSource(doc, source.first)
+            if (pg !in 0 until pageCount) return
+            pg to NativeEpub.selectionRects(doc, pg, source.first, source.last + 1)
+        }
+        if (rect.isEmpty()) {
+            jumpToOffset(loadedSpine, source.first)
+            return
+        }
+        val token = ++jumpToken
+        val layout = installedLayout
+        pendingJump = null
+        container?.post {
+            if (token != jumpToken || layout != installedLayout || !continuous || audioCursor?.source != source) return@post
+            val offset = if (vertical) {
+                listeningScrollOffset(scrollXForPage(target), rect[0], marginX, viewportWidth, true)
+            } else {
+                listeningScrollOffset(scrollYForPage(target), rect[1], marginY, viewportHeight, false)
+            }
+            scrollByPageTo(target, absoluteOffset = offset)
+        }
     }
 
     fun clearAudioLine() {
