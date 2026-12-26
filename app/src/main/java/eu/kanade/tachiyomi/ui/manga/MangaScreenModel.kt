@@ -1162,7 +1162,6 @@ class MangaScreenModel(
         mergedData: MergedMangaData?,
     ) {
         val pendingChapters = chapters
-            .filterNot { it.isOcrReady }
             .filter { ocrReindexCheckedChapterIds.add(it.id) }
         if (pendingChapters.isEmpty()) return
 
