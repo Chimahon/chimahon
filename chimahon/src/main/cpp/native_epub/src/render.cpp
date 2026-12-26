@@ -40,7 +40,14 @@ Canvas::Canvas(unsigned w,unsigned h,std::uint32_t bg):width(w),height(h) {
 }
 
 void Canvas::clear(std::uint32_t bg) {
-  const std::uint8_t c[4]{std::uint8_t(bg>>24),std::uint8_t(bg>>16),std::uint8_t(bg>>8),std::uint8_t(bg)};
+  const unsigned a = bg & 0xffu;
+  // Canvas pixels are premultiplied RGBA (like Android ARGB_8888).
+  const std::uint8_t c[4]{
+      std::uint8_t((std::uint32_t(std::uint8_t(bg >> 24)) * a + 127u) / 255u),
+      std::uint8_t((std::uint32_t(std::uint8_t(bg >> 16)) * a + 127u) / 255u),
+      std::uint8_t((std::uint32_t(std::uint8_t(bg >> 8)) * a + 127u) / 255u),
+      std::uint8_t(a),
+  };
   std::uint32_t packed;
   std::memcpy(&packed, c, 4);
   auto* p = reinterpret_cast<std::uint32_t*>(rgba.data());
@@ -49,6 +56,24 @@ void Canvas::clear(std::uint32_t bg) {
 }
 
 namespace {
+// Source-over blend of a straight-alpha foreground onto a premultiplied RGBA
+// destination, keeping the destination premultiplied.
+inline void blend_pixel(std::uint8_t* dst, unsigned r, unsigned g, unsigned b, unsigned a) {
+  if (a == 0u) return;
+  if (a >= 255u) {
+    dst[0] = std::uint8_t(r);
+    dst[1] = std::uint8_t(g);
+    dst[2] = std::uint8_t(b);
+    dst[3] = 255;
+    return;
+  }
+  const unsigned inv = 255u - a;
+  dst[0] = std::uint8_t((r * a + dst[0] * inv + 127u) / 255u);
+  dst[1] = std::uint8_t((g * a + dst[1] * inv + 127u) / 255u);
+  dst[2] = std::uint8_t((b * a + dst[2] * inv + 127u) / 255u);
+  dst[3] = std::uint8_t(a + (dst[3] * inv + 127u) / 255u);
+}
+
 void paint_box(std::vector<std::uint8_t>& rgba, unsigned width, unsigned height,
                const Rect& rect, double radius, std::uint32_t color) {
   const std::uint8_t src_a = std::uint8_t(color & 0xffu);
@@ -68,15 +93,7 @@ void paint_box(std::vector<std::uint8_t>& rgba, unsigned width, unsigned height,
   const double inner_b = rect.y + rect.height - r;
 
   auto blend_px = [&](std::size_t at, unsigned a) {
-    if (a == 255u) {
-      rgba[at] = r0; rgba[at + 1] = g0; rgba[at + 2] = b0; rgba[at + 3] = 255;
-    } else if (a > 0u) {
-      const unsigned inv = 255u - a;
-      rgba[at]     = std::uint8_t((r0 * a + rgba[at] * inv + 127u) / 255u);
-      rgba[at + 1] = std::uint8_t((g0 * a + rgba[at + 1] * inv + 127u) / 255u);
-      rgba[at + 2] = std::uint8_t((b0 * a + rgba[at + 2] * inv + 127u) / 255u);
-      rgba[at + 3] = 255;
-    }
+    blend_pixel(rgba.data() + at, r0, g0, b0, a);
   };
 
   for (int y = top; y < bottom; ++y) {
@@ -112,17 +129,19 @@ void Canvas::fill_rounded_rect(const Rect& rect, double radius, std::uint32_t co
 
 void Canvas::fill_circle(double cx,double cy,double radius,std::uint32_t color) {
   if(radius<=0)return;
+  const unsigned src_a=color & 0xffu;
+  if(src_a==0u)return;
   const int left=std::max(0,int(std::floor(cx-radius)));
   const int top=std::max(0,int(std::floor(cy-radius)));
   const int right=std::min(int(width),int(std::ceil(cx+radius)));
   const int bottom=std::min(int(height),int(std::ceil(cy+radius)));
-  const std::array<std::uint8_t,4> c{std::uint8_t(color>>24),std::uint8_t(color>>16),std::uint8_t(color>>8),std::uint8_t(color)};
+  const unsigned r0=color>>24,g0=(color>>16)&255u,b0=(color>>8)&255u;
   const double r2=radius*radius;
   for(int y=top;y<bottom;++y)for(int x=left;x<right;++x){
     const double dx=x+0.5-cx,dy=y+0.5-cy;
     if(dx*dx+dy*dy>r2)continue;
     const auto at=(std::size_t(y)*width+unsigned(x))*4;
-    rgba[at]=c[0];rgba[at+1]=c[1];rgba[at+2]=c[2];rgba[at+3]=c[3];
+    blend_pixel(rgba.data()+at,r0,g0,b0,src_a);
   }
 }
 
@@ -151,10 +170,7 @@ void Canvas::draw_image(const Image& image,const Rect& rect) {
         if(alpha==255){
           std::memcpy(destination+x*4,source+x*4,4);
         }else{
-          for(int c=0;c<3;++c)
-            destination[x*4+c]=std::uint8_t(
-                (source[x*4+c]*alpha+destination[x*4+c]*(255-alpha)+127)/255);
-          destination[x*4+3]=255;
+          blend_pixel(destination+x*4,source[x*4],source[x*4+1],source[x*4+2],alpha);
         }
       }
     }
@@ -202,12 +218,7 @@ void Canvas::draw_image(const Image& image,const Rect& rect) {
         dst[2]=std::uint8_t(b);
         dst[3]=255;
       }else{
-        const unsigned inv=unsigned(255-alpha);
-        const unsigned a=unsigned(alpha);
-        dst[0]=std::uint8_t(((unsigned(r)*a+dst[0]*inv+128)*0x8081u)>>23);
-        dst[1]=std::uint8_t(((unsigned(g)*a+dst[1]*inv+128)*0x8081u)>>23);
-        dst[2]=std::uint8_t(((unsigned(b)*a+dst[2]*inv+128)*0x8081u)>>23);
-        dst[3]=255;
+        blend_pixel(dst,unsigned(r),unsigned(g),unsigned(b),unsigned(alpha));
       }
     }
   }
@@ -232,7 +243,7 @@ void blend_mask(std::vector<std::uint8_t>& rgba,unsigned width,unsigned height,
     const std::uint8_t* src=b.pixels.data()+std::size_t(gy)*b.width+std::size_t(gx0);
     std::uint8_t* dst=rgba.data()+std::size_t(iy+gy)*dst_stride+std::size_t(ix+gx0)*4;
     for(int gx=gx0;gx<gx1;++gx,++src,dst+=4){
-      const unsigned alpha=*src;
+      const unsigned alpha=(*src*(color & 255u)+127u)/255u;
       if(!alpha)continue;
       if(alpha==255u){
         dst[0]=std::uint8_t(fg0);
@@ -244,7 +255,7 @@ void blend_mask(std::vector<std::uint8_t>& rgba,unsigned width,unsigned height,
         dst[0]=std::uint8_t(((fg0*alpha+dst[0]*inv+128u)*0x8081u)>>23);
         dst[1]=std::uint8_t(((fg1*alpha+dst[1]*inv+128u)*0x8081u)>>23);
         dst[2]=std::uint8_t(((fg2*alpha+dst[2]*inv+128u)*0x8081u)>>23);
-        dst[3]=255;
+        dst[3]=std::uint8_t(alpha + (dst[3]*inv+127u)/255u);
       }
     }
   }
@@ -261,8 +272,23 @@ void Canvas::blend(const text::GlyphMask& b,double pen_x,double baseline_y,std::
 
 void write_png(const std::filesystem::path& path,const Canvas& canvas) {
   if(!canvas.width||!canvas.height||canvas.rgba.size()!=std::size_t(canvas.width)*canvas.height*4)throw std::invalid_argument("invalid RGBA canvas");
+  // PNG stores straight (unassociated) alpha, while Canvas is premultiplied.
   std::vector<std::uint8_t> raw;raw.reserve((std::size_t(canvas.width)*4+1)*canvas.height);
-  for(unsigned y=0;y<canvas.height;++y){raw.push_back(0);auto begin=canvas.rgba.begin()+std::ptrdiff_t(std::size_t(y)*canvas.width*4);raw.insert(raw.end(),begin,begin+std::ptrdiff_t(std::size_t(canvas.width)*4));}
+  for(unsigned y=0;y<canvas.height;++y){
+    raw.push_back(0);
+    for(unsigned x=0;x<canvas.width;++x){
+      const auto* px=canvas.rgba.data()+(std::size_t(y)*canvas.width+x)*4;
+      const unsigned a=px[3];
+      if(a==0||a==255){
+        raw.insert(raw.end(),px,px+4);
+      }else{
+        raw.push_back(std::uint8_t(std::min(255u,(unsigned(px[0])*255u+a/2u)/a)));
+        raw.push_back(std::uint8_t(std::min(255u,(unsigned(px[1])*255u+a/2u)/a)));
+        raw.push_back(std::uint8_t(std::min(255u,(unsigned(px[2])*255u+a/2u)/a)));
+        raw.push_back(std::uint8_t(a));
+      }
+    }
+  }
   std::vector<std::uint8_t> deflate{0x78,0x01};
   for(std::size_t pos=0;pos<raw.size();){const auto n=std::min<std::size_t>(65535,raw.size()-pos);const bool last=pos+n==raw.size();deflate.push_back(last?1:0);deflate.push_back(std::uint8_t(n));deflate.push_back(std::uint8_t(n>>8));const auto inv=std::uint16_t(~std::uint16_t(n));deflate.push_back(std::uint8_t(inv));deflate.push_back(std::uint8_t(inv>>8));deflate.insert(deflate.end(),raw.begin()+std::ptrdiff_t(pos),raw.begin()+std::ptrdiff_t(pos+n));pos+=n;}
   put_u32(deflate,adler32(raw));

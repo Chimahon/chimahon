@@ -124,6 +124,7 @@ fun AppearanceSheet(
     viewModel: ReaderViewModel,
     additionalSettings: @Composable ColumnScope.() -> Unit = {},
     onPreviewStateChanged: (hideHud: Boolean, showTapZones: Boolean) -> Unit = { _, _ -> },
+    onWallpaperOpacityPreview: (Float?) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -133,7 +134,9 @@ fun AppearanceSheet(
     val allFonts = remember(importedFonts) { FontManager.defaultFonts + importedFonts }
 
     var activePreviewSlider by remember { mutableStateOf<PreviewSlider?>(null) }
+    var isWallpaperPreviewing by remember { mutableStateOf(false) }
     val isPreviewing = activePreviewSlider != null
+    val isAnyPreviewing = isPreviewing || isWallpaperPreviewing
     val isAdjustingTapZone = activePreviewSlider == PreviewSlider.TAP_ZONE
     val onPreviewChange: (PreviewSlider, Boolean) -> Unit = { slider, active ->
         activePreviewSlider = when {
@@ -142,8 +145,8 @@ fun AppearanceSheet(
             else -> activePreviewSlider
         }
     }
-    LaunchedEffect(isPreviewing, isAdjustingTapZone) {
-        onPreviewStateChanged(isPreviewing, isAdjustingTapZone)
+    LaunchedEffect(isAnyPreviewing, isAdjustingTapZone) {
+        onPreviewStateChanged(isAnyPreviewing, isAdjustingTapZone)
     }
     DisposableEffect(Unit) {
         onDispose { onPreviewStateChanged(false, false) }
@@ -193,18 +196,18 @@ fun AppearanceSheet(
             onDismissRequest = onDismiss,
             tabTitles = tabTitles,
             pagerState = pagerState,
-            enableSwipeDismiss = !isPreviewing,
+            enableSwipeDismiss = !isAnyPreviewing,
             chromeAlpha = chromeAlpha,
         ) { page ->
             val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
-            LaunchedEffect(isPreviewing) {
-                dialogWindow?.setDimAmount(if (isPreviewing) 0f else 0.5f)
+            LaunchedEffect(isAnyPreviewing) {
+                dialogWindow?.setDimAmount(if (isAnyPreviewing) 0f else 0.5f)
             }
 
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState(), enabled = !isPreviewing)
+                    .verticalScroll(rememberScrollState(), enabled = !isAnyPreviewing)
                     .padding(vertical = TabbedDialogPaddings.Vertical),
             ) {
                 when (page) {
@@ -239,6 +242,8 @@ fun AppearanceSheet(
                             renameInput = theme.name
                         },
                         onDeleteTheme = { theme -> deleteTarget = theme },
+                        onWallpaperPreviewChange = { isWallpaperPreviewing = it },
+                        onWallpaperOpacityPreview = onWallpaperOpacityPreview,
                     )
 
                     1 -> LayoutTab(
@@ -354,6 +359,8 @@ private fun AppearanceTab(
     onAddTheme: () -> Unit,
     onRenameTheme: (CustomReaderTheme) -> Unit,
     onDeleteTheme: (CustomReaderTheme) -> Unit,
+    onWallpaperPreviewChange: (Boolean) -> Unit,
+    onWallpaperOpacityPreview: (Float?) -> Unit,
 ) {
     Column(modifier = Modifier.graphicsLayer { alpha = chromeAlpha }) {
         HeadingItem(MR.strings.pref_reader_theme)
@@ -418,6 +425,12 @@ private fun AppearanceTab(
                 onClick = { viewModel.updateSystemLightSepia(!viewModel.systemLightSepia) },
             )
         }
+
+        ReaderWallpaperControls(
+            settings = viewModel.settings,
+            onOpacityPreview = onWallpaperOpacityPreview,
+            onPreviewingChange = onWallpaperPreviewChange,
+        )
 
         HeadingItem(KMR.strings.novel_typography)
 
@@ -917,7 +930,7 @@ private val readerThemeOptions = listOf(
     ),
 )
 
-private fun colorToHex(color: Int): String = "#%06X".format(color and 0x00FFFFFF)
+internal fun colorToHex(color: Int): String = "#%08X".format(color)
 
 private fun parseColorInput(value: String): Int? {
     val input = value.trim()
@@ -925,8 +938,10 @@ private fun parseColorInput(value: String): Int? {
     return parseHexColor(input) ?: parseRgbColor(input)
 }
 
-private fun parseHexColor(input: String): Int? {
-    val rawHex = input.removePrefix("#")
+internal fun parseHexColor(input: String): Int? {
+    val trimmed = input.trim()
+    if (trimmed.isEmpty()) return null
+    val rawHex = trimmed.removePrefix("#")
     val hex = when (rawHex.length) {
         3 -> rawHex.map { "$it$it" }.joinToString("")
         6, 8 -> rawHex
@@ -1291,7 +1306,7 @@ private fun CustomThemeDialog(
                         initialColor = Color(activeColorInt),
                         onColorChanged = { envelope ->
                             if (envelope.fromUser && !syncingFromInput) {
-                                onActiveInput(colorToHex(envelope.color.toArgb()))
+                                onActiveInput(colorToHex(envelope.color.copy(alpha = Color(activeColorInt).alpha).toArgb()))
                             }
                         },
                     )
@@ -1327,9 +1342,9 @@ private fun CustomThemeDialog(
                                 syncingFromInput = false
                             }
                         },
-                        modifier = Modifier.width(124.dp),
+                        modifier = Modifier.width(146.dp),
                         singleLine = true,
-                        label = { Text(stringResource(KMR.strings.novel_theme_hex)) },
+                        label = { Text("#AARRGGBB") },
                         isError = !activeValid,
                     )
                 }

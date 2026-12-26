@@ -2709,8 +2709,34 @@ private class NativePageView(context: Context) : View(context) {
             val dir = (if (transitionForward) 1f else -1f) * (if (verticalWriting) -1f else 1f)
             val oldX = offsetX - dir * width * transition
             val newX = offsetX + dir * width * (1f - transition)
-            canvas.drawBitmap(old, oldX, offsetY, bitmapPaint)
-            canvas.drawBitmap(bmp, newX, offsetY, bitmapPaint)
+            // Transparent pages (wallpaper or translucent theme) must never
+            // overlap mid-slide. The incoming/outgoing page bitmaps are also
+            // clipped to their own half of the moving boundary as a guard:
+            // the old page stays behind the boundary and the new page ahead.
+            val boundary = if (dir > 0f) {
+                offsetX + width * (1f - transition)
+            } else {
+                offsetX + width * transition
+            }.coerceIn(0f, width.toFloat())
+            if (dir > 0f) {
+                canvas.save()
+                canvas.clipRect(0f, 0f, boundary, height.toFloat())
+                canvas.drawBitmap(old, oldX, offsetY, bitmapPaint)
+                canvas.restore()
+                canvas.save()
+                canvas.clipRect(boundary, 0f, width.toFloat(), height.toFloat())
+                canvas.drawBitmap(bmp, newX, offsetY, bitmapPaint)
+                canvas.restore()
+            } else {
+                canvas.save()
+                canvas.clipRect(boundary, 0f, width.toFloat(), height.toFloat())
+                canvas.drawBitmap(old, oldX, offsetY, bitmapPaint)
+                canvas.restore()
+                canvas.save()
+                canvas.clipRect(0f, 0f, boundary, height.toFloat())
+                canvas.drawBitmap(bmp, newX, offsetY, bitmapPaint)
+                canvas.restore()
+            }
         } else {
             canvas.drawBitmap(bmp, offsetX, offsetY, bitmapPaint)
         }

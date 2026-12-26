@@ -2,6 +2,7 @@ package chimahon.novel.data
 
 import android.content.Context
 import android.graphics.Color
+import android.net.Uri
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -10,7 +11,9 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 val Context.novelReaderDataStore: DataStore<Preferences> by preferencesDataStore(name = "novel_reader_settings")
@@ -123,6 +126,58 @@ class NovelReaderSettings(private val context: Context, private val namespace: S
         prefs[keys.SYSTEM_LIGHT_SEPIA] ?: false
     }
 
+
+    val wallpaper = dataStore.data.map { prefs ->
+        ReaderWallpaperStore.uriFor(context, prefs[keys.WALLPAPER])
+    }
+    val wallpaperOpacity = dataStore.data.map { prefs ->
+        (prefs[keys.WALLPAPER_OPACITY] ?: 30).coerceIn(0, 100)
+    }
+
+    suspend fun importWallpaper(uri: Uri): WallpaperImportResult {
+        val result = ReaderWallpaperStore.import(context, namespace, uri)
+        if (result !is WallpaperImportResult.Success) return result
+        var stored = false
+        try {
+            val previous = dataStore.data.first()[keys.WALLPAPER]
+            dataStore.edit { it[keys.WALLPAPER] = result.fileName }
+            stored = true
+            if (!previous.isNullOrBlank() && previous != result.fileName) {
+                ReaderWallpaperStore.delete(context, previous)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return WallpaperImportResult.Failed
+        } finally {
+            if (!stored) ReaderWallpaperStore.delete(context, result.fileName)
+        }
+        return result
+    }
+
+    suspend fun removeWallpaper() {
+        val previous = try {
+            dataStore.data.first()[keys.WALLPAPER]
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        try {
+            dataStore.edit { it.remove(keys.WALLPAPER) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return
+        }
+        if (!previous.isNullOrBlank()) {
+            ReaderWallpaperStore.delete(context, previous)
+        }
+    }
+
+    suspend fun setWallpaperOpacity(percent: Int) {
+        dataStore.edit { it[keys.WALLPAPER_OPACITY] = percent.coerceIn(0, 100) }
+    }
 
     val customBackgroundColor: Flow<Int> = dataStore.data.map { prefs ->
         prefs[keys.CUSTOM_BACKGROUND_COLOR] ?: 0xFFF2E2C9.toInt()
@@ -603,6 +658,8 @@ class NovelReaderSettings(private val context: Context, private val namespace: S
     private inner class PreferencesKeys {
         val THEME = stringKey("theme")
         val SYSTEM_LIGHT_SEPIA = booleanKey("system_light_sepia")
+        val WALLPAPER = stringKey("reader_wallpaper")
+        val WALLPAPER_OPACITY = intKey("reader_wallpaper_opacity")
         val CUSTOM_BACKGROUND_COLOR = intKey("custom_background_color")
         val CUSTOM_TEXT_COLOR = intKey("custom_text_color")
         val customThemes = stringKey("custom_themes")

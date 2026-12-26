@@ -47,6 +47,7 @@ import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.util.collectAsState
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
+import kotlin.math.roundToInt
 
 private sealed interface ReaderLoadState {
     data object Loading : ReaderLoadState
@@ -99,6 +100,7 @@ fun ReaderScreen(
     var activeSheet by remember { mutableStateOf<ActiveSheet?>(null) }
     var isSliderPreviewing by remember { mutableStateOf(false) }
     var isAdjustingTapZone by remember { mutableStateOf(false) }
+    var wallpaperOpacityPreview by remember { mutableStateOf<Float?>(null) }
     var tappedImageUri by remember { mutableStateOf<String?>(null) }
     var selectionAction by remember {
         mutableStateOf<SelectionActionState?>(null)
@@ -309,6 +311,23 @@ fun ReaderScreen(
     }
 
     val bgColor = Color(currentSettings.backgroundColor)
+    val wallpaper by settings.wallpaper.collectAsState(initial = "")
+    val opacity by settings.wallpaperOpacity.collectAsState(initial = 30)
+    var wallpaperFailed by remember(wallpaper) { mutableStateOf(false) }
+    val hasWallpaper = wallpaper.isNotBlank() && !wallpaperFailed
+    val wallpaperAlpha = ((wallpaperOpacityPreview ?: opacity.toFloat()) / 100f).coerceIn(0f, 1f)
+    // Drop the transient drag preview once the persisted opacity catches up.
+    LaunchedEffect(opacity, wallpaperOpacityPreview) {
+        val preview = wallpaperOpacityPreview
+        if (preview != null && preview.roundToInt().coerceIn(0, 100) == opacity) {
+            wallpaperOpacityPreview = null
+        }
+    }
+    LaunchedEffect(wallpaper) {
+        if (wallpaper.isBlank()) wallpaperOpacityPreview = null
+    }
+    // Paint the background once, below both paged and scrolling native surfaces.
+    val pageBackground = if (hasWallpaper || bgColor.alpha < 1f) 0 else currentSettings.backgroundColor
 
     ReaderThemedArea(currentSettings) {
         BoxWithConstraints(
@@ -317,6 +336,16 @@ fun ReaderScreen(
                 .onGloballyPositioned { rootPosInWindow = it.positionInWindow() }
                 .background(bgColor),
         ) {
+            if (hasWallpaper) {
+                coil3.compose.AsyncImage(
+                    model = android.net.Uri.parse(wallpaper),
+                    contentDescription = null,
+                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                    alpha = wallpaperAlpha,
+                    onError = { wallpaperFailed = true },
+                )
+            }
             Log.d("ReaderScreen", "BoxWithConstraints: maxHeight=$maxHeight, maxWidth=$maxWidth")
 
             // The native reader sizes itself from the viewport; no fixed-height
@@ -389,7 +418,7 @@ fun ReaderScreen(
                         NativeImageChapterView(
                             modifier = Modifier.fillMaxWidth(),
                             imageUrl = viewModel.currentImageUrl,
-                            backgroundColor = viewModel.getReaderSettings(context).backgroundColor,
+                            backgroundColor = pageBackground,
                             verticalWriting = viewModel.verticalWriting,
                             swipeThresholdPx = chapterSwipeDistance,
                             tapZonePercent = viewModel.tapZonePercent,
@@ -412,7 +441,7 @@ fun ReaderScreen(
                             modifier = Modifier.fillMaxWidth(),
                             bridge = viewModel.bridge,
                             viewModel = viewModel,
-                            readerSettings = viewModel.getReaderSettings(context),
+                            readerSettings = currentSettings.copy(backgroundColor = pageBackground),
                             onNextChapter = {
                                 viewModel.onChapterEdge(NovelTurnDirection.NEXT)
                             },
@@ -734,6 +763,7 @@ fun ReaderScreen(
                     if (activeSheet != ActiveSheet.Appearance) {
                         isSliderPreviewing = false
                         isAdjustingTapZone = false
+                        wallpaperOpacityPreview = null
                     }
                 }
                 activeSheet?.let { sheet ->
@@ -745,6 +775,7 @@ fun ReaderScreen(
                                 isSliderPreviewing = hideHud
                                 isAdjustingTapZone = showTapZones
                             },
+                            onWallpaperOpacityPreview = { wallpaperOpacityPreview = it },
                             onDismiss = { activeSheet = null },
                         )
                         ActiveSheet.Chapters -> ChapterListSheet(viewModel) { activeSheet = null }
