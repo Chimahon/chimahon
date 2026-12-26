@@ -28,7 +28,9 @@ class AudioFolderTest {
         every { TextUtils.isEmpty(any()) } answers { firstArg<CharSequence?>().isNullOrEmpty() }
         every { Uri.fromFile(any()) } answers {
             val path = firstArg<File>().toURI().toString()
-            mockk<Uri> { every { toString() } returns path }
+            val uri = mockk<Uri>()
+            every { uri.toString() } returns path
+            uri
         }
     }
 
