@@ -912,8 +912,16 @@ void shaped_visit(const Node& n,LayoutResult& out,double w,double h,Flow& flow,
           // at paragraph boundaries whenever ruby made the new block wider.
           const double advance=(flow.line_has_content?line+flow.extra:0)+spacing;
           flow.x+=rl?-advance:advance;
+          // When entering a wider child block inside an empty container
+          // (e.g. <div class="main"><h3 class="font-120per">), flow.x was
+          // positioned for the parent's narrower column; shift left so the
+          // child's wider column fits inside [0, w] instead of clipping.
+          if(rl&&!flow.line_has_content&&flow.x+line+flow.extra>w){
+            flow.x=w-line-flow.extra;
+          }
         }
         flow.line_has_content=false;
+        flow.prev_block_end_margin=0;
       }else if(horizontal){
         flow.y+=m_block+p_block+b_block;
       }else if(rl){
@@ -1431,6 +1439,16 @@ void shaped_visit(const Node& n,LayoutResult& out,double w,double h,Flow& flow,
       std::size_t k=0;
       while(k<clusters.size()){
         if(flow.x<0||flow.x+column>w){flow.clipped=true;break;}
+        // A run that continues a vertical column starts mid-column (e.g. right
+        // after <ruby> or <span>); wrap before it when the next cluster cannot
+        // fit instead of clipping the glyph at the bottom edge.
+        if(flow.y>flow.line_start_y+0.01&&flow.y+clusters[k].advance>limit+0.01){
+          flow.y=flow.line_start_y;
+          flow.x+=mode==WritingMode::vertical_rl?-column:column;
+          column=node_line;flow.cur_column_width=node_line;
+          flow.line_has_content=false;
+          continue;
+        }
         // Find the clusters that fit in this column and the last legal
         // break opportunity (kinsoku) before the overflow point.
         std::size_t end=k;
@@ -1602,10 +1620,14 @@ void shaped_visit(const Node& n,LayoutResult& out,double w,double h,Flow& flow,
         out.boxes[grad_box_idx].block=target_block;
       }
     }
-    flow.prev_block_end_margin=(box_horizontal?box_style.margin_bottom:(rl?box_style.margin_left:box_style.margin_right))*sc;
     const double end_inset=(box_horizontal?box_style.padding_bottom+box_style.border_bottom
                                           :(rl?box_style.padding_left+box_style.border_left
                                               :box_style.padding_right+box_style.border_right))*sc;
+    const double block_end_margin=(box_horizontal?box_style.margin_bottom:(rl?box_style.margin_left:box_style.margin_right))*sc;
+    // CSS 2.1 §8.3.1: when a container block has no block-end padding or
+    // border, its last child's block-end margin collapses with the parent's
+    // instead of being overwritten with 0.
+    flow.prev_block_end_margin=end_inset>0?block_end_margin:std::max(flow.prev_block_end_margin,block_end_margin);
     if(box_horizontal)flow.y+=end_inset;
     else flow.x+=rl?-end_inset:end_inset;
     flow.inline_limit=saved_inline_limit;
@@ -1721,22 +1743,36 @@ void apply_text_alignment(LayoutResult& out,double width,double height,bool rtl)
           const std::uint32_t cp=first_codepoint(out.fragments[fi].text);
           return cp>=0xac00&&cp<=0xd7a3;
         });
+        std::size_t cjk_count=0;
+        if(!v){
+          for(const auto fi:idxs){
+            const std::uint32_t cp=first_codepoint(out.fragments[fi].text);
+            if((cp>=0x3000&&cp<=0x30ff)||(cp>=0x3400&&cp<=0x4dbf)||
+               (cp>=0x4e00&&cp<=0x9fff)||(cp>=0xf900&&cp<=0xfaff)||
+               (cp>=0xff00&&cp<=0xffef)||(cp>=0x20000&&cp<=0x2fa1f)){
+              ++cjk_count;
+            }
+          }
+        }
         const double slack=rtl_block?start-origin:extent-end;
         if(slack<=0.5||slack>span*0.25)continue;
-        // Hangul and Arabic justify by expanding word spaces (inter-word),
-        // not between syllables/letters; CJK ideographs justify between
-        // characters. Source gaps (skipped space clusters) mark the spaces.
+        // Space-delimited scripts (Latin/European, Hangul, Arabic/RTL) justify
+        // by expanding inter-word spaces rather than stretching letter spacing;
+        // CJK ideographs/kana justify between characters. Physical advance gaps
+        // between adjacent fragments mark skipped space clusters accurately
+        // across inline tags (e.g. <i>) and both LTR and RTL runs.
         std::vector<double> weights(idxs.size(),0.0);
         bool gap_weighted=false;
-        if((hangul_line||rtl_block)&&!v){
-          std::vector<double> gaps(idxs.size(),0.0); // gap before fragment j (sorted order)
+        if(!v&&(hangul_line||rtl_block||cjk_count*2<idxs.size())){
+          std::vector<double> gaps(idxs.size(),0.0); // word-space gap before fragment j (sorted order)
           double total_gap=0;
           for(std::size_t j=1;j<idxs.size();++j){
             const auto& prev=out.fragments[idxs[j-1]];
             const auto& cur=out.fragments[idxs[j]];
-            if(cur.source_begin>prev.source_end){
-              gaps[j]=double(cur.source_begin-prev.source_end);
-              total_gap+=gaps[j];
+            const double phys_gap=cur.bounds.x-(prev.bounds.x+prev.bounds.width);
+            if(phys_gap>0.5){
+              gaps[j]=1.0;
+              total_gap+=1.0;
             }
           }
           if(total_gap>0){

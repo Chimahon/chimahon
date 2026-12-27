@@ -263,6 +263,7 @@ std::vector<Glyph> FontFace::shape(std::string_view utf8,
   if (!buffer) throw std::runtime_error("HarfBuzz buffer allocation failed");
   hb_buffer_reset(buffer);
   hb_buffer_set_cluster_level(buffer, HB_BUFFER_CLUSTER_LEVEL_MONOTONE_GRAPHEMES);
+  hb_buffer_set_flags(buffer, HB_BUFFER_FLAG_REMOVE_DEFAULT_IGNORABLES);
   hb_buffer_add_utf8(buffer, input.data(), static_cast<int>(input.size()), 0,
                      static_cast<int>(input.size()));
   hb_buffer_guess_segment_properties(buffer);

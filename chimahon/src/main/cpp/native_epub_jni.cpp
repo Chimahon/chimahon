@@ -180,10 +180,12 @@ void load_epub_sheet(const std::string& path, const Book& book,
     const auto semi = css.find(';', after);
     if (semi == std::string::npos) break;
     own += css.substr(end, at - end);
-    if (css.substr(after, semi - after).find_first_not_of(" \t\r\n") != std::string::npos)
-      throw std::runtime_error("conditional CSS @import is not implemented");
     end = semi + 1;
     pos = end;
+    if (css.substr(after, semi - after).find_first_not_of(" \t\r\n") != std::string::npos) {
+      // Skip media/supports-qualified @import rules without dropping the rest of the sheet.
+      continue;
+    }
     try {
       load_epub_sheet(Book::resolve_href(path, href), book, sheets, active, depth + 1);
     } catch (const std::exception&) {
@@ -1525,6 +1527,83 @@ Java_chimahon_nativeepub_NativeEpub_isVerticalRtl(JNIEnv*, jclass, jlong handle)
   return from_doc(handle)->vertical_rtl ? JNI_TRUE : JNI_FALSE;
 }
 
+namespace {
+epub::Image decode_image_android_fallback(JNIEnv* env, const std::vector<std::uint8_t>& bytes,
+                                          const std::string& resource) {
+  epub::Image out;
+  if (!env || bytes.empty()) return out;
+  jbyteArray data = env->NewByteArray(static_cast<jsize>(bytes.size()));
+  if (!data) {
+    env->ExceptionClear();
+    return out;
+  }
+  env->SetByteArrayRegion(data, 0, static_cast<jsize>(bytes.size()),
+                          reinterpret_cast<const jbyte*>(bytes.data()));
+  jclass bf_cls = env->FindClass("android/graphics/BitmapFactory");
+  jclass bmp_cls = env->FindClass("android/graphics/Bitmap");
+  if (!bf_cls || !bmp_cls) {
+    env->ExceptionClear();
+    if (bf_cls) env->DeleteLocalRef(bf_cls);
+    if (bmp_cls) env->DeleteLocalRef(bmp_cls);
+    env->DeleteLocalRef(data);
+    return out;
+  }
+  jmethodID decode_mid = env->GetStaticMethodID(
+      bf_cls, "decodeByteArray", "([BII)Landroid/graphics/Bitmap;");
+  jobject bmp = decode_mid
+      ? env->CallStaticObjectMethod(bf_cls, decode_mid, data, 0, static_cast<jint>(bytes.size()))
+      : nullptr;
+  if (env->ExceptionCheck() || !bmp) {
+    env->ExceptionClear();
+    __android_log_print(ANDROID_LOG_WARN, "NativeEpub",
+                        "Android BitmapFactory fallback failed for %s", resource.c_str());
+    env->DeleteLocalRef(bf_cls);
+    env->DeleteLocalRef(bmp_cls);
+    env->DeleteLocalRef(data);
+    return out;
+  }
+  jmethodID get_w = env->GetMethodID(bmp_cls, "getWidth", "()I");
+  jmethodID get_h = env->GetMethodID(bmp_cls, "getHeight", "()I");
+  jmethodID get_pixels = env->GetMethodID(bmp_cls, "getPixels", "([IIIIIII)V");
+  jmethodID recycle = env->GetMethodID(bmp_cls, "recycle", "()V");
+  const jint w = env->CallIntMethod(bmp, get_w);
+  const jint h = env->CallIntMethod(bmp, get_h);
+  if (w > 0 && h > 0 && std::size_t(w) * std::size_t(h) <= (1u << 28) && get_pixels) {
+    const jsize count = w * h;
+    jintArray pixels = env->NewIntArray(count);
+    if (pixels) {
+      env->CallVoidMethod(bmp, get_pixels, pixels, 0, w, 0, 0, w, h);
+      if (!env->ExceptionCheck()) {
+        std::vector<jint> argb(static_cast<std::size_t>(count));
+        env->GetIntArrayRegion(pixels, 0, count, argb.data());
+        out.width = w;
+        out.height = h;
+        out.rgba.resize(static_cast<std::size_t>(count) * 4);
+        for (std::size_t i = 0; i < static_cast<std::size_t>(count); ++i) {
+          const std::uint32_t c = static_cast<std::uint32_t>(argb[i]);
+          out.rgba[i * 4 + 0] = static_cast<std::uint8_t>((c >> 16) & 0xffu);
+          out.rgba[i * 4 + 1] = static_cast<std::uint8_t>((c >> 8) & 0xffu);
+          out.rgba[i * 4 + 2] = static_cast<std::uint8_t>(c & 0xffu);
+          out.rgba[i * 4 + 3] = static_cast<std::uint8_t>((c >> 24) & 0xffu);
+        }
+      } else {
+        env->ExceptionClear();
+      }
+      env->DeleteLocalRef(pixels);
+    } else {
+      env->ExceptionClear();
+    }
+  }
+  if (recycle) env->CallVoidMethod(bmp, recycle);
+  if (env->ExceptionCheck()) env->ExceptionClear();
+  env->DeleteLocalRef(bmp);
+  env->DeleteLocalRef(bf_cls);
+  env->DeleteLocalRef(bmp_cls);
+  env->DeleteLocalRef(data);
+  return out;
+}
+}  // namespace
+
 JNIEXPORT jint JNICALL
 Java_chimahon_nativeepub_NativeEpub_renderPageInto(JNIEnv* env, jclass, jlong handle, jint page,
                                                    jobject out_buffer) {
@@ -1544,7 +1623,19 @@ Java_chimahon_nativeepub_NativeEpub_renderPageInto(JNIEnv* env, jclass, jlong ha
       auto it = doc->images.find(image.resource);
       if (it == doc->images.end()) {
         try {
-          auto decoded = epub::decode_image(doc->book->read_resource(image.resource));
+          const auto bytes = doc->book->read_resource(image.resource);
+          epub::Image decoded;
+          try {
+            decoded = epub::decode_image(bytes);
+          } catch (const std::exception& err) {
+            __android_log_print(ANDROID_LOG_WARN, "NativeEpub",
+                                "stb decode failed for %s: %s (trying BitmapFactory)",
+                                image.resource.c_str(), err.what());
+            decoded = decode_image_android_fallback(env, bytes, image.resource);
+          }
+          if (decoded.width <= 0 || decoded.height <= 0 || decoded.rgba.empty()) {
+            continue;
+          }
           // Cap decoded image RAM per document at 64 MB so illustration-heavy
           // books never OOM.
           constexpr std::size_t kMaxImageBytes = 64u * 1024u * 1024u;
@@ -1559,7 +1650,15 @@ Java_chimahon_nativeepub_NativeEpub_renderPageInto(JNIEnv* env, jclass, jlong ha
           doc->image_bytes += decoded.rgba.size();
           doc->image_lru.push_back(image.resource);
           it = doc->images.emplace(image.resource, std::move(decoded)).first;
+        } catch (const std::exception& err) {
+          __android_log_print(ANDROID_LOG_WARN, "NativeEpub",
+                              "failed to load image %s: %s",
+                              image.resource.c_str(), err.what());
+          continue;
         } catch (...) {
+          __android_log_print(ANDROID_LOG_WARN, "NativeEpub",
+                              "failed to load image %s: unknown error",
+                              image.resource.c_str());
           continue;
         }
       }

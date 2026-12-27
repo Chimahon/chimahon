@@ -801,7 +801,9 @@ private class NativeReaderSession(private val appContext: Context) {
             appendLine("body { line-height: 1.65; }")
             appendLine("p, div, span, a, li, td, th, blockquote, h1, h2, h3, h4, h5, h6 { overflow-wrap: anywhere !important; }")
             appendLine("pre, code { white-space: pre-wrap !important; overflow-wrap: anywhere !important; }")
-            appendLine("p { margin-block-start: 0 !important; margin-block-end: ${pSpacing}em !important; }")
+            if (pSpacing > 0.0) {
+                appendLine("p { margin-block-start: 0 !important; margin-block-end: ${pSpacing}em !important; }")
+            }
             if (settings.layoutAdvanced && settings.characterSpacing != 0.0) {
                 // WebView only applies character spacing in Advanced mode.
                 appendLine("body { letter-spacing: ${settings.characterSpacing}em !important; }")
@@ -810,8 +812,13 @@ private class NativeReaderSession(private val appContext: Context) {
             // overflow"; CSS 2.1 §10.4 min/max rules for replaced elements):
             // images never exceed the page box in either axis, aspect kept.
             appendLine("img, svg { max-width: 100% !important; max-height: 100% !important; }")
+            // WebView parity: keep gaiji inline icons sized to 1em even
+            // if a book omits style-standard.css or overrides img display.
+            appendLine("img.gaiji, img.gaiji-line { display: inline-block; height: 1em; width: auto; margin: 0; padding: 0; }")
+            // WebView parity: consistent ruby annotation sizing.
+            appendLine("rt { font-size: 0.45em; }")
             if (settings.avoidPageBreak) {
-                appendLine("img, svg, figure, table { break-inside: avoid !important; }")
+                appendLine("p, img, svg, figure, table { break-inside: avoid !important; }")
             }
             if (settings.justifyText) {
                 appendLine("p, div, li, blockquote { text-align: justify !important; }")
@@ -853,26 +860,48 @@ private class NativeReaderSession(private val appContext: Context) {
         val linkTagRegex = Regex("(?i)<link\\b[^>]*>")
         val relStylesheetRegex = Regex("(?i)\\brel\\s*=\\s*[\"']?[^\"'\\s>]*stylesheet[^\"'\\s>]*[\"']?")
         val hrefAttrRegex = Regex("(?i)\\bhref\\s*=\\s*[\"']([^\"']+)[\"']")
+        val commentRegex = Regex("""/\*[\s\S]*?\*/""")
+        val importRegex = Regex(
+            """(?i)@import\s+(?:url\(\s*["']?([^"')\s]+)["']?\s*\)|["']([^"']+)["'])[^;]*;""",
+        )
+        val visited = HashSet<String>()
+
+        fun collectCssFile(cssFile: File, depth: Int) {
+            if (depth > 16 || !cssFile.isFile) return
+            val canonical = runCatching { cssFile.canonicalPath }.getOrElse { cssFile.absolutePath }
+            if (!visited.add(canonical)) return
+            runCatching {
+                val mtime = cssFile.lastModified()
+                val raw = cssFile.readText()
+                // Expand @import rules in CSS cascade order (imported sheets first),
+                // stripping /* ... */ comments first so commented-out @import lines
+                // (e.g. style-check.css in Denshokyo EPUB 3 templates) are ignored.
+                val uncommented = commentRegex.replace(raw, "")
+                importRegex.findAll(uncommented).forEach { im ->
+                    val target = im.groupValues[1].ifEmpty { im.groupValues[2] }.trim()
+                    if (target.isNotEmpty() && !target.contains("://")) {
+                        val importedFile = File(cssFile.parentFile, target.substringBefore('?').substringBefore('#'))
+                        collectCssFile(importedFile, depth + 1)
+                    }
+                }
+                val cached = sanitizedCssFileCache[canonical]
+                val cleaned = if (cached != null && cached.first == mtime) {
+                    cached.second
+                } else {
+                    sanitizeReaderCss(raw).also {
+                        sanitizedCssFileCache[canonical] = mtime to it
+                    }
+                }
+                sheets += cleaned
+            }
+        }
+
         linkTagRegex.findAll(html).forEach { m ->
             val tag = m.value
             if (!relStylesheetRegex.containsMatchIn(tag)) return@forEach
             val href = hrefAttrRegex.find(tag)?.groupValues?.getOrNull(1) ?: return@forEach
-            val cssFile = File(chapterFile.parentFile, href)
-            if (cssFile.isFile) {
-                runCatching {
-                    val key = cssFile.absolutePath
-                    val mtime = cssFile.lastModified()
-                    val cached = sanitizedCssFileCache[key]
-                    val cleaned = if (cached != null && cached.first == mtime) {
-                        cached.second
-                    } else {
-                        sanitizeReaderCss(cssFile.readText()).also {
-                            sanitizedCssFileCache[key] = mtime to it
-                        }
-                    }
-                    sheets += cleaned
-                }
-            }
+            val cssFile = File(chapterFile.parentFile, href.substringBefore('?').substringBefore('#'))
+            collectCssFile(cssFile, 0)
         }
         if (sheets.isEmpty()) return null
         return sheets.joinToString("\u0000")
