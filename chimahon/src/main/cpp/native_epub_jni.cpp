@@ -362,6 +362,9 @@ struct FontCache {
 struct BookHandle {
   std::shared_ptr<Book> book;
   std::shared_ptr<FontCache> fonts = std::make_shared<FontCache>();
+  // Display density (px per CSS px), decoupled from font_scale so intrinsic
+  // image sizes do not inflate when the user changes font size.
+  double display_density = 0.0;
   // Cached probed image dimensions across chapters/relayouts (avoids repeated ZIP inflate).
   std::unordered_map<std::string, std::pair<int, int>> image_dims;
   // Cached compiled stylesheets keyed by (FNV-1a hash, total_bytes).
@@ -704,11 +707,12 @@ Java_chimahon_nativeepub_NativeEpub_setChapterOverride(JNIEnv* env, jclass, jlon
   }
 }
 
-
-
-
-
-
+JNIEXPORT void JNICALL
+Java_chimahon_nativeepub_NativeEpub_setDisplayDensity(JNIEnv*, jclass, jlong handle,
+                                                      jfloat density) {
+  if (!handle || density <= 0.0f) return;
+  from_handle(handle)->display_density = double(density);
+}
 
 JNIEXPORT jlong JNICALL
 Java_chimahon_nativeepub_NativeEpub_openDocument(JNIEnv* env, jclass, jlong handle, jint spine,
@@ -801,9 +805,11 @@ Java_chimahon_nativeepub_NativeEpub_openDocument(JNIEnv* env, jclass, jlong hand
     }
     epub::apply_compiled_css(*parsed.root, cit->second);
     const auto principal = epub::principal_writing_mode(*parsed.root);
-    doc->vertical = (mode == "vertical-rl" || mode == "vertical-lr") ||
-                    principal != epub::WritingMode::horizontal_tb;
-    doc->vertical_rtl = doc->vertical && mode != "vertical-lr" &&
+    // Respect chapter-level writing-mode (e.g. <html class="hltr"> colophons
+    // inside vertical-rl books) unless the caller passed an explicit override.
+    doc->vertical = (forced_mode == "vertical-rl" || forced_mode == "vertical-lr") ||
+                    (forced_mode != "horizontal-tb" && principal != epub::WritingMode::horizontal_tb);
+    doc->vertical_rtl = doc->vertical && forced_mode != "vertical-lr" &&
                         principal != epub::WritingMode::vertical_lr;
 
     doc->fonts = book_handle->fonts;
@@ -935,7 +941,8 @@ Java_chimahon_nativeepub_NativeEpub_openDocument(JNIEnv* env, jclass, jlong hand
                                               doc->resolve, doc->image_size,
                                               doc->width, doc->height,
                                               font_scale, to_rgba(text_color), false,
-                                              doc->family_lookup);
+                                              doc->family_lookup,
+                                              book_handle->display_density);
     doc->page_layouts = continuous
         ? epub::tile_continuous(std::move(doc->layout), doc->vertical, doc->vertical_rtl,
                                 doc->width, doc->height)

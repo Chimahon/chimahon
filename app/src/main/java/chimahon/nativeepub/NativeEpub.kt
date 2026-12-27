@@ -26,6 +26,8 @@ object NativeEpub {
     ): Long
 
     @JvmStatic external fun setChapterOverride(handle: Long, spine: Int, xhtml: String)
+    /** Sets display density (px per CSS px) on the book so intrinsic/CSS-px images scale independently of font size. */
+    @JvmStatic external fun setDisplayDensity(handle: Long, density: Float)
     @JvmStatic external fun closeBook(handle: Long)
     @JvmStatic external fun readResource(book: Long, resource: String): ByteArray?
     @JvmStatic external fun search(book: Long, query: String, limit: Int): String
