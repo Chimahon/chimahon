@@ -26,6 +26,8 @@ object NativeEpub {
     ): Long
 
     @JvmStatic external fun setChapterOverride(handle: Long, spine: Int, xhtml: String)
+    /** Sets display density (px per CSS px) on the book so intrinsic/CSS-px images scale independently of font size. */
+    @JvmStatic external fun setDisplayDensity(handle: Long, density: Float)
     @JvmStatic external fun closeBook(handle: Long)
     @JvmStatic external fun readResource(book: Long, resource: String): ByteArray?
     @JvmStatic external fun search(book: Long, query: String, limit: Int): String
@@ -73,6 +75,14 @@ object NativeEpub {
     @JvmStatic external fun selectionEndpoints(document: Long, page: Int, begin: Int, end: Int): FloatArray
     @JvmStatic external fun isVertical(document: Long): Boolean
     @JvmStatic external fun isVerticalRtl(document: Long): Boolean
+    /** Total content extent along the reading axis in continuous mode (px). */
+    @JvmStatic external fun continuousExtent(document: Long): Float
+    /** Exact reading-axis offset (px >= 0) for a source byte offset in continuous mode, or -1f. */
+    @JvmStatic external fun continuousOffsetForSource(document: Long, source: Int): Float
+    /** Source byte offset at a reading-axis offset (px) in continuous mode, or -1. */
+    @JvmStatic external fun continuousSourceAtOffset(document: Long, readOffset: Float): Int
+    /** Exact reading-axis offset (px >= 0) for an element id/anchor in continuous mode, or -1f. */
+    @JvmStatic external fun continuousOffsetForId(document: Long, id: String): Float
     /**
      * Renders [page] into [out] (a direct ByteBuffer of at least
      * width*height*4 bytes) and returns bytes written, or -1 on failure.

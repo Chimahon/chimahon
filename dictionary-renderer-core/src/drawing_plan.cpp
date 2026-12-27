@@ -318,6 +318,30 @@ struct dc_drawing_plan {
             }
             f.stroke=*std::max_element(b.widths.begin(),b.widths.end());
             f.border=b.colors[0];
+            // E-Ink high-contrast guard: when a dictionary paints a filled box whose luminance
+            // collides with the text color (e.g., dark/black bar with black text), clear the fill
+            // to paper and keep a 1px monochrome outline so entries remain legible on E-Ink.
+            const bool e_ink_monochrome = ((fg == 0xFF000000u || fg == 0xFFFFFFFFu) && border == fg);
+            if (e_ink_monochrome && ((f.background >> 24) & 0xFFu) >= 128u) {
+                auto luma = [](uint32_t argb) -> float {
+                    const float r = static_cast<float>((argb >> 16) & 0xFFu) / 255.f;
+                    const float g = static_cast<float>((argb >> 8) & 0xFFu) / 255.f;
+                    const float b = static_cast<float>(argb & 0xFFu) / 255.f;
+                    return 0.2126f * r + 0.7152f * g + 0.0722f * b;
+                };
+                if (std::abs(luma(f.color) - luma(f.background)) < 0.28f) {
+                    f.background = 0;
+                    f.color = fg;
+                    f.border = fg;
+                    if (f.stroke < 1.f) {
+                        f.stroke = 1.f;
+                        for (int side = 0; side < 4; ++side) {
+                            b.widths[side] = 1.f;
+                            b.colors[side] = fg;
+                        }
+                    }
+                }
+            }
             if (prop("clip-path").starts_with("circle("))
                 f.radius = f.size;
             f.padding_left = (f.flags & 512) ? length(prop("padding-left"), i, 0) : 0;

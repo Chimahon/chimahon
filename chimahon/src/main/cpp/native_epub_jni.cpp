@@ -180,10 +180,12 @@ void load_epub_sheet(const std::string& path, const Book& book,
     const auto semi = css.find(';', after);
     if (semi == std::string::npos) break;
     own += css.substr(end, at - end);
-    if (css.substr(after, semi - after).find_first_not_of(" \t\r\n") != std::string::npos)
-      throw std::runtime_error("conditional CSS @import is not implemented");
     end = semi + 1;
     pos = end;
+    if (css.substr(after, semi - after).find_first_not_of(" \t\r\n") != std::string::npos) {
+      // Skip media/supports-qualified @import rules without dropping the rest of the sheet.
+      continue;
+    }
     try {
       load_epub_sheet(Book::resolve_href(path, href), book, sheets, active, depth + 1);
     } catch (const std::exception&) {
@@ -360,6 +362,9 @@ struct FontCache {
 struct BookHandle {
   std::shared_ptr<Book> book;
   std::shared_ptr<FontCache> fonts = std::make_shared<FontCache>();
+  // Display density (px per CSS px), decoupled from font_scale so intrinsic
+  // image sizes do not inflate when the user changes font size.
+  double display_density = 0.0;
   // Cached probed image dimensions across chapters/relayouts (avoids repeated ZIP inflate).
   std::unordered_map<std::string, std::pair<int, int>> image_dims;
   // Cached compiled stylesheets keyed by (FNV-1a hash, total_bytes).
@@ -373,9 +378,15 @@ struct Document {
   int pages = 1;
   bool vertical = false;
   bool vertical_rtl = false;
+  bool continuous = false;
+  double continuous_extent = 0.0;
   std::uint32_t background{0xffffffffu};
   epub::LayoutResult layout;
   std::vector<epub::LayoutResult> page_layouts;
+  // Unbroken chapter-wide strip geometry for true continuous mode (shifted by
+  // tile_delta(0), with tight glyph bounds precomputed and glyph arrays cleared).
+  std::vector<epub::Fragment> continuous_fragments;
+  std::vector<epub::ImagePlacement> continuous_images;
   // Precomputed per-page source bounds for O(1) pageAnchor, O(P) page_for_source,
   // and O(1) highlight rejection on non-overlapping pages.
   std::vector<int> page_first_anchor;
@@ -562,6 +573,46 @@ Document* from_doc(jlong handle) {
   return reinterpret_cast<Document*>(handle);
 }
 
+const std::vector<epub::Fragment>* fragments_for_page(const Document* doc, jint page) {
+  if (!doc) return nullptr;
+  if (page < 0) return doc->continuous ? &doc->continuous_fragments : nullptr;
+  if (page >= doc->pages) return nullptr;
+  return &doc->page_layouts[std::size_t(page)].fragments;
+}
+
+double fragment_read_offset(const Document* doc, const epub::Rect& bounds) {
+  if (!doc->vertical) return bounds.y;
+  if (doc->vertical_rtl) return double(doc->width) - (bounds.x + bounds.width);
+  return bounds.x;
+}
+
+double continuous_offset_for_source_impl(const Document* doc, int source) {
+  if (!doc || !doc->continuous || doc->continuous_fragments.empty() || source < 0) return -1.0;
+  double best_offset = -1.0;
+  int best_distance = std::numeric_limits<int>::max();
+  for (const auto& f : doc->continuous_fragments) {
+    if (f.ruby || f.source_end <= f.source_begin) continue;
+    const int sb = int(f.source_begin);
+    const int se = int(f.source_end);
+    const double off = std::max(0.0, fragment_read_offset(doc, f.bounds));
+    if (sb <= source && source < se) return off;
+    if (sb >= source) {
+      const int dist = sb - source;
+      if (dist < best_distance) {
+        best_distance = dist;
+        best_offset = off;
+      }
+    } else if (best_offset < 0.0) {
+      const int dist = source - sb;
+      if (dist < best_distance) {
+        best_distance = dist;
+        best_offset = off;
+      }
+    }
+  }
+  return best_offset;
+}
+
 // Source byte offset -> page. Text offsets survive relayout; page numbers do not.
 int page_for_source(const Document* doc, int source) {
   if (source < 0 || doc->pages <= 0) return 0;
@@ -702,11 +753,12 @@ Java_chimahon_nativeepub_NativeEpub_setChapterOverride(JNIEnv* env, jclass, jlon
   }
 }
 
-
-
-
-
-
+JNIEXPORT void JNICALL
+Java_chimahon_nativeepub_NativeEpub_setDisplayDensity(JNIEnv*, jclass, jlong handle,
+                                                      jfloat density) {
+  if (!handle || density <= 0.0f) return;
+  from_handle(handle)->display_density = double(density);
+}
 
 JNIEXPORT jlong JNICALL
 Java_chimahon_nativeepub_NativeEpub_openDocument(JNIEnv* env, jclass, jlong handle, jint spine,
@@ -799,9 +851,11 @@ Java_chimahon_nativeepub_NativeEpub_openDocument(JNIEnv* env, jclass, jlong hand
     }
     epub::apply_compiled_css(*parsed.root, cit->second);
     const auto principal = epub::principal_writing_mode(*parsed.root);
-    doc->vertical = (mode == "vertical-rl" || mode == "vertical-lr") ||
-                    principal != epub::WritingMode::horizontal_tb;
-    doc->vertical_rtl = doc->vertical && mode != "vertical-lr" &&
+    // Respect chapter-level writing-mode (e.g. <html class="hltr"> colophons
+    // inside vertical-rl books) unless the caller passed an explicit override.
+    doc->vertical = (forced_mode == "vertical-rl" || forced_mode == "vertical-lr") ||
+                    (forced_mode != "horizontal-tb" && principal != epub::WritingMode::horizontal_tb);
+    doc->vertical_rtl = doc->vertical && forced_mode != "vertical-lr" &&
                         principal != epub::WritingMode::vertical_lr;
 
     doc->fonts = book_handle->fonts;
@@ -933,8 +987,63 @@ Java_chimahon_nativeepub_NativeEpub_openDocument(JNIEnv* env, jclass, jlong hand
                                               doc->resolve, doc->image_size,
                                               doc->width, doc->height,
                                               font_scale, to_rgba(text_color), false,
-                                              doc->family_lookup, true);
-    doc->page_layouts = continuous
+                                              doc->family_lookup,
+                                              book_handle->display_density, true);
+    doc->continuous = (continuous == JNI_TRUE);
+    if (doc->continuous) {
+      double origin_min = std::numeric_limits<double>::max();
+      double origin_max = std::numeric_limits<double>::lowest();
+      auto include_span = [&](double s, double e) {
+        if (!std::isfinite(s) || !std::isfinite(e) || e <= s) return;
+        if (s < origin_min) origin_min = s;
+        if (e > origin_max) origin_max = e;
+      };
+      for (const auto& f : doc->layout.fragments) {
+        const double s = doc->vertical ? f.bounds.x : f.bounds.y;
+        const double e = s + (doc->vertical ? f.bounds.width : f.bounds.height);
+        include_span(s, e);
+      }
+      for (const auto& im : doc->layout.images) {
+        const double s = doc->vertical ? im.bounds.x : im.bounds.y;
+        const double e = s + (doc->vertical ? im.bounds.width : im.bounds.height);
+        include_span(s, e);
+      }
+      for (const auto& bx : doc->layout.boxes) {
+        const double s = doc->vertical ? bx.rect.x : bx.rect.y;
+        const double e = s + (doc->vertical ? bx.rect.width : bx.rect.height);
+        include_span(s, e);
+      }
+      if (origin_min < origin_max) {
+        doc->continuous_extent = std::max(0.0, origin_max - origin_min);
+        const double delta0 = (doc->vertical && doc->vertical_rtl)
+            ? (double(doc->width) - origin_max)
+            : -origin_min;
+        doc->continuous_fragments.reserve(doc->layout.fragments.size());
+        for (const auto& f : doc->layout.fragments) {
+          epub::Fragment copy = f;
+          epub::Rect tight = epub::tight_fragment_rect(f, doc->vertical);
+          if (doc->vertical) {
+            copy.bounds.x += delta0;
+            tight.x += delta0;
+          } else {
+            copy.bounds.y += delta0;
+            tight.y += delta0;
+          }
+          copy.cached_tight_bounds = tight;
+          copy.glyphs.clear();
+          copy.glyphs.shrink_to_fit();
+          doc->continuous_fragments.push_back(std::move(copy));
+        }
+        doc->continuous_images.reserve(doc->layout.images.size());
+        for (const auto& im : doc->layout.images) {
+          epub::ImagePlacement copy = im;
+          if (doc->vertical) copy.bounds.x += delta0;
+          else copy.bounds.y += delta0;
+          doc->continuous_images.push_back(std::move(copy));
+        }
+      }
+    }
+    doc->page_layouts = doc->continuous
         ? epub::tile_continuous(std::move(doc->layout), doc->vertical, doc->vertical_rtl,
                                 doc->width, doc->height)
         : epub::fragment_pages(std::move(doc->layout), doc->vertical, doc->vertical_rtl,
@@ -1040,9 +1149,9 @@ Java_chimahon_nativeepub_NativeEpub_linkAt(JNIEnv* env, jclass, jlong handle, ji
                                       jfloat y) {
   try {
     auto* doc = from_doc(handle);
-    if (page < 0 || page >= doc->pages) return env->NewStringUTF("");
-    const auto& slice = doc->page_layouts[std::size_t(page)];
-    auto hit = epub::hit_test(slice.fragments, {x, y}, epub::ViewTransform{}, false);
+    const auto* frags = fragments_for_page(doc, page);
+    if (!frags) return env->NewStringUTF("");
+    auto hit = epub::hit_test(*frags, {x, y}, epub::ViewTransform{}, false);
     if (!hit || hit->href.empty()) return env->NewStringUTF("");
     return env->NewStringUTF(jni_safe_utf8(hit->href.c_str()).c_str());
   } catch (const std::exception&) {
@@ -1095,9 +1204,9 @@ Java_chimahon_nativeepub_NativeEpub_caretAt(JNIEnv*, jclass, jlong handle, jint 
                                        jfloat y) {
   try {
     auto* doc = from_doc(handle);
-    if (page < 0 || page >= doc->pages) return -1;
-    const auto& slice = doc->page_layouts[std::size_t(page)];
-    auto caret = epub::caret_test(slice.fragments, {x, y}, doc->vertical);
+    const auto* frags = fragments_for_page(doc, page);
+    if (!frags) return -1;
+    auto caret = epub::caret_test(*frags, {x, y}, doc->vertical);
     if (!caret) return -1;
     return jint(caret->source);
   } catch (const std::exception&) {
@@ -1109,20 +1218,23 @@ Java_chimahon_nativeepub_NativeEpub_caretAt(JNIEnv*, jclass, jlong handle, jint 
 // Fragments are in reading order, so this follows the writing mode without
 // the caller knowing it. Returns -1 at the page ends.
 
-// Highlight/selection boxes for a source range on one page: x, y, w, h floats.
+// Highlight/selection boxes for a source range on one page (or strip when page == -1): x, y, w, h floats.
 JNIEXPORT jfloatArray JNICALL
 Java_chimahon_nativeepub_NativeEpub_selectionRects(JNIEnv* env, jclass, jlong handle, jint page,
                                               jint begin, jint end) {
   try {
     auto* doc = from_doc(handle);
-    if (page < 0 || page >= doc->pages || end <= begin) return env->NewFloatArray(0);
-    const std::size_t pi = std::size_t(page);
-    if (doc->page_max_source[pi] < 0 || int(end) <= doc->page_min_source[pi] ||
-        int(begin) >= doc->page_max_source[pi]) {
-      return env->NewFloatArray(0);
+    if (end <= begin) return env->NewFloatArray(0);
+    const auto* frags = fragments_for_page(doc, page);
+    if (!frags) return env->NewFloatArray(0);
+    if (page >= 0) {
+      const std::size_t pi = std::size_t(page);
+      if (doc->page_max_source[pi] < 0 || int(end) <= doc->page_min_source[pi] ||
+          int(begin) >= doc->page_max_source[pi]) {
+        return env->NewFloatArray(0);
+      }
     }
-    const auto& slice = doc->page_layouts[pi];
-    const auto rects = epub::selection_rects(slice.fragments, std::size_t(std::max(0, int(begin))),
+    const auto rects = epub::selection_rects(*frags, std::size_t(std::max(0, int(begin))),
                                              std::size_t(std::max(0, int(end))), doc->vertical);
     auto result = env->NewFloatArray(jsize(rects.size() * 4));
     if (!result) return nullptr;
@@ -1153,8 +1265,9 @@ Java_chimahon_nativeepub_NativeEpub_wordAt(JNIEnv*, jclass, jlong handle, jint p
                                        jfloat y, jint mode) {
   try {
     auto* doc = from_doc(handle);
-    if (page < 0 || page >= doc->pages) return -1;
-    const auto& fragments = doc->page_layouts[std::size_t(page)].fragments;
+    const auto* frags_ptr = fragments_for_page(doc, page);
+    if (!frags_ptr) return -1;
+    const auto& fragments = *frags_ptr;
     // Mode 1 (single-tap lookup): strict glyph hit so margin/whitespace taps
     // keep opening HUD / turning pages. Mode 0 (long-press selection): try
     // strict hit first, then allow a small finger-radius snap to the nearest
@@ -1308,11 +1421,12 @@ Java_chimahon_nativeepub_NativeEpub_selectionTrim(JNIEnv*, jclass, jlong handle,
                                                   jint charCount) {
   try {
     auto* doc = from_doc(handle);
-    if (page < 0 || page >= doc->pages || end <= begin || charCount <= 0 || startOffset < 0)
+    const auto* frags_ptr = fragments_for_page(doc, page);
+    if (!frags_ptr || end <= begin || charCount <= 0 || startOffset < 0)
       return -1;
     struct Entry { std::size_t src_begin; std::size_t src_end; int utf16_units; };
     std::vector<Entry> entries;
-    const auto& fragments = doc->page_layouts[std::size_t(page)].fragments;
+    const auto& fragments = *frags_ptr;
     std::size_t last_end = 0;
     bool first_fragment = true;
     bool crossedRuby = false;
@@ -1377,9 +1491,10 @@ Java_chimahon_nativeepub_NativeEpub_selectionEndpoints(JNIEnv* env, jclass, jlon
                                                        jint begin, jint end) {
   try {
     auto* doc = from_doc(handle);
-    if (page < 0 || page >= doc->pages || end <= begin)
+    const auto* frags_ptr = fragments_for_page(doc, page);
+    if (!frags_ptr || end <= begin)
       return env->NewFloatArray(0);
-    const auto& fragments = doc->page_layouts[std::size_t(page)].fragments;
+    const auto& fragments = *frags_ptr;
     const epub::Fragment* first = nullptr;
     const epub::Fragment* last = nullptr;
     for (const auto& f : fragments) {
@@ -1389,13 +1504,15 @@ Java_chimahon_nativeepub_NativeEpub_selectionEndpoints(JNIEnv* env, jclass, jlon
       last = &f;
     }
     if (!first || !last) return env->NewFloatArray(0);
+    const epub::Rect first_rect = epub::tight_fragment_rect(*first, doc->vertical);
+    const epub::Rect last_rect = epub::tight_fragment_rect(*last, doc->vertical);
     auto result = env->NewFloatArray(8);
     if (!result) return nullptr;
     const jfloat values[8] = {
-        jfloat(first->bounds.x), jfloat(first->bounds.y),
-        jfloat(first->bounds.width), jfloat(first->bounds.height),
-        jfloat(last->bounds.x), jfloat(last->bounds.y),
-        jfloat(last->bounds.width), jfloat(last->bounds.height),
+        jfloat(first_rect.x), jfloat(first_rect.y),
+        jfloat(first_rect.width), jfloat(first_rect.height),
+        jfloat(last_rect.x), jfloat(last_rect.y),
+        jfloat(last_rect.width), jfloat(last_rect.height),
     };
     env->SetFloatArrayRegion(result, 0, 8, values);
     return result;
@@ -1415,22 +1532,45 @@ Java_chimahon_nativeepub_NativeEpub_selectionLookup(JNIEnv* env, jclass, jlong h
                                                     jint begin, jint end) {
   try {
     auto* doc = from_doc(handle);
-    if (page < 0 || page >= doc->pages || end <= begin)
+    const auto* frags_ptr = fragments_for_page(doc, page);
+    if (!frags_ptr || end <= begin)
       return env->NewStringUTF(jni_safe_utf8(std::string("{\"word\":\"\",\"sentence\":\"\",\"rects\":[]}").c_str()).c_str());
-    const auto& slice = doc->page_layouts[std::size_t(page)];
-    const auto& fragments = slice.fragments;
+    const auto& fragments = *frags_ptr;
 
-    // Visible fragments on this page, in reading order, with joined text.
+    // For continuous full-chapter scans (page < 0), restrict the sentence
+    // join window to +-160 fragments around the selection so long chapters
+    // stay O(selection + 320) instead of joining tens of thousands of glyphs.
+    std::size_t scan_lo = 0;
+    std::size_t scan_hi = fragments.size();
+    if (page < 0 && !fragments.empty()) {
+      std::size_t first_sel = fragments.size();
+      std::size_t last_sel = 0;
+      for (std::size_t idx = 0; idx < fragments.size(); ++idx) {
+        const auto& f = fragments[idx];
+        if (f.ruby || f.source_end <= f.source_begin) continue;
+        if (f.source_end <= std::size_t(begin) || f.source_begin >= std::size_t(end)) continue;
+        if (first_sel == fragments.size()) first_sel = idx;
+        last_sel = idx;
+      }
+      if (first_sel == fragments.size()) {
+        return env->NewStringUTF(jni_safe_utf8(std::string("{\"word\":\"\",\"sentence\":\"\",\"rects\":[]}").c_str()).c_str());
+      }
+      constexpr std::size_t kContextWindow = 160;
+      scan_lo = first_sel > kContextWindow ? first_sel - kContextWindow : 0;
+      scan_hi = std::min(fragments.size(), last_sel + kContextWindow + 1);
+    }
+
+    // Visible fragments in the scan window, in reading order, with joined text.
     std::string joined;
     std::vector<std::size_t> starts;  // joined offset of each fragment
     std::vector<std::size_t> ends;
     std::vector<const epub::Fragment*> vis;
     bool crossedRuby = false;
-    for (std::size_t idx = 0; idx < fragments.size(); ++idx) {
+    for (std::size_t idx = scan_lo; idx < scan_hi; ++idx) {
       const auto& f = fragments[idx];
       if (f.ruby) { crossedRuby = true; continue; }
       if (f.source_end <= f.source_begin) continue;
-      const bool nextIsRuby = idx + 1 < fragments.size() && fragments[idx + 1].ruby;
+      const bool nextIsRuby = idx + 1 < scan_hi && fragments[idx + 1].ruby;
       if (!vis.empty() && f.source_begin > vis.back()->source_end && !crossedRuby && !nextIsRuby) {
         joined.push_back(' ');
       }
@@ -1478,12 +1618,12 @@ Java_chimahon_nativeepub_NativeEpub_selectionLookup(JNIEnv* env, jclass, jlong h
       std::size_t last_end = 0;
       bool first_frag = true;
       bool crossedRuby = false;
-      for (std::size_t idx = 0; idx < fragments.size(); ++idx) {
+      for (std::size_t idx = scan_lo; idx < scan_hi; ++idx) {
         const auto& f = fragments[idx];
         if (f.ruby) { crossedRuby = true; continue; }
         if (f.source_end <= f.source_begin) continue;
         if (f.source_end <= std::size_t(begin) || f.source_begin >= std::size_t(end)) continue;
-        const bool nextIsRuby = idx + 1 < fragments.size() && fragments[idx + 1].ruby;
+        const bool nextIsRuby = idx + 1 < scan_hi && fragments[idx + 1].ruby;
         if (!first_frag && f.source_begin > last_end && !crossedRuby && !nextIsRuby)
           word.push_back(' ');
         word += f.text;
@@ -1525,6 +1665,154 @@ Java_chimahon_nativeepub_NativeEpub_isVerticalRtl(JNIEnv*, jclass, jlong handle)
   return from_doc(handle)->vertical_rtl ? JNI_TRUE : JNI_FALSE;
 }
 
+JNIEXPORT jfloat JNICALL
+Java_chimahon_nativeepub_NativeEpub_continuousExtent(JNIEnv*, jclass, jlong handle) {
+  auto* doc = from_doc(handle);
+  return doc && doc->continuous ? jfloat(doc->continuous_extent) : 0.0f;
+}
+
+JNIEXPORT jfloat JNICALL
+Java_chimahon_nativeepub_NativeEpub_continuousOffsetForSource(JNIEnv*, jclass, jlong handle,
+                                                              jint source) {
+  try {
+    auto* doc = from_doc(handle);
+    return jfloat(continuous_offset_for_source_impl(doc, int(source)));
+  } catch (const std::exception&) {
+    return -1.0f;
+  }
+}
+
+JNIEXPORT jint JNICALL
+Java_chimahon_nativeepub_NativeEpub_continuousSourceAtOffset(JNIEnv*, jclass, jlong handle,
+                                                             jfloat readOffset) {
+  try {
+    auto* doc = from_doc(handle);
+    if (!doc || !doc->continuous || doc->continuous_fragments.empty()) return -1;
+    const double target = double(readOffset);
+    int best_at_or_after = -1;
+    double best_after_off = std::numeric_limits<double>::max();
+    int closest = -1;
+    double closest_dist = std::numeric_limits<double>::max();
+    for (const auto& f : doc->continuous_fragments) {
+      if (f.ruby || f.source_end <= f.source_begin) continue;
+      const double off = std::max(0.0, fragment_read_offset(doc, f.bounds));
+      const double dist = std::abs(off - target);
+      if (dist < closest_dist) {
+        closest_dist = dist;
+        closest = int(f.source_begin);
+      }
+      if (off >= target - 1.0 && off < best_after_off) {
+        best_after_off = off;
+        best_at_or_after = int(f.source_begin);
+      }
+    }
+    return jint(best_at_or_after >= 0 ? best_at_or_after : closest);
+  } catch (const std::exception&) {
+    return -1;
+  }
+}
+
+JNIEXPORT jfloat JNICALL
+Java_chimahon_nativeepub_NativeEpub_continuousOffsetForId(JNIEnv* env, jclass, jlong handle,
+                                                          jstring id) {
+  try {
+    auto* doc = from_doc(handle);
+    if (!doc || !doc->continuous) return -1.0f;
+    const auto key = jstring_to_string(env, id);
+    auto it = doc->anchor_sources.find(key);
+    if (it != doc->anchor_sources.end()) {
+      const int src = it->second.second >= 0 ? it->second.second : it->second.first;
+      const double off = continuous_offset_for_source_impl(doc, src);
+      if (off >= 0.0) return jfloat(off);
+    }
+    auto pit = doc->anchor_pages.find(key);
+    if (pit != doc->anchor_pages.end()) {
+      const double page_size = doc->vertical ? double(doc->width) : double(doc->height);
+      return jfloat(double(pit->second) * page_size);
+    }
+    return -1.0f;
+  } catch (const std::exception&) {
+    return -1.0f;
+  }
+}
+
+namespace {
+epub::Image decode_image_android_fallback(JNIEnv* env, const std::vector<std::uint8_t>& bytes,
+                                          const std::string& resource) {
+  epub::Image out;
+  if (!env || bytes.empty()) return out;
+  jbyteArray data = env->NewByteArray(static_cast<jsize>(bytes.size()));
+  if (!data) {
+    env->ExceptionClear();
+    return out;
+  }
+  env->SetByteArrayRegion(data, 0, static_cast<jsize>(bytes.size()),
+                          reinterpret_cast<const jbyte*>(bytes.data()));
+  jclass bf_cls = env->FindClass("android/graphics/BitmapFactory");
+  jclass bmp_cls = env->FindClass("android/graphics/Bitmap");
+  if (!bf_cls || !bmp_cls) {
+    env->ExceptionClear();
+    if (bf_cls) env->DeleteLocalRef(bf_cls);
+    if (bmp_cls) env->DeleteLocalRef(bmp_cls);
+    env->DeleteLocalRef(data);
+    return out;
+  }
+  jmethodID decode_mid = env->GetStaticMethodID(
+      bf_cls, "decodeByteArray", "([BII)Landroid/graphics/Bitmap;");
+  jobject bmp = decode_mid
+      ? env->CallStaticObjectMethod(bf_cls, decode_mid, data, 0, static_cast<jint>(bytes.size()))
+      : nullptr;
+  if (env->ExceptionCheck() || !bmp) {
+    env->ExceptionClear();
+    __android_log_print(ANDROID_LOG_WARN, "NativeEpub",
+                        "Android BitmapFactory fallback failed for %s", resource.c_str());
+    env->DeleteLocalRef(bf_cls);
+    env->DeleteLocalRef(bmp_cls);
+    env->DeleteLocalRef(data);
+    return out;
+  }
+  jmethodID get_w = env->GetMethodID(bmp_cls, "getWidth", "()I");
+  jmethodID get_h = env->GetMethodID(bmp_cls, "getHeight", "()I");
+  jmethodID get_pixels = env->GetMethodID(bmp_cls, "getPixels", "([IIIIIII)V");
+  jmethodID recycle = env->GetMethodID(bmp_cls, "recycle", "()V");
+  const jint w = env->CallIntMethod(bmp, get_w);
+  const jint h = env->CallIntMethod(bmp, get_h);
+  if (w > 0 && h > 0 && std::size_t(w) * std::size_t(h) <= (1u << 28) && get_pixels) {
+    const jsize count = w * h;
+    jintArray pixels = env->NewIntArray(count);
+    if (pixels) {
+      env->CallVoidMethod(bmp, get_pixels, pixels, 0, w, 0, 0, w, h);
+      if (!env->ExceptionCheck()) {
+        std::vector<jint> argb(static_cast<std::size_t>(count));
+        env->GetIntArrayRegion(pixels, 0, count, argb.data());
+        out.width = w;
+        out.height = h;
+        out.rgba.resize(static_cast<std::size_t>(count) * 4);
+        for (std::size_t i = 0; i < static_cast<std::size_t>(count); ++i) {
+          const std::uint32_t c = static_cast<std::uint32_t>(argb[i]);
+          out.rgba[i * 4 + 0] = static_cast<std::uint8_t>((c >> 16) & 0xffu);
+          out.rgba[i * 4 + 1] = static_cast<std::uint8_t>((c >> 8) & 0xffu);
+          out.rgba[i * 4 + 2] = static_cast<std::uint8_t>(c & 0xffu);
+          out.rgba[i * 4 + 3] = static_cast<std::uint8_t>((c >> 24) & 0xffu);
+        }
+      } else {
+        env->ExceptionClear();
+      }
+      env->DeleteLocalRef(pixels);
+    } else {
+      env->ExceptionClear();
+    }
+  }
+  if (recycle) env->CallVoidMethod(bmp, recycle);
+  if (env->ExceptionCheck()) env->ExceptionClear();
+  env->DeleteLocalRef(bmp);
+  env->DeleteLocalRef(bf_cls);
+  env->DeleteLocalRef(bmp_cls);
+  env->DeleteLocalRef(data);
+  return out;
+}
+}  // namespace
+
 JNIEXPORT jint JNICALL
 Java_chimahon_nativeepub_NativeEpub_renderPageInto(JNIEnv* env, jclass, jlong handle, jint page,
                                                    jobject out_buffer) {
@@ -1544,7 +1832,19 @@ Java_chimahon_nativeepub_NativeEpub_renderPageInto(JNIEnv* env, jclass, jlong ha
       auto it = doc->images.find(image.resource);
       if (it == doc->images.end()) {
         try {
-          auto decoded = epub::decode_image(doc->book->read_resource(image.resource));
+          const auto bytes = doc->book->read_resource(image.resource);
+          epub::Image decoded;
+          try {
+            decoded = epub::decode_image(bytes);
+          } catch (const std::exception& err) {
+            __android_log_print(ANDROID_LOG_WARN, "NativeEpub",
+                                "stb decode failed for %s: %s (trying BitmapFactory)",
+                                image.resource.c_str(), err.what());
+            decoded = decode_image_android_fallback(env, bytes, image.resource);
+          }
+          if (decoded.width <= 0 || decoded.height <= 0 || decoded.rgba.empty()) {
+            continue;
+          }
           // Cap decoded image RAM per document at 64 MB so illustration-heavy
           // books never OOM.
           constexpr std::size_t kMaxImageBytes = 64u * 1024u * 1024u;
@@ -1559,7 +1859,15 @@ Java_chimahon_nativeepub_NativeEpub_renderPageInto(JNIEnv* env, jclass, jlong ha
           doc->image_bytes += decoded.rgba.size();
           doc->image_lru.push_back(image.resource);
           it = doc->images.emplace(image.resource, std::move(decoded)).first;
+        } catch (const std::exception& err) {
+          __android_log_print(ANDROID_LOG_WARN, "NativeEpub",
+                              "failed to load image %s: %s",
+                              image.resource.c_str(), err.what());
+          continue;
         } catch (...) {
+          __android_log_print(ANDROID_LOG_WARN, "NativeEpub",
+                              "failed to load image %s: unknown error",
+                              image.resource.c_str());
           continue;
         }
       }
@@ -1624,8 +1932,14 @@ Java_chimahon_nativeepub_NativeEpub_imageAt(JNIEnv* env, jclass, jlong handle, j
                                             jfloat x, jfloat y) {
   try {
     auto* doc = from_doc(handle);
-    if (page < 0 || page >= doc->pages) return env->NewStringUTF("{}");
-    for (const auto& image : doc->page_layouts[std::size_t(page)].images) {
+    const std::vector<epub::ImagePlacement>* imgs = nullptr;
+    if (page < 0) {
+      if (doc->continuous) imgs = &doc->continuous_images;
+    } else if (page < doc->pages) {
+      imgs = &doc->page_layouts[std::size_t(page)].images;
+    }
+    if (!imgs) return env->NewStringUTF("{}");
+    for (const auto& image : *imgs) {
       if (image.bounds.contains({x, y})) {
         std::ostringstream out;
         out << "{\"resource\":" << json_string(image.resource)

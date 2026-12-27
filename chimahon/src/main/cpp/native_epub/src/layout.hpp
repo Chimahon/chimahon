@@ -62,6 +62,7 @@ LayoutResult layout_shaped_document(const Node& root, double viewport_width,
                                     double font_scale = 1.0, std::uint32_t text_color = 0,
                                     bool snap_pages = false,
                                     const FamilyFontLookup& font_for_family = {},
+                                    double css_px_scale = 0.0,
                                     bool has_text_color = false);
 
 // Splits a continuous shaped flow into page/column fragmentainers without

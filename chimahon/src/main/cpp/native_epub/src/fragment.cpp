@@ -202,20 +202,17 @@ std::vector<LayoutResult> fragment_pages(LayoutResult flow, bool vertical, bool 
     }
   }
 
+  // Reading-order start edge: in vertical-rl columns/images flow right-to-left,
+  // so every unit's reading start is its right edge (u.end), keeping wide images
+  // and narrow text columns strictly monotonic without midpoint inversions.
   auto sort_key = [&](const Unit& u) {
-    return (vertical && !u.images.empty() && u.fragments.empty())
-               ? u.start + unit_size(u) * 0.5
-               : u.start;
+    return (vertical && rtl) ? u.end : u.start;
   };
   std::sort(units.begin(), units.end(), [&](const Unit& a, const Unit& b) {
     const double ka = sort_key(a), kb = sort_key(b);
-    if (ka != kb) {
+    if (std::abs(ka - kb) > 0.5) {
       if (vertical && rtl) return ka > kb;
       return ka < kb;
-    }
-    if (a.end != b.end) {
-      if (vertical && rtl) return a.end > b.end;
-      return a.end < b.end;
     }
     return a.order < b.order;
   });

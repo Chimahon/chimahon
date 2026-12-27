@@ -67,6 +67,7 @@ private data class SelectionActionState(
     val anchorY: Float,
     val anchorW: Float,
     val anchorH: Float,
+    val preferBelow: Boolean = false,
 )
 
 @Composable
@@ -436,9 +437,11 @@ fun ReaderScreen(
                             tapZonePercent = viewModel.tapZonePercent,
                             isPopupActive = isPopupActive,
                             onNextChapter = {
+                                selectionAction = null
                                 viewModel.onChapterEdge(NovelTurnDirection.NEXT)
                             },
                             onPreviousChapter = {
+                                selectionAction = null
                                 viewModel.onChapterEdge(NovelTurnDirection.PREV)
                             },
                             onTap = {
@@ -455,9 +458,11 @@ fun ReaderScreen(
                             viewModel = viewModel,
                             readerSettings = currentSettings.copy(backgroundColor = pageBackground),
                             onNextChapter = {
+                                selectionAction = null
                                 viewModel.onChapterEdge(NovelTurnDirection.NEXT)
                             },
                             onPreviousChapter = {
+                                selectionAction = null
                                 viewModel.onChapterEdge(NovelTurnDirection.PREV)
                             },
                             onProgressChanged = { viewModel.saveBookmark(it) },
@@ -475,8 +480,8 @@ fun ReaderScreen(
                                 selectionAction = null
                                 onLookupRequested(word, sentence, x, y, w, h)
                             },
-                            onSelectionActionsRequested = { begin, end, text, x, y, w, h ->
-                                selectionAction = SelectionActionState(begin, end, text, x, y, w, h)
+                            onSelectionActionsRequested = { begin, end, text, x, y, w, h, preferBelow ->
+                                selectionAction = SelectionActionState(begin, end, text, x, y, w, h, preferBelow)
                             },
                             onSelectionCleared = { selectionAction = null },
                             onSentenceReady = onSentenceReady,
@@ -544,74 +549,34 @@ fun ReaderScreen(
         }
 
         if (readyVm != null) {
-            // Persistent tracking indicator
-            if (readyVm.statisticsTracker.state.isTracking) {
-                Icon(
-                    imageVector = Icons.Default.Timer,
-                    contentDescription = stringResource(KMR.strings.novel_tracking_active),
-                    tint = Color(0xFF4CAF50),
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(top = 32.dp, end = 12.dp)
-                        .size(12.dp),
-                )
-            }
+            // Isolated leaf composables so scroll-ticking progress / tracker state
+            // never invalidates BoxWithConstraints or NativeReaderView during flings.
+            ReaderTrackingIndicator(
+                viewModel = readyVm,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 32.dp, end = 12.dp)
+                    .size(12.dp),
+            )
 
-            // Compact progress footer outside the HUD (reuses Manga Reader's showPageNumber pattern)
-            val trackerState = readyVm.statisticsTracker.state
-            val readingSpeed = trackerState.session.lastReadingSpeed
-            val projectionChar = if (trackerState.isTracking) {
-                readyVm.currentCharacter
-            } else {
-                readyVm.statisticsTracker.frozenPosition
-            }
-            val bookTimeRemaining = if (readingSpeed > 0) {
-                maxOf(readyVm.totalCharacters - projectionChar, 0).toDouble() / (readingSpeed.toDouble() / 3600.0)
-            } else {
-                0.0
-            }
-            NovelReaderFooter(
-                visible = !showHud && !isSliderPreviewing && readyVm.showPageNumber,
-                continuousMode = readyVm.continuousMode,
-                chapterIndex = readyVm.index,
-                format = readyVm.progressFormat,
-                showPercentage = readyVm.showProgressPercentage,
-                showReadingSpeed = readyVm.showProgressSpeed,
-                showTimeLeft = readyVm.showProgressTimeLeft,
-                pageIndex = readyVm.bridge.pageIndex,
-                pageCount = if (readyVm.isCurrentChapterImageOnly) 1 else readyVm.bridge.pageCount,
-                currentCharacter = readyVm.currentCharacter,
-                totalCharacters = readyVm.totalCharacters,
-                currentProgress = readyVm.currentProgress,
-                readingSpeed = readingSpeed,
-                bookTimeRemainingSeconds = bookTimeRemaining,
+            ReaderFooterOverlay(
+                viewModel = readyVm,
+                showHud = showHud,
+                isSliderPreviewing = isSliderPreviewing,
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
 
-            // Manga-reader-style HUD using app theme (independent of book canvas theme)
-            NovelReaderAppBars(
+            ReaderAppBarsOverlay(
+                viewModel = readyVm,
+                fallbackTitle = book.title.orEmpty(),
                 visible = showHud && !isSliderPreviewing,
-                bookTitle = readyVm.document.title().orEmpty().ifBlank { book.title.orEmpty() },
-                chapterTitle = readyVm.getChapterTitle(readyVm.index),
-                progress = readyVm.currentProgress,
-                pageIndex = readyVm.bridge.pageIndex,
-                pageCount = if (readyVm.isCurrentChapterImageOnly) 1 else readyVm.bridge.pageCount,
-                verticalWriting = readyVm.verticalWriting,
-                continuousMode = readyVm.continuousMode,
-                enabledPrevious = readyVm.index > 0,
-                enabledNext = readyVm.index < readyVm.chapterCount - 1,
                 onBack = onBack,
                 onToggleHud = { onShowHudChanged(false) },
-                onPreviousChapter = { readyVm.previousChapter() },
-                onNextChapter = { readyVm.nextChapter() },
-                onSeekPage = { readyVm.bridge.seekPage(it) },
                 onOpenSearch = { activeSheet = ActiveSheet.Search },
                 onOpenChapters = { activeSheet = ActiveSheet.Chapters },
                 onOpenHighlights = { activeSheet = ActiveSheet.Highlights },
                 onOpenStatistics = { activeSheet = ActiveSheet.Statistics },
                 onOpenSettings = { activeSheet = ActiveSheet.Appearance },
-                onToggleContinuousMode = { readyVm.updateContinuousMode(!readyVm.continuousMode) },
-                onToggleVerticalWriting = { readyVm.updateVerticalWriting(!readyVm.verticalWriting) },
                 modifier = Modifier.align(Alignment.TopCenter),
             )
 
@@ -621,8 +586,14 @@ fun ReaderScreen(
                 val density = LocalDensity.current
                 val containerW = constraints.maxWidth.toFloat()
                 val containerH = constraints.maxHeight.toFloat()
-                val statusTopPx = WindowInsets.statusBars.getTop(density).toFloat()
-                val navBottomPx = WindowInsets.navigationBars.getBottom(density).toFloat()
+                val statusTopPx = maxOf(
+                    WindowInsets.statusBars.getTop(density),
+                    WindowInsets.displayCutout.getTop(density),
+                ).toFloat()
+                val navBottomPx = maxOf(
+                    WindowInsets.navigationBars.getBottom(density),
+                    WindowInsets.displayCutout.getBottom(density),
+                ).toFloat()
                 var popupSize by remember { mutableStateOf(IntSize.Zero) }
 
                 val localX = sel.anchorX - rootPosInWindow.x
@@ -638,37 +609,64 @@ fun ReaderScreen(
                 val pw = popupSize.width.toFloat()
                 val ph = popupSize.height.toFloat()
                 val (posX, posY) = if (pw > 0f && ph > 0f) {
-                    val isTallVertical = sel.anchorH > sel.anchorW * 2.2f && sel.anchorH > with(density) { 80.dp.toPx() }
-                    val sideGapPx = with(density) { 14.dp.toPx() }
+                    // Anchor tightly beside the active handle (end handle by default,
+                    // start handle if the user just dragged it). Teardrop bodies stick
+                    // out ~23.5dp below in horizontal, left of start / right of end in
+                    // vertical; picking the opposite side avoids both handle and text.
+                    val sideNearPx = with(density) { 14.dp.toPx() }
+                    val sideHandleClearPx = with(density) { 28.dp.toPx() }
+                    val gapVerticalEndPx = with(density) { 14.dp.toPx() }
                     val maxX = (containerW - pw - edgePadPx).coerceAtLeast(edgePadPx)
                     val maxY = (bottomBound - ph).coerceAtLeast(topBound)
-                    if (isTallVertical) {
-                        val centerY = (localY + sel.anchorH / 2f - ph / 2f).coerceIn(topBound, maxY)
-                        val leftX = localX - sideGapPx - pw
-                        val rightX = localX + sel.anchorW + sideGapPx
-                        when {
-                            leftX >= edgePadPx -> leftX to centerY
-                            rightX <= maxX -> rightX to centerY
-                            else -> {
-                                val cx = (localX + sel.anchorW / 2f - pw / 2f).coerceIn(edgePadPx, maxX)
-                                val aboveY = localY - gapAbovePx - ph
-                                val belowY = localY + sel.anchorH + gapBelowPx
-                                val y = when {
-                                    aboveY >= topBound -> aboveY
-                                    belowY + ph <= bottomBound -> belowY
-                                    else -> topBound
-                                }
-                                cx to y.coerceIn(topBound, maxY)
+                    val visLeft = localX.coerceIn(edgePadPx, containerW - edgePadPx)
+                    val visRight = (localX + sel.anchorW).coerceIn(visLeft, containerW - edgePadPx)
+                    val visTop = localY.coerceIn(topBound, bottomBound)
+                    val visBottom = (localY + sel.anchorH).coerceIn(visTop, bottomBound)
+                    val cx = ((visLeft + visRight) / 2f - pw / 2f).coerceIn(edgePadPx, maxX)
+                    if (readyVm.verticalWriting) {
+                        val anchorAtEnd = sel.preferBelow
+                        val handleTipY = if (anchorAtEnd) visBottom else visTop
+                        val sideY = (handleTipY - ph / 2f).coerceIn(topBound, maxY)
+                        val aboveY = visTop - gapVerticalEndPx - ph
+                        val belowY = visBottom + gapVerticalEndPx
+                        if (anchorAtEnd) {
+                            // End handle teardrop sits on the right; left side is open.
+                            val leftX = visLeft - sideNearPx - pw
+                            val rightX = visRight + sideHandleClearPx
+                            when {
+                                leftX in edgePadPx..maxX -> leftX to sideY
+                                belowY + ph <= bottomBound -> cx to belowY
+                                aboveY >= topBound -> cx to aboveY
+                                rightX in edgePadPx..maxX -> rightX to sideY
+                                else -> cx to sideY
+                            }
+                        } else {
+                            // Start handle teardrop sits on the left; right side is open.
+                            val rightX = visRight + sideNearPx
+                            val leftX = visLeft - sideHandleClearPx - pw
+                            when {
+                                rightX in edgePadPx..maxX -> rightX to sideY
+                                aboveY >= topBound -> cx to aboveY
+                                belowY + ph <= bottomBound -> cx to belowY
+                                leftX in edgePadPx..maxX -> leftX to sideY
+                                else -> cx to sideY
                             }
                         }
                     } else {
-                        val cx = (localX + sel.anchorW / 2f - pw / 2f).coerceIn(edgePadPx, maxX)
-                        val aboveY = localY - gapAbovePx - ph
-                        val belowY = localY + sel.anchorH + gapBelowPx
-                        val y = when {
-                            aboveY >= topBound -> aboveY
-                            belowY + ph <= bottomBound -> belowY
-                            else -> topBound
+                        val aboveY = visTop - gapAbovePx - ph
+                        val belowY = visBottom + gapBelowPx
+                        val y = if (sel.preferBelow) {
+                            when {
+                                belowY + ph <= bottomBound -> belowY
+                                aboveY >= topBound -> aboveY
+                                else -> (visBottom - ph).coerceIn(topBound, maxY)
+                            }
+                        } else {
+                            when {
+                                aboveY >= topBound -> aboveY
+                                belowY + ph <= bottomBound -> belowY
+                                else -> visTop.coerceIn(topBound, maxY)
+                            }
                         }
                         cx to y.coerceIn(topBound, maxY)
                     }
@@ -772,6 +770,9 @@ fun ReaderScreen(
                 // Pause tracking while any sheet is open, resume when dismissed
                 LaunchedEffect(activeSheet) {
                     viewModel.setTrackingLocked(activeSheet != null)
+                    if (activeSheet != null) {
+                        selectionAction = null
+                    }
                     if (activeSheet != ActiveSheet.Appearance) {
                         isSliderPreviewing = false
                         isAdjustingTapZone = false
@@ -798,6 +799,11 @@ fun ReaderScreen(
                         ActiveSheet.Statistics -> StatisticsSheet(viewModel) { activeSheet = null }
                         ActiveSheet.Highlights -> HighlightsSheet(viewModel) { activeSheet = null }
                         ActiveSheet.Search -> SearchSheet(viewModel) { activeSheet = null }
+                    }
+                }
+                LaunchedEffect(viewModel.chapterTransition) {
+                    if (viewModel.chapterTransition != null) {
+                        selectionAction = null
                     }
                 }
                 viewModel.chapterTransition?.let { transition ->
@@ -908,4 +914,108 @@ private fun ReaderThemedArea(
     }
 
     MaterialTheme(colorScheme = colorScheme, content = content)
+}
+
+@Composable
+private fun ReaderTrackingIndicator(
+    viewModel: ReaderViewModel,
+    modifier: Modifier = Modifier,
+) {
+    if (viewModel.statisticsTracker.state.isTracking) {
+        Icon(
+            imageVector = Icons.Default.Timer,
+            contentDescription = stringResource(KMR.strings.novel_tracking_active),
+            tint = Color(0xFF4CAF50),
+            modifier = modifier,
+        )
+    }
+}
+
+@Composable
+private fun ReaderFooterOverlay(
+    viewModel: ReaderViewModel,
+    showHud: Boolean,
+    isSliderPreviewing: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val visible = !showHud && !isSliderPreviewing && viewModel.showPageNumber
+    if (!visible) return
+    val trackerState = viewModel.statisticsTracker.state
+    val readingSpeed = trackerState.session.lastReadingSpeed
+    val projectionChar = if (trackerState.isTracking) {
+        viewModel.currentCharacter
+    } else {
+        viewModel.statisticsTracker.frozenPosition
+    }
+    val bookTimeRemaining = if (readingSpeed > 0) {
+        maxOf(viewModel.totalCharacters - projectionChar, 0).toDouble() / (readingSpeed.toDouble() / 3600.0)
+    } else {
+        0.0
+    }
+    NovelReaderFooter(
+        visible = true,
+        continuousMode = viewModel.continuousMode,
+        chapterIndex = viewModel.index,
+        format = viewModel.progressFormat,
+        showPercentage = viewModel.showProgressPercentage,
+        showReadingSpeed = viewModel.showProgressSpeed,
+        showTimeLeft = viewModel.showProgressTimeLeft,
+        pageIndex = viewModel.bridge.pageIndex,
+        pageCount = if (viewModel.isCurrentChapterImageOnly) 1 else viewModel.bridge.pageCount,
+        currentCharacter = viewModel.currentCharacter,
+        totalCharacters = viewModel.totalCharacters,
+        currentProgress = viewModel.currentProgress,
+        readingSpeed = readingSpeed,
+        bookTimeRemainingSeconds = bookTimeRemaining,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun ReaderAppBarsOverlay(
+    viewModel: ReaderViewModel,
+    fallbackTitle: String,
+    visible: Boolean,
+    onBack: () -> Unit,
+    onToggleHud: () -> Unit,
+    onOpenSearch: () -> Unit,
+    onOpenChapters: () -> Unit,
+    onOpenHighlights: () -> Unit,
+    onOpenStatistics: () -> Unit,
+    onOpenSettings: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    // Only subscribe to scroll-ticking progress/pageIndex while the HUD is actually shown.
+    val progress = if (visible) viewModel.currentProgress else 0.0
+    val pageIndex = if (visible) viewModel.bridge.pageIndex else 0
+    val pageCount = if (visible) {
+        if (viewModel.isCurrentChapterImageOnly) 1 else viewModel.bridge.pageCount
+    } else {
+        1
+    }
+    NovelReaderAppBars(
+        visible = visible,
+        bookTitle = viewModel.document.title().orEmpty().ifBlank { fallbackTitle },
+        chapterTitle = viewModel.getChapterTitle(viewModel.index),
+        progress = progress,
+        pageIndex = pageIndex,
+        pageCount = pageCount,
+        verticalWriting = viewModel.verticalWriting,
+        continuousMode = viewModel.continuousMode,
+        enabledPrevious = viewModel.index > 0,
+        enabledNext = viewModel.index < viewModel.chapterCount - 1,
+        onBack = onBack,
+        onToggleHud = onToggleHud,
+        onPreviousChapter = { viewModel.previousChapter() },
+        onNextChapter = { viewModel.nextChapter() },
+        onSeekPage = { viewModel.bridge.seekPage(it) },
+        onOpenSearch = onOpenSearch,
+        onOpenChapters = onOpenChapters,
+        onOpenHighlights = onOpenHighlights,
+        onOpenStatistics = onOpenStatistics,
+        onOpenSettings = onOpenSettings,
+        onToggleContinuousMode = { viewModel.updateContinuousMode(!viewModel.continuousMode) },
+        onToggleVerticalWriting = { viewModel.updateVerticalWriting(!viewModel.verticalWriting) },
+        modifier = modifier,
+    )
 }

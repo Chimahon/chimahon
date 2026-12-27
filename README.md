@@ -108,6 +108,7 @@ The SHA-256 digest printed by `apksigner` must match the fingerprint above (igno
 - **Bugs/Requests**: Please check the [Changelog](./CHANGELOG.md) and open an [Issue](https://github.com/Chimahon/chimahon/issues).
 - **Discord**: Join our community for help and discussion: [Join Discord](https://discord.gg/Ak2sW9Nvr9)
 - **Contributing**: Pull requests are welcome! See [CONTRIBUTING.md](./CONTRIBUTING.md) for details.
+- **Sponsor**: Support development on [GitHub Sponsors](https://github.com/sponsors/sohilsayed).
 
 After cloning, pull the submodules recursively before building:
 

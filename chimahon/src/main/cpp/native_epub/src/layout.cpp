@@ -165,14 +165,17 @@ bool line_break_allowed(const std::vector<Cluster>& clusters,std::size_t index,i
   return true;
 }
 
-// Whether the word starting at `from` fits on one empty line. Used by
-// overflow-wrap: break-word to decide between moving the word and breaking it.
+// Whether the unbreakable unit starting at `from` fits on one empty line. Used
+// by overflow-wrap: break-word to decide between moving the unit and breaking
+// inside it. Stops at spaces or legal CJK break boundaries so Japanese
+// paragraphs with no spaces are not treated as one giant unbreakable word.
 bool word_fits(const std::vector<Cluster>& clusters,std::size_t from,double limit){
   double total=0;
   for(std::size_t i=from;i<clusters.size();++i){
     if(i>from&&clusters[i].space)break;
     total+=clusters[i].advance;
     if(total>limit)return false;
+    if(line_break_allowed(clusters,i,0,0))break;
   }
   return true;
 }
@@ -273,11 +276,14 @@ struct FloatRect {
   double left_edge{}, right_edge{}, top{}, bottom{};
 };
 
-struct Flow { double x{},y{}; bool paragraph_seen{}, clipped{}; double last_line{}, extra{}, line_mult{}, last_space{}; double page_w{},page_h{}; double font_scale{1.0}; std::uint32_t text_color{}; bool has_text_color{}; bool snap_pages{}; int block{}; double prev_block_end_margin{}; double inline_limit{}; double line_start_x{}, line_start_y{};
+struct Flow { double x{},y{}; bool paragraph_seen{}, clipped{}; double last_line{}, extra{}, line_mult{}, last_space{}; double page_w{},page_h{}; double font_scale{1.0}; double css_px_scale{1.0}; std::uint32_t text_color{}; bool has_text_color{}; bool snap_pages{}; int block{}; double prev_block_end_margin{}; double inline_limit{}; double line_start_x{}, line_start_y{};
   // Tallest inline box / ascent on the current line or column. Mixed-size
   // inline content (drop caps, big numerals) shares one line box, so later
   // text nodes must not shrink it back to their own size.
   double cur_line_height{}, cur_line_ascent{}, cur_line_half_lead{}, cur_column_width{};
+  // Fragment range [begin, end) of the most recently emitted ruby chunk so
+  // cross-node kinsoku can move the base and its annotation as one unit.
+  std::size_t last_ruby_begin{}, last_ruby_end{};
   // Whether anything has been laid out on the current line/column. Block
   // starts and <br> use it to avoid advancing past an already-empty line
   // (the <p><br></p> spacer double-advance).
@@ -627,92 +633,215 @@ void shaped_ruby(const Node& n,LayoutResult& out,double w,double h,Flow& flow,
       }
       envelope=base_advance+(excess-allowed);
     }
-    if(horizontal){
-      if(flow.x>0&&flow.x+envelope>w){flow.x=0;flow.y+=line;flow.cur_line_height=0;flow.cur_line_ascent=0;flow.cur_column_width=0;}
-      snap_line_to_page(flow,mode,line);
-      const double start=flow.x+(ruby_align==1?0.0:ruby_align==2?envelope-base_advance:(envelope-base_advance)*0.5);
-      const double baseline=flow.y+extra+base_metrics.ascent;
-      const std::size_t first_base=out.fragments.size();
-      double pen=start;
-      for(const auto& c:base_clusters){
-        if(!c.space){
-          Fragment f{{pen,flow.y,c.advance,line},c.src_begin,c.src_end,Writing::horizontal,false,{}};
-          f.block=flow.block;f.text=c.text;f.font_size=size;f.color=color;f.bold=bold;f.italic=italic;f.href=link;f.text_decoration=ts.text_decoration;f.emphasis_style=ts.emphasis_style;f.emphasis_color=ts.emphasis_color_set?ts.emphasis_color:color;f.font_family=flow.font_family;
-          double gx=pen;
-          for(const auto& g:c.glyphs){
-            f.glyphs.push_back({g.id,gx+g.x_offset,baseline-g.y_offset,g.missing});
-            gx+=g.x_advance;
+    const double h_limit=flow.inline_limit>0?flow.inline_limit:w;
+    const double v_limit=flow.inline_limit>0?flow.inline_limit:h;
+    const double avail=horizontal?std::max(1.0,h_limit-flow.line_start_x):std::max(1.0,v_limit-flow.line_start_y);
+    const bool rl=mode==WritingMode::vertical_rl;
+
+    auto emit_chunk=[&](std::size_t b0,std::size_t b1,std::size_t a0,std::size_t a1,bool is_first,bool is_last){
+      double cb_adv=0;
+      for(std::size_t i=b0;i<b1;++i)cb_adv+=base_clusters[i].advance;
+      double ca_adv=0;
+      const bool has_ann=annotated&&a1>a0;
+      for(std::size_t i=a0;i<a1;++i)ca_adv+=ann_clusters[i].advance;
+      double c_env=cb_adv;
+      if(has_ann&&ca_adv>cb_adv){
+        const double excess=ca_adv-cb_adv;
+        double allowed=0;
+        if(overhang){
+          if(ruby_align==1){
+            if(is_last&&pair_index+1==pairs.size())allowed+=right_space;
+          }else if(ruby_align==2){
+            if(is_first&&pair_index==0)allowed+=left_space;
+          }else{
+            if(is_first&&pair_index==0)allowed+=left_space;
+            if(is_last&&pair_index+1==pairs.size())allowed+=right_space;
+          }
+          allowed=std::min(allowed,excess);
+        }
+        c_env=cb_adv+(excess-allowed);
+      }
+      if(horizontal){
+        if(flow.x>flow.line_start_x+0.01&&flow.x+c_env>h_limit+0.01){
+          flow.x=flow.line_start_x;
+          flow.y+=std::max(flow.cur_line_height,line);
+          flow.cur_line_height=0;flow.cur_line_ascent=0;flow.cur_column_width=0;
+        }
+        snap_line_to_page(flow,mode,line);
+        const double start=flow.x+(ruby_align==1?0.0:ruby_align==2?c_env-cb_adv:(c_env-cb_adv)*0.5);
+        const double baseline=flow.y+extra+base_metrics.ascent;
+        const std::size_t first_base=out.fragments.size();
+        double pen=start;
+        for(std::size_t i=b0;i<b1;++i){
+          const auto& c=base_clusters[i];
+          if(!c.space){
+            Fragment f{{pen,flow.y,c.advance,line},c.src_begin,c.src_end,Writing::horizontal,false,{}};
+            f.block=flow.block;f.text=c.text;f.font_size=size;f.color=color;f.bold=bold;f.italic=italic;f.href=link;f.text_decoration=ts.text_decoration;f.emphasis_style=ts.emphasis_style;f.emphasis_color=ts.emphasis_color_set?ts.emphasis_color:color;f.font_family=flow.font_family;
+            double gx=pen;
+            for(const auto& g:c.glyphs){
+              f.glyphs.push_back({g.id,gx+g.x_offset,baseline-g.y_offset,g.missing});
+              gx+=g.x_advance;
+            }
+            out.fragments.push_back(std::move(f));
+          }
+          pen+=c.advance;
+        }
+        if(has_ann){
+          auto& ann_face=face_for(flow,lookup,ann_size,bold,italic);
+          const auto am=ann_face.metrics();
+          const double ann_baseline=flow.y+am.ascent;
+          const double ann_x=flow.x+(ruby_align==1?0.0:ruby_align==2?c_env-ca_adv:(c_env-ca_adv)*0.5);
+          std::string ann_text;
+          for(std::size_t i=a0;i<a1;++i)ann_text+=ann_clusters[i].text;
+          Fragment f{{ann_x,flow.y,ca_adv,am.ascent+am.descent},
+                     ann_clusters[a0].src_begin,ann_clusters[a1-1].src_end,Writing::horizontal,true,{}};
+          f.block=flow.block;
+          if(out.fragments.size()>first_base)f.base_fragment=ruby_base_at(out,first_base,flow.x+c_env*0.5);
+          f.text=std::move(ann_text);f.font_size=ann_size;f.color=color;f.bold=bold;f.italic=italic;f.href=link;f.font_family=flow.font_family;
+          double gx=ann_x;
+          for(std::size_t i=a0;i<a1;++i){
+            for(const auto& g:ann_clusters[i].glyphs){
+              f.glyphs.push_back({g.id,gx+g.x_offset,ann_baseline-g.y_offset,g.missing});
+              gx+=g.x_advance;
+            }
           }
           out.fragments.push_back(std::move(f));
         }
-        pen+=c.advance;
-      }
-      if(annotated){
-        auto& ann_face=face_for(flow,lookup,ann_size,bold,italic);
-        const auto am=ann_face.metrics();
-        const double ann_baseline=flow.y+am.ascent;
-        const double ann_x=flow.x+(ruby_align==1?0.0:ruby_align==2?envelope-ann_advance:(envelope-ann_advance)*0.5);
-        Fragment f{{ann_x,flow.y,ann_advance,am.ascent+am.descent},
-                   pair.ann.source.front(),pair.ann.source.back(),Writing::horizontal,true,{}};
-        f.block=flow.block;
-        if(out.fragments.size()>first_base)f.base_fragment=ruby_base_at(out,first_base,flow.x+envelope*0.5);
-        f.text=pair.ann.text;f.font_size=ann_size;f.color=color;f.bold=bold;f.italic=italic;f.href=link;f.font_family=flow.font_family;
-        double gx=ann_x;
-        for(const auto& c:ann_clusters){
-          for(const auto& g:c.glyphs){
-            f.glyphs.push_back({g.id,gx+g.x_offset,ann_baseline-g.y_offset,g.missing});
-            gx+=g.x_advance;
+        if(out.fragments.size()>first_base){flow.last_ruby_begin=first_base;flow.last_ruby_end=out.fragments.size();}
+        flow.x+=c_env;flow.last_line=line;
+        flow.cur_line_height=std::max(flow.cur_line_height,line);
+        // Plain ascent only: consumers add flow.extra themselves.
+        flow.cur_line_ascent=std::max(flow.cur_line_ascent,double(base_metrics.ascent));
+        flow.cur_column_width=std::max(flow.cur_column_width,line);
+      }else{
+        const double col_w=std::max(line,flow.cur_column_width);
+        if(flow.y>flow.line_start_y+0.01&&flow.y+c_env>v_limit+0.01){
+          // Pull a trailing line-end-prohibited opener (e.g. 「) onto the new column with this ruby.
+          bool pull_opener=false;
+          std::size_t opener_idx=0;
+          if(ts.line_break!=3&&!out.fragments.empty()){
+            const auto& prev=out.fragments.back();
+            if(!prev.ruby&&prev.block==flow.block&&prev.writing==Writing::vertical&&
+               prev.bounds.y>flow.line_start_y+0.5&&
+               line_end_prohibited(last_codepoint(prev.text))&&
+               prev.bounds.height+c_env<=avail+0.01){
+              pull_opener=true;
+              opener_idx=out.fragments.size()-1;
+            }
+          }
+          flow.y=flow.line_start_y;
+          flow.x+=rl?-line:col_w;
+          flow.cur_line_height=0;flow.cur_line_ascent=0;flow.cur_column_width=0;
+          if(flow.x+line>w&&flow.x>=0&&line<=w)flow.x=w-line;
+          if(pull_opener&&flow.x>=0&&flow.x+line<=w){
+            auto& pf=out.fragments[opener_idx];
+            const double dx=(flow.x+(line-pf.font_size)*0.5)-pf.bounds.x;
+            const double dy=flow.line_start_y-pf.bounds.y;
+            pf.bounds.x+=dx;pf.bounds.y+=dy;
+            for(auto& g:pf.glyphs){g.pen_x+=dx;g.baseline_y+=dy;}
+            flow.y=flow.line_start_y+pf.bounds.height;
           }
         }
-        out.fragments.push_back(std::move(f));
+        if(flow.x+line>w&&flow.x>=0&&line<=w)flow.x=w-line;
+        if(flow.x<0||flow.x+line>w){flow.clipped=true;return false;}
+        const double eff_col=std::max(line,flow.cur_column_width);
+        const double base_x=flow.x+(eff_col-size)*0.5;
+        const double first_y=flow.y+(ruby_align==1?0.0:ruby_align==2?c_env-cb_adv:(c_env-cb_adv)*0.5);
+        const std::size_t first_base=out.fragments.size();
+        double pen_y=first_y;
+        for(std::size_t i=b0;i<b1;++i){
+          const auto& c=base_clusters[i];
+          if(!c.space){
+            Fragment f{{base_x,pen_y,size,c.advance},c.src_begin,c.src_end,Writing::vertical,false,{}};
+            f.block=flow.block;f.text=c.text;f.font_size=size;f.color=color;f.bold=bold;f.italic=italic;f.href=link;f.text_decoration=ts.text_decoration;f.emphasis_style=ts.emphasis_style;f.emphasis_color=ts.emphasis_color_set?ts.emphasis_color:color;f.font_family=flow.font_family;
+            double gy=pen_y;
+            for(const auto& g:c.glyphs){
+              f.glyphs.push_back({g.id,base_x+size*0.5+g.x_offset,gy-g.y_offset,g.missing});
+              gy+=std::abs(g.y_advance);
+            }
+            out.fragments.push_back(std::move(f));
+          }
+          pen_y+=c.advance;
+        }
+        if(has_ann){
+          const double ann_x=base_x+size;
+          const double ann_y=flow.y+(ruby_align==1?0.0:ruby_align==2?c_env-ca_adv:(c_env-ca_adv)*0.5);
+          std::string ann_text;
+          for(std::size_t i=a0;i<a1;++i)ann_text+=ann_clusters[i].text;
+          Fragment f{{ann_x,ann_y,ann_size,ca_adv},
+                     ann_clusters[a0].src_begin,ann_clusters[a1-1].src_end,Writing::vertical,true,{}};
+          f.block=flow.block;
+          if(out.fragments.size()>first_base)f.base_fragment=ruby_base_at(out,first_base,flow.y+c_env*0.5);
+          f.text=std::move(ann_text);f.font_size=ann_size;f.color=color;f.bold=bold;f.italic=italic;f.href=link;f.font_family=flow.font_family;
+          double gy=ann_y;
+          for(std::size_t i=a0;i<a1;++i){
+            for(const auto& g:ann_clusters[i].glyphs){
+              f.glyphs.push_back({g.id,ann_x+ann_size*0.5+g.x_offset,gy-g.y_offset,g.missing});
+              gy+=std::abs(g.y_advance);
+            }
+          }
+          out.fragments.push_back(std::move(f));
+        }
+        if(out.fragments.size()>first_base){flow.last_ruby_begin=first_base;flow.last_ruby_end=out.fragments.size();}
+        flow.y+=c_env;flow.last_line=eff_col;
+        flow.cur_line_height=std::max(flow.cur_line_height,eff_col);
+        flow.cur_line_ascent=std::max(flow.cur_line_ascent,double(base_metrics.ascent));
+        flow.cur_column_width=std::max(flow.cur_column_width,eff_col);
       }
-      flow.x+=envelope;flow.last_line=line;
-      flow.cur_line_height=std::max(flow.cur_line_height,line);
-      // Plain ascent only: consumers add flow.extra themselves.
-      flow.cur_line_ascent=std::max(flow.cur_line_ascent,double(base_metrics.ascent));
-      flow.cur_column_width=std::max(flow.cur_column_width,line);
+      return true;
+    };
+
+    if(envelope<=avail+0.01||base_clusters.size()<=1){
+      if(!emit_chunk(0,base_clusters.size(),0,ann_clusters.size(),true,true))break;
     }else{
-      if(flow.y>0&&flow.y+envelope>h){flow.y=0;flow.x+=mode==WritingMode::vertical_rl?-line:line;flow.cur_line_height=0;flow.cur_line_ascent=0;flow.cur_column_width=0;}
-      if(flow.x<0||flow.x+line>w){flow.clipped=true;break;}
-      const double base_x=flow.x+(line-size)*0.5;
-      const double first_y=flow.y+(ruby_align==1?0.0:ruby_align==2?envelope-base_advance:(envelope-base_advance)*0.5);
-      const std::size_t first_base=out.fragments.size();
-      double pen_y=first_y;
-      for(const auto& c:base_clusters){
-        if(!c.space){
-          Fragment f{{base_x,pen_y,size,c.advance},c.src_begin,c.src_end,Writing::vertical,false,{}};
-          f.block=flow.block;f.text=c.text;f.font_size=size;f.color=color;f.bold=bold;f.italic=italic;f.href=link;f.text_decoration=ts.text_decoration;f.emphasis_style=ts.emphasis_style;f.emphasis_color=ts.emphasis_color_set?ts.emphasis_color:color;
-          double gy=pen_y;
-          for(const auto& g:c.glyphs){
-            f.glyphs.push_back({g.id,base_x+size*0.5+g.x_offset,gy-g.y_offset,g.missing});
-            gy+=std::abs(g.y_advance);
+      // Long sentence-level <ruby> (wider/taller than one line/column): break
+      // across lines/columns and slice the annotation proportionally so it
+      // never overflows the viewport edge.
+      std::size_t bi=0,ai=0;
+      double cum_base=0,cum_ann=0;
+      bool ok=true;
+      while(bi<base_clusters.size()&&ok){
+        double rem=horizontal?(h_limit-flow.x):(v_limit-flow.y);
+        const bool mid=horizontal?(flow.x>flow.line_start_x+0.01):(flow.y>flow.line_start_y+0.01);
+        if(mid&&rem<base_clusters[bi].advance){
+          if(horizontal){
+            flow.x=flow.line_start_x;flow.y+=std::max(flow.cur_line_height,line);
+          }else{
+            const double col_w=std::max(line,flow.cur_column_width);
+            flow.y=flow.line_start_y;flow.x+=rl?-line:col_w;
           }
-          out.fragments.push_back(std::move(f));
+          flow.cur_line_height=0;flow.cur_line_ascent=0;flow.cur_column_width=0;
+          rem=avail;
         }
-        pen_y+=c.advance;
-      }
-      if(annotated){
-        auto& ann_face=face_for(flow,lookup,ann_size,bold,italic);
-        const double ann_x=base_x+size;
-        const double ann_y=flow.y+(ruby_align==1?0.0:ruby_align==2?envelope-ann_advance:(envelope-ann_advance)*0.5);
-        Fragment f{{ann_x,ann_y,ann_size,ann_advance},
-                   pair.ann.source.front(),pair.ann.source.back(),Writing::vertical,true,{}};
-        f.block=flow.block;
-        if(out.fragments.size()>first_base)f.base_fragment=ruby_base_at(out,first_base,flow.y+envelope*0.5);
-        f.text=pair.ann.text;f.font_size=ann_size;f.color=color;f.bold=bold;f.italic=italic;f.href=link;f.font_family=flow.font_family;
-        double gy=ann_y;
-        for(const auto& c:ann_clusters){
-          for(const auto& g:c.glyphs){
-            f.glyphs.push_back({g.id,ann_x+ann_size*0.5+g.x_offset,gy-g.y_offset,g.missing});
-            gy+=std::abs(g.y_advance);
+        std::size_t bj=bi,brk=std::string::npos;
+        double sum_b=0;
+        while(bj<base_clusters.size()){
+          if(bj>bi&&sum_b+base_clusters[bj].advance>rem+0.01)break;
+          sum_b+=base_clusters[bj].advance;
+          if(line_break_allowed(base_clusters,bj,ts.line_break,ts.word_break))brk=bj+1;
+          ++bj;
+        }
+        if(bj<base_clusters.size()&&brk!=std::string::npos&&brk>bi)bj=brk;
+        if(bj==bi)++bj;
+        for(std::size_t i=bi;i<bj;++i)cum_base+=base_clusters[i].advance;
+        std::size_t aj=ai;
+        if(annotated&&!ann_clusters.empty()){
+          if(bj>=base_clusters.size()){
+            aj=ann_clusters.size();
+          }else{
+            const double target_ann=ann_advance*(cum_base/std::max(1.0,base_advance));
+            double chunk_ann=0;
+            while(aj<ann_clusters.size()&&cum_ann<target_ann&&chunk_ann+ann_clusters[aj].advance<=rem+0.01){
+              cum_ann+=ann_clusters[aj].advance;
+              chunk_ann+=ann_clusters[aj].advance;
+              ++aj;
+            }
           }
         }
-        out.fragments.push_back(std::move(f));
+        ok=emit_chunk(bi,bj,ai,aj,bi==0,bj>=base_clusters.size());
+        bi=bj;ai=aj;
       }
-      flow.y+=envelope;flow.last_line=line;
-      flow.cur_line_height=std::max(flow.cur_line_height,line);
-      flow.cur_line_ascent=std::max(flow.cur_line_ascent,double(base_metrics.ascent));
-      flow.cur_column_width=std::max(flow.cur_column_width,line);
+      if(!ok)break;
     }
   }
   if(out.fragments.size()>frags_before)flow.line_has_content=true;
@@ -906,14 +1035,23 @@ void shaped_visit(const Node& n,LayoutResult& out,double w,double h,Flow& flow,
           // at a fresh line top, and advancing again double-counts spacers.
           flow.y+=(flow.line_has_content?gap:0)+spacing;
         }else{
-          // Column boxes stack adjacent: moving to this block's first column
-          // advances by THIS column's width (line + ruby space), not the
-          // previous block's. Using the previous width compressed the pitch
-          // at paragraph boundaries whenever ruby made the new block wider.
-          const double advance=(flow.line_has_content?line+flow.extra:0)+spacing;
+          // Column boxes stack adjacent: in vertical-rl flow.x is already the
+          // left edge of the previous column (including any wide inline image),
+          // so stepping left by THIS column's width places it flush; in
+          // vertical-lr we must clear the previous column's actual width.
+          const double advance_w=rl?(line+flow.extra):std::max(flow.cur_column_width,line+flow.extra);
+          const double advance=(flow.line_has_content?advance_w:0)+spacing;
           flow.x+=rl?-advance:advance;
+          // When entering a wider child block inside an empty container
+          // (e.g. <div class="main"><h3 class="font-120per">), flow.x was
+          // positioned for the parent's narrower column; shift left so the
+          // child's wider column fits inside [0, w] instead of clipping.
+          if(rl&&!flow.line_has_content&&flow.x+line+flow.extra>w){
+            flow.x=w-line-flow.extra;
+          }
         }
         flow.line_has_content=false;
+        flow.prev_block_end_margin=0;
       }else if(horizontal){
         flow.y+=m_block+p_block+b_block;
       }else if(rl){
@@ -941,23 +1079,26 @@ void shaped_visit(const Node& n,LayoutResult& out,double w,double h,Flow& flow,
         if(st.width>=0)declared=st.width_percent?avail_w*st.width/100.0:st.width*sc;
         if(st.max_width>=0){
           const double cap=st.max_width_percent?avail_w*st.max_width/100.0:st.max_width*sc;
-          declared=declared<0?cap:std::min(declared,cap);
+          const double eff=declared<0?std::max(1.0,max_content_end-flow.line_start_x):declared;
+          declared=std::min(eff,cap);
         }
         if(declared>=0){
           box_right_x=std::min(box_right_x,flow.line_start_x+declared+p_inline_end+b_inline_end);
-          flow.inline_limit=flow.line_start_x+declared;
+          flow.inline_limit=std::min(max_content_end,flow.line_start_x+declared);
         }else if(m_inline_end!=0||p_inline_end>0||b_inline_end>0||flow.inline_limit>0||flow.container_inline_end>0){
           flow.inline_limit=max_content_end;
         }
       }else{
         const double base=flow.page_h>0?flow.page_h:h;
+        const double max_v_end=flow.inline_limit>0?flow.inline_limit:base;
         double declared=-1;
         if(st.height>=0)declared=st.height_percent?base*st.height/100.0:st.height*sc;
         if(st.max_height>=0){
           const double cap=st.max_height_percent?base*st.max_height/100.0:st.max_height*sc;
-          declared=declared<0?cap:std::min(declared,cap);
+          const double eff=declared<0?std::max(1.0,max_v_end-flow.line_start_y):declared;
+          declared=std::min(eff,cap);
         }
-        if(declared>=0)flow.inline_limit=flow.y+declared;
+        if(declared>=0)flow.inline_limit=std::min(max_v_end,flow.line_start_y+declared);
       }
       if(!out.blocks.empty()){
         out.blocks.back().limit=flow.inline_limit>0?flow.inline_limit:-1;
@@ -1073,7 +1214,7 @@ void shaped_visit(const Node& n,LayoutResult& out,double w,double h,Flow& flow,
         // Floated image wrapper uses width:100%; height:100% on <img> inside an
         // auto-height float container: fit width cleanly and preserve aspect.
         target_h=target_w*double(ih)/double(iw);
-      }else if(target_w<0&&target_h<0){target_w=iw*flow.font_scale;target_h=ih*flow.font_scale;}
+      }else if(target_w<0&&target_h<0){target_w=iw*flow.css_px_scale;target_h=ih*flow.css_px_scale;}
       else if(target_w<0){target_w=target_h*double(iw)/double(ih);}
       else if(target_h<0){target_h=target_w*double(ih)/double(iw);}
       if(target_w<=0||target_h<=0){out.diagnostics.push_back("image has invalid size");return;}
@@ -1098,11 +1239,12 @@ void shaped_visit(const Node& n,LayoutResult& out,double w,double h,Flow& flow,
         double col_right=flow.x+text_colw;
         if(flow.y>flow.line_start_y&&flow.y+target_h>limit_y+1e-6){
           flow.y=flow.line_start_y;
-          flow.x+=rl?-column_w:column_w;
+          flow.x+=rl?-column_w:text_colw;
           col_right=flow.x+column_w;
           flow.cur_column_width=0;flow.cur_line_height=0;
         }
         const double ix=rl?col_right-(column_w+target_w)*0.5:flow.x+(column_w-target_w)*0.5;
+        if(rl&&ix<flow.x)flow.x=ix;
         out.images.push_back({{ix,flow.y,target_w,target_h},resource,link,flow.block,is_inline});
         flow.y+=target_h;
         flow.cur_column_width=std::max(flow.cur_column_width,column_w);
@@ -1245,7 +1387,7 @@ void shaped_visit(const Node& n,LayoutResult& out,double w,double h,Flow& flow,
     }  }
   if(n.kind==Node::Kind::text){
     if(n.text.empty())return;
-    if(n.parent&&n.parent->tag.empty()&&whitespace(n.text))return;
+    if(n.parent&&(n.parent->tag.empty()||n.parent->tag=="html")&&whitespace(n.text))return;
     auto& face=face_for(flow,lookup,size,bold,italic);
     const auto metrics=face.metrics();
     const auto ts=style_of(n);
@@ -1428,9 +1570,81 @@ void shaped_visit(const Node& n,LayoutResult& out,double w,double h,Flow& flow,
       double column=std::max(line,flow.cur_column_width);
       flow.cur_column_width=column;
       const double limit=flow.inline_limit>0?flow.inline_limit:h;
+      const bool v_rl=mode==WritingMode::vertical_rl;
+      // Pulls the trailing character (or ruby group) from the previous column
+      // onto the new column to satisfy JLREQ kinsoku across inline boundaries.
+      auto try_pull_prev_to_new_column=[&](double extra_needed)->bool{
+        if(ts.line_break==3||out.fragments.empty())return false;
+        std::size_t pull_begin=out.fragments.size()-1;
+        const std::size_t pull_end=out.fragments.size();
+        if(pull_end==flow.last_ruby_end&&flow.last_ruby_begin<flow.last_ruby_end){
+          pull_begin=flow.last_ruby_begin;
+        }else if(out.fragments[pull_begin].ruby){
+          return false;
+        }else if(pull_begin>0){
+          const auto& prev2=out.fragments[pull_begin-1];
+          if(!prev2.ruby&&prev2.block==flow.block&&prev2.writing==Writing::vertical&&
+             prev2.bounds.y>flow.line_start_y+0.5&&
+             std::abs(prev2.bounds.x-out.fragments[pull_begin].bounds.x)<column&&
+             line_end_prohibited(last_codepoint(prev2.text))){
+            pull_begin-=1;
+          }
+        }
+        double min_y=1e18,max_y=-1e18;
+        std::size_t ref_idx=pull_begin;
+        bool has_base=false;
+        for(std::size_t pi=pull_begin;pi<pull_end;++pi){
+          const auto& pf=out.fragments[pi];
+          if(pf.block!=flow.block||pf.writing!=Writing::vertical)return false;
+          min_y=std::min(min_y,pf.bounds.y);
+          max_y=std::max(max_y,pf.bounds.y+pf.bounds.height);
+          if(!pf.ruby&&!has_base){ref_idx=pi;has_base=true;}
+        }
+        if(!has_base||min_y<=flow.line_start_y+0.5)return false;
+        const double pull_h=max_y-min_y;
+        if(pull_h+extra_needed>(limit-flow.line_start_y)+0.01)return false;
+        const double next_x=flow.x+(v_rl?-node_line:column);
+        double clamped_x=next_x;
+        if(clamped_x+node_line>w&&clamped_x>=0&&node_line<=w)clamped_x=w-node_line;
+        if(clamped_x<0||clamped_x+node_line>w)return false;
+        flow.x=clamped_x;
+        column=node_line;flow.cur_column_width=node_line;
+        const auto& ref_f=out.fragments[ref_idx];
+        const double dx=(flow.x+(column-ref_f.font_size)*0.5)-ref_f.bounds.x;
+        const double dy=flow.line_start_y-min_y;
+        for(std::size_t pi=pull_begin;pi<pull_end;++pi){
+          auto& pf=out.fragments[pi];
+          pf.bounds.x+=dx;pf.bounds.y+=dy;
+          for(auto& g:pf.glyphs){g.pen_x+=dx;g.baseline_y+=dy;}
+        }
+        flow.y=flow.line_start_y+pull_h;
+        flow.line_has_content=true;
+        return true;
+      };
       std::size_t k=0;
+      bool pulled_at_k0=false;
       while(k<clusters.size()){
+        if(flow.x+column>w&&flow.x>=0&&column<=w)flow.x=w-column;
         if(flow.x<0||flow.x+column>w){flow.clipped=true;break;}
+        // A run that continues a vertical column starts mid-column (e.g. right
+        // after <ruby> or <span>); wrap before it when the next cluster cannot
+        // fit instead of clipping the glyph at the bottom edge.
+        if(flow.y>flow.line_start_y+0.01&&flow.y+clusters[k].advance>limit+0.01){
+          const bool need_pull=k==0&&!pulled_at_k0&&ts.line_break!=3&&
+            (line_start_prohibited(first_codepoint(clusters[k].text))||
+             (!out.fragments.empty()&&!out.fragments.back().ruby&&
+              out.fragments.back().block==flow.block&&
+              line_end_prohibited(last_codepoint(out.fragments.back().text))));
+          if(need_pull&&try_pull_prev_to_new_column(clusters[k].advance)){
+            pulled_at_k0=true;
+            continue;
+          }
+          flow.y=flow.line_start_y;
+          flow.x+=v_rl?-node_line:column;
+          column=node_line;flow.cur_column_width=node_line;
+          flow.line_has_content=false;
+          continue;
+        }
         // Find the clusters that fit in this column and the last legal
         // break opportunity (kinsoku) before the overflow point.
         std::size_t end=k;
@@ -1448,6 +1662,33 @@ void shaped_visit(const Node& n,LayoutResult& out,double w,double h,Flow& flow,
             end=brk;
             y_end=flow.y;
             for(std::size_t i=k;i<end;++i)y_end+=clusters[i].advance;
+          }
+        }else if(k==0&&!pulled_at_k0&&end<clusters.size()&&brk==std::string::npos&&
+                 flow.y>flow.line_start_y+0.01&&ts.line_break!=3&&
+                 (line_start_prohibited(first_codepoint(clusters[end].text))||
+                  line_end_prohibited(last_codepoint(clusters[end-1].text)))){
+          // Started mid-column (after <ruby>/<span>) with no legal break
+          // before a kinsoku-prohibited boundary: wrap this short prefix onto
+          // a fresh column so closing punctuation does not start a column alone.
+          double run_h=0;
+          for(std::size_t i=k;i<=end;++i)run_h+=clusters[i].advance;
+          if(run_h<=(limit-flow.line_start_y)+0.01){
+            const bool need_pull=line_start_prohibited(first_codepoint(clusters[k].text))||
+              (!out.fragments.empty()&&!out.fragments.back().ruby&&
+               out.fragments.back().block==flow.block&&
+               line_end_prohibited(last_codepoint(out.fragments.back().text)));
+            if(need_pull&&try_pull_prev_to_new_column(run_h)){
+              pulled_at_k0=true;
+              continue;
+            }
+            if(!line_start_prohibited(first_codepoint(clusters[k].text))){
+              pulled_at_k0=true;
+              flow.y=flow.line_start_y;
+              flow.x+=v_rl?-node_line:column;
+              column=node_line;flow.cur_column_width=node_line;
+              flow.line_has_content=false;
+              continue;
+            }
           }
         }
         double pen=flow.y;
@@ -1506,7 +1747,7 @@ void shaped_visit(const Node& n,LayoutResult& out,double w,double h,Flow& flow,
           k=end;
           if(!preserve)while(k<clusters.size()&&clusters[k].space)++k;
           flow.y=flow.line_start_y;
-          flow.x+=mode==WritingMode::vertical_rl?-column:column;
+          flow.x+=v_rl?-node_line:column;
           column=node_line;flow.cur_column_width=node_line;
           flow.line_has_content=false;
         }else{
@@ -1602,10 +1843,14 @@ void shaped_visit(const Node& n,LayoutResult& out,double w,double h,Flow& flow,
         out.boxes[grad_box_idx].block=target_block;
       }
     }
-    flow.prev_block_end_margin=(box_horizontal?box_style.margin_bottom:(rl?box_style.margin_left:box_style.margin_right))*sc;
     const double end_inset=(box_horizontal?box_style.padding_bottom+box_style.border_bottom
                                           :(rl?box_style.padding_left+box_style.border_left
                                               :box_style.padding_right+box_style.border_right))*sc;
+    const double block_end_margin=(box_horizontal?box_style.margin_bottom:(rl?box_style.margin_left:box_style.margin_right))*sc;
+    // CSS 2.1 §8.3.1: when a container block has no block-end padding or
+    // border, its last child's block-end margin collapses with the parent's
+    // instead of being overwritten with 0.
+    flow.prev_block_end_margin=end_inset>0?block_end_margin:std::max(flow.prev_block_end_margin,block_end_margin);
     if(box_horizontal)flow.y+=end_inset;
     else flow.x+=rl?-end_inset:end_inset;
     flow.inline_limit=saved_inline_limit;
@@ -1721,22 +1966,36 @@ void apply_text_alignment(LayoutResult& out,double width,double height,bool rtl)
           const std::uint32_t cp=first_codepoint(out.fragments[fi].text);
           return cp>=0xac00&&cp<=0xd7a3;
         });
+        std::size_t cjk_count=0;
+        if(!v){
+          for(const auto fi:idxs){
+            const std::uint32_t cp=first_codepoint(out.fragments[fi].text);
+            if((cp>=0x3000&&cp<=0x30ff)||(cp>=0x3400&&cp<=0x4dbf)||
+               (cp>=0x4e00&&cp<=0x9fff)||(cp>=0xf900&&cp<=0xfaff)||
+               (cp>=0xff00&&cp<=0xffef)||(cp>=0x20000&&cp<=0x2fa1f)){
+              ++cjk_count;
+            }
+          }
+        }
         const double slack=rtl_block?start-origin:extent-end;
         if(slack<=0.5||slack>span*0.25)continue;
-        // Hangul and Arabic justify by expanding word spaces (inter-word),
-        // not between syllables/letters; CJK ideographs justify between
-        // characters. Source gaps (skipped space clusters) mark the spaces.
+        // Space-delimited scripts (Latin/European, Hangul, Arabic/RTL) justify
+        // by expanding inter-word spaces rather than stretching letter spacing;
+        // CJK ideographs/kana justify between characters. Physical advance gaps
+        // between adjacent fragments mark skipped space clusters accurately
+        // across inline tags (e.g. <i>) and both LTR and RTL runs.
         std::vector<double> weights(idxs.size(),0.0);
         bool gap_weighted=false;
-        if((hangul_line||rtl_block)&&!v){
-          std::vector<double> gaps(idxs.size(),0.0); // gap before fragment j (sorted order)
+        if(!v&&(hangul_line||rtl_block||cjk_count*2<idxs.size())){
+          std::vector<double> gaps(idxs.size(),0.0); // word-space gap before fragment j (sorted order)
           double total_gap=0;
           for(std::size_t j=1;j<idxs.size();++j){
             const auto& prev=out.fragments[idxs[j-1]];
             const auto& cur=out.fragments[idxs[j]];
-            if(cur.source_begin>prev.source_end){
-              gaps[j]=double(cur.source_begin-prev.source_end);
-              total_gap+=gaps[j];
+            const double phys_gap=cur.bounds.x-(prev.bounds.x+prev.bounds.width);
+            if(phys_gap>0.5){
+              gaps[j]=1.0;
+              total_gap+=1.0;
             }
           }
           if(total_gap>0){
@@ -1800,11 +2059,14 @@ LayoutResult layout_shaped_document(const Node& root,double width,double height,
                                     const ResourceResolver& resolve_resource,const ImageSizeLookup& image_size,
                                     double page_width,double page_height,
                                     double font_scale,std::uint32_t text_color,bool snap_pages,
-                                    const FamilyFontLookup& font_for_family,bool has_text_color){
+                                    const FamilyFontLookup& font_for_family,
+                                    double css_px_scale,bool has_text_color){
   clear_style_cache();
   LayoutResult r;if(width<=0||height<=0)throw std::invalid_argument("viewport dimensions must be positive");
   Flow flow{};flow.page_w=page_width>0?page_width:width;flow.page_h=page_height>0?page_height:height;
-  flow.font_scale=font_scale>0?font_scale:1.0;flow.text_color=text_color;flow.has_text_color=has_text_color;flow.snap_pages=snap_pages;
+  flow.font_scale=font_scale>0?font_scale:1.0;
+  flow.css_px_scale=css_px_scale>0?css_px_scale:flow.font_scale;
+  flow.text_color=text_color;flow.has_text_color=has_text_color;flow.snap_pages=snap_pages;
   flow.family_lookup=font_for_family?&font_for_family:nullptr;
   {
     // One post-order pass marking every node whose subtree contains <ruby>.

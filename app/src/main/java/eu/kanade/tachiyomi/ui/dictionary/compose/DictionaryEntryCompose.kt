@@ -830,10 +830,10 @@ private fun FloatingNavButton(
     val animatedAlpha by animateFloatAsState(if (active) 0.92f else 0.4f, tween(durationMillis = 140), label = "floatingNavAlpha")
     // base.css disables all transitions and :active transforms in E-Ink mode.
     val scale = if (eInkMode) 1f else animatedScale
-    val alpha = if (eInkMode) { if (active) 0.92f else 0.4f } else animatedAlpha
+    val alpha = if (eInkMode) 1f else animatedAlpha
     Box(
         modifier = Modifier
-            .size(40.dp)
+            .size(if (eInkMode) 34.dp else 40.dp)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
@@ -841,7 +841,7 @@ private fun FloatingNavButton(
             }
             .then(
                 if (eInkMode) {
-                    if (active) Modifier.border(1.dp, contentColor, shape) else Modifier
+                    Modifier.border(1.dp, contentColor, shape)
                 } else {
                     Modifier.shadow(
                         elevation = 4.dp,

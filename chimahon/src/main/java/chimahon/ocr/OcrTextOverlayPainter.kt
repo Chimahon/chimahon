@@ -69,11 +69,27 @@ object OcrTextOverlayPainter {
         textPaint.textAlign = Paint.Align.CENTER
         val baseline = -(textPaint.fontMetrics.ascent + textPaint.fontMetrics.descent) / 2f
         val lineW = rect.width()
+        val strokeOnlyHighlight = highlightPaint != null && highlightPaint.style == Paint.Style.STROKE
+        if (strokeOnlyHighlight && highlightRange != null) {
+            val start = highlightRange.first.coerceIn(0, text.length)
+            val end = (highlightRange.last + 1).coerceIn(0, text.length)
+            if (end > start) {
+                val (sFrac, eFrac) = OcrHitTester.rangeSpan(text, start, end, vertical = false, charSpans = charSpans)
+                val halfStroke = highlightPaint!!.strokeWidth * 0.5f
+                canvas.drawRect(
+                    rect.left + lineW * sFrac + halfStroke,
+                    rect.top + halfStroke,
+                    rect.left + lineW * eFrac - halfStroke,
+                    rect.bottom - halfStroke,
+                    highlightPaint,
+                )
+            }
+        }
         text.forEachIndexed { index, char ->
             val (sFrac, eFrac) = OcrHitTester.charSpan(text, index, vertical = false, charSpans = charSpans)
             val charLeft = rect.left + lineW * sFrac
             val charRight = rect.left + lineW * eFrac
-            if (highlightRange?.contains(index) == true) {
+            if (!strokeOnlyHighlight && highlightRange?.contains(index) == true) {
                 highlightPaint?.let { canvas.drawRect(charLeft, rect.top, charRight, rect.bottom, it) }
             }
             if (textPaint.alpha > 0) {
@@ -116,11 +132,27 @@ object OcrTextOverlayPainter {
         textPaint.textSize = best
         textPaint.textAlign = Paint.Align.CENTER
         val baseline = -(textPaint.fontMetrics.ascent + textPaint.fontMetrics.descent) / 2f
+        val strokeOnlyHighlight = highlightPaint != null && highlightPaint.style == Paint.Style.STROKE
+        if (strokeOnlyHighlight && highlightRange != null) {
+            val start = highlightRange.first.coerceIn(0, text.length)
+            val end = (highlightRange.last + 1).coerceIn(0, text.length)
+            if (end > start) {
+                val (sFrac, eFrac) = OcrHitTester.rangeSpan(text, start, end, vertical = true, charSpans = charSpans)
+                val halfStroke = highlightPaint!!.strokeWidth * 0.5f
+                canvas.drawRect(
+                    rect.left + halfStroke,
+                    rect.top + lineH * sFrac + halfStroke,
+                    rect.right - halfStroke,
+                    rect.top + lineH * eFrac - halfStroke,
+                    highlightPaint,
+                )
+            }
+        }
         text.forEachIndexed { index, char ->
             val (sFrac, eFrac) = OcrHitTester.charSpan(text, index, vertical = true, charSpans = charSpans)
             val charTop = rect.top + lineH * sFrac
             val charBottom = rect.top + lineH * eFrac
-            if (highlightRange?.contains(index) == true) {
+            if (!strokeOnlyHighlight && highlightRange?.contains(index) == true) {
                 highlightPaint?.let { canvas.drawRect(rect.left, charTop, rect.right, charBottom, it) }
             }
             if (textPaint.alpha > 0) {

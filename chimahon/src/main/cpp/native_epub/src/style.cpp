@@ -1452,9 +1452,44 @@ void walk(Node& n, const std::vector<Rule>& rules, const RuleIndex& index,
       apply_decl(c, PropId::Direction, chosen[static_cast<std::size_t>(PropId::Direction)].value, parent.font_size);
     if (chosen[static_cast<std::size_t>(PropId::Color)].set)
       apply_decl(c, PropId::Color, chosen[static_cast<std::size_t>(PropId::Color)].value, parent.font_size);
+
+    // Resolve logical margin/padding properties into their physical slots
+    // using CSS cascade priority (!important, specificity, source order) so
+    // lower-priority physical declarations (e.g. inline style="margin:0" or
+    // stylesheet margin-bottom:0) cannot overwrite higher-priority logical
+    // rules (e.g. !important margin-block-end for paragraph spacing).
+    auto merge_logical = [&](PropId logical_prop, PropId physical_prop) {
+      const auto& lslot = chosen[static_cast<std::size_t>(logical_prop)];
+      if (!lslot.set) return;
+      const std::size_t pidx = static_cast<std::size_t>(physical_prop);
+      auto& pslot = chosen[pidx];
+      if (!pslot.set) {
+        pslot = lslot;
+        touched[touched_count++] = static_cast<std::uint8_t>(pidx);
+      } else if (std::tuple{pslot.important, pslot.a, pslot.b, pslot.c, pslot.seq} <
+                 std::tuple{lslot.important, lslot.a, lslot.b, lslot.c, lslot.seq}) {
+        pslot = lslot;
+      }
+    };
+    const bool v_rl = c.writing == WritingMode::vertical_rl;
+    const bool v_lr = c.writing == WritingMode::vertical_lr;
+    const bool rtl = c.direction != 0;
+    merge_logical(PropId::MarginBlockStart, v_rl ? PropId::MarginRight : (v_lr ? PropId::MarginLeft : PropId::MarginTop));
+    merge_logical(PropId::MarginBlockEnd, v_rl ? PropId::MarginLeft : (v_lr ? PropId::MarginRight : PropId::MarginBottom));
+    merge_logical(PropId::MarginInlineStart, v_lr ? PropId::MarginLeft : (v_rl ? PropId::MarginTop : (rtl ? PropId::MarginRight : PropId::MarginLeft)));
+    merge_logical(PropId::MarginInlineEnd, v_lr ? PropId::MarginRight : (v_rl ? PropId::MarginBottom : (rtl ? PropId::MarginLeft : PropId::MarginRight)));
+    merge_logical(PropId::PaddingBlockStart, v_rl ? PropId::PaddingRight : (v_lr ? PropId::PaddingLeft : PropId::PaddingTop));
+    merge_logical(PropId::PaddingBlockEnd, v_rl ? PropId::PaddingLeft : (v_lr ? PropId::PaddingRight : PropId::PaddingBottom));
+    merge_logical(PropId::PaddingInlineStart, v_rl ? PropId::PaddingTop : (rtl && !v_lr ? PropId::PaddingRight : PropId::PaddingLeft));
+    merge_logical(PropId::PaddingInlineEnd, v_rl ? PropId::PaddingBottom : (rtl && !v_lr ? PropId::PaddingLeft : PropId::PaddingRight));
+
     for (int ti = 0; ti < touched_count; ++ti) {
       const PropId prop = static_cast<PropId>(touched[ti]);
-      if (prop == PropId::FontSize || prop == PropId::WritingMode || prop == PropId::Direction || prop == PropId::Color) continue;
+      if (prop == PropId::FontSize || prop == PropId::WritingMode || prop == PropId::Direction || prop == PropId::Color ||
+          prop == PropId::MarginBlockStart || prop == PropId::MarginBlockEnd ||
+          prop == PropId::MarginInlineStart || prop == PropId::MarginInlineEnd ||
+          prop == PropId::PaddingBlockStart || prop == PropId::PaddingBlockEnd ||
+          prop == PropId::PaddingInlineStart || prop == PropId::PaddingInlineEnd) continue;
       apply_decl(c, prop, chosen[touched[ti]].value, parent.font_size);
     }
   }

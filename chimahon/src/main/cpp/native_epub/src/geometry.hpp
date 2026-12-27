@@ -104,6 +104,9 @@ struct Fragment {
   std::string href; // link target when the fragment is inside <a href>
   int block{};      // block grouping used by the page fragmenter
   std::string font_family;
+  // Optional precomputed tight glyph bounds (used by continuous strip-space
+  // fragments after glyphs are dropped to keep RAM low).
+  Rect cached_tight_bounds{};
 };
 struct Hit { std::size_t fragment_index; std::size_t source_begin; std::size_t source_end; std::string href; };
 
@@ -176,6 +179,47 @@ inline std::optional<Caret> caret_test(const std::vector<Fragment>& fragments, P
 
 // Rectangles covering the fragments whose source range intersects [begin, end).
 // Adjacent boxes on the same line are merged so a selection draws as lines.
+// Tight glyph-wrapped bounds for horizontal fragments so highlights and
+// selection handle anchors sit flush with the rendered text instead of
+// floating across inter-line leading or ruby space.
+inline Rect tight_fragment_rect(const Fragment& f, bool vertical = false) {
+  if (f.cached_tight_bounds.width > 0.0 && f.cached_tight_bounds.height > 0.0) {
+    return f.cached_tight_bounds;
+  }
+  Rect tight = f.bounds;
+  if (!vertical && f.writing == Writing::horizontal && !f.glyphs.empty() && f.font_size > 0) {
+    const double baseline = f.glyphs.front().baseline_y;
+    const double top = std::max(f.bounds.y, baseline - f.font_size * 0.92);
+    const double bot = std::min(f.bounds.y + f.bounds.height, baseline + f.font_size * 0.26);
+    if (bot > top) {
+      tight.y = top;
+      tight.height = bot - top;
+    }
+  } else if (vertical && f.writing == Writing::vertical && f.font_size > 0) {
+    // Align vertical highlight bounds with actual glyph pen_x (vertical shaping
+    // x_offset varies across fonts) and add a slight horizontal pad so CJK glyphs
+    // aren't clipped at the column edge.
+    double left = f.bounds.x;
+    double right = f.bounds.x + f.bounds.width;
+    if (!f.glyphs.empty()) {
+      double gx_min = f.glyphs.front().pen_x;
+      double gx_max = gx_min;
+      for (const auto& g : f.glyphs) {
+        if (g.pen_x < gx_min) gx_min = g.pen_x;
+        if (g.pen_x > gx_max) gx_max = g.pen_x;
+      }
+      if (std::abs(gx_min - f.bounds.x) <= f.font_size * 0.6) {
+        left = gx_min;
+        right = std::max(right, gx_max + f.font_size);
+      }
+    }
+    const double pad = f.font_size * 0.06;
+    tight.x = std::max(0.0, left - pad);
+    tight.width = (right - left) + pad * 2.0;
+  }
+  return tight;
+}
+
 inline std::vector<Rect> selection_rects(const std::vector<Fragment>& fragments,
                                          std::size_t begin, std::size_t end,
                                          bool vertical = false) {
@@ -185,19 +229,7 @@ inline std::vector<Rect> selection_rects(const std::vector<Fragment>& fragments,
   for (const auto& f : fragments) {
     if (f.ruby || f.source_end <= f.source_begin) continue;
     if (f.source_end <= begin || f.source_begin >= end) continue;
-    Rect tight = f.bounds;
-    if (!vertical && f.writing == Writing::horizontal && !f.glyphs.empty() && f.font_size > 0) {
-      // Keep selection tightly wrapped around the text glyphs instead of
-      // spanning inter-line leading or ruby space above the baseline.
-      const double baseline = f.glyphs.front().baseline_y;
-      const double top = std::max(f.bounds.y, baseline - f.font_size * 0.92);
-      const double bot = std::min(f.bounds.y + f.bounds.height, baseline + f.font_size * 0.26);
-      if (bot > top) {
-        tight.y = top;
-        tight.height = bot - top;
-      }
-    }
-    items.push_back({f.bounds, tight});
+    items.push_back({f.bounds, tight_fragment_rect(f, vertical)});
   }
   if (items.empty()) return {};
   if (items.size() == 1) return {items.front().tight_rect};
@@ -225,6 +257,10 @@ inline std::vector<Rect> selection_rects(const std::vector<Fragment>& fragments,
     const double tail = std::max(start(last) + length(last), start(rect) + length(rect));
     if (vertical) {
       last.height = tail - last.y;
+      const double left = std::min(last.x, rect.x);
+      const double right = std::max(last.x + last.width, rect.x + rect.width);
+      last.x = left;
+      last.width = right - left;
     } else {
       last.width = tail - last.x;
       const double top = std::min(last.y, rect.y);

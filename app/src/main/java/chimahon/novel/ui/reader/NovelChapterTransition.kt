@@ -140,14 +140,20 @@ fun NovelChapterTransitionOverlay(
             ) {
                 ProvideTextStyle(MaterialTheme.typography.bodyMedium) {
                     if (transition.fromIndex == transition.toIndex) {
-                        // Initial open, not a turn: a single loading card.
-                        // The old Finished/Next pair showed the same chapter
-                        // twice here.
+                        // Initial open, not a turn: show the loading spinner
+                        // only while actively loading; if loading failed, keep
+                        // just the chapter title above the ErrorCard below.
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            CircularProgressIndicator()
-                            Spacer(Modifier.height(16.dp))
+                            if (transition.isLoading) {
+                                CircularProgressIndicator()
+                                Spacer(Modifier.height(16.dp))
+                            }
                             ChapterText(
-                                header = stringResource(MR.strings.loading),
+                                header = if (transition.isLoading) {
+                                    stringResource(MR.strings.loading)
+                                } else {
+                                    stringResource(MR.strings.transition_current)
+                                },
                                 name = fromTitle,
                                 downloaded = fromDownloaded,
                             )

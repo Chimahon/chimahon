@@ -274,20 +274,11 @@ data class NovelDetailScreen(
             }
         }
 
-        // Whole-file download feedback (file/download sources only).
-        // Done/Error stay visible in the download card below; only toast once.
-        androidx.compose.runtime.LaunchedEffect(state.fileDownload) {
-            when (val download = state.fileDownload) {
-                is FileDownloadState.Downloading -> {
-                    snackbarHostState.showSnackbar("Downloading book…")
-                }
-                is FileDownloadState.Done -> {
-                    snackbarHostState.showSnackbar("Saved “${download.title}” to Library")
-                }
-                is FileDownloadState.Error -> {
-                    snackbarHostState.showSnackbar(download.message)
-                }
-                FileDownloadState.Idle -> Unit
+        // One-shot feedback events (never re-fired on screen reopen, rotation,
+        // or state restoration of an already-downloaded book).
+        androidx.compose.runtime.LaunchedEffect(screenModel) {
+            screenModel.snackbarEvents.collect { message ->
+                snackbarHostState.showSnackbar(message)
             }
         }
 
@@ -585,12 +576,25 @@ data class NovelDetailScreen(
                                             {
                                                 val folder = (state.fileDownload as? FileDownloadState.Done)?.folder
                                                 if (folder != null) {
-                                                    scope.launch(Dispatchers.IO) {
-                                                        val directory = chimahon.novel.source.LocalNovelFiles.ensureReadableDir(context, folder)
-                                                        if (directory != null) withContext(Dispatchers.Main) {
-                                                            NovelReaderActivity.launch(context, directory)
+                                                        scope.launch(Dispatchers.IO) {
+                                                            val directory = chimahon.novel.source.LocalNovelFiles.ensureReadableDir(context, folder)
+                                                            if (directory != null) withContext(Dispatchers.Main) {
+                                                                val volumeChapterId = state.chapters
+                                                                    .firstOrNull { ch ->
+                                                                        chimahon.novel.source.NovelLocalSource.isVolumeChapterUrl(
+                                                                            ch.novelChapter?.url ?: ch.snChapter.url,
+                                                                        )
+                                                                    }
+                                                                    ?.novelChapter
+                                                                    ?.id
+                                                                NovelReaderActivity.launch(
+                                                                    context = context,
+                                                                    bookDir = directory,
+                                                                    novelId = state.dbNovel?.id,
+                                                                    chapterId = volumeChapterId,
+                                                                )
+                                                            }
                                                         }
-                                                    }
                                                 }
                                             }
                                         } else null,

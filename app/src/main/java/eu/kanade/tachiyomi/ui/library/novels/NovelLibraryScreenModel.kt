@@ -198,13 +198,22 @@ class NovelLibraryScreenModel(
         ) { libraryNovels, _ ->
             val dm = runCatching { Injekt.get<NovelDownloadManager>() }.getOrNull()
             libraryNovels.map { entry ->
-                val downloadCount = if (entry.isLocal || dm == null) {
+                val downloadCount = if (entry.isLocal) {
                     0L
                 } else {
-                    runCatching {
-                        val chapters = novelChapterRepository.getChaptersByNovelId(entry.id)
-                        dm.getDownloadedCount(entry.id, chapters).toLong()
-                    }.getOrDefault(0L)
+                    val hasLocalEpub = entry.novel.localFolder
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { folder -> runCatching { BookStorage.hasReadableBookContent(app, folder) }.getOrDefault(false) }
+                        ?: false
+                    val chapterDownloads = if (dm == null) {
+                        0L
+                    } else {
+                        runCatching {
+                            val chapters = novelChapterRepository.getChaptersByNovelId(entry.id)
+                            dm.getDownloadedCount(entry.id, chapters).toLong()
+                        }.getOrDefault(0L)
+                    }
+                    if (hasLocalEpub && chapterDownloads == 0L) 1L else chapterDownloads
                 }
                 NovelLibraryItem(
                     libraryNovel = entry,
@@ -278,7 +287,18 @@ class NovelLibraryScreenModel(
             try {
                 withContext(Dispatchers.IO) {
                     runCatching {
-                        val existingLocal = novelRepository.getNovelsBySourceId(Novel.LOCAL_SOURCE_ID)
+                        val allNovels = novelRepository.getAll()
+                        val existingLocal = allNovels.filter { it.source == Novel.LOCAL_SOURCE_ID }
+                        val ownedByExtensionFolders = buildSet {
+                            allNovels
+                                .filter { it.source != Novel.LOCAL_SOURCE_ID }
+                                .forEach { novel ->
+                                    novel.localFolder?.takeIf { it.isNotBlank() }?.let(::add)
+                                    libraryPreferences.downloadedBookFolder(novel.id).get()
+                                        .takeIf { it.isNotBlank() }
+                                        ?.let(::add)
+                                }
+                        }
                         val registeredFolders = existingLocal
                             .mapNotNull { it.localFolder?.takeIf { f -> f.isNotBlank() } }
                             .toSet()
@@ -300,11 +320,11 @@ class NovelLibraryScreenModel(
                             .orEmpty()
                             .toSet()
                         val allLiveFolders = publicFolders + privateFolders
-                        BookStorage.pruneCaches(app, allLiveFolders + registeredFolders)
+                        BookStorage.pruneCaches(app, allLiveFolders + registeredFolders + ownedByExtensionFolders)
 
                         val registrar = Injekt.get<RegisterLocalNovelHome>()
                         allLiveFolders
-                            .filter { it !in registeredFolders || it in coverlessFolders }
+                            .filter { it !in ownedByExtensionFolders && (it !in registeredFolders || it in coverlessFolders) }
                             .forEach { folder -> runCatching { registrar.register(folder) } }
                     }
                 }

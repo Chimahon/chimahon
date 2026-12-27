@@ -220,11 +220,15 @@ class ReaderLoaderViewModel(
                         val sourceId = book.novelSourceId ?: return@runBlocking null
                         runCatching { novelRepository.getNovelByUrlAndSourceId(novelUrl, sourceId) }.getOrNull()
                     } ?: return@runBlocking null
-                // Local books always file-parse (their identity is the folder).
+                // Local books and downloaded EPUB volumes (e.g. from NovelFileSource /
+                // OPDS extensions) always file-parse from the extracted EPUB on disk.
                 if (novel.isLocal) return@runBlocking null
                 val chapters = novelChapterRepository.getChaptersByNovelId(novel.id)
                     .sortedBy { it.chapterNumber }
                     .takeIf { it.isNotEmpty() } ?: return@runBlocking null
+                if (chapters.any { chimahon.novel.source.NovelLocalSource.isVolumeChapterUrl(it.url) }) {
+                    return@runBlocking null
+                }
                 VirtualNovelBook.fromChapters(
                     title = book.title,
                     author = book.author,
@@ -574,12 +578,17 @@ class ReaderViewModel(
             openNovel = openNovelId?.let { id ->
                 runCatching { novelRepos?.first?.getNovelById(id) }.getOrNull()
             } ?: runCatching { novelRepos?.first?.getNovelByLocalFolder(rootUrl.name) }.getOrNull()
-            isLocalBook = openNovel?.let { it.isLocal || it.source == Novel.LOCAL_SOURCE_ID }
-                ?: try {
-                    BookStorage.loadMetadata(rootUrl)?.novelSourceId == null
-                } catch (_: Exception) {
-                    true
-                }
+            // File-backed EPUBs (both Local source and NovelFileSource / OPDS
+            // downloaded volumes) read directly from disk rather than streaming
+            // chapters through an online source.
+            val isFileBackedEpub = document.extractedDir != null || document.zipPath.isNotBlank()
+            isLocalBook = isFileBackedEpub ||
+                (openNovel?.let { it.isLocal || it.source == Novel.LOCAL_SOURCE_ID }
+                    ?: try {
+                        BookStorage.loadMetadata(rootUrl)?.novelSourceId == null
+                    } catch (_: Exception) {
+                        true
+                    })
             // Per-novel direction: stored per-novel value wins; first
             // open with a known language infers (ja â†’ vertical, else
             // horizontal) and stores it; unknown language keeps the global
@@ -609,7 +618,7 @@ class ReaderViewModel(
             val volumeRow = when {
                 openVolumeChapterId != null -> dbChapters.firstOrNull { it.id == openVolumeChapterId }
                     ?: runCatching { novelRepos?.second?.getChapterById(openVolumeChapterId) }.getOrNull()
-                openNovel?.isLocal == true && dbChapters.any { chimahon.novel.source.NovelLocalSource.isVolumeChapterUrl(it.url) } -> {
+                dbChapters.any { chimahon.novel.source.NovelLocalSource.isVolumeChapterUrl(it.url) } -> {
                     val latestHistoryId = openNovel?.id?.let { id ->
                         runCatching { novelRepos?.third?.getLatestHistoryByNovelId(id)?.chapterId }.getOrNull()
                     }
@@ -997,6 +1006,11 @@ class ReaderViewModel(
     }
 
     fun getChapterTitle(chapterIndex: Int): String? {
+        if (!isLocalBook) {
+            document.tableOfContents.getOrNull(chapterIndex)?.label?.let { return it }
+            val href = document.getChapterHref(chapterIndex) ?: return null
+            return href.substringAfterLast("/").substringBefore(".")
+        }
         val href = document.getChapterHref(chapterIndex) ?: return null
         // Exact normalized path / spine match first so p-1.xhtml never matches p-10.xhtml.
         val tocLabel = findTocLabel(document.tableOfContents, href, chapterIndex)
@@ -1708,9 +1722,11 @@ class ReaderViewModel(
      * callers map that to their loading/error states. No readiness polling.
      */
     private suspend fun loadChapterContent(spineIndex: Int): String {
-        try {
-            chapterLoader?.loadChapterHtml(rootUrl.name, spineIndex, openNovel?.id)?.let { return it }
-        } catch (_: Exception) {
+        if (!isLocalBook) {
+            try {
+                chapterLoader?.loadChapterHtml(rootUrl.name, spineIndex, openNovel?.id)?.let { return it }
+            } catch (_: Exception) {
+            }
         }
         return readPackageFile(spineIndex) ?: throw IllegalStateException("Couldn't load chapter")
     }

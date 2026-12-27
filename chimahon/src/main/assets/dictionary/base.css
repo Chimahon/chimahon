@@ -950,6 +950,15 @@ html[data-chima-eink-mode="true"] .tag-body {
   border: 1px solid #000 !important;
 }
 
+html[data-chima-eink-mode="true"] .tag[data-category="frequency"] .tag-label-paired {
+  border-right: none !important;
+}
+
+html[data-chima-eink-mode="true"] .gloss-content *,
+html[data-chima-eink-mode="true"] .structured-content * {
+  background-image: none !important;
+}
+
 html[data-chima-eink-mode="true"] .tag-label {
   background: #fff !important;
   color: #000 !important;
