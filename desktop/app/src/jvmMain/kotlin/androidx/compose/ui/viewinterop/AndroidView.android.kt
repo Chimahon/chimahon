@@ -8,6 +8,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -188,6 +189,9 @@ private fun Constraints.toAndroidMeasureSpec(isWidth: Boolean): Int {
 
 private val NoOpUpdate: (View) -> Unit = {}
 
+/** False while something covers the page: its native window is always above Compose content. */
+val LocalWebViewVisible = compositionLocalOf { true }
+
 /**
  * Hosts a desktop native WebView (WebView2 on Windows / WebKitGTK on Linux)
  * inside an AWT heavyweight Canvas HWND, reusing the same native window handle
@@ -198,6 +202,7 @@ private fun NativeWebViewHost(
     view: WebView,
     modifier: Modifier = Modifier,
 ) {
+    if (!LocalWebViewVisible.current) return
     SwingPanel(
         background = Color.Transparent,
         modifier = modifier.fillMaxSize(),
