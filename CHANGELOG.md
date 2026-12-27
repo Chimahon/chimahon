@@ -4,6 +4,38 @@ All notable changes to Chimahon are documented here.
 
 The format follows a Keep a Changelog style and uses Semantic Versioning.
 
+## [v2.6.1]
+
+### Added
+
+- **Sync on Exiting Reader** trigger for manga, novel, and anime
+- Long-press the dictionary speaker button to pick which audio source to play from
+- Language-specific default word audio sources with a restore defaults option
+- Sync button in the anime subtitle list to align subtitles with the current playback position
+- Open shared or tapped YouTube video links directly in the MPV player
+
+### Changed
+
+- Browse now opens on the same manga, anime, or novel tab as Library
+- Jimaku subtitle search now matches live-action entries and non-SRT subtitle tracks
+
+### Fixed
+
+- Frequency badges stacking one per row and missing horizontal padding
+- Slow opening of late chapters in long web novels
+- Slow first-time Google Drive sync migration and stuck "Syncing library" notification after cancelling
+- Anime extension settings missing from backups and Google Drive sync
+- Anime downloads failing on local servers, stalling progress, or corrupting files when resumed
+- Anime library crashing when empty or after restore, and panorama cover layout not applying
+- CBZ Mokuro export sometimes crashing when reading archive images
+- Background manga OCR stalling on unloaded pages, false OCR-ready badges, and missing Mokuro export pages
+- Crashes and memory spikes when rotating into two-page landscape mode in the manga reader
+- Downloading EPUB books from novel sources creating duplicate entries in the novel library
+- Scrolling stutter, high memory usage, and unresponsive margin taps in continuous mode in the novel reader
+- Text selection stopping at page breaks in continuous mode, narrow vertical highlights, and selection menu placement in the novel reader
+- EPUB layout, illustration placement, and Japanese line-breaking issues in the novel reader
+- E-Ink lookup highlight borders, dictionary popup contrast, floating navigation buttons, and extra screen refreshes
+
 ## [v2.6.0]
 
 ### Added
