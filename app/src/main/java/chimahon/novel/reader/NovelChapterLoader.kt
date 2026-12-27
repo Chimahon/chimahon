@@ -138,12 +138,13 @@ class NovelChapterLoader(
         // Row identity + number-ordered chapters.
         if (novelId != null) {
             val dbNovel = runCatching { novelRepository.getNovelById(novelId) }.getOrNull() ?: return null
-            // Local books read their EPUB files directly.
+            // Local books and downloaded EPUB volumes read their EPUB files directly.
             if (dbNovel.isLocal) return null
             val source = sourceManager.getNovelSource(dbNovel.source) ?: return null
             val row = novelChapterRepository.getChaptersByNovelId(dbNovel.id)
                 .sortedBy { it.chapterNumber }
                 .getOrNull(spineIndex) ?: return null
+            if (chimahon.novel.source.NovelLocalSource.isVolumeChapterUrl(row.url)) return null
             val chapter = SNChapter(
                 url = row.url,
                 name = row.name,
@@ -178,6 +179,7 @@ class NovelChapterLoader(
         val row = novelChapterRepository.getChaptersByNovelId(dbNovel.id)
             .sortedBy { it.chapterNumber }
             .getOrNull(spineIndex) ?: return null
+        if (chimahon.novel.source.NovelLocalSource.isVolumeChapterUrl(row.url)) return null
         val chapter = SNChapter(
             url = row.url,
             name = row.name,

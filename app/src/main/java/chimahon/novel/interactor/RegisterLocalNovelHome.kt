@@ -26,7 +26,7 @@ class RegisterLocalNovelHome(
     private val app: Application = Injekt.get(),
 ) {
 
-    suspend fun register(stableId: String): Long? = runCatching {
+    suspend fun register(stableId: String, ensureFavorite: Boolean = true): Long? = runCatching {
         if (stableId.isBlank()) return@runCatching null
         val source = NovelLocalSource(app.applicationContext)
         val snNovel = source.getNovelDetails(SNNovel(url = NovelLocalSource.novelUrl(stableId)))
@@ -34,6 +34,7 @@ class RegisterLocalNovelHome(
 
         val now = System.currentTimeMillis()
         val existing = novelRepository.getNovelByUrlAndSourceId(snNovel.url, Novel.LOCAL_SOURCE_ID)
+            ?: novelRepository.getNovelByLocalFolder(stableId)?.takeIf { it.source == Novel.LOCAL_SOURCE_ID }
         val novelId = if (existing == null) {
             novelRepository.insert(
                 Novel.fromSourceNovel(snNovel, Novel.LOCAL_SOURCE_ID).copy(
@@ -62,7 +63,7 @@ class RegisterLocalNovelHome(
                     // Re-registering (e.g. re-download after a library
                     // delete, which keeps the row unfavorited) must put the
                     // book back in the library, mirroring manga re-add.
-                    favorite = true,
+                    favorite = if (ensureFavorite) true else existing.favorite,
                     dateAdded = if (existing.dateAdded > 0L) existing.dateAdded else now,
                     coverLastModified = if (coverChanged) now else existing.coverLastModified,
                     // Seed once: never overwrites an EPUB/import lang.
@@ -73,38 +74,49 @@ class RegisterLocalNovelHome(
         }
 
         // Preserve reading progress & history when migrating an existing
-        // single-EPUB novel from legacy spine rows to a volume chapter row.
+        // single-EPUB novel from legacy spine rows to a volume chapter row,
+        // and clean up any leftover legacy spine rows (even ones with history
+        // that SyncNovelChapters deliberately retains for remote sources).
         val existingChapters = novelChapterRepository.getChaptersByNovelId(novelId)
-        val legacySpineRows = existingChapters.takeIf { list ->
-            list.isNotEmpty() && list.none { NovelLocalSource.isVolumeChapterUrl(it.url) }
+        val legacySpineRows = existingChapters.filterNot { NovelLocalSource.isVolumeChapterUrl(it.url) }
+        val existingVolumeRows = existingChapters.filter { NovelLocalSource.isVolumeChapterUrl(it.url) }
+        val volumeAlreadyHasProgress = existingVolumeRows.any {
+            it.read || it.progress > 0.0 || it.lastPageRead > 0L || it.spineIndex > 0
         }
-        val migratedState = legacySpineRows?.let { rows ->
-            val ordered = rows.sortedBy { it.chapterNumber }
-            val historyRows = novelHistoryRepository.getHistoryByNovelId(novelId)
-            val latestHistory = historyRows.maxByOrNull { it.lastRead }
-            val totalTimeRead = historyRows.sumOf { it.timeRead }
-            val latestRowIndex = latestHistory?.let { h ->
-                ordered.indexOfFirst { it.id == h.chapterId }.takeIf { it >= 0 }
+        val migratedState = legacySpineRows
+            .takeIf { it.isNotEmpty() && !volumeAlreadyHasProgress }
+            ?.let { rows ->
+                val ordered = rows.sortedBy { it.chapterNumber }
+                val legacyIds = ordered.map { it.id }.toSet()
+                val historyRows = novelHistoryRepository.getHistoryByNovelId(novelId)
+                    .filter { it.chapterId in legacyIds }
+                val latestHistory = historyRows.maxByOrNull { it.lastRead }
+                val totalTimeRead = historyRows.sumOf { it.timeRead }
+                val latestRowIndex = latestHistory?.let { h ->
+                    ordered.indexOfFirst { it.id == h.chapterId }.takeIf { it >= 0 }
+                }
+                val furthestIndex = ordered.indexOfLast { it.read || it.progress > 0.0 || it.lastPageRead > 0L }
+                val resumeIndex = (latestRowIndex ?: furthestIndex).coerceAtLeast(0)
+                val resumeRow = ordered.getOrNull(resumeIndex)
+                val resolvedSpineIndex = resumeRow?.chapterNumber?.toInt()?.minus(1)?.takeIf { it >= 0 }
+                    ?: resumeIndex
+                val maxChars = ordered.maxOfOrNull { it.lastPageRead } ?: 0L
+                val allRead = ordered.isNotEmpty() && existingVolumeRows.isEmpty() && ordered.all { it.read }
+                LegacySpineProgress(
+                    spineIndex = resolvedSpineIndex,
+                    progress = resumeRow?.progress ?: 0.0,
+                    lastPageRead = maxChars,
+                    read = allRead,
+                    lastRead = latestHistory?.lastRead ?: 0L,
+                    timeRead = totalTimeRead,
+                )
             }
-            val furthestIndex = ordered.indexOfLast { it.read || it.progress > 0.0 || it.lastPageRead > 0L }
-            val resumeIndex = (latestRowIndex ?: furthestIndex).coerceAtLeast(0)
-            val resumeRow = ordered.getOrNull(resumeIndex)
-            val maxChars = ordered.maxOfOrNull { it.lastPageRead } ?: 0L
-            val allRead = ordered.isNotEmpty() && ordered.all { it.read }
-            LegacySpineProgress(
-                spineIndex = resumeIndex,
-                progress = resumeRow?.progress ?: 0.0,
-                lastPageRead = maxChars,
-                read = allRead,
-                lastRead = latestHistory?.lastRead ?: 0L,
-                timeRead = totalTimeRead,
-            )
-        }
 
         val chapters = source.getChapterList(snNovel)
         val synced = syncNovelChapters.await(novelId, chapters).chapters
+        val volumeChapters = synced.filter { NovelLocalSource.isVolumeChapterUrl(it.url) }
         if (migratedState != null) {
-            val target = synced.minByOrNull { it.chapterNumber }
+            val target = volumeChapters.minByOrNull { it.chapterNumber }
             if (target != null && (migratedState.lastRead > 0L || migratedState.lastPageRead > 0L || migratedState.progress > 0.0 || migratedState.read)) {
                 novelChapterRepository.update(
                     NovelChapterUpdate(
@@ -124,7 +136,17 @@ class RegisterLocalNovelHome(
                 }
             }
         }
-        novelRepository.update(NovelUpdate(id = novelId, totalChapters = synced.size))
+        if (legacySpineRows.isNotEmpty() && volumeChapters.isNotEmpty()) {
+            // Delete legacy spine rows explicitly; ON DELETE CASCADE cleans up
+            // their old novel_history entries without touching the volume row.
+            legacySpineRows.forEach { novelChapterRepository.deleteChapterById(it.id) }
+        }
+        val finalCount = if (legacySpineRows.isNotEmpty() && volumeChapters.isNotEmpty()) {
+            volumeChapters.size
+        } else {
+            synced.size
+        }
+        novelRepository.update(NovelUpdate(id = novelId, totalChapters = finalCount))
         novelId
     }.getOrNull()
 
