@@ -96,6 +96,12 @@ class OcrSubsamplingImageView(
         color = Color.argb(100, 130, 150, 200) // Soft blue highlight
     }
 
+    private val eInkHighlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.5f * context.resources.displayMetrics.density
+        color = Color.BLACK
+    }
+
     // ==================== Rendering ====================
 
     override fun onDraw(canvas: Canvas) {
@@ -289,6 +295,7 @@ class OcrSubsamplingImageView(
         val lineIsVertical = OcrHitTester.isLineVertical(isVertical, rect.left, rect.top, rect.right, rect.bottom)
         val matchedStart = host.activeOcrCharOffset - lineStartOffset
         val matchedEnd = matchedStart + host.activeOcrMatchedCount
+        val activeHighlightPaint = if (host.isEInkSelectionMode) eInkHighlightPaint else highlightPaint
         OcrTextOverlayPainter.drawLine(
             canvas = canvas,
             text = text,
@@ -300,7 +307,7 @@ class OcrSubsamplingImageView(
             textPaint = textPaint,
             backgroundPaint = backgroundPaint,
             borderPaint = borderPaint.takeIf { host.ocrOutlineVisible },
-            highlightPaint = if (highlightMatches && host.activeOcrMatchedCount > 0) highlightPaint else null,
+            highlightPaint = if (highlightMatches && host.activeOcrMatchedCount > 0) activeHighlightPaint else null,
             highlightRange = if (highlightMatches && host.activeOcrMatchedCount > 0) matchedStart until matchedEnd else null,
             charSpans = geo.charSpans,
             drawVerticalCharacter = ::drawVerticalChar,
@@ -459,10 +466,26 @@ class OcrSubsamplingImageView(
             val matchedStart = host.activeOcrCharOffset - currentOffset
             val matchedEnd = matchedStart + host.activeOcrMatchedCount
 
+            val eInk = host.isEInkSelectionMode
+            if (eInk && highlightMatches && host.activeOcrMatchedCount > 0) {
+                val startIdx = matchedStart.coerceIn(0, text.length)
+                val endIdx = matchedEnd.coerceIn(0, text.length)
+                if (endIdx > startIdx) {
+                    val halfStroke = eInkHighlightPaint.strokeWidth * 0.5f
+                    canvas.drawRect(
+                        x - columnWidth / 2f + halfStroke,
+                        contentTop + rowStep * startIdx + halfStroke,
+                        x + columnWidth / 2f - halfStroke,
+                        contentTop + rowStep * endIdx - halfStroke,
+                        eInkHighlightPaint,
+                    )
+                }
+            }
+
             text.forEachIndexed { charIndex, ch ->
                 val yCenter = verticalCenter(contentTop, charIndex, rowStep, ch)
 
-                if (highlightMatches && host.activeOcrMatchedCount > 0 && charIndex in matchedStart until matchedEnd) {
+                if (!eInk && highlightMatches && host.activeOcrMatchedCount > 0 && charIndex in matchedStart until matchedEnd) {
                     canvas.drawRect(
                         x - columnWidth / 2f,
                         contentTop + rowStep * charIndex,

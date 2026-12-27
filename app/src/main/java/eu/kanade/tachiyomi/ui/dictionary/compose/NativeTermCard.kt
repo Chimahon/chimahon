@@ -608,11 +608,16 @@ internal fun NativeTermCardContent(model: NativeTermCard, profile: AnkiProfile,
         } else {
             ((chromeStyle.entrySepMarginTopDp ?: 2f) + (chromeStyle.entrySepWidthDp ?: 2f) + (chromeStyle.entrySepPadTopDp ?: 10f)).dp
         }
-        /* Chrome follows the drawing by one frame: the first composition of a card then only builds
-           the native view, which is what the popup must show; the audio and Anki controls arrive on
-           the next frame instead of delaying the first draw. */
-        var chrome by remember(model) { mutableStateOf(false) }
-        LaunchedEffect(model) { androidx.compose.runtime.withFrameNanos { }; chrome = true }
+        /* Chrome follows the drawing by one frame on normal displays so the first composition
+           only builds the native view. In E-Ink mode, mount immediately on frame 1 to avoid a
+           second full-screen E-Ink refresh right after the card draws. */
+        var chrome by remember(model, model.layout.eInk) { mutableStateOf(model.layout.eInk) }
+        LaunchedEffect(model, model.layout.eInk) {
+            if (!chrome) {
+                androidx.compose.runtime.withFrameNanos { }
+                chrome = true
+            }
+        }
         if (chrome && !chromeStyle.iconGroupHidden && headHeight > 0.dp) Row(
             modifier = Modifier.align(Alignment.TopEnd).offset(y = topOffset + ((headHeight - btnSize) / 2).coerceAtLeast(0.dp)),
             horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(btnGap),

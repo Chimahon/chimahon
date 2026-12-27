@@ -27,7 +27,9 @@ import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import uy.kohesive.injekt.api.get
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -88,6 +90,12 @@ fun NativeReaderView(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val session = remember { NativeReaderSession(context.applicationContext) }
+    val dictionaryPreferences = remember {
+        uy.kohesive.injekt.Injekt.get<eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences>()
+    }
+    val eInkMode by remember(dictionaryPreferences) {
+        dictionaryPreferences.eInkMode().changes()
+    }.collectAsState(dictionaryPreferences.eInkMode().get())
 
     // (Re)open the book when the ViewModel/document changes. Opening is
     // native-side and quick; layouts happen per chapter on the views below.
@@ -186,6 +194,8 @@ fun NativeReaderView(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
                 NativeReaderContainer(ctx).apply {
+                    pagedView.setSelectionStyle(eInkMode, readerSettings.textColor)
+                    continuousView.setSelectionStyle(eInkMode, readerSettings.textColor)
                     session.attach(this, viewModel, bridge, readerSettings,
                         onNextChapter, onPreviousChapter, onProgressChanged, onTap,
                         onTapTop, onTapBottom, swipeThresholdPx, tapZonePercent,
@@ -195,6 +205,8 @@ fun NativeReaderView(
                 }
             },
             update = { view ->
+                view.pagedView.setSelectionStyle(eInkMode, readerSettings.textColor)
+                view.continuousView.setSelectionStyle(eInkMode, readerSettings.textColor)
                 session.updateSettings(viewModel, readerSettings, isPopupActive, hudVisible, swipeThresholdPx, scanWholeWord)
             },
         )
@@ -2639,6 +2651,12 @@ private class NativePageView(context: Context) : View(context) {
     private var highlights: List<HighlightRect> = emptyList()
     private var handles: Pair<PointF, PointF>? = null
     private val selectionPaint = Paint().apply { color = 0x553F7DFF; style = Paint.Style.FILL }
+    private val eInkSelectionBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFF000000.toInt()
+        style = Paint.Style.STROKE
+        strokeWidth = resources.displayMetrics.density * 1.5f
+    }
+    private var eInkSelectionMode: Boolean = false
     private val highlightPaint = Paint().apply { color = 0x66FFC107; style = Paint.Style.FILL }
     private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = runCatching {
@@ -2752,6 +2770,14 @@ private class NativePageView(context: Context) : View(context) {
         animator.start()
     }
 
+    fun setSelectionStyle(eInkMode: Boolean, inkColor: Int) {
+        val opaqueInk = inkColor or 0xFF000000.toInt()
+        if (eInkSelectionMode == eInkMode && eInkSelectionBorderPaint.color == opaqueInk) return
+        eInkSelectionMode = eInkMode
+        eInkSelectionBorderPaint.color = opaqueInk
+        if (selectionRects.isNotEmpty()) invalidate()
+    }
+
     fun setSelection(rects: List<RectF>, handlePoints: Pair<PointF, PointF>?) {
         selectionRects = rects
         handles = handlePoints
@@ -2794,8 +2820,14 @@ private class NativePageView(context: Context) : View(context) {
             canvas.drawRect(hr.rect, highlightPaint)
         }
         for (rect in selectionRects) {
-            val corner = (minOf(rect.width(), rect.height()) * 0.22f).coerceAtMost(resources.displayMetrics.density * 6f)
-            canvas.drawRoundRect(rect, corner, corner, selectionPaint)
+            drawLookupSelectionRect(
+                canvas = canvas,
+                rect = rect,
+                eInkMode = eInkSelectionMode,
+                density = resources.displayMetrics.density,
+                fillPaint = selectionPaint,
+                strokePaint = eInkSelectionBorderPaint,
+            )
         }
         handles?.let { (start, end) ->
             drawHandle(canvas, start, isStart = true)

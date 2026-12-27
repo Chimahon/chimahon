@@ -85,6 +85,12 @@ class NativeContinuousView(context: Context) : View(context) {
 
     private val highlightPaint = Paint().apply { color = 0x66FFC107; style = Paint.Style.FILL }
     private val selectionPaint = Paint().apply { color = 0x553F7DFF; style = Paint.Style.FILL }
+    private val eInkSelectionBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFF000000.toInt()
+        style = Paint.Style.STROKE
+        strokeWidth = resources.displayMetrics.density * 1.5f
+    }
+    private var eInkSelectionMode: Boolean = false
     private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = runCatching {
             val ta = context.obtainStyledAttributes(intArrayOf(androidx.appcompat.R.attr.colorPrimary))
@@ -356,6 +362,14 @@ class NativeContinuousView(context: Context) : View(context) {
         invalidate()
     }
 
+    fun setSelectionStyle(eInkMode: Boolean, inkColor: Int) {
+        val opaqueInk = inkColor or 0xFF000000.toInt()
+        if (eInkSelectionMode == eInkMode && eInkSelectionBorderPaint.color == opaqueInk) return
+        eInkSelectionMode = eInkMode
+        eInkSelectionBorderPaint.color = opaqueInk
+        if (selectionRects.isNotEmpty()) invalidate()
+    }
+
     fun setSelection(rects: List<RectF>, handlePoints: Pair<PointF, PointF>?) {
         selectionRects = rects
         handles = handlePoints
@@ -485,8 +499,14 @@ class NativeContinuousView(context: Context) : View(context) {
             ) {
                 continue
             }
-            val corner = (minOf(r.width(), r.height()) * 0.22f).coerceAtMost(density * 6f)
-            canvas.drawRoundRect(r, corner, corner, selectionPaint)
+            drawLookupSelectionRect(
+                canvas = canvas,
+                rect = r,
+                eInkMode = eInkSelectionMode,
+                density = density,
+                fillPaint = selectionPaint,
+                strokePaint = eInkSelectionBorderPaint,
+            )
         }
         handles?.let { (start, end) ->
             drawHandle(canvas, start, isStart = true)
@@ -795,5 +815,31 @@ class NativeContinuousView(context: Context) : View(context) {
     private fun stopEdgeAutoScroll() {
         autoScrolling = false
         removeCallbacks(autoScrollRunnable)
+    }
+}
+
+/**
+ * Shared selection rect painter for paginated and continuous novel views.
+ * In E-Ink mode draws a crisp hollow monochrome stroke border (no fill) so the highlight
+ * never dithers or shifts greyscale tone across E-Ink refreshes.
+ */
+internal fun drawLookupSelectionRect(
+    canvas: Canvas,
+    rect: RectF,
+    eInkMode: Boolean,
+    density: Float,
+    fillPaint: Paint,
+    strokePaint: Paint,
+) {
+    if (eInkMode) {
+        val halfStroke = strokePaint.strokeWidth * 0.5f
+        val left = rect.left + halfStroke
+        val top = rect.top + halfStroke
+        val right = (rect.right - halfStroke).coerceAtLeast(left)
+        val bottom = (rect.bottom - halfStroke).coerceAtLeast(top)
+        canvas.drawRect(left, top, right, bottom, strokePaint)
+    } else {
+        val corner = (minOf(rect.width(), rect.height()) * 0.22f).coerceAtMost(density * 6f)
+        canvas.drawRoundRect(rect, corner, corner, fillPaint)
     }
 }
