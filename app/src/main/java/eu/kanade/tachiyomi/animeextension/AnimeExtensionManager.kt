@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import logcat.LogPriority
 import tachiyomi.core.common.util.lang.withUIContext
 import tachiyomi.core.common.util.system.logcat
@@ -138,7 +139,8 @@ class AnimeExtensionManager(
     }
 
     private fun updatedInstalledExtensionsStatuses(availableExtensions: List<AnimeExtension.Available>) {
-        val installedExtensionsMap = installedExtensionMapFlow.value.toMutableMap()
+        val previousExtensionsMap = installedExtensionMapFlow.value
+        val installedExtensionsMap = previousExtensionsMap.toMutableMap()
         var changed = false
         for ((pkgName, extension) in installedExtensionsMap) {
             val availableExt = availableExtensions.find {
@@ -166,8 +168,9 @@ class AnimeExtensionManager(
                 }
             }
         }
-        if (changed) {
-            installedExtensionMapFlow.value = installedExtensionsMap
+        if (changed && !installedExtensionMapFlow.compareAndSet(previousExtensionsMap, installedExtensionsMap)) {
+            // An extension was installed or removed in the meantime
+            return updatedInstalledExtensionsStatuses(availableExtensions)
         }
         updatePendingUpdatesCount()
     }
@@ -205,7 +208,7 @@ class AnimeExtensionManager(
 
         trustExtension.trust(extension.pkgName, extension.versionCode, extension.signatureHash)
 
-        untrustedExtensionMapFlow.value -= extension.pkgName
+        untrustedExtensionMapFlow.update { it - extension.pkgName }
 
         AnimeExtensionLoader.loadExtensionFromPkgName(context, extension.pkgName)
             .let { it as? AnimeLoadResult.Success }
@@ -213,16 +216,16 @@ class AnimeExtensionManager(
     }
 
     private fun registerNewExtension(extension: AnimeExtension.Installed) {
-        installedExtensionMapFlow.value += extension
+        installedExtensionMapFlow.update { it + extension }
     }
 
     private fun registerUpdatedExtension(extension: AnimeExtension.Installed) {
-        installedExtensionMapFlow.value += extension
+        installedExtensionMapFlow.update { it + extension }
     }
 
     private fun unregisterExtension(pkgName: String) {
-        installedExtensionMapFlow.value -= pkgName
-        untrustedExtensionMapFlow.value -= pkgName
+        installedExtensionMapFlow.update { it - pkgName }
+        untrustedExtensionMapFlow.update { it - pkgName }
     }
 
     private inner class InstallationListener : AnimeExtensionInstallReceiver.Listener {
@@ -238,8 +241,8 @@ class AnimeExtensionManager(
         }
 
         override fun onExtensionUntrusted(extension: AnimeExtension.Untrusted) {
-            installedExtensionMapFlow.value -= extension.pkgName
-            untrustedExtensionMapFlow.value += extension
+            installedExtensionMapFlow.update { it - extension.pkgName }
+            untrustedExtensionMapFlow.update { it + extension }
             updatePendingUpdatesCount()
         }
 
