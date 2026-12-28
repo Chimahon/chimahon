@@ -47,6 +47,7 @@ LayoutResult layout_document(const Node& root, double viewport_width, double vie
 // Writing mode of the principal block (body when present). CSS may set
 // writing-mode on body rather than html, so the root style alone is not enough
 // to decide the pagination axis.
+const Node* find_principal_body(const Node& node);
 WritingMode principal_writing_mode(const Node& root);
 using FontLookup = std::function<text::FontFace&(double pixel_size, bool bold, bool italic)>;
 using FamilyFontLookup = std::function<text::FontFace&(const std::string& family, double pixel_size, bool bold, bool italic)>;

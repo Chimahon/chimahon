@@ -337,9 +337,9 @@ epub::LayoutResult page_slice(const epub::LayoutResult& layout, int page, bool v
 struct FontCache {
   // Font faces own the rasterized glyph masks, so keeping them at book scope
   // makes chapter changes reuse the same masks instead of rasterizing again.
-  // Keyed by (font_path, quantized_px_64, style_bits) so switching font family
-  // in AppearanceSheet immediately takes effect without stale cache hits.
-  std::map<std::tuple<std::string, int, int>, std::unique_ptr<epub::text::FontFace>> faces;
+  // Keyed by (font_path, face_index, quantized_px_64, style_bits) so switching
+  // font family or CJK regional TTC subface takes effect without stale cache hits.
+  std::map<std::tuple<std::string, std::uint32_t, int, int>, std::unique_ptr<epub::text::FontFace>> faces;
   // Publisher font declared with @font-face. Resolved once per book; the faces
   // keyed by size/style are kept apart from the system font's.
   bool font_resolved = false;
@@ -378,6 +378,7 @@ struct Document {
   int pages = 1;
   bool vertical = false;
   bool vertical_rtl = false;
+  bool horizontal_rtl = false;
   bool continuous = false;
   double continuous_extent = 0.0;
   std::uint32_t background{0xffffffffu};
@@ -775,15 +776,30 @@ Java_chimahon_nativeepub_NativeEpub_openDocument(JNIEnv* env, jclass, jlong hand
       throw std::runtime_error("spine index out of range");
     auto doc = std::make_unique<Document>();
     doc->book = book_handle->book;
-    doc->href = spine_items[std::size_t(spine)].href;
+    const auto& spine_item = spine_items[std::size_t(spine)];
+    doc->href = spine_item.href;
     doc->width = std::max(1, int(width));
     doc->height = std::max(1, int(height));
     const std::string font = font_path ? jstring_to_string(env, font_path)
                                        : "/system/fonts/NotoSerifCJK-Regular.ttc";
     if (font.empty()) throw std::runtime_error("font path is empty");
 
-    const auto bytes = doc->book->read_resource(doc->href);
-    const std::string_view xhtml(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    // W3C EPUB 3.3 §3.4.12: Core Media Type bitmap spine items (image/*)
+    // render as full-viewport image documents instead of parsing binary bytes.
+    std::string synthetic_xhtml;
+    std::vector<std::uint8_t> bytes;
+    std::string_view xhtml;
+    if (spine_item.media_type.rfind("image/", 0) == 0) {
+      const auto slash = doc->href.rfind('/');
+      const std::string base_name = slash == std::string::npos ? doc->href : doc->href.substr(slash + 1);
+      synthetic_xhtml =
+          "<html xmlns=\"http://www.w3.org/1999/xhtml\"><body style=\"margin:0;padding:0\">"
+          "<img src=\"" + base_name + "\" style=\"width:100%;height:100%\"/></body></html>";
+      xhtml = synthetic_xhtml;
+    } else {
+      bytes = doc->book->read_resource(doc->href);
+      xhtml = std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    }
     auto parsed = epub::parse_xhtml(xhtml);
     std::vector<std::string> sheets;
     // Reader parity: when Chimahon passes sanitized sheets (its own
@@ -822,11 +838,14 @@ Java_chimahon_nativeepub_NativeEpub_openDocument(JNIEnv* env, jclass, jlong hand
       sheets.push_back(rule.str());
     }
     const std::string forced_mode = vertical_override ? jstring_to_string(env, vertical_override) : std::string{};
-    std::string mode = forced_mode;
+    const bool forced_hrtl = forced_mode == "horizontal-rtl";
+    std::string mode = forced_hrtl ? std::string("horizontal-tb") : forced_mode;
     if (mode.empty()) mode = doc->book->primary_writing_mode();
     if (mode == "vertical-rl" || mode == "vertical-lr" || mode == "horizontal-tb")
       sheets.insert(sheets.begin(), "html { writing-mode: " + mode + "; }");
-    if (forced_mode == "vertical-rl" || forced_mode == "vertical-lr" || forced_mode == "horizontal-tb") {
+    if (forced_hrtl) {
+      sheets.push_back("html, body { writing-mode: horizontal-tb !important; direction: rtl !important; }");
+    } else if (forced_mode == "vertical-rl" || forced_mode == "vertical-lr" || forced_mode == "horizontal-tb") {
       sheets.push_back("html, body { writing-mode: " + forced_mode + " !important; }");
     }
     if (hide_furigana) sheets.push_back("rt, rp { display: none !important; }");
@@ -854,25 +873,144 @@ Java_chimahon_nativeepub_NativeEpub_openDocument(JNIEnv* env, jclass, jlong hand
     // Respect chapter-level writing-mode (e.g. <html class="hltr"> colophons
     // inside vertical-rl books) unless the caller passed an explicit override.
     doc->vertical = (forced_mode == "vertical-rl" || forced_mode == "vertical-lr") ||
-                    (forced_mode != "horizontal-tb" && principal != epub::WritingMode::horizontal_tb);
+                    (!forced_hrtl && forced_mode != "horizontal-tb" && principal != epub::WritingMode::horizontal_tb);
     doc->vertical_rtl = doc->vertical && forced_mode != "vertical-lr" &&
                         principal != epub::WritingMode::vertical_lr;
+    const epub::Node* principal_body = epub::find_principal_body(*parsed.root);
+    const bool body_rtl = principal_body && epub::style_of(*principal_body).direction == 1;
+    doc->horizontal_rtl = !doc->vertical &&
+                          (forced_hrtl || body_rtl || doc->book->page_progression_direction() == "rtl");
 
     doc->fonts = book_handle->fonts;
     // Respect explicit user custom fonts (anything outside /system/fonts/);
-    // only consider book-bundled @font-face when using a system fallback face.
+    // only consider book-bundled @font-face and script-aware system font/TTC
+    // subface selection when using a system fallback face.
     const bool user_custom_font = font.rfind("/system/fonts/", 0) != 0;
     bool use_embedded = false;
+    std::string effective_font = font;
+    std::uint32_t effective_face_index = 0;
     if (!user_custom_font) {
+      std::string font_sample;
+      collect_text_sample(*parsed.root, font_sample, 3000);
       resolve_embedded_font(doc->fonts, *parsed.root, doc->href, *doc->book);
       if (!doc->fonts->bytes.empty()) {
-        std::string font_sample;
-        collect_text_sample(*parsed.root, font_sample, 3000);
         use_embedded = embedded_covers(*doc->fonts, font_sample, 16.0f * font_scale);
+      }
+      if (!use_embedded) {
+        // Inspect BCP-47 xml:lang/lang on <html>/<body> and text script counts
+        // to select the matching AOSP fonts.xml font & NotoCJK TTC subface:
+        // 0=JP, 1=KR, 2=SC, 3=TC.
+        auto find_doc_lang = [](const epub::Node& root) -> std::string {
+          auto find_tag = [&](auto& self, const epub::Node& node, const char* tag) -> const epub::Node* {
+            if (node.kind == epub::Node::Kind::element && node.tag == tag) return &node;
+            for (const auto& ch : node.children)
+              if (const auto* f = self(self, *ch, tag)) return f;
+            return nullptr;
+          };
+          for (const char* tag : {"body", "html"}) {
+            if (const auto* el = find_tag(find_tag, root, tag)) {
+              std::string v = el->attr("xml:lang");
+              if (v.empty()) v = el->attr("lang");
+              if (!v.empty()) {
+                for (char& ch : v) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+                return v;
+              }
+            }
+          }
+          return {};
+        };
+        const std::string doc_lang = find_doc_lang(*parsed.root);
+        std::size_t n_arabic = 0, n_hebrew = 0, n_thai = 0, n_devanagari = 0;
+        std::size_t n_cyrillic = 0, n_hangul = 0, n_kana = 0, n_han = 0;
+        for (std::size_t i = 0; i < font_sample.size();) {
+          const unsigned char c0 = static_cast<unsigned char>(font_sample[i]);
+          std::uint32_t cp = 0;
+          std::size_t len = 1;
+          if (c0 < 0x80) cp = c0;
+          else if ((c0 & 0xe0) == 0xc0 && i + 1 < font_sample.size()) {
+            cp = ((c0 & 0x1f) << 6) | (static_cast<unsigned char>(font_sample[i + 1]) & 0x3f);
+            len = 2;
+          } else if ((c0 & 0xf0) == 0xe0 && i + 2 < font_sample.size()) {
+            cp = ((c0 & 0x0f) << 12) |
+                 ((static_cast<unsigned char>(font_sample[i + 1]) & 0x3f) << 6) |
+                 (static_cast<unsigned char>(font_sample[i + 2]) & 0x3f);
+            len = 3;
+          } else if ((c0 & 0xf8) == 0xf0 && i + 3 < font_sample.size()) {
+            cp = ((c0 & 0x07) << 18) |
+                 ((static_cast<unsigned char>(font_sample[i + 1]) & 0x3f) << 12) |
+                 ((static_cast<unsigned char>(font_sample[i + 2]) & 0x3f) << 6) |
+                 (static_cast<unsigned char>(font_sample[i + 3]) & 0x3f);
+            len = 4;
+          }
+          i += len;
+          if ((cp >= 0x0600 && cp <= 0x06ff) || (cp >= 0x0750 && cp <= 0x077f) || (cp >= 0x08a0 && cp <= 0x08ff)) ++n_arabic;
+          else if (cp >= 0x0590 && cp <= 0x05ff) ++n_hebrew;
+          else if (cp >= 0x0e00 && cp <= 0x0e7f) ++n_thai;
+          else if (cp >= 0x0900 && cp <= 0x097f) ++n_devanagari;
+          else if (cp >= 0x0400 && cp <= 0x04ff) ++n_cyrillic;
+          else if (cp >= 0xac00 && cp <= 0xd7a3) ++n_hangul;
+          else if (cp >= 0x3040 && cp <= 0x30ff) ++n_kana;
+          else if (cp >= 0x4e00 && cp <= 0x9fff) ++n_han;
+        }
+        const bool prefer_sans = font.find("Sans") != std::string::npos || font.find("Roboto") != std::string::npos;
+        auto pick_first_file = [](std::initializer_list<const char*> paths) -> std::string {
+          for (const char* p : paths) {
+            std::error_code ec;
+            if (std::filesystem::is_regular_file(p, ec)) return p;
+          }
+          return {};
+        };
+        const bool has_cjk = (n_hangul + n_kana + n_han) > 0;
+        const bool is_arabic_lang = doc_lang.rfind("ar", 0) == 0 || doc_lang.rfind("fa", 0) == 0 || doc_lang.rfind("ur", 0) == 0;
+        const bool is_hebrew_lang = doc_lang.rfind("he", 0) == 0 || doc_lang.rfind("iw", 0) == 0 || doc_lang.rfind("yi", 0) == 0;
+        const bool is_thai_lang = doc_lang.rfind("th", 0) == 0;
+        const bool is_deva_lang = doc_lang.rfind("hi", 0) == 0 || doc_lang.rfind("mr", 0) == 0 || doc_lang.rfind("ne", 0) == 0 || doc_lang.rfind("sa", 0) == 0;
+        if (n_arabic >= 4 || (is_arabic_lang && !has_cjk)) {
+          auto p = prefer_sans
+              ? pick_first_file({"/system/fonts/NotoSansArabic-Regular.ttf", "/system/fonts/NotoNaskhArabic-Regular.ttf"})
+              : pick_first_file({"/system/fonts/NotoNaskhArabic-Regular.ttf", "/system/fonts/NotoSansArabic-Regular.ttf"});
+          if (!p.empty()) effective_font = std::move(p);
+        } else if (n_hebrew >= 4 || (is_hebrew_lang && !has_cjk)) {
+          auto p = prefer_sans
+              ? pick_first_file({"/system/fonts/NotoSansHebrew-Regular.ttf", "/system/fonts/NotoSerifHebrew-Regular.ttf"})
+              : pick_first_file({"/system/fonts/NotoSerifHebrew-Regular.ttf", "/system/fonts/NotoSansHebrew-Regular.ttf"});
+          if (!p.empty()) effective_font = std::move(p);
+        } else if (n_thai >= 4 || (is_thai_lang && !has_cjk)) {
+          auto p = prefer_sans
+              ? pick_first_file({"/system/fonts/NotoSansThai-Regular.ttf", "/system/fonts/NotoSerifThai-Regular.ttf"})
+              : pick_first_file({"/system/fonts/NotoSerifThai-Regular.ttf", "/system/fonts/NotoSansThai-Regular.ttf"});
+          if (!p.empty()) effective_font = std::move(p);
+        } else if (n_devanagari >= 4 || (is_deva_lang && !has_cjk)) {
+          auto p = prefer_sans
+              ? pick_first_file({"/system/fonts/NotoSansDevanagari-Regular.ttf", "/system/fonts/NotoSerifDevanagari-Regular.ttf"})
+              : pick_first_file({"/system/fonts/NotoSerifDevanagari-Regular.ttf", "/system/fonts/NotoSansDevanagari-Regular.ttf"});
+          if (!p.empty()) effective_font = std::move(p);
+        } else if (n_cyrillic >= 8 && !has_cjk) {
+          auto p = prefer_sans
+              ? pick_first_file({"/system/fonts/Roboto-Regular.ttf", "/system/fonts/NotoSans-Regular.ttf"})
+              : pick_first_file({"/system/fonts/NotoSerif-Regular.ttf", "/system/fonts/Roboto-Regular.ttf"});
+          if (!p.empty()) effective_font = std::move(p);
+        } else if (effective_font.find("CJK") != std::string::npos &&
+                   effective_font.size() >= 4 &&
+                   effective_font.compare(effective_font.size() - 4, 4, ".ttc") == 0) {
+          // AOSP fonts.xml NotoCJK TTC face index mapping: 0=JP, 1=KR, 2=SC, 3=TC.
+          if (doc_lang.rfind("ko", 0) == 0 || (n_hangul > 0 && n_kana == 0)) {
+            effective_face_index = 1;
+          } else if (doc_lang.find("hant") != std::string::npos ||
+                     doc_lang.find("-tw") != std::string::npos ||
+                     doc_lang.find("_tw") != std::string::npos ||
+                     doc_lang.find("-hk") != std::string::npos ||
+                     doc_lang.find("_hk") != std::string::npos ||
+                     doc_lang.find("-mo") != std::string::npos) {
+            effective_face_index = 3;
+          } else if (doc_lang.rfind("zh", 0) == 0 || (n_han > 8 && n_kana == 0 && n_hangul == 0)) {
+            effective_face_index = 2;
+          }
+        }
       }
     }
     Document* raw = doc.get();
-    doc->family_lookup = [fonts = doc->fonts, font, use_embedded](
+    doc->family_lookup = [fonts = doc->fonts, font = effective_font, face_index = effective_face_index, use_embedded](
                              const std::string& family_list, double px, bool bold,
                              bool italic) -> epub::text::FontFace& {
       const int qpx = int(std::lround(px * 64.0));
@@ -923,13 +1061,22 @@ Java_chimahon_nativeepub_NativeEpub_openDocument(JNIEnv* env, jclass, jlong hand
           // Fall through to the system font if the book font cannot load.
         }
       }
-      const auto fkey = std::make_tuple(font, qpx, style_bits);
+      const auto fkey = std::make_tuple(font, face_index, qpx, style_bits);
       auto& faces = fonts->faces;
       auto it = faces.find(fkey);
       if (it == faces.end()) {
         if (faces.size() > 48) faces.clear();
-        it = faces.emplace(fkey, std::make_unique<epub::text::FontFace>(
-                                     font, float(px), 0, bold, italic)).first;
+        std::unique_ptr<epub::text::FontFace> created;
+        try {
+          created = std::make_unique<epub::text::FontFace>(font, float(px), face_index, bold, italic);
+        } catch (const std::exception&) {
+          if (face_index != 0) {
+            created = std::make_unique<epub::text::FontFace>(font, float(px), 0, bold, italic);
+          } else {
+            throw;
+          }
+        }
+        it = faces.emplace(fkey, std::move(created)).first;
       }
       return *it->second;
     };
@@ -974,7 +1121,7 @@ Java_chimahon_nativeepub_NativeEpub_openDocument(JNIEnv* env, jclass, jlong hand
       return iw > 0 && ih > 0;
     };
 
-    const int extent = 400;
+    const int extent = std::clamp(std::max(400, int(xhtml.size() / 400) + 400), 400, 2000);
     const unsigned layout_w = doc->vertical ? unsigned(doc->width) * unsigned(extent)
                                             : unsigned(doc->width);
     const unsigned layout_h = doc->vertical ? unsigned(doc->height)
@@ -1663,6 +1810,11 @@ Java_chimahon_nativeepub_NativeEpub_isVertical(JNIEnv*, jclass, jlong handle) {
 JNIEXPORT jboolean JNICALL
 Java_chimahon_nativeepub_NativeEpub_isVerticalRtl(JNIEnv*, jclass, jlong handle) {
   return from_doc(handle)->vertical_rtl ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_chimahon_nativeepub_NativeEpub_isHorizontalRtl(JNIEnv*, jclass, jlong handle) {
+  return from_doc(handle)->horizontal_rtl ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jfloat JNICALL

@@ -1047,6 +1047,7 @@ void apply_decl(ComputedStyle& c, PropId prop, std::string_view v, double parent
                      iequals(tv, "right") ? 2 : iequals(tv, "left") ? 0 :
                      iequals(tv, "start") ? (c.direction ? 2 : 0) :
                      iequals(tv, "end") ? (c.direction ? 0 : 2) : 0;
+      c.text_align_set = true;
       break;
     case PropId::TextDecoration:
       c.text_decoration = 0;
@@ -1275,6 +1276,7 @@ inline ComputedStyle inherit_style(const ComputedStyle& parent) {
   c.letter_spacing = parent.letter_spacing;
   c.word_spacing = parent.word_spacing;
   c.text_align = parent.text_align;
+  c.text_align_set = parent.text_align_set;
   c.text_combine_upright = parent.text_combine_upright;
   c.word_break = parent.word_break;
   c.overflow_wrap = parent.overflow_wrap;
@@ -1319,6 +1321,21 @@ void walk(Node& n, const std::vector<Rule>& rules, const RuleIndex& index,
     else if (iequals(dir_raw, "auto")) {
       const int strong = first_strong_direction(n);
       if (strong >= 0) c.direction = strong;
+    }
+  } else {
+    // BCP-47 RTL language fallback when `dir` is omitted (e.g. Arabic/Hebrew
+    // EPUBs that declare xml:lang="ar" on <html> without dir="rtl").
+    std::string_view lang_raw = trim_view(n.attr_view("xml:lang"));
+    if (lang_raw.empty()) lang_raw = trim_view(n.attr_view("lang"));
+    if (!lang_raw.empty()) {
+      const auto dash = lang_raw.find_first_of("-_");
+      const std::string_view primary = dash == std::string_view::npos ? lang_raw : lang_raw.substr(0, dash);
+      if (iequals(primary, "ar") || iequals(primary, "he") || iequals(primary, "iw") ||
+          iequals(primary, "fa") || iequals(primary, "ur") || iequals(primary, "yi") ||
+          iequals(primary, "ji") || iequals(primary, "ps") || iequals(primary, "sd") ||
+          iequals(primary, "dv")) {
+        c.direction = 1;
+      }
     }
   }
 
@@ -1493,6 +1510,9 @@ void walk(Node& n, const std::vector<Rule>& rules, const RuleIndex& index,
       apply_decl(c, prop, chosen[touched[ti]].value, parent.font_size);
     }
   }
+  // CSS Text Module Level 3 §7.1: initial `text-align` is `start`, which
+  // resolves to physical right in `direction: rtl` and physical left in LTR.
+  if (!c.text_align_set) c.text_align = c.direction ? 2 : 0;
 
   if (c.border_left_color_current) c.border_left_color = c.color;
   if (c.border_right_color_current) c.border_right_color = c.color;

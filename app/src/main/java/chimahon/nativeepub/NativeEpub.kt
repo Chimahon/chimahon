@@ -75,6 +75,7 @@ object NativeEpub {
     @JvmStatic external fun selectionEndpoints(document: Long, page: Int, begin: Int, end: Int): FloatArray
     @JvmStatic external fun isVertical(document: Long): Boolean
     @JvmStatic external fun isVerticalRtl(document: Long): Boolean
+    @JvmStatic external fun isHorizontalRtl(document: Long): Boolean
     /** Total content extent along the reading axis in continuous mode (px). */
     @JvmStatic external fun continuousExtent(document: Long): Float
     /** Exact reading-axis offset (px >= 0) for a source byte offset in continuous mode, or -1f. */

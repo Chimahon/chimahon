@@ -268,7 +268,11 @@ Document parse_xhtml(std::string_view s) {
     }
     const bool self = s[end - 1] == '/' || is_void_tag(n->tag);
     Node* added = append(std::move(n));
-    if (!self) stack.push_back(added);
+    // HTML5 / Blink tree-builder safety cap: bound DOM nesting depth so
+    // malformed markup or corrupted/binary spine items can never stack-overflow
+    // recursive CSS/layout traversals.
+    constexpr std::size_t kMaxDomDepth = 512;
+    if (!self && stack.size() < kMaxDomDepth) stack.push_back(added);
     i = end + 1;
   }
   if (stack.size() > 1) d.diagnostics.push_back("unclosed element(s) at end of document");

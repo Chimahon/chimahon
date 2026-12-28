@@ -40,6 +40,7 @@ struct ComputedStyle {
   bool max_width_percent{false}, max_height_percent{false};
   double letter_spacing{0}, word_spacing{0};
   int text_align{0}; // physical: 0 left, 1 center, 2 right, 3 justify (start/end resolved at used time)
+  bool text_align_set{false}; // false => CSS initial `start` (left in LTR, right in RTL)
   int direction{0}; // 0 ltr, 1 rtl (inherited; from CSS direction or the dir attribute)
   int text_decoration{0}; // 1 underline, 2 overline, 4 line-through
   int vertical_align{0}; // 0 baseline, 1 super, 2 sub, 3 top, 4 middle, 5 text-bottom, 6 bottom
