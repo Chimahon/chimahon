@@ -291,6 +291,7 @@ private class NativeReaderSession(private val appContext: Context) {
     private var continuousExtent = 0f
     private var scrollInstalling = false
     @Volatile private var cachedVerticalRtl = false
+    @Volatile private var cachedHorizontalRtl = false
     private var cachedPageAnchors = IntArray(0)
     private var cachedFirstAnchor = -1
     private var cachedLastAnchor = -1
@@ -376,6 +377,7 @@ private class NativeReaderSession(private val appContext: Context) {
             override fun onSelectionCleared() = clearSelection()
         }
         page.pagedView.verticalWriting = settings.verticalWriting
+        page.pagedView.rtlPaging = settings.verticalWriting || settings.rtlReading
         page.pagedView.flingThresholdPx = swipeThresholdPx
         page.pagedView.tapListener = object : NativePageView.TapListener {
             override fun onTap(x: Float, y: Float) = handleTap(x, y)
@@ -530,6 +532,7 @@ private class NativeReaderSession(private val appContext: Context) {
         tapZonePercent = settings.tapZonePercent
         // Gesture flags must track live settings, not attach-time values.
         page?.verticalWriting = settings.verticalWriting
+        page?.rtlPaging = settings.verticalWriting || settings.rtlReading
         page?.flingThresholdPx = swipeThresholdPx
         continuousView?.swipeThresholdPx = swipeThresholdPx
         // NOTE: no relayout here â€” update{} runs on the main thread during
@@ -725,7 +728,11 @@ private class NativeReaderSession(private val appContext: Context) {
                     settings.lineHeight.toFloat(),
                     settings.textColor,
                     settings.backgroundColor,
-                    if (settings.verticalWriting) "vertical-rl" else "horizontal-tb",
+                    when {
+                        settings.verticalWriting -> "vertical-rl"
+                        settings.rtlReading -> "horizontal-rtl"
+                        else -> "horizontal-tb"
+                    },
                     settings.hideFurigana,
                     sanitizedSheetsFor(spine),
                     buildNativeBaseCss(),
@@ -762,6 +769,8 @@ private class NativeReaderSession(private val appContext: Context) {
             pageCount = NativeEpub.pageCount(doc).coerceAtLeast(1)
             continuousExtent = if (requestedContinuous) NativeEpub.continuousExtent(doc) else 0f
             cachedVerticalRtl = vertical && NativeEpub.isVerticalRtl(doc)
+            cachedHorizontalRtl = !vertical && NativeEpub.isHorizontalRtl(doc)
+            page?.rtlPaging = cachedVerticalRtl || cachedHorizontalRtl
             val anchors = IntArray(pageCount) { p -> NativeEpub.pageAnchor(doc, p) }
             cachedPageAnchors = anchors
             cachedFirstAnchor = anchors.firstOrNull { it >= 0 } ?: -1
@@ -1406,9 +1415,12 @@ private class NativeReaderSession(private val appContext: Context) {
                 else -> onTap()
             }
         } else {
+            val rtl = cachedHorizontalRtl
+            val forwardEdge = if (rtl) vx < zoneX else vx > viewportWidth - zoneX
+            val backwardEdge = if (rtl) vx > viewportWidth - zoneX else vx < zoneX
             when {
-                vx > viewportWidth - zoneX -> scrollByPage(forwardStep)
-                vx < zoneX -> scrollByPage(backwardStep)
+                forwardEdge -> scrollByPage(forwardStep)
+                backwardEdge -> scrollByPage(backwardStep)
                 allowCenter -> onTapTop()
                 else -> onTap()
             }
@@ -2673,8 +2685,10 @@ private class NativePageView(context: Context) : View(context) {
     private var lastDragX = 0f
     private var lastDragY = 0f
 
-    /** Set by the session layer: true for vertical-rl paging (page turn on X). */
+    /** Set by the session layer: true for vertical-rl handle orientation. */
     var verticalWriting: Boolean = true
+    /** True when pages progress right-to-left (vertical-rl OR horizontal Arabic/Hebrew RTL). */
+    var rtlPaging: Boolean = true
     /** Fling distance floor in px, from Chimahon's chapterSwipeDistance. */
     var flingThresholdPx: Int = 96
 
@@ -2705,8 +2719,8 @@ private class NativePageView(context: Context) : View(context) {
             if (abs(velocityX) < 400f) return false
             longPressFired = false
             longPressGate.cancel()
-            if (verticalWriting) {
-                // Vertical RTL: swipe right -> forward.
+            if (rtlPaging) {
+                // RTL (vertical-rl or horizontal-rtl): swipe right -> forward.
                 if (dx > 0f) tapListener?.onSwipeForward() else tapListener?.onSwipeBackward()
             } else {
                 // Horizontal LTR: swipe left -> forward.
@@ -2806,8 +2820,8 @@ private class NativePageView(context: Context) : View(context) {
         measure()
         val old = previousBitmap?.takeUnless { it.isRecycled }
         if (old != null && transition < 1f) {
-            // Vertical-RTL reads right-to-left (forward slides right); horizontal-LTR slides left.
-            val dir = (if (transitionForward) 1f else -1f) * (if (verticalWriting) -1f else 1f)
+            // RTL (vertical-rl or horizontal-rtl) reads right-to-left (forward slides right); LTR slides left.
+            val dir = (if (transitionForward) 1f else -1f) * (if (rtlPaging) -1f else 1f)
             val oldX = offsetX - dir * width * transition
             val newX = offsetX + dir * width * (1f - transition)
             canvas.drawBitmap(old, oldX, offsetY, bitmapPaint)

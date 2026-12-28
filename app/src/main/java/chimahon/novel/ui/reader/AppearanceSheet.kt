@@ -521,9 +521,17 @@ private fun LayoutTab(
                 label = { Text(stringResource(KMR.strings.novel_writing_vertical)) },
             )
             FilterChip(
-                selected = !viewModel.verticalWriting,
-                onClick = { viewModel.updateVerticalWriting(false) },
+                selected = !viewModel.verticalWriting && !viewModel.rtlReading,
+                onClick = {
+                    viewModel.updateVerticalWriting(false)
+                    viewModel.updateRtlReading(false)
+                },
                 label = { Text(stringResource(KMR.strings.novel_writing_horizontal)) },
+            )
+            FilterChip(
+                selected = !viewModel.verticalWriting && viewModel.rtlReading,
+                onClick = { viewModel.updateRtlReading(true) },
+                label = { Text("RTL") },
             )
         }
 

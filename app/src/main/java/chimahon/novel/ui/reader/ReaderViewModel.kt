@@ -87,6 +87,7 @@ data class ReaderSettings(
     val backgroundColor: Int = 0xFFFFFFFF.toInt(),
     val textColor: Int = 0xFF000000.toInt(),
     val verticalWriting: Boolean = true,
+    val rtlReading: Boolean = false,
     val justifyText: Boolean = false,
     val avoidPageBreak: Boolean = true,
     val hideFurigana: Boolean = false,
@@ -275,6 +276,7 @@ class ReaderViewModel(
     var customTextColor by mutableIntStateOf(0xFF000000.toInt())
     var customThemes by mutableStateOf<List<CustomReaderTheme>>(emptyList())
     var verticalWriting by mutableStateOf(true)
+    var rtlReading by mutableStateOf(false)
     /**
      * Local imports skip the between-chapters transition: all content is on
      * disk so turns are instant and the overlay only adds friction. Source
@@ -516,6 +518,16 @@ class ReaderViewModel(
         return base == "ja" || base == "jp" || base == "jpn" || base == "japanese"
     }
 
+    /** RTL horizontal language family (BCP47 + common EPUB `dc:language` spellings). */
+    private fun isRtlLang(lang: String?): Boolean {
+        val base = lang?.trim()?.lowercase()?.substringBefore('-')?.substringBefore('_') ?: return false
+        return base == "ar" || base == "ara" || base == "arabic" ||
+            base == "he" || base == "iw" || base == "heb" || base == "hebrew" ||
+            base == "fa" || base == "fas" || base == "per" || base == "persian" ||
+            base == "ur" || base == "urd" || base == "urdu" ||
+            base == "yi" || base == "ji" || base == "ps" || base == "sd"
+    }
+
     /**
      * The reader talks to the novel repositories directly (resolved via
      * Injekt). Null standalone, in which case the sidecar is the only store
@@ -560,6 +572,7 @@ class ReaderViewModel(
             customTextColor = settings.customTextColor.first()
             customThemes = settings.customThemes.first()
             verticalWriting = settings.verticalWriting.first()
+            rtlReading = settings.rtlReading.first()
             paragraphSpacing = settings.paragraphSpacing.first()
             avoidPageBreak = settings.avoidPageBreak.first()
             hideFurigana = settings.readerHideFurigana.first()
@@ -598,15 +611,28 @@ class ReaderViewModel(
             }
             val storedDirection = novelDirectionKey
                 ?.let { key -> runCatching { settings.verticalWritingFor(key).first() }.getOrNull() }
+            val resolvedLang = openNovel?.lang
+                ?: runCatching { BookStorage.loadMetadata(rootUrl)?.lang }.getOrNull()
             verticalWriting = storedDirection ?: run {
-                val lang = openNovel?.lang
-                    ?: runCatching { BookStorage.loadMetadata(rootUrl)?.lang }.getOrNull()
-                if (lang.isNullOrBlank()) {
+                if (resolvedLang.isNullOrBlank()) {
                     settings.verticalWriting.first()
                 } else {
-                    isJapaneseLang(lang).also { inferred ->
+                    isJapaneseLang(resolvedLang).also { inferred ->
                         novelDirectionKey?.let { key ->
                             runCatching { settings.setVerticalWritingFor(key, inferred) }
+                        }
+                    }
+                }
+            }
+            val storedRtl = novelDirectionKey
+                ?.let { key -> runCatching { settings.rtlReadingFor(key).first() }.getOrNull() }
+            rtlReading = storedRtl ?: run {
+                if (resolvedLang.isNullOrBlank()) {
+                    settings.rtlReading.first()
+                } else {
+                    isRtlLang(resolvedLang).also { inferred ->
+                        novelDirectionKey?.let { key ->
+                            runCatching { settings.setRtlReadingFor(key, inferred) }
                         }
                     }
                 }
@@ -818,6 +844,14 @@ class ReaderViewModel(
             }
         }
         scope.launch {
+            val key = novelDirectionKey
+            if (key != null) {
+                settings.rtlReadingFor(key).collect { rtlReading = it ?: rtlReading }
+            } else {
+                settings.rtlReading.collect { rtlReading = it }
+            }
+        }
+        scope.launch {
             settings.characterSpacing.collect { characterSpacing = it }
         }
         scope.launch {
@@ -910,8 +944,20 @@ class ReaderViewModel(
         val key = novelDirectionKey
         if (key != null) {
             settings.setVerticalWritingFor(key, value)
+            if (value) settings.setRtlReadingFor(key, false)
         } else {
             settings.setVerticalWriting(value)
+            if (value) settings.setRtlReading(false)
+        }
+    }
+    fun updateRtlReading(value: Boolean) = scope.launch {
+        val key = novelDirectionKey
+        if (key != null) {
+            if (value) settings.setVerticalWritingFor(key, false)
+            settings.setRtlReadingFor(key, value)
+        } else {
+            if (value) settings.setVerticalWriting(false)
+            settings.setRtlReading(value)
         }
     }
     fun updateJustifyText(value: Boolean) = scope.launch { settings.setJustifyText(value) }
@@ -990,6 +1036,7 @@ class ReaderViewModel(
             backgroundColor = bg,
             textColor = txt,
             verticalWriting = verticalWriting,
+            rtlReading = rtlReading,
             justifyText = justifyText,
             avoidPageBreak = avoidPageBreak,
             hideFurigana = hideFurigana,

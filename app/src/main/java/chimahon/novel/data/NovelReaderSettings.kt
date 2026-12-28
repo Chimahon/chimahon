@@ -157,6 +157,21 @@ class NovelReaderSettings(private val context: Context, private val namespace: S
         }
     }
 
+    val rtlReading: Flow<Boolean> = dataStore.data.map { prefs ->
+        prefs[keys.RTL_READING] ?: false
+    }
+
+    fun rtlReadingFor(novelKey: String): Flow<Boolean?> =
+        dataStore.data.map { prefs ->
+            prefs[booleanPreferencesKey("rtl_reading_novel_$novelKey")]
+        }
+
+    suspend fun setRtlReadingFor(novelKey: String, value: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[booleanPreferencesKey("rtl_reading_novel_$novelKey")] = value
+        }
+    }
+
     val selectedFont: Flow<String> = dataStore.data.map { prefs ->
         prefs[keys.SELECTED_FONT] ?: "System"
     }
@@ -376,6 +391,12 @@ class NovelReaderSettings(private val context: Context, private val namespace: S
     suspend fun setVerticalWriting(value: Boolean) {
         dataStore.edit { prefs ->
             prefs[keys.VERTICAL_WRITING] = value
+        }
+    }
+
+    suspend fun setRtlReading(value: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[keys.RTL_READING] = value
         }
     }
 
@@ -607,6 +628,7 @@ class NovelReaderSettings(private val context: Context, private val namespace: S
         val CUSTOM_TEXT_COLOR = intKey("custom_text_color")
         val customThemes = stringKey("custom_themes")
         val VERTICAL_WRITING = booleanKey("vertical_writing")
+        val RTL_READING = booleanKey("rtl_reading")
         val SELECTED_FONT = stringKey("selected_font")
         val FONT_SIZE = doubleKey("font_size")
         val READER_HIDE_FURIGANA = booleanKey("reader_hide_furigana")
