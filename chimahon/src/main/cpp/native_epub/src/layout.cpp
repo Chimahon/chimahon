@@ -71,16 +71,39 @@ bool line_start_prohibited(std::uint32_t cp){
       return cp>=0x31f0&&cp<=0x31ff;
   }
 }
-// Kinsoku: characters that may not end a line/column.
+// Kinsoku & UAX #14 OP: opening punctuation that may not end a line/column.
+// Includes German („ ‚) and Spanish (¿ ¡) opening marks per UAX #14.
 bool line_end_prohibited(std::uint32_t cp){
   switch(cp){
-    case 0x0028: case 0x005b: case 0x007b: case 0x00ab: case 0x2018:
-    case 0x201c: case 0x2039: case 0x3008: case 0x300a: case 0x300c:
-    case 0x300e: case 0x3010: case 0x3014: case 0x3016: case 0x3018:
-    case 0x301a: case 0x301d: case 0xff08: case 0xff3b: case 0xff5b:
+    case 0x0028: case 0x005b: case 0x007b: case 0x00a1: case 0x00ab: case 0x00bf:
+    case 0x2018: case 0x201a: case 0x201c: case 0x201e: case 0x2039:
+    case 0x3008: case 0x300a: case 0x300c: case 0x300e: case 0x3010:
+    case 0x3014: case 0x3016: case 0x3018: case 0x301a: case 0x301d:
+    case 0xff08: case 0xff3b: case 0xff5b:
       return true;
     default: return false;
   }
+}
+// UAX #14 class GL (Glue / Non-breaking, LB12/LB12a): prohibits breaks on both
+// sides (NBSP, non-breaking hyphen, French NNBSP, Word Joiner, ZWNBSP).
+bool is_non_breaking_glue(std::uint32_t cp){
+  return cp==0x00a0||cp==0x2011||cp==0x202f||cp==0x2060||cp==0xfeff;
+}
+// UAX #14 ID + Hangul H2/H3 / CSS Text 3 §5.2: exact CJK + Hangul ranges that
+// allow character/syllable line breaks under `word-break: normal` (suppressed
+// under `word-break: keep-all`). Does NOT include 3-byte Latin/Vietnamese
+// (U+1E00..U+1EFF), Indic, Greek Extended, or curly quotes/NNBSP.
+bool is_cjk_or_hangul_breakable(std::uint32_t cp){
+  return (cp>=0x2e80&&cp<=0x2fff)||
+         (cp>=0x3001&&cp<=0x31ff)||
+         (cp>=0x3200&&cp<=0x9fff)||
+         (cp>=0xac00&&cp<=0xd7a3)||
+         (cp>=0xf900&&cp<=0xfaff)||
+         (cp>=0xfe10&&cp<=0xfe1f)||
+         (cp>=0xfe30&&cp<=0xfe4f)||
+         (cp>=0xff01&&cp<=0xff60)||
+         (cp>=0xffe0&&cp<=0xffe6)||
+         (cp>=0x20000&&cp<=0x3ffff);
 }
 bool direct_text(const Node& n){for(const auto& c:n.children)if(c->kind==Node::Kind::text&&!whitespace(c->text))return true;return false;}
 bool inline_tag(const std::string& tag){
@@ -157,8 +180,16 @@ bool line_break_allowed(const std::vector<Cluster>& clusters,std::size_t index,i
     if(next<clusters.size()&&line_start_prohibited(first_codepoint(clusters[next].text)))return false;
     return true;
   }
+  if(is_non_breaking_glue(last_codepoint(clusters[index].text)))return false;
+  if(is_non_breaking_glue(first_codepoint(clusters[index+1].text)))return false;
   if(line_end_prohibited(last_codepoint(clusters[index].text)))return false;
-  if(line_start_prohibited(first_codepoint(clusters[index+1].text)))return false;
+  // Look past collapsible whitespace so wrapping before a space/newline does
+  // not skip the space at the new line start and strand closing punctuation.
+  {
+    std::size_t next=index+1;
+    while(next<clusters.size()&&clusters[next].space)++next;
+    if(next<clusters.size()&&line_start_prohibited(first_codepoint(clusters[next].text)))return false;
+  }
   if(word_break==1)return true;
   if(!clusters[index].wide&&!clusters[index+1].wide)return false;
   if(word_break==2&&clusters[index].wide&&clusters[index+1].wide)return false;
@@ -169,13 +200,13 @@ bool line_break_allowed(const std::vector<Cluster>& clusters,std::size_t index,i
 // by overflow-wrap: break-word to decide between moving the unit and breaking
 // inside it. Stops at spaces or legal CJK break boundaries so Japanese
 // paragraphs with no spaces are not treated as one giant unbreakable word.
-bool word_fits(const std::vector<Cluster>& clusters,std::size_t from,double limit){
+bool word_fits(const std::vector<Cluster>& clusters,std::size_t from,double limit,int word_break=0){
   double total=0;
   for(std::size_t i=from;i<clusters.size();++i){
     if(i>from&&clusters[i].space)break;
     total+=clusters[i].advance;
     if(total>limit)return false;
-    if(line_break_allowed(clusters,i,0,0))break;
+    if(line_break_allowed(clusters,i,0,word_break))break;
   }
   return true;
 }
@@ -220,13 +251,14 @@ std::vector<Cluster> build_clusters_text(const std::string& text,const std::vect
     c.space=whitespace(c.text);
     c.overhang_space=c.space||is_ideographic_sp||space_separator(first_codepoint(c.text));
     {
+      // CSS Text 3 §5.2 / UAX #14: exact CJK ideographs, kana, and precomposed
+      // Hangul syllables (U+AC00..U+D7A3) allow line breaks between syllables
+      // under `word-break: normal` (matching WebView/Chrome). Explicit
+      // `word-break: keep-all` suppresses breaks between wide clusters in
+      // line_break_allowed(). Non-CJK 3-byte scripts (Vietnamese, Indic, Greek
+      // Extended, curly apostrophe U+2019, NNBSP U+202F) stay non-wide.
       const std::uint32_t cp=first_codepoint(c.text);
-      const bool hangul=(cp>=0x1100&&cp<=0x11ff)||(cp>=0x3130&&cp<=0x318f)||
-                        (cp>=0xa960&&cp<=0xa97f)||(cp>=0xac00&&cp<=0xd7a3)||
-                        (cp>=0xd7b0&&cp<=0xd7ff);
-      // Hangul breaks at spaces like Latin words, not between syllables
-      // (UAX14 treats Hangul word sequences as unbreakable in Korean text).
-      c.wide=!c.space&&static_cast<unsigned char>(c.text[0])>=0xE0&&!hangul;
+      c.wide=!c.space&&is_cjk_or_hangul_breakable(cp);
     }
     for(std::size_t k=i;k<j;++k){
       c.advance+=std::abs(direction==text::Direction::Vertical?glyphs[k].y_advance:glyphs[k].x_advance);
@@ -240,27 +272,10 @@ std::vector<Cluster> build_clusters_text(const std::string& text,const std::vect
     i=j;
   }
   if(direction==text::Direction::HorizontalRTL){
-    // HarfBuzz returns glyphs in visual order for RTL; layout works in
-    // logical order and places from the right. Glyphs inside a cluster keep
-    // visual order (used left-to-right within the cluster's box).
+    // HarfBuzz returns glyphs in visual order for RTL; reverse back to logical
+    // order so line wrapping runs in logical reading order (UAX #9 L2).
+    // Embedded LTR runs are reordered per wrapped line right before placement.
     std::reverse(clusters.begin(),clusters.end());
-    // Embedded LTR runs (Latin words, ASCII and Arabic-Indic digits) read
-    // left-to-right inside the RTL line, so reverse each such run back:
-    // placed right-to-left as a block, its glyphs then land in reading order.
-    auto ltr_run_char=[](const Cluster& c){
-      if(c.text.empty())return false;
-      const std::uint32_t cp=first_codepoint(c.text);
-      return (cp>='A'&&cp<='Z')||(cp>='a'&&cp<='z')||(cp>='0'&&cp<='9')||
-             (cp>=0x0660&&cp<=0x0669)||(cp>=0x06f0&&cp<=0x06f9)||
-             (cp>=0x00c0&&cp<=0x024f);
-    };
-    for(std::size_t i=0;i<clusters.size();){
-      if(!ltr_run_char(clusters[i])){++i;continue;}
-      std::size_t j=i+1;
-      while(j<clusters.size()&&ltr_run_char(clusters[j]))++j;
-      std::reverse(clusters.begin()+std::ptrdiff_t(i),clusters.begin()+std::ptrdiff_t(j));
-      i=j;
-    }
   }
   return clusters;
 }
@@ -937,9 +952,21 @@ void shaped_visit(const Node& n,LayoutResult& out,double w,double h,Flow& flow,
         cw=std::min(cw,mw);
       }
       const double fw=std::min(avail_w,cw+b_l+p_l+b_r+p_r);
+      // CSS 2.1 §9.5.1 Rule 7: if a new float cannot fit horizontally alongside
+      // active floats at `ft`, shift it downward past the earliest clearing float.
+      double ft_eff=ft;
+      for(int guard=0;guard<32;++guard){
+        const double fl_l=flow.float_left_at(ft_eff,size,avail_l);
+        const double fl_r=flow.float_right_at(ft_eff,size,avail_r);
+        if(fl_l==avail_l&&fl_r==avail_r)break;
+        if(fl_l+m_l+fw+m_r<=fl_r+0.01)break;
+        const double next_b=flow.next_float_bottom(ft_eff,size);
+        if(next_b<=ft_eff+0.01)break;
+        ft_eff=next_b;
+      }
       const double fx=st.float_mode==1
-        ?flow.float_left_at(ft,size,avail_l)+m_l
-        :flow.float_right_at(ft,size,avail_r)-m_r-fw;
+        ?std::max(avail_l,flow.float_left_at(ft_eff,size,avail_l)+m_l)
+        :std::max(avail_l,flow.float_right_at(ft_eff,size,avail_r)-m_r-fw);
 
       const double sv_x=flow.x,sv_y=flow.y,sv_last=flow.last_line,sv_extra=flow.extra,sv_lm=flow.line_mult;
       const double sv_lsx=flow.line_start_x,sv_lim=flow.inline_limit,sv_ci=flow.container_inline,sv_cie=flow.container_inline_end;
@@ -955,7 +982,7 @@ void shaped_visit(const Node& n,LayoutResult& out,double w,double h,Flow& flow,
       flow.rtl_line=st.direction==1;
       flow.line_mult=st.line_height;
       flow.extra=0;
-      flow.y=ft+b_t+p_t;
+      flow.y=ft_eff+b_t+p_t;
       flow.line_start_x=inner_l;
       flow.inline_limit=inner_r;
       flow.container_inline=inner_l;
@@ -973,7 +1000,7 @@ void shaped_visit(const Node& n,LayoutResult& out,double w,double h,Flow& flow,
       std::size_t fl_bg_idx=std::size_t(-1);
       if((st.background_color&0xffu)!=0){
         fl_bg_idx=out.boxes.size();
-        out.boxes.push_back({{fx,ft,fw,0},flow.block,st.background_color,st.border_radius*sc,0,0});
+        out.boxes.push_back({{fx,ft_eff,fw,0},flow.block,st.background_color,st.border_radius*sc,0,0});
       }
       for(const auto& c:n.children)shaped_visit(*c,out,w,h,flow,mode,size,color,bold,italic,link,lookup,resolve_resource,image_size);
       double content_bot=flow.y+(flow.line_has_content?(flow.last_line>0?flow.last_line:size*1.2):0.0);
@@ -981,14 +1008,15 @@ void shaped_visit(const Node& n,LayoutResult& out,double w,double h,Flow& flow,
         content_bot=std::max(content_bot,out.fragments[fi].bounds.y+out.fragments[fi].bounds.height);
       for(std::size_t ii=fl_img_begin;ii<out.images.size();++ii)
         content_bot=std::max(content_bot,out.images[ii].bounds.y+out.images[ii].bounds.height);
-      const double box_h=std::max(0.0,(content_bot+p_b+b_b)-ft);
+      const double box_h=std::max(0.0,(content_bot+p_b+b_b)-ft_eff);
       if(fl_bg_idx!=std::size_t(-1)){
         out.boxes[fl_bg_idx].rect.height=box_h;
         if(out.fragments.size()>fl_frag_begin)out.boxes[fl_bg_idx].block=out.fragments[fl_frag_begin].block;
       }
-      flow.floats.push_back({st.float_mode==2,fx-m_l,fx+fw+m_r,ft,ft+box_h+st.margin_bottom*sc});
+      const double fl_bottom=ft_eff+box_h+st.margin_bottom*sc;
+      flow.floats.push_back({st.float_mode==2,fx-m_l,fx+fw+m_r,ft_eff,fl_bottom});
 
-      flow.x=sv_x;flow.y=sv_y;flow.last_line=sv_last;flow.extra=sv_extra;flow.line_mult=sv_lm;
+      flow.x=sv_x;flow.y=fw>=avail_w*0.72?std::max(sv_y,fl_bottom):sv_y;flow.last_line=sv_last;flow.extra=sv_extra;flow.line_mult=sv_lm;
       flow.line_start_x=sv_lsx;flow.inline_limit=sv_lim;flow.container_inline=sv_ci;flow.container_inline_end=sv_cie;
       flow.cur_line_height=sv_clh;flow.cur_line_ascent=sv_cla;flow.cur_line_half_lead=sv_clhl;
       flow.prev_block_end_margin=sv_pbm;flow.pending_indent=sv_pi;
@@ -1060,20 +1088,20 @@ void shaped_visit(const Node& n,LayoutResult& out,double w,double h,Flow& flow,
         flow.x=m_block+p_block+b_block;
       }
       if(horizontal){
-        box_left_x=flow.container_inline+m_inline;
-        flow.line_start_x=box_left_x+p_inline+b_inline;
+        box_left_x=std::max(0.0,flow.container_inline+m_inline);
+        flow.line_start_x=std::min(w-1.0,box_left_x+p_inline+b_inline);
         flow.pending_indent=st.text_indent*sc;
         // RTL: flow.x is the right pen; park it at the left edge until the
         // inline limit is known, then move it to the right edge below.
-        flow.x=flow.rtl_line?flow.line_start_x:st.text_indent*sc+flow.line_start_x;
+        flow.x=flow.rtl_line?flow.line_start_x:std::max(0.0,st.text_indent*sc+flow.line_start_x);
       }
       else{flow.line_start_y=flow.container_inline+m_inline+p_inline+b_inline;flow.y=st.text_indent*sc+flow.line_start_y;}
       // A declared width (horizontal) or height (vertical) caps the inline
       // length of this block's lines/columns; max-width/max-height cap it too.
       saved_inline_limit=flow.inline_limit;
       if(horizontal){
-        const double outer_right=avail_r;
-        box_right_x=std::max(flow.line_start_x,outer_right-m_inline_end);
+        const double outer_right=std::min(w,avail_r);
+        box_right_x=std::min(w,std::max(flow.line_start_x,outer_right-m_inline_end));
         const double max_content_end=std::max(flow.line_start_x+1.0,box_right_x-p_inline_end-b_inline_end);
         double declared=-1;
         if(st.width>=0)declared=st.width_percent?avail_w*st.width/100.0:st.width*sc;
@@ -1398,6 +1426,41 @@ void shaped_visit(const Node& n,LayoutResult& out,double w,double h,Flow& flow,
     const bool preserve=ts.white_space==1||ts.white_space==2||ts.white_space==4;
     const std::size_t frags_before=out.fragments.size();
     auto clusters=build_clusters(n,face,direction,size,ts.letter_spacing*flow.font_scale,ts.word_spacing*flow.font_scale);
+    if(!preserve&&clusters.size()>=3){
+      // W3C CSS Text Module Level 3 §4.1.2 (Segment Break Transformation Rules):
+      // remove segment breaks (\n/\r) sitting between two non-Hangul East Asian
+      // Wide characters so hard-wrapped Chinese/Japanese XHTML never inserts
+      // bogus Latin spaces or splits before punctuation.
+      auto is_non_hangul_cjk=[](const Cluster& cl){
+        if(!cl.wide)return false;
+        const std::uint32_t cp=first_codepoint(cl.text);
+        return !(cp>=0xac00&&cp<=0xd7a3)&&!(cp>=0x3130&&cp<=0x318f);
+      };
+      std::vector<Cluster> compacted;
+      compacted.reserve(clusters.size());
+      for(std::size_t ci=0;ci<clusters.size();){
+        if(clusters[ci].space){
+          std::size_t cj=ci;
+          bool has_seg_break=false;
+          while(cj<clusters.size()&&clusters[cj].space){
+            if(clusters[cj].text.find('\n')!=std::string::npos||clusters[cj].text.find('\r')!=std::string::npos)
+              has_seg_break=true;
+            ++cj;
+          }
+          if(has_seg_break&&!compacted.empty()&&cj<clusters.size()&&
+             is_non_hangul_cjk(compacted.back())&&is_non_hangul_cjk(clusters[cj])){
+            ci=cj;
+            continue;
+          }
+          for(std::size_t s=ci;s<cj;++s)compacted.push_back(std::move(clusters[s]));
+          ci=cj;
+          continue;
+        }
+        compacted.push_back(std::move(clusters[ci]));
+        ++ci;
+      }
+      clusters=std::move(compacted);
+    }
     if(horizontal&&((ts.direction==1)!=flow.rtl_line)){
       // Opposite-direction inline run: placement needs visual order within
       // the run (build_clusters already returned logical order for RTL).
@@ -1451,7 +1514,44 @@ void shaped_visit(const Node& n,LayoutResult& out,double w,double h,Flow& flow,
           ++end;
         }
         if(end<clusters.size()&&brk!=std::string::npos&&brk>k){
-          if(!ts.overflow_wrap||word_fits(clusters,brk,avail))end=brk;
+          if(!ts.overflow_wrap||word_fits(clusters,brk,avail,ts.word_break))end=brk;
+        }
+        // UAX #9 L2: reorder embedded LTR runs (Latin/Cyrillic/digits + joining
+        // spaces/punctuation) AFTER line wrapping, on this wrapped line [k, end)
+        // only, so multi-word LTR phrases wrap in logical order and read L->R.
+        std::vector<std::size_t> line_order(end-k);
+        for(std::size_t m=0;m<end-k;++m)line_order[m]=k+m;
+        {
+          auto ltr_run_char=[](const Cluster& c){
+            if(c.text.empty())return false;
+            const std::uint32_t cp=first_codepoint(c.text);
+            return (cp>='A'&&cp<='Z')||(cp>='a'&&cp<='z')||(cp>='0'&&cp<='9')||
+                   (cp>=0x0660&&cp<=0x0669)||(cp>=0x06f0&&cp<=0x06f9)||
+                   (cp>=0x00c0&&cp<=0x024f)||(cp>=0x0400&&cp<=0x04ff);
+          };
+          auto ltr_neutral_join=[](const Cluster& c){
+            if(c.space)return true;
+            if(c.text.size()==1){
+              const char ch=c.text[0];
+              return ch=='.'||ch==','||ch==':'||ch=='/'||ch=='-'||ch=='+'||ch=='\''||ch=='%';
+            }
+            return false;
+          };
+          for(std::size_t a=0;a<line_order.size();){
+            if(!ltr_run_char(clusters[line_order[a]])){++a;continue;}
+            std::size_t b=a+1;
+            while(b<line_order.size()){
+              if(ltr_run_char(clusters[line_order[b]])){++b;continue;}
+              if(ltr_neutral_join(clusters[line_order[b]])){
+                std::size_t look=b+1;
+                while(look<line_order.size()&&ltr_neutral_join(clusters[line_order[look]]))++look;
+                if(look<line_order.size()&&ltr_run_char(clusters[line_order[look]])){b=look;continue;}
+              }
+              break;
+            }
+            std::reverse(line_order.begin()+std::ptrdiff_t(a),line_order.begin()+std::ptrdiff_t(b));
+            a=b;
+          }
         }
         double seg_width=0;
         for(std::size_t i=k;i<end;++i)seg_width+=clusters[i].advance;
@@ -1460,10 +1560,11 @@ void shaped_visit(const Node& n,LayoutResult& out,double w,double h,Flow& flow,
           seg_right=left_bound+flow.pending_indent+seg_width;
         double pen_right=seg_right;
         const bool at_line_start=!flow.line_has_content;
-        for(std::size_t i=k;i<end;++i){
+        for(std::size_t oi=0;oi<line_order.size();++oi){
+          const std::size_t i=line_order[oi];
           const auto& c=clusters[i];
           if(c.space){
-            if(at_line_start&&i==k&&!preserve)continue;
+            if(at_line_start&&oi==0&&!preserve)continue;
             flow.last_space+=c.advance;
             pen_right-=c.advance;
             continue;
@@ -1494,7 +1595,80 @@ void shaped_visit(const Node& n,LayoutResult& out,double w,double h,Flow& flow,
       flow.last_line=line;
     }else if(horizontal){
       const double base_limit=flow.inline_limit>0?flow.inline_limit:w;
+      // W3C JLREQ §3.1.7 (oidashi / push-out) & Unicode UAX #14:
+      // Pulls the trailing unbreakable unit on the current horizontal line back
+      // to the last legal break opportunity onto the next line, so cross-node
+      // kinsoku never leaves a line-start-prohibited char (e.g. `）` before `，`)
+      // or splits a non-CJK word (e.g. `cl-02`).
+      auto try_pull_prev_to_new_line=[&](double extra_needed,double cur_lx0)->bool{
+        if(ts.line_break==3||out.fragments.empty())return false;
+        const std::size_t pull_end=out.fragments.size();
+        std::size_t pull_begin=pull_end-1;
+        if(pull_end==flow.last_ruby_end&&flow.last_ruby_begin<flow.last_ruby_end){
+          pull_begin=flow.last_ruby_begin;
+        }else if(out.fragments[pull_begin].ruby){
+          return false;
+        }
+        auto base_at=[&](std::size_t idx)->const Fragment*{
+          if(!out.fragments[idx].ruby)return &out.fragments[idx];
+          for(std::size_t j=idx;j<pull_end;++j){
+            if(!out.fragments[j].ruby)return &out.fragments[j];
+          }
+          return nullptr;
+        };
+        while(pull_begin>0){
+          const Fragment* cur_p=base_at(pull_begin);
+          if(!cur_p)return false;
+          const auto& prev=out.fragments[pull_begin-1];
+          if(prev.block!=flow.block||prev.writing!=Writing::horizontal||
+             std::abs(prev.bounds.y-flow.y)>0.5)break;
+          const std::uint32_t cur_cp=first_codepoint(cur_p->text);
+          const std::uint32_t prev_cp=last_codepoint(prev.text);
+          const double gap=cur_p->bounds.x-(prev.bounds.x+prev.bounds.width);
+          const bool has_space_gap=gap>std::max(1.5,cur_p->font_size*0.12);
+          const bool forbid_break=
+            line_start_prohibited(cur_cp)||
+            line_end_prohibited(prev_cp)||
+            is_non_breaking_glue(prev_cp)||
+            is_non_breaking_glue(cur_cp)||
+            (!has_space_gap&&!is_cjk_or_hangul_breakable(prev_cp)&&!is_cjk_or_hangul_breakable(cur_cp));
+          if(!forbid_break)break;
+          if(prev.ruby)return false;
+          --pull_begin;
+        }
+        double min_x=1e18,max_x=-1e18;
+        const Fragment* first_base=nullptr;
+        for(std::size_t pi=pull_begin;pi<pull_end;++pi){
+          const auto& pf=out.fragments[pi];
+          if(pf.block!=flow.block||pf.writing!=Writing::horizontal||
+             std::abs(pf.bounds.y-flow.y)>0.5)return false;
+          min_x=std::min(min_x,pf.bounds.x);
+          max_x=std::max(max_x,pf.bounds.x+pf.bounds.width);
+          if(!pf.ruby&&!first_base)first_base=&pf;
+        }
+        if(!first_base||min_x<=cur_lx0+0.5)return false;
+        if(line_start_prohibited(first_codepoint(first_base->text)))return false;
+        const double pull_w=max_x-min_x;
+        const double next_y=flow.y+line;
+        if(next_y+node_line>h)return false;
+        const double next_lx0=flow.in_float?flow.line_start_x:flow.float_left_at(next_y,node_line,flow.line_start_x);
+        const double next_limit=flow.in_float?base_limit:flow.float_right_at(next_y,node_line,base_limit);
+        if(pull_w+extra_needed>(next_limit-next_lx0)+0.01)return false;
+        const double dx=next_lx0-min_x;
+        for(std::size_t pi=pull_begin;pi<pull_end;++pi){
+          auto& pf=out.fragments[pi];
+          const double dy=next_y-pf.bounds.y;
+          pf.bounds.x+=dx;pf.bounds.y+=dy;
+          for(auto& g:pf.glyphs){g.pen_x+=dx;g.baseline_y+=dy;}
+        }
+        flow.y=next_y;
+        flow.x=next_lx0+pull_w;
+        line=node_line;flow.cur_line_height=node_line;flow.cur_line_ascent=metrics.ascent;flow.cur_line_half_lead=node_half_lead;
+        flow.line_has_content=true;
+        return true;
+      };
       std::size_t k=0;
+      bool h_pulled_at_k0=false;
       while(k<clusters.size()){
         if(flow.y+line>h){flow.clipped=true;break;}
         const double lx0=flow.in_float?flow.line_start_x:flow.float_left_at(flow.y,line,flow.line_start_x);
@@ -1509,6 +1683,18 @@ void shaped_visit(const Node& n,LayoutResult& out,double w,double h,Flow& flow,
         // A run that continues an inline line starts mid-line; wrap before it
         // when the next cluster cannot fit instead of overlapping the margin.
         if(flow.x>lx0+0.01&&flow.x+clusters[k].advance>limit){
+          // Cross-node kinsoku pull for horizontal CJK/punctuation boundaries.
+          const bool need_pull=k==0&&!h_pulled_at_k0&&ts.line_break!=3&&
+            (line_start_prohibited(first_codepoint(clusters[k].text))||
+             (!out.fragments.empty()&&!out.fragments.back().ruby&&
+              out.fragments.back().block==flow.block&&
+              out.fragments.back().writing==Writing::horizontal&&
+              std::abs(out.fragments.back().bounds.y-flow.y)<0.5&&
+              line_end_prohibited(last_codepoint(out.fragments.back().text))));
+          if(need_pull&&try_pull_prev_to_new_line(clusters[k].advance,lx0)){
+            h_pulled_at_k0=true;
+            continue;
+          }
           flow.x=flow.line_start_x;flow.y+=line;
           line=node_line;flow.cur_line_height=node_line;flow.cur_line_ascent=metrics.ascent;flow.cur_line_half_lead=node_half_lead;
           flow.line_has_content=false;
@@ -1531,7 +1717,39 @@ void shaped_visit(const Node& n,LayoutResult& out,double w,double h,Flow& flow,
         if(end<clusters.size()&&brk!=std::string::npos&&brk>k){
           // With overflow-wrap: break-word, fill the line instead of moving a
           // word that could not fit on a fresh line either.
-          if(!ts.overflow_wrap||word_fits(clusters,brk,limit))end=brk;
+          if(!ts.overflow_wrap||word_fits(clusters,brk,limit,ts.word_break))end=brk;
+        }else if(k==0&&!h_pulled_at_k0&&end<clusters.size()&&brk==std::string::npos&&
+                 flow.x>lx0+0.01&&ts.line_break!=3&&
+                 (line_start_prohibited(first_codepoint(clusters[end].text))||
+                  line_end_prohibited(last_codepoint(clusters[end-1].text)))){
+          // Started mid-line (after <span>/<a>) with no legal break before a
+          // kinsoku-prohibited boundary (e.g. `<span class="character">[。]</span>`
+          // or `を，`): wrap this short prefix onto a fresh line instead of
+          // stranding `[` at line end or orphaning `。`/`，` at the next line start.
+          double run_w=0;
+          for(std::size_t i=k;i<=end;++i)run_w+=clusters[i].advance;
+          const double next_y=flow.y+line;
+          const double next_lx0=flow.in_float?flow.line_start_x:flow.float_left_at(next_y,node_line,flow.line_start_x);
+          const double next_limit=flow.in_float?base_limit:flow.float_right_at(next_y,node_line,base_limit);
+          if(run_w<=(next_limit-next_lx0)+0.01){
+            const bool need_pull=line_start_prohibited(first_codepoint(clusters[k].text))||
+              (!out.fragments.empty()&&!out.fragments.back().ruby&&
+               out.fragments.back().block==flow.block&&
+               out.fragments.back().writing==Writing::horizontal&&
+               std::abs(out.fragments.back().bounds.y-flow.y)<0.5&&
+               line_end_prohibited(last_codepoint(out.fragments.back().text)));
+            if(need_pull&&try_pull_prev_to_new_line(run_w,lx0)){
+              h_pulled_at_k0=true;
+              continue;
+            }
+            if(!line_start_prohibited(first_codepoint(clusters[k].text))){
+              h_pulled_at_k0=true;
+              flow.x=flow.line_start_x;flow.y+=line;
+              line=node_line;flow.cur_line_height=node_line;flow.cur_line_ascent=metrics.ascent;flow.cur_line_half_lead=node_half_lead;
+              flow.line_has_content=false;
+              continue;
+            }
+          }
         }
         bool emitted_ink=flow.line_has_content;
         for(std::size_t i=k;i<end;++i){
@@ -1581,14 +1799,25 @@ void shaped_visit(const Node& n,LayoutResult& out,double w,double h,Flow& flow,
           pull_begin=flow.last_ruby_begin;
         }else if(out.fragments[pull_begin].ruby){
           return false;
-        }else if(pull_begin>0){
+        }
+        while(pull_begin>0){
+          const auto& cur_f=out.fragments[pull_begin];
           const auto& prev2=out.fragments[pull_begin-1];
-          if(!prev2.ruby&&prev2.block==flow.block&&prev2.writing==Writing::vertical&&
-             prev2.bounds.y>flow.line_start_y+0.5&&
-             std::abs(prev2.bounds.x-out.fragments[pull_begin].bounds.x)<column&&
-             line_end_prohibited(last_codepoint(prev2.text))){
-            pull_begin-=1;
-          }
+          if(prev2.block!=flow.block||prev2.writing!=Writing::vertical||
+             std::abs(prev2.bounds.x-cur_f.bounds.x)>=column)break;
+          const std::uint32_t cur_cp=first_codepoint(cur_f.text);
+          const std::uint32_t prev_cp=last_codepoint(prev2.text);
+          const double gap=cur_f.bounds.y-(prev2.bounds.y+prev2.bounds.height);
+          const bool has_space_gap=gap>std::max(1.5,cur_f.font_size*0.12);
+          const bool forbid_break=
+            line_start_prohibited(cur_cp)||
+            line_end_prohibited(prev_cp)||
+            is_non_breaking_glue(prev_cp)||
+            is_non_breaking_glue(cur_cp)||
+            (!has_space_gap&&!is_cjk_or_hangul_breakable(prev_cp)&&!is_cjk_or_hangul_breakable(cur_cp));
+          if(!forbid_break)break;
+          if(prev2.ruby)return false;
+          --pull_begin;
         }
         double min_y=1e18,max_y=-1e18;
         std::size_t ref_idx=pull_begin;
@@ -1658,7 +1887,7 @@ void shaped_visit(const Node& n,LayoutResult& out,double w,double h,Flow& flow,
           ++end;
         }
         if(end<clusters.size()&&brk!=std::string::npos&&brk>k){
-          if(!ts.overflow_wrap||word_fits(clusters,brk,limit)){
+          if(!ts.overflow_wrap||word_fits(clusters,brk,limit,ts.word_break)){
             end=brk;
             y_end=flow.y;
             for(std::size_t i=k;i<end;++i)y_end+=clusters[i].advance;
@@ -1882,7 +2111,8 @@ void shift_fragment(Fragment& f,bool vertical,double delta){
 // vertical text along y. Justify stretches every line but the last one by
 // spreading the remaining inline space across the line's gaps; it also
 // justifies CJK text that has no spaces. Ruby annotations follow their base.
-void apply_text_alignment(LayoutResult& out,double width,double height,bool rtl){
+void apply_text_alignment(LayoutResult& out,double width,double height,bool rtl,
+                          const std::vector<FloatRect>& floats){
   int max_block=0;
   bool any_aligned=false;
   for(const auto& b:out.blocks){
@@ -1952,8 +2182,20 @@ void apply_text_alignment(LayoutResult& out,double width,double height,bool rtl)
         end=std::max(end,v?b.y+b.height:b.x+b.width);
       }
       const BlockInfo* info=block_info[std::size_t(block)];
-      const double origin=info?info->origin:0.0;
-      const double extent=(info&&info->limit>0)?info->limit:(v?height:width);
+      double origin=info?info->origin:0.0;
+      double extent=(info&&info->limit>0)?info->limit:(v?height:width);
+      // CSS 2.1 §9.5: horizontal line boxes beside floats shorten to clear the float.
+      if(!v&&!floats.empty()){
+        const double ly=out.fragments[idxs.front()].bounds.y;
+        const double lh=std::max(1.0,out.fragments[idxs.front()].bounds.height);
+        for(const auto& fl:floats){
+          if(ly<fl.bottom-0.01&&ly+lh>fl.top+0.01){
+            if(origin>=fl.left_edge-1.0&&extent<=fl.right_edge+1.0)continue;
+            if(!fl.right)origin=std::max(origin,fl.right_edge);
+            else extent=std::min(extent,fl.left_edge);
+          }
+        }
+      }
       const double span=std::max(1.0,extent-origin);
       if(mode==3){
         if(gi==last||idxs.size()<2)continue;
@@ -2083,7 +2325,8 @@ LayoutResult layout_shaped_document(const Node& root,double width,double height,
     flow.ruby_nodes=nullptr;
   }
   apply_text_alignment(r,width,height,
-                       principal_writing_mode(root)==WritingMode::vertical_rl);
+                       principal_writing_mode(root)==WritingMode::vertical_rl,
+                       flow.floats);
   if(flow.clipped)r.diagnostics.push_back("content exceeded the single-page viewport and was clipped");
   return r;
 }
