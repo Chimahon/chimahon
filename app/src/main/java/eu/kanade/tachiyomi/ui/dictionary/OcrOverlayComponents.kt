@@ -552,7 +552,18 @@ fun cropAroundAnchor(
     aspectX: Int, aspectY: Int,
     paddingFactor: Float = 1.5f,
 ): Bitmap {
-    val bw = bitmap.width.toFloat(); val bh = bitmap.height.toFloat()
+    val bounds = anchorBounds(
+        bitmap.width, bitmap.height, anchorX, anchorY, anchorWidth, anchorHeight, aspectX, aspectY, paddingFactor,
+    )
+    return Bitmap.createBitmap(bitmap, bounds.left, bounds.top, bounds.width(), bounds.height())
+}
+
+internal fun anchorBounds(
+    width: Int, height: Int, anchorX: Float, anchorY: Float, anchorWidth: Float, anchorHeight: Float,
+    aspectX: Int, aspectY: Int, paddingFactor: Float = 1.5f,
+): android.graphics.Rect {
+    val bw = width.toFloat()
+    val bh = height.toFloat()
     val cx = ((anchorX + anchorWidth / 2f) / bw).coerceIn(0f, 1f)
     val cy = ((anchorY + anchorHeight / 2f) / bh).coerceIn(0f, 1f)
     val textW = (anchorWidth / bw * paddingFactor).coerceAtLeast(0.01f)
@@ -597,5 +608,9 @@ fun cropAroundAnchor(
     val top = (cy - halfH).coerceAtLeast(0f)
     val right = (cx + halfW).coerceAtMost(1f)
     val bottom = (cy + halfH).coerceAtMost(1f)
-    return cropBitmap(bitmap, left, top, right, bottom)
+    val x = (left * width).toInt().coerceIn(0, width - 1)
+    val y = (top * height).toInt().coerceIn(0, height - 1)
+    return android.graphics.Rect(
+        x, y, (right * width).toInt().coerceIn(x + 1, width), (bottom * height).toInt().coerceIn(y + 1, height),
+    )
 }

@@ -30,8 +30,13 @@ import java.io.File
 
 private data class OcrModelStatus(val installed: Boolean, val bytes: Long, val version: String?)
 
+internal class OcrModelControls(
+    val group: Preference.PreferenceGroup,
+    val paddle: Preference.PreferenceItem.TextPreference,
+)
+
 @Composable
-internal fun getOcrModelsGroup(): Preference.PreferenceGroup {
+internal fun getOcrModelsGroup(): OcrModelControls {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val ocr = remember { Injekt.get<ModelDownloader>() }
@@ -43,7 +48,7 @@ internal fun getOcrModelsGroup(): Preference.PreferenceGroup {
     )
     val descriptions = listOf(
         "Reads text offline when Chrome AI OCR is selected.",
-        "Reads text offline when Paddle OCR is selected.",
+        "Used for Live Reading and offline Paddle OCR.",
         "Finds manga panels for panel-by-panel navigation.",
     )
     var statuses by remember { mutableStateOf<List<OcrModelStatus>>(emptyList()) }
@@ -136,7 +141,7 @@ internal fun getOcrModelsGroup(): Preference.PreferenceGroup {
             onClick = { selected = index },
         )
     }
-    return Preference.PreferenceGroup(
+    val group = Preference.PreferenceGroup(
         title = stringResource(MR.strings.pref_downloaded_models),
         preferenceItems = (rows + Preference.PreferenceItem.TextPreference(
             title = "Import OCR models",
@@ -144,4 +149,5 @@ internal fun getOcrModelsGroup(): Preference.PreferenceGroup {
             onClick = { importLauncher.launch(arrayOf("application/zip")) },
         )).toPersistentList(),
     )
+    return OcrModelControls(group, rows[1])
 }

@@ -370,31 +370,31 @@ class PaddleOcrEngine(
     ): String
 
     private external fun nativeRelease()
+}
 
-    /**
-     * Big-core count, ported from ocrtest. Cores whose max frequency is
-     * within 15% of the fastest core count as performance cores; falls back
-     * to half the cores on devices without readable cpufreq nodes.
-     */
-    private fun detectPerformanceCores(): Int {
-        try {
-            val totalCores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
-            val freqs = mutableListOf<Long>()
-            for (i in 0 until totalCores) {
-                val file = File("/sys/devices/system/cpu/cpu$i/cpufreq/cpuinfo_max_freq")
-                if (file.exists() && file.canRead()) {
-                    file.readText().trim().toLongOrNull()?.takeIf { it > 0 }?.let { freqs.add(it) }
-                }
+/**
+ * Big-core count, ported from ocrtest. Cores whose max frequency is
+ * within 15% of the fastest core count as performance cores; falls back
+ * to half the cores on devices without readable cpufreq nodes.
+ */
+internal fun detectPerformanceCores(): Int {
+    try {
+        val totalCores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+        val freqs = mutableListOf<Long>()
+        for (i in 0 until totalCores) {
+            val file = File("/sys/devices/system/cpu/cpu$i/cpufreq/cpuinfo_max_freq")
+            if (file.exists() && file.canRead()) {
+                file.readText().trim().toLongOrNull()?.takeIf { it > 0 }?.let { freqs.add(it) }
             }
-            if (freqs.isNotEmpty()) {
-                val maxFreq = freqs.maxOrNull() ?: 0L
-                val bigCores = freqs.count { it >= (maxFreq * 0.85).toLong() }
-                if (bigCores in 1..totalCores) return bigCores
-            }
-            if (totalCores >= 8) return 4
-            return (totalCores / 2).coerceAtLeast(1)
-        } catch (_: Throwable) {
-            return 4.coerceAtMost(Runtime.getRuntime().availableProcessors().coerceAtLeast(1))
         }
+        if (freqs.isNotEmpty()) {
+            val maxFreq = freqs.maxOrNull() ?: 0L
+            val bigCores = freqs.count { it >= (maxFreq * 0.85).toLong() }
+            if (bigCores in 1..totalCores) return bigCores
+        }
+        if (totalCores >= 8) return 4
+        return (totalCores / 2).coerceAtLeast(1)
+    } catch (_: Throwable) {
+        return 4.coerceAtMost(Runtime.getRuntime().availableProcessors().coerceAtLeast(1))
     }
 }

@@ -39,6 +39,21 @@ class ModelBundleInstallerTest {
     }
 
     @Test
+    fun cancellationCleansStagingAndRetainsInstalledPaddle() {
+        val installed = File(directory, "paddle_ocr").apply { mkdirs() }
+        File(installed, "model.bin").writeText("working")
+        val stream = object : java.io.FilterInputStream(archive("paddle_ocr/model.bin" to "new")) {
+            override fun read(b: ByteArray, off: Int, len: Int): Int =
+                throw java.util.concurrent.CancellationException()
+        }
+        assertThrows(java.util.concurrent.CancellationException::class.java) {
+            ModelBundleInstaller.install(stream, directory, "paddle_ocr", listOf("model.bin"))
+        }
+        assertEquals("working", File(installed, "model.bin").readText())
+        assertEquals(listOf("paddle_ocr"), directory.list()?.toList())
+    }
+
+    @Test
     fun rejectsTraversalAndCrossBundleEntries() {
         for (entry in listOf("screenai_models/../../outside.bin", "paddle_ocr/model.bin")) {
             assertThrows(IllegalStateException::class.java) {

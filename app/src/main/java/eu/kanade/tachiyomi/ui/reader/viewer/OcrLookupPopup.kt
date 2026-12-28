@@ -184,6 +184,7 @@ fun OcrLookupPopup(
     onNativeNavigateReady: (((Int) -> Unit)?) -> Unit = {},
     modifier: Modifier = Modifier,
     titleId: String? = null,
+    miningContext: (() -> Pair<String, Int>?)? = null,
 ) {
     chimahon.diagnostics.LookupProfiler.mark(chimahon.diagnostics.LookupProfiler.latestRequestId, "popup.compose.begin")
     val context = LocalContext.current
@@ -675,8 +676,9 @@ fun OcrLookupPopup(
         val expression = result.term.expression
         if (expression in pendingAnkiExpressions) return
         val miningFrame = currentFrame
-        val miningSentence = miningFrame?.sentence ?: fullText
-        val miningOffset = result.matched
+        val expanded = if (lookupStackState.activeIndex == 0) miningContext?.invoke() else null
+        val miningSentence = expanded?.first ?: miningFrame?.sentence ?: fullText
+        val miningOffset = expanded?.second ?: result.matched
             .takeIf { it.isNotBlank() }
             ?.let { miningSentence.indexOf(it) }
             ?.takeIf { it >= 0 }
