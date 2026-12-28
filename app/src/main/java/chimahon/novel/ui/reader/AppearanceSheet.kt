@@ -1,5 +1,6 @@
 package chimahon.novel.ui.reader
 
+import android.content.res.Configuration
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -442,8 +443,30 @@ private fun AppearanceTab(
             )
         }
 
+        val context = LocalContext.current
+        val isSystemDark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        val (wallpaperThemeBackground, wallpaperThemeText) = remember(
+            viewModel.theme,
+            viewModel.systemLightSepia,
+            viewModel.customBackgroundColor,
+            viewModel.customTextColor,
+            isSystemDark,
+        ) {
+            resolveReaderThemeColors(
+                theme = viewModel.theme,
+                systemLightSepia = viewModel.systemLightSepia,
+                isSystemDark = isSystemDark,
+                customBackgroundColor = viewModel.customBackgroundColor,
+                customTextColor = viewModel.customTextColor,
+            )
+        }
+
+        HeadingItem(KMR.strings.novel_wallpaper_title)
         ReaderWallpaperControls(
             settings = viewModel.settings,
+            themeBackgroundColor = wallpaperThemeBackground,
+            themeTextColor = wallpaperThemeText,
             importScope = wallpaperImportScope,
             wallpaperFailed = wallpaperFailed,
             importing = wallpaperImporting,

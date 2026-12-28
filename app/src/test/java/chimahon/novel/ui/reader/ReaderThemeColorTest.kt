@@ -179,4 +179,119 @@ class ReaderThemeColorTest {
         // Low-alpha text over that background no longer passes.
         assertTrue(contrastRatio(Color(0x005D7D63), transparentWhite) < 4.5)
     }
+
+    @Test
+    fun wallpaperContrastAtZeroOpacityIgnoresImagePixels() {
+        val white = 0xFFFFFFFF.toInt()
+        val black = 0xFF000000.toInt()
+        val ratio = worstCaseWallpaperContrast(
+            sampledPixels = intArrayOf(black, white),
+            themeBackgroundColor = white,
+            themeTextColor = black,
+            wallpaperOpacity = 0f,
+        )
+        assertEquals(21.0, ratio, 0.01)
+    }
+
+    @Test
+    fun wallpaperContrastAtFullOpacityUsesWorstPatch() {
+        val white = 0xFFFFFFFF.toInt()
+        val black = 0xFF000000.toInt()
+        assertEquals(
+            21.0,
+            worstCaseWallpaperContrast(
+                sampledPixels = intArrayOf(white),
+                themeBackgroundColor = white,
+                themeTextColor = black,
+                wallpaperOpacity = 1f,
+            ),
+            0.01,
+        )
+        assertEquals(
+            1.0,
+            worstCaseWallpaperContrast(
+                sampledPixels = intArrayOf(black),
+                themeBackgroundColor = white,
+                themeTextColor = black,
+                wallpaperOpacity = 1f,
+            ),
+            0.01,
+        )
+        // One black patch beside white ones drops the worst-case ratio to 1:1
+        // instead of letting the average hide the unreadable area.
+        assertEquals(
+            1.0,
+            worstCaseWallpaperContrast(
+                sampledPixels = intArrayOf(white, black),
+                themeBackgroundColor = white,
+                themeTextColor = black,
+                wallpaperOpacity = 1f,
+            ),
+            0.01,
+        )
+    }
+
+    @Test
+    fun wallpaperContrastAtPartialOpacitySitsBetweenNoneAndFull() {
+        val white = 0xFFFFFFFF.toInt()
+        val black = 0xFF000000.toInt()
+        val pixels = intArrayOf(black)
+        val none = worstCaseWallpaperContrast(pixels, white, black, 0f)
+        val partial = worstCaseWallpaperContrast(pixels, white, black, 0.5f)
+        val full = worstCaseWallpaperContrast(pixels, white, black, 1f)
+        assertEquals(21.0, none, 0.01)
+        assertEquals(1.0, full, 0.01)
+        assertTrue(partial > full)
+        assertTrue(partial < none)
+    }
+
+    @Test
+    fun wallpaperContrastBrightPatchLowersWorstCaseOnDarkTheme() {
+        val black = 0xFF000000.toInt()
+        val white = 0xFFFFFFFF.toInt()
+        assertEquals(
+            21.0,
+            worstCaseWallpaperContrast(
+                sampledPixels = intArrayOf(black),
+                themeBackgroundColor = black,
+                themeTextColor = white,
+                wallpaperOpacity = 1f,
+            ),
+            0.01,
+        )
+        assertEquals(
+            1.0,
+            worstCaseWallpaperContrast(
+                sampledPixels = intArrayOf(black, white),
+                themeBackgroundColor = black,
+                themeTextColor = white,
+                wallpaperOpacity = 1f,
+            ),
+            0.01,
+        )
+    }
+
+    @Test
+    fun wallpaperContrastTransparentTextIsAlwaysOne() {
+        val ratios = listOf(0f, 0.5f, 1f).map { opacity ->
+            worstCaseWallpaperContrast(
+                sampledPixels = intArrayOf(0xFFFFFFFF.toInt(), 0xFF000000.toInt()),
+                themeBackgroundColor = 0xFFFFFFFF.toInt(),
+                themeTextColor = 0x005D7D63,
+                wallpaperOpacity = opacity,
+            )
+        }
+        ratios.forEach { ratio -> assertEquals(1.0, ratio, 0.001) }
+    }
+
+    @Test
+    fun wallpaperContrastTransparentImagePixelDoesNotChangeBackground() {
+        val ratio = worstCaseWallpaperContrast(
+            sampledPixels = intArrayOf(0x00000000),
+            themeBackgroundColor = 0xFFFFFFFF.toInt(),
+            themeTextColor = 0xFF000000.toInt(),
+            wallpaperOpacity = 1f,
+        )
+        assertEquals(21.0, ratio, 0.01)
+    }
 }

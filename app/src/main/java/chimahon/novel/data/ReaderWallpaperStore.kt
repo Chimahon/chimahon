@@ -20,7 +20,19 @@ sealed interface WallpaperImportResult {
     data class Success(val fileName: String) : WallpaperImportResult
     data object TooLarge : WallpaperImportResult
     data object InvalidImage : WallpaperImportResult
+    data object LimitReached : WallpaperImportResult
     data object Failed : WallpaperImportResult
+}
+
+data class WallpaperBatchImportResult(
+    val importedCount: Int = 0,
+    val tooLargeCount: Int = 0,
+    val invalidCount: Int = 0,
+    val limitReachedCount: Int = 0,
+    val failureCount: Int = 0,
+) {
+    val totalCount: Int get() = importedCount + tooLargeCount + invalidCount + limitReachedCount + failureCount
+    val errorCount: Int get() = totalCount - importedCount
 }
 
 /**
