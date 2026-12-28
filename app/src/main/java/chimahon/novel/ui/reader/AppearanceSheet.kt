@@ -113,9 +113,10 @@ import tachiyomi.presentation.core.components.material.Slider
 import tachiyomi.presentation.core.i18n.stringResource
 import kotlin.math.roundToInt
 
-private enum class PreviewSlider {
+internal enum class PreviewSlider {
     FONT_SIZE,
     LINE_HEIGHT,
+    WALLPAPER_OPACITY,
     HORIZONTAL_PADDING,
     VERTICAL_PADDING,
     CHARACTER_SPACING,
@@ -143,9 +144,7 @@ fun AppearanceSheet(
     val allFonts = remember(importedFonts) { FontManager.defaultFonts + importedFonts }
 
     var activePreviewSlider by remember { mutableStateOf<PreviewSlider?>(null) }
-    var isWallpaperPreviewing by remember { mutableStateOf(false) }
     val isPreviewing = activePreviewSlider != null
-    val isAnyPreviewing = isPreviewing || isWallpaperPreviewing
     val isAdjustingTapZone = activePreviewSlider == PreviewSlider.TAP_ZONE
     val onPreviewChange: (PreviewSlider, Boolean) -> Unit = { slider, active ->
         activePreviewSlider = when {
@@ -154,8 +153,8 @@ fun AppearanceSheet(
             else -> activePreviewSlider
         }
     }
-    LaunchedEffect(isAnyPreviewing, isAdjustingTapZone) {
-        onPreviewStateChanged(isAnyPreviewing, isAdjustingTapZone)
+    LaunchedEffect(isPreviewing, isAdjustingTapZone) {
+        onPreviewStateChanged(isPreviewing, isAdjustingTapZone)
     }
     DisposableEffect(Unit) {
         onDispose { onPreviewStateChanged(false, false) }
@@ -205,18 +204,18 @@ fun AppearanceSheet(
             onDismissRequest = onDismiss,
             tabTitles = tabTitles,
             pagerState = pagerState,
-            enableSwipeDismiss = !isAnyPreviewing,
+            enableSwipeDismiss = !isPreviewing,
             chromeAlpha = chromeAlpha,
         ) { page ->
             val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
-            LaunchedEffect(isAnyPreviewing) {
-                dialogWindow?.setDimAmount(if (isAnyPreviewing) 0f else 0.5f)
+            LaunchedEffect(isPreviewing) {
+                dialogWindow?.setDimAmount(if (isPreviewing) 0f else 0.5f)
             }
 
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState(), enabled = !isAnyPreviewing)
+                    .verticalScroll(rememberScrollState(), enabled = !isPreviewing)
                     .padding(vertical = TabbedDialogPaddings.Vertical),
             ) {
                 when (page) {
@@ -251,7 +250,6 @@ fun AppearanceSheet(
                             renameInput = theme.name
                         },
                         onDeleteTheme = { theme -> deleteTarget = theme },
-                        onWallpaperPreviewChange = { isWallpaperPreviewing = it },
                         onWallpaperOpacityPreview = onWallpaperOpacityPreview,
                         wallpaperFailed = wallpaperFailed,
                         wallpaperImporting = wallpaperImporting,
@@ -372,13 +370,29 @@ private fun AppearanceTab(
     onAddTheme: () -> Unit,
     onRenameTheme: (CustomReaderTheme) -> Unit,
     onDeleteTheme: (CustomReaderTheme) -> Unit,
-    onWallpaperPreviewChange: (Boolean) -> Unit,
     onWallpaperOpacityPreview: (Float?) -> Unit,
     wallpaperFailed: Boolean,
     wallpaperImporting: Boolean,
     onWallpaperImportingChange: (Boolean) -> Unit,
     wallpaperImportScope: CoroutineScope,
 ) {
+    val isSystemDark = isSystemInDarkTheme()
+    val (wallpaperThemeBackground, wallpaperThemeText) = remember(
+        viewModel.theme,
+        viewModel.systemLightSepia,
+        viewModel.customBackgroundColor,
+        viewModel.customTextColor,
+        isSystemDark,
+    ) {
+        resolveReaderThemeColors(
+            theme = viewModel.theme,
+            systemLightSepia = viewModel.systemLightSepia,
+            isSystemDark = isSystemDark,
+            customBackgroundColor = viewModel.customBackgroundColor,
+            customTextColor = viewModel.customTextColor,
+        )
+    }
+
     Column(modifier = Modifier.graphicsLayer { alpha = chromeAlpha }) {
         HeadingItem(MR.strings.pref_reader_theme)
 
@@ -443,36 +457,24 @@ private fun AppearanceTab(
             )
         }
 
-        val isSystemDark = isSystemInDarkTheme()
-        val (wallpaperThemeBackground, wallpaperThemeText) = remember(
-            viewModel.theme,
-            viewModel.systemLightSepia,
-            viewModel.customBackgroundColor,
-            viewModel.customTextColor,
-            isSystemDark,
-        ) {
-            resolveReaderThemeColors(
-                theme = viewModel.theme,
-                systemLightSepia = viewModel.systemLightSepia,
-                isSystemDark = isSystemDark,
-                customBackgroundColor = viewModel.customBackgroundColor,
-                customTextColor = viewModel.customTextColor,
-            )
-        }
-
         HeadingItem(KMR.strings.novel_wallpaper_title)
-        ReaderWallpaperControls(
-            settings = viewModel.settings,
-            themeBackgroundColor = wallpaperThemeBackground,
-            themeTextColor = wallpaperThemeText,
-            importScope = wallpaperImportScope,
-            wallpaperFailed = wallpaperFailed,
-            importing = wallpaperImporting,
-            onImportingChange = onWallpaperImportingChange,
-            onOpacityPreview = onWallpaperOpacityPreview,
-            onPreviewingChange = onWallpaperPreviewChange,
-        )
+    }
 
+    ReaderWallpaperControls(
+        settings = viewModel.settings,
+        themeBackgroundColor = wallpaperThemeBackground,
+        themeTextColor = wallpaperThemeText,
+        importScope = wallpaperImportScope,
+        activePreviewSlider = activePreviewSlider,
+        chromeAlpha = chromeAlpha,
+        onPreviewChange = onPreviewChange,
+        wallpaperFailed = wallpaperFailed,
+        importing = wallpaperImporting,
+        onImportingChange = onWallpaperImportingChange,
+        onOpacityPreview = onWallpaperOpacityPreview,
+    )
+
+    Column(modifier = Modifier.graphicsLayer { alpha = chromeAlpha }) {
         HeadingItem(KMR.strings.novel_typography)
 
         val selectedFontIndex = allFonts.indexOf(viewModel.selectedFont).coerceAtLeast(0)
@@ -859,7 +861,7 @@ private fun GeneralTab(
 }
 
 @Composable
-private fun PreviewSliderItem(
+internal fun PreviewSliderItem(
     id: PreviewSlider,
     activePreviewSlider: PreviewSlider?,
     chromeAlpha: Float,
@@ -869,6 +871,7 @@ private fun PreviewSliderItem(
     valueString: String,
     onChange: (Int) -> Unit,
     onPreviewChange: (PreviewSlider, Boolean) -> Unit,
+    onValueChangeFinished: (() -> Unit)? = null,
 ) {
     val haptic = LocalHapticFeedback.current
     val interactionSource = remember { MutableInteractionSource() }
@@ -932,6 +935,7 @@ private fun PreviewSliderItem(
                 },
                 valueRange = valueRange,
                 interactionSource = interactionSource,
+                onValueChangeFinished = onValueChangeFinished,
             )
         }
     }

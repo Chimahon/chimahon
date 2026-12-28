@@ -12,9 +12,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsDraggedAsState
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,7 +34,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -218,11 +214,13 @@ internal fun ReaderWallpaperControls(
     themeBackgroundColor: Int,
     themeTextColor: Int,
     importScope: CoroutineScope,
+    activePreviewSlider: PreviewSlider?,
+    chromeAlpha: Float,
+    onPreviewChange: (PreviewSlider, Boolean) -> Unit,
     wallpaperFailed: Boolean = false,
     importing: Boolean = false,
     onImportingChange: (Boolean) -> Unit = {},
     onOpacityPreview: (Float?) -> Unit,
-    onPreviewingChange: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     val activeUri by settings.wallpaper.collectAsState(initial = "")
@@ -243,31 +241,16 @@ internal fun ReaderWallpaperControls(
 
     val currentOnImportingChange by rememberUpdatedState(onImportingChange)
     val currentOnOpacityPreview by rememberUpdatedState(onOpacityPreview)
-    val currentOnPreviewingChange by rememberUpdatedState(onPreviewingChange)
 
     var slider by remember { mutableFloatStateOf(percent.toFloat()) }
     var pendingPercent by remember { mutableStateOf<Int?>(null) }
     var pendingRequest by remember { mutableStateOf(0) }
-    var wasPreviewing by remember { mutableStateOf(false) }
-    val interactionSource = remember { MutableInteractionSource() }
-    val isDragged by interactionSource.collectIsDraggedAsState()
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val isAdjusting = isDragged || isPressed
+    val isAdjusting = activePreviewSlider == PreviewSlider.WALLPAPER_OPACITY
 
     LaunchedEffect(percent, isAdjusting) {
         if (!isAdjusting && (pendingPercent == null || pendingPercent == percent)) {
             slider = percent.toFloat()
             pendingPercent = null
-        }
-    }
-
-    LaunchedEffect(isAdjusting) {
-        if (isAdjusting) {
-            currentOnPreviewingChange(true)
-            wasPreviewing = true
-        } else if (wasPreviewing) {
-            currentOnPreviewingChange(false)
-            wasPreviewing = false
         }
     }
 
@@ -325,7 +308,6 @@ internal fun ReaderWallpaperControls(
 
     DisposableEffect(Unit) {
         onDispose {
-            currentOnPreviewingChange(false)
             currentOnOpacityPreview(null)
         }
     }
@@ -362,101 +344,98 @@ internal fun ReaderWallpaperControls(
     val liveAlpha = (slider / 100f).coerceIn(0f, 1f)
 
     Column(modifier = Modifier.fillMaxWidth()) {
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = SettingsItemsPaddings.Horizontal, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .graphicsLayer { alpha = chromeAlpha },
         ) {
-            item(key = "wallpaper_none") {
-                WallpaperNoneCard(
-                    label = stringResource(KMR.strings.novel_wallpaper_none),
-                    themeBackgroundColor = themeBackgroundColor,
-                    themeTextColor = themeTextColor,
-                    selected = activeName.isBlank(),
-                    onClick = { selectWallpaper("") },
-                )
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = SettingsItemsPaddings.Horizontal, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                item(key = "wallpaper_none") {
+                    WallpaperNoneCard(
+                        label = stringResource(KMR.strings.novel_wallpaper_none),
+                        themeBackgroundColor = themeBackgroundColor,
+                        themeTextColor = themeTextColor,
+                        selected = activeName.isBlank(),
+                        onClick = { selectWallpaper("") },
+                    )
+                }
+                itemsIndexed(wallpapers, key = { _, fileName -> fileName }) { index, fileName ->
+                    WallpaperPreviewCard(
+                        fileName = fileName,
+                        label = stringResource(KMR.strings.novel_wallpaper_indexed, index + 1),
+                        selected = activeName == fileName,
+                        liveAlpha = liveAlpha,
+                        themeBackgroundColor = themeBackgroundColor,
+                        themeTextColor = themeTextColor,
+                        onSelect = { selectWallpaper(fileName) },
+                        onDelete = { deleteWallpaper(fileName) },
+                    )
+                }
+                item(key = "wallpaper_add") {
+                    AddWallpaperButton(
+                        importing = importing,
+                        onClick = { choose.launch("image/*") },
+                    )
+                }
             }
-            itemsIndexed(wallpapers, key = { _, fileName -> fileName }) { index, fileName ->
-                WallpaperPreviewCard(
-                    fileName = fileName,
-                    label = stringResource(KMR.strings.novel_wallpaper_indexed, index + 1),
-                    selected = activeName == fileName,
-                    liveAlpha = liveAlpha,
-                    themeBackgroundColor = themeBackgroundColor,
-                    themeTextColor = themeTextColor,
-                    onSelect = { selectWallpaper(fileName) },
-                    onDelete = { deleteWallpaper(fileName) },
-                )
-            }
-            item(key = "wallpaper_add") {
-                AddWallpaperButton(
-                    importing = importing,
-                    onClick = { choose.launch("image/*") },
-                )
-            }
-        }
 
-        if (hasStoredWallpaper && wallpaperFailed) {
-            Text(
-                text = loadFailedMessage,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.padding(horizontal = SettingsItemsPaddings.Horizontal, vertical = 4.dp),
-            )
+            if (hasStoredWallpaper && wallpaperFailed) {
+                Text(
+                    text = loadFailedMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(horizontal = SettingsItemsPaddings.Horizontal, vertical = 4.dp),
+                )
+            }
         }
 
         if (hasWallpaper) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = SettingsItemsPaddings.Horizontal, vertical = 4.dp),
-            ) {
-                Text(
-                    text = stringResource(
-                        KMR.strings.novel_wallpaper_opacity,
-                        wallpaperOpacityPercent(slider),
-                    ),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Slider(
-                    value = slider,
-                    valueRange = 0f..100f,
-                    interactionSource = interactionSource,
-                    onValueChange = { value ->
-                        slider = value
-                        pendingPercent = null
-                        pendingRequest++
-                        currentOnOpacityPreview(value)
-                    },
-                    onValueChangeFinished = {
-                        val rounded = wallpaperOpacityPercent(slider)
-                        val request = ++pendingRequest
-                        slider = rounded.toFloat()
-                        pendingPercent = rounded
-                        currentOnOpacityPreview(rounded.toFloat())
-                        importScope.launch {
-                            try {
-                                settings.setWallpaperOpacity(rounded)
-                                // Usually ReaderScreen clears the preview as soon as the
-                                // persisted value arrives. Clear here too when the value
-                                // did not change (so DataStore emits nothing).
-                                if (pendingRequest == request && rounded == percent) {
-                                    currentOnOpacityPreview(null)
-                                }
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (_: Exception) {
-                                // Ignore a stale failure if a newer drag already superseded it.
-                                if (pendingRequest == request) {
-                                    pendingPercent = null
-                                    slider = percent.toFloat()
-                                    currentOnOpacityPreview(null)
-                                }
+            PreviewSliderItem(
+                id = PreviewSlider.WALLPAPER_OPACITY,
+                activePreviewSlider = activePreviewSlider,
+                chromeAlpha = chromeAlpha,
+                value = wallpaperOpacityPercent(slider),
+                valueRange = 0..100,
+                label = stringResource(KMR.strings.novel_wallpaper_opacity),
+                valueString = "${wallpaperOpacityPercent(slider)}%",
+                onChange = { value ->
+                    slider = value.toFloat()
+                    pendingPercent = null
+                    pendingRequest++
+                    currentOnOpacityPreview(value.toFloat())
+                },
+                onPreviewChange = onPreviewChange,
+                onValueChangeFinished = {
+                    val rounded = wallpaperOpacityPercent(slider)
+                    val request = ++pendingRequest
+                    slider = rounded.toFloat()
+                    pendingPercent = rounded
+                    currentOnOpacityPreview(rounded.toFloat())
+                    importScope.launch {
+                        try {
+                            settings.setWallpaperOpacity(rounded)
+                            // Usually ReaderScreen clears the preview as soon as the
+                            // persisted value arrives. Clear here too when the value
+                            // did not change (so DataStore emits nothing).
+                            if (pendingRequest == request && rounded == percent) {
+                                currentOnOpacityPreview(null)
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            // Ignore a stale failure if a newer drag already superseded it.
+                            if (pendingRequest == request) {
+                                pendingPercent = null
+                                slider = percent.toFloat()
+                                currentOnOpacityPreview(null)
                             }
                         }
-                    },
-                )
-            }
+                    }
+                },
+            )
         }
     }
 }

@@ -371,7 +371,7 @@
     <string name="novel_wallpaper_add">Add</string>
     <string name="novel_wallpaper_indexed">Wallpaper %1$d</string>
     <string name="novel_wallpaper_card_error">Can\'t load</string>
-    <string name="novel_wallpaper_opacity">Image opacity · %1$d%%</string>
+    <string name="novel_wallpaper_opacity">Image opacity</string>
     <string name="novel_wallpaper_remove_failed">Couldn\'t remove the background image</string>
     <string name="novel_wallpaper_select_failed">Couldn\'t switch the background image</string>
     <string name="novel_wallpaper_import_failed">Couldn\'t save that image</string>
