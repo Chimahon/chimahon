@@ -23,7 +23,8 @@ internal fun orderLookupResultsForDisplay(
     profile: AnkiProfile,
     context: Context,
 ): List<LookupResult> {
-    val priorityMap = dictionaryPriorityMap(profile, context)
+    val snapshot = createDictionaryTitleSnapshot(context)
+    val priorityMap = dictionaryPriorityMap(profile, snapshot)
     if (priorityMap.isEmpty()) return results
     if (results.size <= 1) return results.map { it.withOrderedDictionaries(priorityMap) }
 
@@ -39,6 +40,67 @@ internal fun orderLookupResultsForDisplay(
 }
 
 private val dictionaryTitleCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, String>>()
+
+/** Per-lookup snapshot avoiding repeated File.lastModified() and JSONObject parses in inner loops. */
+internal class DictionaryTitleSnapshot(
+    private val dictionariesDir: File,
+    private val revision: Long,
+    private val displayNames: Map<String, String>,
+) {
+    fun sourceTitle(dirName: String): String {
+        dictionaryTitleCache[dirName]?.takeIf { it.first == revision }?.let { return it.second }
+        val title = findDictionaryFolder(dictionariesDir, dirName)
+            ?.let(::readDictionaryIndex)?.title?.takeIf { it.isNotBlank() } ?: dirName
+        dictionaryTitleCache[dirName] = revision to title
+        return title
+    }
+
+    fun title(dirName: String): String = displayNames[dirName] ?: sourceTitle(dirName)
+}
+
+internal fun createDictionaryTitleSnapshot(context: Context): DictionaryTitleSnapshot {
+    val dictionariesDir = File(context.getExternalFilesDir(null), "dictionaries")
+    val revision = dictionariesDir.lastModified()
+    val displayNames = Injekt.get<DictionaryPreferences>().getDisplayNamesMap()
+    return DictionaryTitleSnapshot(dictionariesDir, revision, displayNames)
+}
+
+/**
+ * Returns the set of dictionary names initially expanded for media preloading, or `null` if all
+ * dictionaries should be scanned (`expand_all`). Avoids walking 99 collapsed glossaries on tap.
+ */
+internal fun initiallyExpandedDictionariesForMedia(
+    results: List<LookupResult>,
+    profile: AnkiProfile,
+): Set<String>? {
+    if (profile.dictionaryCollapseMode == AnkiProfile.DICTIONARY_COLLAPSE_EXPAND_ALL) return null
+    if (results.isEmpty()) return emptySet()
+    return when (profile.dictionaryCollapseMode) {
+        AnkiProfile.DICTIONARY_COLLAPSE_EXPAND_FIRST_AVAILABLE ->
+            results.take(3).mapNotNull { it.term.glossaries.firstOrNull()?.dictName }.toSet()
+        AnkiProfile.DICTIONARY_COLLAPSE_CUSTOM -> {
+            val out = LinkedHashSet<String>()
+            val explicitlyOpen = profile.dictionaryDisplayModes
+                .filterValues { it != "collapsed" }
+                .keys
+            for (result in results.take(3)) {
+                val glossaries = result.term.glossaries
+                var matchedAny = false
+                for (g in glossaries) {
+                    if (g.dictName in explicitlyOpen) {
+                        out.add(g.dictName)
+                        matchedAny = true
+                    }
+                }
+                if (!matchedAny) {
+                    glossaries.firstOrNull()?.dictName?.let(out::add)
+                }
+            }
+            out
+        }
+        else -> emptySet()
+    }
+}
 
 /** Invalidate the cached title for a single directory. Call when display name or index.json title changes. */
 internal fun invalidateDictionaryTitle(dirName: String) {
@@ -62,10 +124,10 @@ internal fun getDictionarySourceTitle(context: Context, dirName: String): String
     return title
 }
 
-private fun dictionaryPriorityMap(profile: AnkiProfile, context: Context): Map<String, Int> =
-    buildMap {
+private fun dictionaryPriorityMap(profile: AnkiProfile, snapshot: DictionaryTitleSnapshot): Map<String, Int> =
+    buildMap(profile.dictionaryOrder.size * 2) {
         profile.dictionaryOrder.forEachIndexed { index, dirName ->
-            val title = getDictionarySourceTitle(context, dirName)
+            val title = snapshot.sourceTitle(dirName)
             putIfAbsent(title, index)
             putIfAbsent(dirName, index)
         }

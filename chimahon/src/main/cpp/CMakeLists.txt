@@ -13,6 +13,13 @@ target_sources(dictionary_core PRIVATE dictionary_core_jni.cpp android_dictionar
 target_link_libraries(dictionary_core PRIVATE android jnigraphics dl log)
 
 add_subdirectory(hoshidicts)
+# Keep hoshidicts & zstd optimized even in Debug builds without modifying the upstream library.
+if(TARGET hoshidicts)
+    target_compile_options(hoshidicts PRIVATE -O2)
+endif()
+if(TARGET libzstd_static)
+    target_compile_options(libzstd_static PRIVATE -O2)
+endif()
 
 # One shared library owns both the lookup engine and the renderer, so a native
 # card plan can consume hoshidicts structs without crossing a library boundary

@@ -21,9 +21,11 @@ import chimahon.diagnostics.LookupProfiler
 import chimahon.novel.data.FontManager
 import eu.kanade.domain.ui.UiPreferences
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
+import eu.kanade.tachiyomi.ui.dictionary.createDictionaryTitleSnapshot
 import eu.kanade.tachiyomi.ui.dictionary.getDictionaryColorScheme
 import eu.kanade.tachiyomi.ui.dictionary.getDictionarySourceTitle
 import eu.kanade.tachiyomi.ui.dictionary.getDictionaryTitle
+import androidx.compose.ui.graphics.toArgb
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
@@ -38,6 +40,7 @@ import uy.kohesive.injekt.api.get
 import java.util.IdentityHashMap
 
 private val definitionTagWhitespace = Regex("\\s+")
+private val NOOP_PLAN_CALLBACK: (RenderPlan) -> Unit = {}
 
 internal data class DictionaryRenderAppearance(
     val colorScheme: ColorScheme, val isDark: Boolean, val isAmoled: Boolean,
@@ -137,23 +140,32 @@ class DictionaryPlanSlot internal constructor(private val scope: CoroutineScope,
     private var preparation: DictionaryPlanPreparation? = null) {
     /** First card published before the plan is complete; the popup shows it while it waits. */
     internal val partial = androidx.compose.runtime.mutableStateOf<RenderPlan?>(null)
+    /** Counted down by DictionaryEntryCompose once Card 0 paints so remaining cards don't contend. */
+    internal val firstFrame = java.util.concurrent.CountDownLatch(1)
     internal fun current(): DictionaryPlanPreparation? = preparation
     internal fun matching(builder: DictionaryPlanBuilder, results: List<LookupResult>,
         styles: List<DictionaryStyle>, entryJsons: List<String>?): DictionaryPlanPreparation? =
         preparation?.takeIf { it.matches(builder, results, styles, entryJsons) }
 
     internal fun start(builder: DictionaryPlanBuilder, results: List<LookupResult>, styles: List<DictionaryStyle>,
-        id: Long, cards: DictionaryCardPreparation?, entryJsons: List<String>?,
+        id: Long, entryJsons: List<String>?,
         onPartial: (RenderPlan) -> Unit = {},
-        firstFrame: java.util.concurrent.CountDownLatch = java.util.concurrent.CountDownLatch(0)): DictionaryPlanPreparation {
+        firstFrame: java.util.concurrent.CountDownLatch = this.firstFrame,
+        onComplete: (RenderPlan) -> Unit = NOOP_PLAN_CALLBACK,
+        viewportHeightPx: Int = 0): DictionaryPlanPreparation {
         matching(builder, results, styles, entryJsons)?.let { return it }
         preparation?.cancel()
-        return builder.start(scope, results, styles, id, cards, entryJsons,
+        return builder.start(scope, results, styles, id, entryJsons,
             onPartial = { published -> partial.value = published; onPartial(published) },
-            firstFrame).also { preparation = it }
+            firstFrame,
+            onComplete = onComplete,
+            viewportHeightPx = viewportHeightPx).also { preparation = it }
     }
 
-    internal fun cancel() { preparation?.cancel() }
+    internal fun cancel() {
+        firstFrame.countDown()
+        preparation?.cancel()
+    }
 }
 
 internal class DictionaryPlanBuilder(
@@ -193,15 +205,53 @@ internal class DictionaryPlanBuilder(
         layout.defaultFontFamily == other.layout.defaultFontFamily &&
         layout.compactGlossary == other.layout.compactGlossary && layout.compactTags == other.layout.compactTags
 
+    fun withViewportWidth(widthPx: Int, targetProfile: AnkiProfile = profile): DictionaryPlanBuilder {
+        if (layout.viewportWidth == widthPx && profile == targetProfile) return this
+        val targetLang = if (profile == targetProfile) layout.language else nativeLanguageTag(targetProfile.languageCode)
+        return DictionaryPlanBuilder(
+            context = context,
+            appearance = appearance,
+            layout = NativeGlossaryLayoutContext(
+                style = layout.style,
+                density = layout.density,
+                direction = layout.direction,
+                resolver = layout.resolver,
+                secondary = layout.secondary,
+                border = layout.border,
+                viewportWidth = widthPx,
+                fontFiles = layout.fontFiles,
+                language = targetLang,
+                fontFamily = layout.fontFamily,
+                compactGlossary = layout.compactGlossary,
+                compactTags = layout.compactTags,
+                defaultFontFamily = layout.defaultFontFamily,
+                eInk = layout.eInk,
+            ),
+            customCss = customCss,
+            profile = targetProfile,
+            groupTerms = groupTerms,
+            cardOptions = cardOptions,
+            resolveTitle = resolveTitle,
+        )
+    }
+
     fun start(scope: CoroutineScope, results: List<LookupResult>, styles: List<DictionaryStyle>, id: Long,
-        cards: DictionaryCardPreparation?, entryJsons: List<String>?,
+        entryJsons: List<String>?,
         onPartial: (RenderPlan) -> Unit = {},
-        firstFrame: java.util.concurrent.CountDownLatch = java.util.concurrent.CountDownLatch(0)): DictionaryPlanPreparation {
+        firstFrame: java.util.concurrent.CountDownLatch = java.util.concurrent.CountDownLatch(0),
+        onComplete: (RenderPlan) -> Unit = NOOP_PLAN_CALLBACK,
+        viewportHeightPx: Int = 0): DictionaryPlanPreparation {
         val planId = NativeRenderDiagnostics.nextPlanId()
         NativeRenderDiagnostics.mark(id, planId, "plan.queued", "origin=popup-result")
-        return DictionaryPlanPreparation(this, results, styles, entryJsons, scope.async(Dispatchers.Default) {
+        return DictionaryPlanPreparation(this, results, styles, entryJsons, scope.async(glossaryPrimaryWorker) {
             try {
-                Result.success(prepare(results, styles, id, cards, entryJsons, planId, onPartial, firstFrame))
+                val finished = prepare(results, styles, id, entryJsons, planId, onPartial, firstFrame, viewportHeightPx)
+                if (onComplete !== NOOP_PLAN_CALLBACK) {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+                        onComplete(finished)
+                    }
+                }
+                Result.success(finished)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -211,30 +261,52 @@ internal class DictionaryPlanBuilder(
     }
 
     suspend fun prepare(results: List<LookupResult>, styles: List<DictionaryStyle>, id: Long,
-        cards: DictionaryCardPreparation?, entryJsons: List<String>?, planId: Long = NativeRenderDiagnostics.nextPlanId(),
+        entryJsons: List<String>?, planId: Long = NativeRenderDiagnostics.nextPlanId(),
         onPartial: (RenderPlan) -> Unit = {},
-        firstFrame: java.util.concurrent.CountDownLatch = java.util.concurrent.CountDownLatch(0)): RenderPlan {
+        firstFrame: java.util.concurrent.CountDownLatch = java.util.concurrent.CountDownLatch(0),
+        viewportHeightPx: Int = 0): RenderPlan {
         NativeRenderDiagnostics.mark(id, planId, "plan.config", "schema=native-cpp-draw-v1 widthPolicy=assigned tablePolicy=allocated-grid rubyLookup=base-only workerLimit=$glossaryWorkerCount popupWidth=${layout.viewportWidth} fontSize=${layout.style.fontSize.value} density=${layout.density.density} fontScale=${layout.density.fontScale} direction=${layout.direction} compact=${layout.compactGlossary} compactTags=${layout.compactTags} results=${results.size}")
         val plan = NativeRenderDiagnostics.elapsed(id, planId, "plan.prepare") {
-            val (cssMap, planCards) = NativeRenderDiagnostics.elapsed(id, planId, "plan.inputs.await") {
-                coroutineScope {
-                    val css = async { NativeRenderDiagnostics.section(id, planId, "plan.css") { buildParsedCssMap(styles, customCss, context, appearance.variables) } }
-                    val parsed = if (cards != null) NativeRenderDiagnostics.elapsed(id, planId, "plan.cards.await") { cards.await() }
-                    else NativeRenderDiagnostics.elapsed(id, planId, "plan.cards_parse") {
-                        val priority = profile.dictionaryOrder.map { getDictionarySourceTitle(context, it) }
-                            .withIndex().associate { it.value to it.index }
-                        buildCards(results, groupTerms, resolveTitle, priority, id)
-                    }
-                    css.await() to parsed
+            val titleMemo = HashMap<String, String>()
+            val fastResolveTitle: (String) -> String = { name ->
+                titleMemo.getOrPut(name) { resolveTitle(name) }
+            }
+            val titleSnapshot = createDictionaryTitleSnapshot(context)
+            val priority = buildMap {
+                profile.dictionaryOrder.forEachIndexed { index, dirName ->
+                    val sourceTitle = titleSnapshot.sourceTitle(dirName)
+                    putIfAbsent(sourceTitle, index)
+                    putIfAbsent(dirName, index)
                 }
             }
+            val cssMap = NativeRenderDiagnostics.section(id, planId, "plan.css") {
+                buildParsedCssMap(styles, customCss, context, appearance.variables)
+            }
+            // Build Card 0 directly from the leading LookupResult(s) in Kotlin (< 0.5ms) instead of
+            // blocking Frame 1 on full 20-card JNI serialization + UTF-8 decode.
+            val firstCardEndIndex = if (results.isEmpty()) 0 else if (!groupTerms) 1 else {
+                val expr0 = results[0].term.expression
+                val read0 = results[0].term.reading
+                var end = 1
+                while (end < results.size &&
+                    results[end].term.expression == expr0 &&
+                    results[end].term.reading == read0
+                ) {
+                    end++
+                }
+                end
+            }
+            val hasMoreCards = firstCardEndIndex < results.size
+            val card0Term = if (firstCardEndIndex > 0) {
+                NativeRenderDiagnostics.elapsed(id, planId, "plan.card0.parse") {
+                    buildCards(results.subList(0, firstCardEndIndex), groupTerms, fastResolveTitle, priority, id).firstOrNull()
+                }
+            } else {
+                null
+            }
             val documents = IdentityHashMap<List<StructuredNode>, NativeGlossaryDocument>()
-            val presentation = ArrayList<TermCardPresentation>(planCards.size)
-            val cardPieces = ArrayList<List<NativeCardPiece>>(planCards.size)
-            /* Work is kept per card in display order. The first card is compiled and published on its
-               own before the rest are balanced across workers, so content appears instead of waiting
-               for every document of a 20-card lookup. */
-            val workByCard = ArrayList<ArrayList<GlossaryLayoutWork>>(planCards.size)
+            val presentation = ArrayList<TermCardPresentation>(if (results.isEmpty()) 0 else 8)
+            val cardPieces = ArrayList<List<NativeCardPiece>>(if (results.isEmpty()) 0 else 8)
             val seen = IdentityHashMap<List<StructuredNode>, Boolean>()
             var glossCount = 0
             val cardCss = cssMap[""] ?: ParsedCss.EMPTY
@@ -257,36 +329,50 @@ internal class DictionaryPlanBuilder(
                     defaultOnAccent = appearance.colorScheme.onPrimary,
                 )
             }
-            NativeRenderDiagnostics.elapsed(id, planId, "plan.work.build") {
-                for (card in planCards) {
-                    val built = buildCard(card, cssMap, layout, profile, cardCss, chromeStyle, cardOptions, resolveTitle)
-                    presentation.add(built.shown)
-                    cardPieces.add(built.pieces)
-                    val items = ArrayList<GlossaryLayoutWork>()
-                    for (piece in built.pieces) {
-                        if (piece.action == "process-details") continue
-                        if (piece.action == "process" && piece.expanded == true) continue
-                        if (piece.group >= 0 && piece.expanded != null && piece.expanded != built.groups[piece.group].initiallyExpanded) continue
-                        if (seen.put(piece.nodes, true) != null) continue
-                        items.add(GlossaryLayoutWork(piece.nodes, piece.dictionary, nativeCoreSourceSize(piece.nodes),
-                            piece.css, piece.width, glossCount++, piece.definitionIndex))
+            val useNativeHeaders = !hasCustomHeaderCss(customCss) && styles.none { hasCustomHeaderCss(it.styles) }
+            val headerTypeface = if (useNativeHeaders) resolveHeaderTypeface(layout) else null
+            val headerTextColor = appearance.onBg.toArgb()
+
+            fun buildAndCollectWork(card: TermCard): ArrayList<GlossaryLayoutWork> {
+                val built = buildCard(
+                    card, cssMap, layout, profile, cardCss, chromeStyle, cardOptions,
+                    fastResolveTitle, useNativeHeaders, headerTypeface, headerTextColor,
+                )
+                presentation.add(built.shown)
+                cardPieces.add(built.pieces)
+                val items = ArrayList<GlossaryLayoutWork>()
+                for (piece in built.pieces) {
+                    val prebuilt = piece.prebuilt
+                    if (prebuilt != null) {
+                        documents[piece.nodes] = prebuilt
+                        continue
                     }
-                    workByCard.add(items)
+                    if (piece.action == "process-details") continue
+                    if (piece.action == "process" && piece.expanded == true) continue
+                    if (piece.group >= 0 && piece.expanded != null && piece.expanded != built.groups[piece.group].initiallyExpanded) continue
+                    if (seen.put(piece.nodes, true) != null) continue
+                    items.add(GlossaryLayoutWork(piece.nodes, piece.dictionary, nativeCoreSourceSize(piece.nodes),
+                        piece.css, piece.width, glossCount++, piece.definitionIndex))
                 }
+                return items
             }
+
+            val planCards = ArrayList<TermCard>(if (card0Term != null) 1 else 0)
+            if (card0Term != null) planCards.add(card0Term)
+
             fun nativeCardsFor(range: IntRange): List<NativeTermCard> = range.map { i ->
                 val own = IdentityHashMap<List<StructuredNode>, NativeGlossaryDocument>()
                 cardPieces[i].forEach { piece -> documents[piece.nodes]?.let { own[piece.nodes] = it } }
                 NativeTermCard(planCards[i], cardPieces[i], presentation[i], layout, own, id, appearance, i, chromeStyle)
             }
-            fun planFor(count: Int, cards: List<NativeTermCard>): RenderPlan {
+            fun planFor(count: Int, cardsOut: List<NativeTermCard>): RenderPlan {
                 /* A published plan must own an immutable snapshot: the worker keeps filling
                    `documents` for the final plan. */
                 val snapshot = IdentityHashMap<List<StructuredNode>, NativeGlossaryDocument>()
                 snapshot.putAll(documents)
                 return RenderPlan(entryJsons?.mapNotNull { parseKanjiEntryJson(it) } ?: emptyList(), cssMap,
                     planCards.take(count), snapshot, presentation.take(count), layout,
-                    nativeCards = cards, profilingPlanId = planId, chromeStyle = chromeStyle)
+                    nativeCards = cardsOut, profilingPlanId = planId, chromeStyle = chromeStyle)
             }
             suspend fun prepareWorkParallel(work: List<GlossaryLayoutWork>): List<IdentityHashMap<List<StructuredNode>, NativeGlossaryDocument>> {
                 if (work.isEmpty()) return emptyList()
@@ -316,47 +402,80 @@ internal class DictionaryPlanBuilder(
                     }.awaitAll()
                 }
             }
-            val firstWork = workByCard.firstOrNull().orEmpty()
-            if (planCards.isNotEmpty() && firstWork.isNotEmpty()) {
-                val firstBatches = NativeRenderDiagnostics.elapsed(id, planId, "plan.first.batch") {
-                    prepareWorkParallel(firstWork)
+            // Build, compile, and tile-0 pre-rasterize Card 0 on the single pinned `glossaryPrimaryWorker`
+            // so C++ thread_local FontCache (FreeType/HarfBuzz/glyph outlines/AGG masks) stays 100% hot
+            // across taps and never triggers 4-thread font-open contention or cold-thread preraster spikes.
+            var firstNativeCard: NativeTermCard? = null
+            if (card0Term != null) {
+                val firstWork = NativeRenderDiagnostics.elapsed(id, planId, "plan.work.build") {
+                    buildAndCollectWork(card0Term)
                 }
-                for (batch in firstBatches) documents.putAll(batch)
-                // Pre-rasterize Card 0's top visible viewport band on workers so UI-thread onDraw
-                // is a pure bitmap blit instead of synchronous software rasterization.
-                val preRasterBudget = (layout.viewportWidth * 1.6f).toInt().coerceIn(800, 1800)
-                val firstVisibleDocs = ArrayList<Pair<NativeGlossaryDocument, Int>>()
-                var budgetLeft = preRasterBudget
-                for (item in firstWork) {
-                    if (budgetLeft <= 0) break
-                    val doc = documents[item.nodes] ?: continue
-                    val slice = minOf(doc.height, budgetLeft)
-                    if (slice > 0) {
-                        firstVisibleDocs.add(doc to slice)
-                        budgetLeft -= slice
-                    }
-                }
-                if (firstVisibleDocs.isNotEmpty()) {
-                    NativeRenderDiagnostics.elapsed(id, planId, "plan.first.preraster") {
-                        coroutineScope {
-                            firstVisibleDocs.map { (doc, slice) ->
-                                async(glossaryPreparationDispatcher) { doc.preRasterize(slice) }
-                            }.awaitAll()
+                if (firstWork.isNotEmpty()) {
+                    kotlinx.coroutines.withContext(glossaryPrimaryWorker) {
+                        val firstBatch = NativeRenderDiagnostics.elapsed(id, planId, "plan.first.batch") {
+                            val iterator = firstWork.iterator()
+                            prepareGlossaryBatch(id, { if (iterator.hasNext()) iterator.next() else null }, layout, planId, workerId = 0)
+                        }
+                        documents.putAll(firstBatch)
+                        // Viewport-sized tile-0 pre-rasterization (like NativeContinuousView): only
+                        // rasterize the visible first popup height into pooled bitmaps, never 1800px+.
+                        val preRasterBudget = if (viewportHeightPx > 0) {
+                            viewportHeightPx.coerceIn(320, 960)
+                        } else {
+                            (layout.viewportWidth * 1.05f).toInt().coerceIn(500, 880)
+                        }
+                        val firstVisibleDocs = ArrayList<Pair<NativeGlossaryDocument, Int>>()
+                        var budgetLeft = preRasterBudget
+                        for (item in firstWork) {
+                            if (budgetLeft <= 0) break
+                            val doc = documents[item.nodes] ?: continue
+                            val slice = minOf(doc.height, budgetLeft)
+                            if (slice > 0) {
+                                firstVisibleDocs.add(doc to slice)
+                                budgetLeft -= slice
+                            }
+                        }
+                        if (firstVisibleDocs.isNotEmpty()) {
+                            NativeRenderDiagnostics.elapsed(id, planId, "plan.first.preraster") {
+                                for ((doc, slice) in firstVisibleDocs) {
+                                    doc.preRasterize(slice)
+                                }
+                            }
                         }
                     }
                 }
                 NativeRenderDiagnostics.mark(id, planId, "plan.first.ready", "documents=${documents.size}")
-                val partialPlan = planFor(1, nativeCardsFor(0..0))
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
-                    onPartial(partialPlan)
+                if (hasMoreCards) {
+                    val card0 = nativeCardsFor(0..0).single()
+                    firstNativeCard = card0
+                    val partialPlan = planFor(1, listOf(card0))
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+                        onPartial(partialPlan)
+                    }
+                    /* Let Card 0 reach the screen before parsing & compiling Cards 1..N. */
+                    if (firstFrame.count > 0) {
+                        firstFrame.await(150, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    }
                 }
-                /* Let the first card reach the screen before saturating the workers again: the
-                   remaining batches otherwise compete with the render thread and stretch the
-                   frame that shows that card. */
-                if (workByCard.drop(1).sumOf { it.size } >= 8 && firstFrame.count > 0)
-                    firstFrame.await(150, java.util.concurrent.TimeUnit.MILLISECONDS)
             }
-            val remaining = workByCard.drop(1).flatten()
+            if (hasMoreCards) {
+                val tailCards = NativeRenderDiagnostics.elapsed(id, planId, "plan.cards_parse") {
+                    buildCards(results.subList(firstCardEndIndex, results.size), groupTerms, fastResolveTitle, priority, id)
+                        .map { tc ->
+                            tc.copy(resultIndex = if (tc.resultIndex >= 0) tc.resultIndex + firstCardEndIndex else -1)
+                        }
+                }
+                planCards.addAll(tailCards)
+            }
+            val remaining = if (planCards.size > 1) {
+                val out = ArrayList<GlossaryLayoutWork>()
+                for (i in 1 until planCards.size) {
+                    out.addAll(buildAndCollectWork(planCards[i]))
+                }
+                out
+            } else {
+                emptyList()
+            }
             val batches = if (remaining.isEmpty()) emptyList() else
                 NativeRenderDiagnostics.elapsed(id, planId, "plan.batches.await") {
                     prepareWorkParallel(remaining)
@@ -366,7 +485,15 @@ internal class DictionaryPlanBuilder(
             }
             NativeRenderDiagnostics.mark(id, planId, "plan.work", "documents=${documents.size} glosses=$glossCount batches=${batches.size} scheduling=text-weight")
             val nativeCards = NativeRenderDiagnostics.section(id, planId, "plan.native.cards") {
-                nativeCardsFor(planCards.indices)
+                val reused = firstNativeCard
+                if (reused != null && planCards.size > 1) {
+                    buildList(planCards.size) {
+                        add(reused)
+                        addAll(nativeCardsFor(1 until planCards.size))
+                    }
+                } else {
+                    nativeCardsFor(planCards.indices)
+                }
             }
             NativeRenderDiagnostics.section(id, planId, "plan.assemble") {
                 planFor(planCards.size, nativeCards)
@@ -388,7 +515,10 @@ private class BuiltCard(
 private fun buildCard(card: TermCard, cssMap: Map<String, ParsedCss>,
     layout: NativeGlossaryLayoutContext, profile: AnkiProfile,
     cardCss: ParsedCss, chromeStyle: NativeChromeStyle, cardOptions: NativeCardOptions,
-    resolveTitle: (String) -> String): BuiltCard {
+    resolveTitle: (String) -> String,
+    useNativeHeaders: Boolean = true,
+    headerTypeface: android.graphics.Typeface? = null,
+    headerTextColor: Int = layout.style.color.toArgb()): BuiltCard {
     val customOpen = customOpenDictionaryNames(card, profile, resolveTitle)
     val groups = ArrayList<GlossaryPresentation>(card.dictGroups.size)
     for ((groupIndex, group) in card.dictGroups.withIndex()) {
@@ -410,5 +540,14 @@ private fun buildCard(card: TermCard, cssMap: Map<String, ParsedCss>,
         groups.add(GlossaryPresentation(css, width, expanded, definitionTags))
     }
     val shown = TermCardPresentation(customOpen, groups)
-    return BuiltCard(shown, groups, nativeCardPieces(card, shown, layout, cardCss, chromeStyle, cardOptions, resolveTitle))
+    return BuiltCard(
+        shown,
+        groups,
+        nativeCardPieces(
+            card, shown, layout, cardCss, chromeStyle, cardOptions, resolveTitle,
+            useNativeHeaders = useNativeHeaders,
+            headerTypeface = headerTypeface,
+            headerTextColor = headerTextColor,
+        ),
+    )
 }

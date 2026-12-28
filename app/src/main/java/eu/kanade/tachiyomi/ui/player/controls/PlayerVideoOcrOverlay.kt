@@ -209,37 +209,35 @@ internal fun PlayerVideoOcrOverlay(
             val mediaRequest = remember(selected, lookupNonce) {
                 viewModel.createVideoOcrAudioMediaRequest()
             }
-            key(selected.lookupString, lookupNonce) {
-                OcrLookupPopup(
-                    visible = true,
-                    lookupString = selected.lookupString,
-                    fullText = selected.sentence,
-                    charOffset = selected.sentenceOffset,
-                    onDismiss = { selection = null },
-                    repository = repository,
-                    anchorX = selected.anchorX,
-                    anchorY = selected.anchorY,
-                    anchorWidth = selected.anchorWidth,
-                    anchorHeight = selected.anchorHeight,
-                    isVertical = selected.block.vertical,
-                    activeProfile = activeProfile,
-                    type = "anime",
-                    mediaInfo = MediaInfo(
-                        mangaTitle = anime?.title.orEmpty(),
-                        chapterName = episode?.name.orEmpty(),
-                    ),
-                    onRequestAnimatedScene = { viewModel.captureVideoOcrAnimatedForAnki() },
-                    onRequestCover = viewModel::loadCurrentAnimeCoverBytes,
-                    mediaRequest = mediaRequest,
-                    onAnkiMediaWarnings = context::showPlayerAnkiMediaWarnings,
-                    usePopup = false,
-                    titleId = anime?.id?.toString(),
-                    onTermMatched = { count, off ->
-                        matchedCharCount = count
-                        matchOffset = off
-                    },
-                )
-            }
+            OcrLookupPopup(
+                visible = true,
+                lookupString = selected.lookupString,
+                fullText = selected.sentence,
+                charOffset = selected.sentenceOffset,
+                onDismiss = { selection = null },
+                repository = repository,
+                anchorX = selected.anchorX,
+                anchorY = selected.anchorY,
+                anchorWidth = selected.anchorWidth,
+                anchorHeight = selected.anchorHeight,
+                isVertical = selected.block.vertical,
+                activeProfile = activeProfile,
+                type = "anime",
+                mediaInfo = MediaInfo(
+                    mangaTitle = anime?.title.orEmpty(),
+                    chapterName = episode?.name.orEmpty(),
+                ),
+                onRequestAnimatedScene = { viewModel.captureVideoOcrAnimatedForAnki() },
+                onRequestCover = viewModel::loadCurrentAnimeCoverBytes,
+                mediaRequest = mediaRequest,
+                onAnkiMediaWarnings = context::showPlayerAnkiMediaWarnings,
+                usePopup = false,
+                titleId = anime?.id?.toString(),
+                onTermMatched = { count, off ->
+                    matchedCharCount = count
+                    matchOffset = off
+                },
+            )
         }
     }
 }

@@ -3164,7 +3164,7 @@ int dc_stylesheets_create(const dc_css_source* sources,size_t count,dc_styleshee
                 if(parsed) release_parsed(fresh);
                 else {
                     parsed=fresh;
-                    if(entries.size()>=64) {
+                    if(entries.size()>=512) {
                         release_parsed(entries.front().second);
                         entries.erase(entries.begin());
                     }

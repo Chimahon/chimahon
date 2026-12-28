@@ -255,6 +255,32 @@ class ReaderActivity : BaseActivity() {
 
     private var ocrPopupState by mutableStateOf<OcrPopupState?>(null)
     private var ocrPopupVisible by mutableStateOf(false)
+    @Volatile
+    private var ocrPopupActive: Boolean = false
+    private val ocrPopupBackCallback = object : androidx.activity.OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            dismissOcrPopupDirect()
+        }
+    }
+
+    private fun dismissOcrPopupDirect() {
+        ocrPopupActive = false
+        ocrPopupBackCallback.isEnabled = false
+        ocrPopupVisible = false
+        lookupCoordinator.cancel()
+        val viewer = viewModel.state.value.viewer
+        if (viewer is WebtoonViewer) {
+            for (i in 0 until viewer.recycler.childCount) {
+                val h = viewer.recycler.getChildViewHolder(
+                    viewer.recycler.getChildAt(i),
+                ) as? WebtoonPageHolder
+                if (h != null && h.hasActiveOcrBlock) {
+                    h.dismissActiveOcrBlock()
+                    break
+                }
+            }
+        }
+    }
     /** Entry navigator published by the native dictionary popup, for volume-key parity. */
     private var ocrNativeNavigate: ((Int) -> Unit)? = null
     private var ocrSelectionPanelState by mutableStateOf<OcrSelectionPanelState?>(null)
@@ -383,6 +409,7 @@ class ReaderActivity : BaseActivity() {
         windowInsetsController.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
 
         super.onCreate(savedInstanceState)
+        onBackPressedDispatcher.addCallback(this, ocrPopupBackCallback)
 
         val shouldWarmOcrResources = viewModel.isOcrEnabled()
         if (shouldWarmOcrResources) {
@@ -404,9 +431,7 @@ class ReaderActivity : BaseActivity() {
                     sourceLang = sourceLang,
                 )
                 val dictPaths = eu.kanade.tachiyomi.ui.dictionary.getDictionaryPaths(this@ReaderActivity, profile)
-                cachedActiveProfile = profile
-                cachedTermPaths = dictPaths
-                cachedTermPathsRevision = dictPaths.revision
+                lookupCoordinator.seed(profile, dictPaths)
                 dictionaryRepository.warmUp(dictPaths, profile.id)
                 DictionaryNativeWarmup.warm(this@ReaderActivity)
             }
@@ -415,8 +440,7 @@ class ReaderActivity : BaseActivity() {
                 lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                     prefs.rawActiveProfileId().changes().collect {
                         // Global profile changed — invalidate cache so next access re-resolves
-                        cachedActiveProfile = null
-                        cachedTermPaths = null
+                        lookupCoordinator.invalidate()
                     }
                 }
             }
@@ -425,8 +449,7 @@ class ReaderActivity : BaseActivity() {
                 lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                     prefs.rawProfiles().changes().collect {
                         // Profile content changed — invalidate cache so next access re-resolves
-                        cachedActiveProfile = null
-                        cachedTermPaths = null
+                        lookupCoordinator.invalidate()
                     }
                 }
             }
@@ -783,20 +806,7 @@ class ReaderActivity : BaseActivity() {
         }
 
         BackHandler(enabled = ocrPopupVisible) {
-            ocrPopupVisible = false
-            // Also clear the visual highlight on whichever webtoon page has an active block.
-            val viewer = viewModel.state.value.viewer
-            if (viewer is WebtoonViewer) {
-                for (i in 0 until viewer.recycler.childCount) {
-                    val h = viewer.recycler.getChildViewHolder(
-                        viewer.recycler.getChildAt(i),
-                    ) as? WebtoonPageHolder
-                    if (h != null && h.hasActiveOcrBlock) {
-                        h.dismissActiveOcrBlock()
-                        break
-                    }
-                }
-            }
+            dismissOcrPopupDirect()
         }
 
         BackHandler(enabled = ocrSelectionPanelState != null) {
@@ -804,146 +814,100 @@ class ReaderActivity : BaseActivity() {
         }
 
         val popupState = ocrPopupState
-        if (popupState != null || ocrPopupVisible) {
-            val defaultProfile = chimahon.anki.AnkiProfile.EMPTY
-            val defaultRepo = remember { dictionaryRepository }
+        val defaultProfile = lookupCoordinator.cachedProfile ?: chimahon.anki.AnkiProfile.EMPTY
+        val defaultRepo = remember { dictionaryRepository }
 
-            OcrLookupPopup(
-                visible = ocrPopupVisible,
-                lookupString = if (ocrPopupVisible && popupState != null) popupState.lookupString else "",
-                fullText = popupState?.fullText ?: "",
-                charOffset = popupState?.charOffset ?: 0,
-                onDismiss = {
-                    ocrPopupVisible = false
-                },
-                repository = popupState?.repository ?: defaultRepo,
-                anchorX = popupState?.anchorX ?: 0f,
-                anchorY = popupState?.anchorY ?: 0f,
-                anchorWidth = popupState?.anchorWidth ?: 0f,
-                anchorHeight = popupState?.anchorHeight ?: 0f,
-                isVertical = popupState?.isVertical ?: false,
-                mediaInfo = popupState?.mediaInfo,
-                onRequestScreenshot = {
-                    val bitmap = captureCurrentVisibleBitmap()
-                    val profile = popupState?.activeProfile ?: defaultProfile
-                    if (bitmap != null && profile.ankiCropMode == "full") {
-                        val preset = CropPresets.aspectByKey(profile.ankiCropPreset)
-                        if (preset != null) {
-                            cropAroundAnchor(
-                                bitmap = bitmap,
-                                anchorX = popupState?.anchorX ?: 0f,
-                                anchorY = popupState?.anchorY ?: 0f,
-                                anchorWidth = popupState?.anchorWidth ?: 0f,
-                                anchorHeight = popupState?.anchorHeight ?: 0f,
-                                aspectX = preset.x,
-                                aspectY = preset.y,
-                            )
-                        } else {
-                            bitmap
-                        }
+        OcrLookupPopup(
+            visible = ocrPopupVisible,
+            lookupString = if (ocrPopupVisible && popupState != null) popupState.lookupString else "",
+            fullText = popupState?.fullText ?: "",
+            charOffset = popupState?.charOffset ?: 0,
+            onDismiss = {
+                dismissOcrPopupDirect()
+            },
+            repository = popupState?.repository ?: defaultRepo,
+            anchorX = popupState?.anchorX ?: 0f,
+            anchorY = popupState?.anchorY ?: 0f,
+            anchorWidth = popupState?.anchorWidth ?: 0f,
+            anchorHeight = popupState?.anchorHeight ?: 0f,
+            isVertical = popupState?.isVertical ?: false,
+            mediaInfo = popupState?.mediaInfo,
+            onRequestScreenshot = {
+                val bitmap = captureCurrentVisibleBitmap()
+                val profile = popupState?.activeProfile ?: defaultProfile
+                if (bitmap != null && profile.ankiCropMode == "full") {
+                    val preset = CropPresets.aspectByKey(profile.ankiCropPreset)
+                    if (preset != null) {
+                        cropAroundAnchor(
+                            bitmap = bitmap,
+                            anchorX = popupState?.anchorX ?: 0f,
+                            anchorY = popupState?.anchorY ?: 0f,
+                            anchorWidth = popupState?.anchorWidth ?: 0f,
+                            anchorHeight = popupState?.anchorHeight ?: 0f,
+                            aspectX = preset.x,
+                            aspectY = preset.y,
+                        )
                     } else {
                         bitmap
                     }
-                },
-                onRequestCover = {
-                    withContext(Dispatchers.IO) {
-                        val m = viewModel.state.value.manga ?: return@withContext null
-                        val coverCache = Injekt.get<CoverCache>()
-                        val customFile = coverCache.getCustomCoverFile(m.id).takeIf { it.isFile }
-                        val cacheFile = customFile
-                            ?: coverCache.getCoverFile(m.thumbnailUrl)?.takeIf { it.isFile }
-                        cacheFile?.let { runCatching { it.readBytes() }.getOrNull() }
-                            ?: m.thumbnailUrl?.removePrefix("file://")?.let { path ->
-                                File(path).takeIf { it.isFile }?.let { f -> runCatching { f.readBytes() }.getOrNull() }
-                            }
-                    }
-                },
-                onCropTriggered = { noteId, glossaryIndex ->
-                    pendingNoteId = noteId
-                    pendingGlossaryIndex = glossaryIndex
-                    launchImageCropper()
-                },
-                initialLookupDeferred = if (ocrPopupVisible) popupState?.deferredLookup else null,
-                usePopup = false,
-                onNativeNavigateReady = { ocrNativeNavigate = it },
-                activeProfile = popupState?.activeProfile ?: defaultProfile,
-                onTermMatched = { charCount, _ ->
-                    val viewer = viewModel.state.value.viewer
-                    val anchorRect: android.graphics.RectF? = if (viewer is WebtoonViewer) {
-                        viewer.refineActiveOcrBlock(charCount)
-                    } else if (viewer is PagerViewer) {
-                        var rect: android.graphics.RectF? = null
-                        for (i in 0 until viewer.pager.childCount) {
-                            val h = viewer.pager.getChildAt(i) as? PagerPageHolder
-                            if (h?.hasActiveOcrBlock == true) {
-                                rect = h.refineActiveOcrBlock(charCount)
-                                break
-                            }
+                } else {
+                    bitmap
+                }
+            },
+            onRequestCover = {
+                withContext(Dispatchers.IO) {
+                    val m = viewModel.state.value.manga ?: return@withContext null
+                    val coverCache = Injekt.get<CoverCache>()
+                    val customFile = coverCache.getCustomCoverFile(m.id).takeIf { it.isFile }
+                    val cacheFile = customFile
+                        ?: coverCache.getCoverFile(m.thumbnailUrl)?.takeIf { it.isFile }
+                    cacheFile?.let { runCatching { it.readBytes() }.getOrNull() }
+                        ?: m.thumbnailUrl?.removePrefix("file://")?.let { path ->
+                            File(path).takeIf { it.isFile }?.let { f -> runCatching { f.readBytes() }.getOrNull() }
                         }
-                        rect
-                    } else {
-                        null
-                    }
-
-                    if (anchorRect != null) {
-                        ocrPopupState = ocrPopupState?.copy(
-                            anchorX = anchorRect.left,
-                            anchorY = anchorRect.top,
-                            anchorWidth = anchorRect.width(),
-                            anchorHeight = anchorRect.height(),
-                        )
-                    }
-                },
-                titleId = viewModel.state.value.manga?.id?.toString(),
-            )
-        }
+                }
+            },
+            onCropTriggered = { noteId, glossaryIndex ->
+                pendingNoteId = noteId
+                pendingGlossaryIndex = glossaryIndex
+                launchImageCropper()
+            },
+            initialLookupDeferred = if (ocrPopupVisible) popupState?.deferredLookup else null,
+            planBridge = lookupCoordinator.planBridge,
+            usePopup = false,
+            onNativeNavigateReady = { ocrNativeNavigate = it },
+            activeProfile = popupState?.activeProfile ?: defaultProfile,
+            // Anchor refinement is owned once by lookupCoordinator.startLookup below.
+            onTermMatched = null,
+            titleId = viewModel.state.value.manga?.id?.toString(),
+        )
 
         // Set up OCR popup callback on the active reader viewer.
         when (val viewer = viewModel.state.value.viewer) {
             is PagerViewer -> {
                 if (viewer.onShowOcrPopup == null) {
                     viewer.onShowOcrPopup = { lookupString, fullText, charOffset, anchorX, anchorY, anchorWidth, anchorHeight, isVertical, _, sourcePage ->
-                        val (activeProfile, deferredLookup, profilingId) = preDeferLookup(lookupString)
-
-                        // Publish before the result lands so the popup window's first composition
-                        // overlaps the running lookup instead of serializing ahead of the render plan.
-                        publishOcrPopup(profilingId, lookupString, fullText, charOffset, anchorX, anchorY,
-                            anchorWidth, anchorHeight, isVertical, sourcePage, activeProfile, deferredLookup)
-
-                        lifecycleScope.launch(Dispatchers.Default) {
-                            val result = try { deferredLookup.await() } catch (_: Exception) { null }
-                            val firstMatched = result?.results?.firstOrNull()?.matched
-                            val charCount = firstMatched?.codePointCount(0, firstMatched.length)
-
-                            val rect = withContext(Dispatchers.Main) {
-                                if (charCount != null) {
-                                    val pager = viewer.pager
-                                    chimahon.diagnostics.LookupProfiler.mark(result?.profilingId ?: 0, "host.anchor.start")
-                                    for (i in 0 until pager.childCount) {
-                                        val h = pager.getChildAt(i) as? PagerPageHolder
-                                        if (h?.hasActiveOcrBlock == true) return@withContext h.refineActiveOcrBlock(charCount)
-                                    }
-                                }
-                                null as android.graphics.RectF?
+                        handleShowOcrPopup(
+                            lookupString, fullText, charOffset,
+                            anchorX, anchorY, anchorWidth, anchorHeight,
+                            isVertical, sourcePage,
+                        ) { charCount ->
+                            val pager = viewer.pager
+                            for (i in 0 until pager.childCount) {
+                                val h = pager.getChildAt(i) as? PagerPageHolder
+                                if (h?.hasActiveOcrBlock == true) return@handleShowOcrPopup h.refineActiveOcrBlock(charCount)
                             }
-
-                            // The popup is still invisible until its content is ready, so
-                            // repositioning onto the matched word is never seen.
-                            if (rect != null) withContext(Dispatchers.Main) {
-                                ocrPopupState = ocrPopupState?.copy(
-                                    anchorX = rect.left,
-                                    anchorY = rect.top,
-                                    anchorWidth = rect.width(),
-                                    anchorHeight = rect.height(),
-                                )
-                            }
+                            null
                         }
                     }
                 }
                 if (viewer.onShowOcrSelectionPanel == null) {
                     viewer.onShowOcrSelectionPanel = { text, anchorX, anchorY, anchorWidth, anchorHeight ->
                         runOnUiThread {
+                            ocrPopupActive = false
+                            ocrPopupBackCallback.isEnabled = false
                             ocrPopupVisible = false
+                            lookupCoordinator.cancel()
                             ocrSelectionPanelState = OcrSelectionPanelState(
                                 text = text,
                                 anchorX = anchorX,
@@ -956,45 +920,34 @@ class ReaderActivity : BaseActivity() {
                 }
                 if (viewer.onDismissOcrPopup == null) {
                     viewer.onDismissOcrPopup = {
-                        runOnUiThread { ocrPopupVisible = false }
+                        runOnUiThread {
+                            ocrPopupActive = false
+                            ocrPopupBackCallback.isEnabled = false
+                            ocrPopupVisible = false
+                            lookupCoordinator.cancel()
+                        }
                     }
                 }
             }
             is WebtoonViewer -> {
                 if (viewer.onShowOcrPopup == null) {
                     viewer.onShowOcrPopup = { lookupString, fullText, charOffset, anchorX, anchorY, anchorWidth, anchorHeight, isVertical, _, sourcePage ->
-                        val (activeProfile, deferredLookup, profilingId) = preDeferLookup(lookupString)
-
-                        publishOcrPopup(profilingId, lookupString, fullText, charOffset, anchorX, anchorY,
-                            anchorWidth, anchorHeight, isVertical, sourcePage, activeProfile, deferredLookup)
-
-                        lifecycleScope.launch(Dispatchers.Default) {
-                            val result = try { deferredLookup.await() } catch (_: Exception) { null }
-                            val firstMatched = result?.results?.firstOrNull()?.matched
-                            val charCount = firstMatched?.codePointCount(0, firstMatched.length)
-
-                            val rect = withContext(Dispatchers.Main) {
-                                if (charCount != null) {
-                                    return@withContext viewer.refineActiveOcrBlock(charCount)
-                                }
-                                null as android.graphics.RectF?
-                            }
-
-                            if (rect != null) withContext(Dispatchers.Main) {
-                                ocrPopupState = ocrPopupState?.copy(
-                                    anchorX = rect.left,
-                                    anchorY = rect.top,
-                                    anchorWidth = rect.width(),
-                                    anchorHeight = rect.height(),
-                                )
-                            }
+                        handleShowOcrPopup(
+                            lookupString, fullText, charOffset,
+                            anchorX, anchorY, anchorWidth, anchorHeight,
+                            isVertical, sourcePage,
+                        ) { charCount ->
+                            viewer.refineActiveOcrBlock(charCount)
                         }
                     }
                 }
                 if (viewer.onShowOcrSelectionPanel == null) {
                     viewer.onShowOcrSelectionPanel = { text, anchorX, anchorY, anchorWidth, anchorHeight ->
                         runOnUiThread {
+                            ocrPopupActive = false
+                            ocrPopupBackCallback.isEnabled = false
                             ocrPopupVisible = false
+                            lookupCoordinator.cancel()
                             ocrSelectionPanelState = OcrSelectionPanelState(
                                 text = text,
                                 anchorX = anchorX,
@@ -1007,7 +960,12 @@ class ReaderActivity : BaseActivity() {
                 }
                 if (viewer.onDismissOcrPopup == null) {
                     viewer.onDismissOcrPopup = {
-                        runOnUiThread { ocrPopupVisible = false }
+                        runOnUiThread {
+                            ocrPopupActive = false
+                            ocrPopupBackCallback.isEnabled = false
+                            ocrPopupVisible = false
+                            lookupCoordinator.cancel()
+                        }
                     }
                 }
             }
@@ -1245,9 +1203,7 @@ class ReaderActivity : BaseActivity() {
                     sourceLang = sourceLang,
                 )
                 val dictPaths = eu.kanade.tachiyomi.ui.dictionary.getDictionaryPaths(this@ReaderActivity, profile)
-                cachedActiveProfile = profile
-                cachedTermPaths = dictPaths
-                cachedTermPathsRevision = dictPaths.revision
+                lookupCoordinator.seed(profile, dictPaths)
                 dictionaryRepository.warmUp(dictPaths, profile.id)
             }
         }
@@ -1316,20 +1272,18 @@ class ReaderActivity : BaseActivity() {
         }
 
         // Chimahon: Redirect volume keys to the OCR popup if it's active
-        if (ocrPopupVisible) {
-            ocrPopupState?.let {
-                if (event.action == KeyEvent.ACTION_DOWN &&
-                    Injekt.get<DictionaryPreferences>().volumeKeyNavigation().get()
-                ) {
-                    when (event.keyCode) {
-                        KeyEvent.KEYCODE_VOLUME_UP -> {
-                            ocrNativeNavigate?.invoke(-1)
-                            return true
-                        }
-                        KeyEvent.KEYCODE_VOLUME_DOWN -> {
-                            ocrNativeNavigate?.invoke(1)
-                            return true
-                        }
+        if (ocrPopupVisible || ocrPopupActive) {
+            if (event.action == KeyEvent.ACTION_DOWN &&
+                Injekt.get<DictionaryPreferences>().volumeKeyNavigation().get()
+            ) {
+                when (event.keyCode) {
+                    KeyEvent.KEYCODE_VOLUME_UP -> {
+                        ocrNativeNavigate?.invoke(-1)
+                        return true
+                    }
+                    KeyEvent.KEYCODE_VOLUME_DOWN -> {
+                        ocrNativeNavigate?.invoke(1)
+                        return true
                     }
                 }
             }
@@ -2415,7 +2369,7 @@ class ReaderActivity : BaseActivity() {
                 file,
             )
 
-            val preset = (cachedActiveProfile ?: Injekt.get<DictionaryPreferences>().profileStore.getActiveProfile())
+            val preset = (lookupCoordinator.cachedProfile ?: Injekt.get<DictionaryPreferences>().profileStore.getActiveProfile())
                 .let { CropPresets.aspectByKey(it.ankiCropPreset) }
             val cropOptions = com.canhub.cropper.CropImageOptions().apply {
                 cropShape = com.canhub.cropper.CropImageView.CropShape.RECTANGLE
@@ -2493,7 +2447,7 @@ class ReaderActivity : BaseActivity() {
 
             val prefs = Injekt.get<DictionaryPreferences>()
             // Use the already-resolved profile for this manga/source, not the raw global one.
-            val activeProfile = cachedActiveProfile ?: prefs.profileStore.getActiveProfile()
+            val activeProfile = lookupCoordinator.cachedProfile ?: prefs.profileStore.getActiveProfile()
             val fieldMapJson = activeProfile.ankiFieldMap
             logcat(LogPriority.DEBUG) { "Field map JSON (Profile: ${activeProfile.name}): $fieldMapJson" }
 
@@ -2548,30 +2502,101 @@ class ReaderActivity : BaseActivity() {
     // ==================== Dictionary Popup State ====================
     private val dictionaryRepository: chimahon.DictionaryRepository by injectLazy()
 
-    private var cachedActiveProfile: chimahon.anki.AnkiProfile? = null
-    private var cachedTermPaths: chimahon.DictionaryPaths? = null
-    private var cachedTermPathsRevision: Long = 0L
+    private val lookupCoordinator by lazy {
+        eu.kanade.tachiyomi.ui.reader.viewer.ReaderLookupCoordinator(
+            context = this,
+            scope = lifecycleScope,
+            repository = dictionaryRepository,
+            resolveProfile = {
+                val prefs = Injekt.get<eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences>()
+                val manga = viewModel.manga
+                val sourceId = manga?.source ?: 0L
+                val sourceLang = if (sourceId != 0L) sourceManager.getOrStub(sourceId).lang else ""
+                prefs.profileResolver.resolve(
+                    mangaId = manga?.id ?: 0L,
+                    sourceId = sourceId,
+                    sourceLang = sourceLang,
+                )
+            },
+        )
+    }
 
-    private fun getOrRefreshLookupPaths(): Pair<chimahon.anki.AnkiProfile, chimahon.DictionaryPaths> {
-        val prefs = Injekt.get<eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences>()
-        val profile = cachedActiveProfile ?: run {
-            val manga = viewModel.manga
-            val sourceId = manga?.source ?: 0L
-            val sourceLang = if (sourceId != 0L) sourceManager.getOrStub(sourceId).lang else ""
-            prefs.profileResolver.resolve(
-                mangaId = manga?.id ?: 0L,
-                sourceId = sourceId,
-                sourceLang = sourceLang,
-            ).also { cachedActiveProfile = it }
+    private fun handleShowOcrPopup(
+        lookupString: String,
+        fullText: String,
+        charOffset: Int,
+        anchorX: Float,
+        anchorY: Float,
+        anchorWidth: Float,
+        anchorHeight: Float,
+        isVertical: Boolean,
+        sourcePage: ReaderPage?,
+        refineAnchor: (Int) -> android.graphics.RectF?,
+    ) {
+        val useDirectFastPath = lookupCoordinator.planBridge.isDirectReady()
+        val stateCommitted = java.util.concurrent.atomic.AtomicBoolean(false)
+        var startedRef: eu.kanade.tachiyomi.ui.reader.viewer.ReaderLookupCoordinator.StartedLookup? = null
+        fun commitComposePopup() {
+            val s = startedRef ?: return
+            if (lookupCoordinator.currentGeneration != s.generation) return
+            if (!stateCommitted.compareAndSet(false, true)) return
+            publishOcrPopup(
+                s.profilingId,
+                lookupString,
+                fullText,
+                charOffset,
+                anchorX,
+                anchorY,
+                anchorWidth,
+                anchorHeight,
+                isVertical,
+                sourcePage,
+                s.profile,
+                s.deferred,
+            )
         }
-        val dirRevision = java.io.File(getExternalFilesDir(null), "dictionaries").lastModified()
-        val paths = cachedTermPaths?.takeIf { cachedTermPathsRevision == dirRevision }
-            ?: eu.kanade.tachiyomi.ui.dictionary.getDictionaryPaths(this, profile)
-                .also {
-                    cachedTermPaths = it
-                    cachedTermPathsRevision = dirRevision
+        val started = lookupCoordinator.startLookup(
+            lookupString = lookupString,
+            sentence = fullText,
+            sentenceOffset = charOffset,
+            anchorX = anchorX,
+            anchorY = anchorY,
+            anchorWidth = anchorWidth,
+            anchorHeight = anchorHeight,
+            isVertical = isVertical,
+        ) { generation, result ->
+            val firstMatched = result?.results?.firstOrNull()?.matched
+            if (firstMatched == null) {
+                if (useDirectFastPath) {
+                    withContext(Dispatchers.Main) {
+                        if (lookupCoordinator.currentGeneration == generation) {
+                            commitComposePopup()
+                        }
+                    }
                 }
-        return profile to paths
+                return@startLookup
+            }
+            val charCount = firstMatched.codePointCount(0, firstMatched.length)
+            withContext(Dispatchers.Main) {
+                if (lookupCoordinator.currentGeneration != generation) return@withContext
+                chimahon.diagnostics.LookupProfiler.mark(result.profilingId, "host.anchor.start")
+                val rect = refineAnchor(charCount) ?: return@withContext
+                if (lookupCoordinator.planBridge.overlapsDisplayedPopup(rect.left, rect.top, rect.width(), rect.height())) {
+                    ocrPopupState = ocrPopupState?.copy(
+                        anchorX = rect.left,
+                        anchorY = rect.top,
+                        anchorWidth = rect.width(),
+                        anchorHeight = rect.height(),
+                    )
+                }
+            }
+        }
+        startedRef = started
+        ocrPopupActive = true
+        ocrPopupBackCallback.isEnabled = true
+        if (!useDirectFastPath) {
+            commitComposePopup()
+        }
     }
 
     /** Publishes the OCR popup on the main thread, optionally carrying a lookup already in flight. */
@@ -2609,32 +2634,5 @@ class ReaderActivity : BaseActivity() {
         )
         ocrSelectionPanelState = null
         ocrPopupVisible = true
-    }
-
-    /**
-     * Start the lookup before the popup is published.
-     *
-     * The popup's first composition is several hundred ms of cold Compose work, and the lookup
-     * used to run only after it finished, so the two serialized. Starting the query here makes
-     * them overlap; the popup consumes this deferred directly instead of repeating the query.
-     *
-     * The query is passed untrimmed, matching what the popup looks up, so the two agree exactly.
-     */
-    private fun preDeferLookup(
-        lookupString: String,
-    ): Triple<chimahon.anki.AnkiProfile, kotlinx.coroutines.Deferred<chimahon.DictionaryRepository.LookupResult2>, Long> {
-        eu.kanade.tachiyomi.ui.dictionary.LookupProfilingAndroid.install(this)
-        val profilingId = chimahon.diagnostics.LookupProfiler.start(lookupString)
-        val (profile, termPaths) = chimahon.diagnostics.LookupProfiler.section(profilingId, "host.paths") { getOrRefreshLookupPaths() }
-        chimahon.diagnostics.LookupProfiler.mark(profilingId, "repo.queued")
-        val deferred = lifecycleScope.async(Dispatchers.Default) {
-            dictionaryRepository.lookupWithSearchResolution(
-                lookupString,
-                termPaths,
-                profile,
-                profilingId = profilingId,
-            )
-        }
-        return Triple(profile, deferred, profilingId)
     }
 }

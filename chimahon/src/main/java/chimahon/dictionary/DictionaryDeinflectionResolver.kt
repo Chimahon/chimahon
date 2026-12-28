@@ -33,11 +33,14 @@ private fun normalizeTarget(text: String): String = text.replace("\u0301", "").l
  * direct nested array element (e.g. Yomitan v3 deinflection tuples `["formOf", ["rule"]]`).
  */
 internal fun hasTopLevelArrayElement(json: String): Boolean {
-    var i = 0
     val len = json.length
+    if (len < 4) return false
+    var i = 0
     while (i < len && json[i].isWhitespace()) i++
     if (i >= len || json[i] != '[') return false
     i++
+    // Fast SIMD-backed scan: a nested array element requires at least one more '['.
+    if (json.indexOf('[', i) < 0) return false
 
     var depth = 0
     var inString = false

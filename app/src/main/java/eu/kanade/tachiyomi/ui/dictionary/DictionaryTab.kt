@@ -48,11 +48,9 @@ import cafe.adriel.voyager.navigator.currentOrThrow
 import cafe.adriel.voyager.navigator.tab.TabOptions
 import chimahon.DictionaryRepository
 import chimahon.DictionaryStyle
-import eu.kanade.tachiyomi.ui.dictionary.compose.DictionaryCardPreparation
 import eu.kanade.tachiyomi.ui.dictionary.compose.DictionaryEntryCompose
 import eu.kanade.tachiyomi.ui.dictionary.compose.DictionaryPlanSlot
 import eu.kanade.tachiyomi.ui.dictionary.compose.GlossTab
-import eu.kanade.tachiyomi.ui.dictionary.compose.prepareDictionaryCards
 import chimahon.LookupResult
 import chimahon.anki.AnkiCardCreator
 import chimahon.anki.AnkiDroidBridge
@@ -94,7 +92,6 @@ private data class TabLookupFrame(
     val existingExpressions: Set<String>,
     val existingCardIds: Map<String, Long>,
     val entryJsons: List<String>? = null,
-    val cardPreparation: DictionaryCardPreparation? = null,
     val planSlot: DictionaryPlanSlot? = null,
 )
 
@@ -279,18 +276,13 @@ data object DictionaryTab : Tab {
         // ── Lookup history stack ──────────────────────────────────────────────
         val lookupStack = remember { mutableStateListOf<TabLookupFrame>() }
         var activeTabIndex by remember { mutableIntStateOf(0) }
-        val historyScrollStates = remember { mutableMapOf<String, androidx.compose.foundation.lazy.LazyListState>() }
         val historyCardStates = remember { mutableMapOf<String, MutableMap<Int, eu.kanade.tachiyomi.ui.dictionary.compose.NativeCardUiState>>() }
         androidx.compose.runtime.SideEffect {
             val activeIds = lookupStack.map { it.id }.toSet()
-            historyScrollStates.keys.retainAll(activeIds)
             historyCardStates.keys.retainAll(activeIds)
         }
 
         val currentFrame: TabLookupFrame? = lookupStack.getOrNull(activeTabIndex)
-        val historyScrollState = currentFrame?.id?.let { id ->
-            historyScrollStates.getOrPut(id) { androidx.compose.foundation.lazy.LazyListState() }
-        }
         val historyCardStatesForFrame = currentFrame?.id?.let { id ->
             historyCardStates.getOrPut(id) { mutableMapOf() }
         }
@@ -306,10 +298,7 @@ data object DictionaryTab : Tab {
         }
 
         fun clearLookupStack() {
-            lookupStack.forEach {
-                it.cardPreparation?.cancel()
-                it.planSlot?.cancel()
-            }
+            lookupStack.forEach { it.planSlot?.cancel() }
             lookupStack.clear()
             activeTabIndex = 0
         }
@@ -358,20 +347,6 @@ data object DictionaryTab : Tab {
                         activeProfile = activeProfile,
                         repository = repository,
                     )
-                    val cardPrep = if (lookupResult.results.isNotEmpty() && lookupResult.session != 0L) {
-                        scope.prepareDictionaryCards(
-                            results = lookupResult.results,
-                            session = lookupResult.session,
-                            groupTerms = groupTerms,
-                            dictionaryOrder = activeProfile.dictionaryOrder,
-                            profilingId = lookupResult.profilingId,
-                            resolveTitle = { name -> getDictionaryTitle(context, name) },
-                            resolveSourceTitle = { name -> getDictionarySourceTitle(context, name) },
-                        )
-                    } else {
-                        null
-                    }
-
                     initialFrame = TabLookupFrame(
                         query = rawQuery,
                         results = lookupResult.results,
@@ -379,7 +354,6 @@ data object DictionaryTab : Tab {
                         mediaDataUris = lookupResult.mediaDataUris,
                         existingExpressions = emptySet(),
                         existingCardIds = emptyMap(),
-                        cardPreparation = cardPrep,
                         planSlot = DictionaryPlanSlot(scope),
                     )
                     lookupError = lookupResult.error
@@ -387,9 +361,7 @@ data object DictionaryTab : Tab {
 
                 // Truncate forward history, then push initial results IMMEDIATELY
                 while (lookupStack.size > activeTabIndex + 1) {
-                    val removed = lookupStack.removeAt(lookupStack.size - 1)
-                    removed.cardPreparation?.cancel()
-                    removed.planSlot?.cancel()
+                    lookupStack.removeAt(lookupStack.size - 1).planSlot?.cancel()
                 }
                 lookupStack.add(initialFrame)
                 activeTabIndex = lookupStack.size - 1
@@ -403,12 +375,30 @@ data object DictionaryTab : Tab {
                     val frameQuery = rawQuery
                     val frameResults = initialFrame.results
                     scope.launch(Dispatchers.IO) {
-                        val media = repository.loadMediaAsync(frameResults)
+                        val expandedFilter = initiallyExpandedDictionariesForMedia(frameResults, activeProfile)
+                        val initialTarget = if (expandedFilter != null) frameResults.take(3) else frameResults
+                        val media = if (expandedFilter != null && expandedFilter.isEmpty()) {
+                            emptyMap()
+                        } else {
+                            repository.loadMediaAsync(initialTarget, expandedFilter)
+                        }
                         if (media.isNotEmpty()) {
                             withContext(Dispatchers.Main) {
                                 val frame = lookupStack.getOrNull(frameIndex)
                                 if (frame?.query == frameQuery && frame.results === frameResults) {
                                     lookupStack[frameIndex] = frame.copy(mediaDataUris = media)
+                                }
+                            }
+                        }
+                        if (expandedFilter != null) {
+                            kotlinx.coroutines.delay(350L)
+                            val allMedia = repository.loadMediaAsync(frameResults)
+                            if (allMedia.size > media.size) {
+                                withContext(Dispatchers.Main) {
+                                    val frame = lookupStack.getOrNull(frameIndex)
+                                    if (frame?.query == frameQuery && frame.results === frameResults) {
+                                        lookupStack[frameIndex] = frame.copy(mediaDataUris = allMedia)
+                                    }
                                 }
                             }
                         }
@@ -459,9 +449,7 @@ data object DictionaryTab : Tab {
         val stableBack: () -> Unit = remember {
             {
                 if (activeTabIndex > 0) {
-                    val removed = lookupStack.removeAt(activeTabIndex)
-                    removed.cardPreparation?.cancel()
-                    removed.planSlot?.cancel()
+                    lookupStack.removeAt(activeTabIndex).planSlot?.cancel()
                     activeTabIndex--
                 }
             }
@@ -629,10 +617,7 @@ data object DictionaryTab : Tab {
         DisposableEffect(Unit) {
             onDispose {
                 searchJob?.cancel()
-                lookupStack.forEach {
-                    it.cardPreparation?.cancel()
-                    it.planSlot?.cancel()
-                }
+                lookupStack.forEach { it.planSlot?.cancel() }
             }
         }
 
@@ -823,6 +808,7 @@ data object DictionaryTab : Tab {
 
             if (shouldMountResults) {
                 DictionaryEntryCompose(
+                    frameKey = currentFrame?.id.orEmpty(),
                     results = results,
                     styles = styles,
                     mediaDataUris = mediaDataUris,
@@ -849,7 +835,6 @@ data object DictionaryTab : Tab {
                     // chrome remains visible.
                     recursiveNavMode = if (recursiveNavMode == "stack") "stack" else "tabs",
                     tabs = buildTabs().map { GlossTab(it.label, it.active) },
-                    historyScrollState = historyScrollState,
                     historyCardStates = historyCardStatesForFrame,
                     wordAudioEnabled = wordAudioEnabled,
                     groupPitches = groupPitches,
@@ -859,7 +844,6 @@ data object DictionaryTab : Tab {
                     paginatedScrollStep = paginatedScrollStepSize,
                     scrollBehavior = scrollBehavior,
                     showNavigationButtons = showNavigationButtons,
-                    cardPreparation = currentFrame?.cardPreparation,
                     planSlot = currentFrame?.planSlot,
                     onAnkiLookup = onAnkiLookup,
                     onRecursiveLookup = stableRecursiveLookup,
@@ -887,7 +871,7 @@ data object DictionaryTab : Tab {
         activeProfile: chimahon.anki.AnkiProfile,
         repository: DictionaryRepository,
     ): DictionaryRepository.LookupResult2 {
-        return withContext(Dispatchers.IO) {
+        return withContext(eu.kanade.tachiyomi.ui.dictionary.compose.glossaryLookupDispatcher) {
             val externalFilesDir = context.getExternalFilesDir(null)
             if (externalFilesDir == null) {
                 return@withContext DictionaryRepository.LookupResult2(

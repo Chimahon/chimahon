@@ -5,6 +5,58 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
+import java.util.ArrayDeque
+
+/**
+ * Bounded bitmap pool modeled after [chimahon.novel.ui.reader.NativeReaderView]'s
+ * `scrollBitmapPool`: reuses viewport-sized ARGB_8888 tile bitmaps across lookups and scrolls
+ * instead of allocating multi-megabyte bitmaps on every tap.
+ */
+internal object DictionaryRasterBitmapPool {
+    private const val MAX_POOLED = 6
+    private val lock = Any()
+    private val pool = ArrayDeque<Bitmap>(MAX_POOLED)
+
+    fun obtain(width: Int, height: Int): Bitmap {
+        val w = width.coerceAtLeast(1)
+        val h = height.coerceAtLeast(1)
+        val neededPixels = w.toLong() * h.toLong()
+        synchronized(lock) {
+            val it = pool.iterator()
+            while (it.hasNext()) {
+                val candidate = it.next()
+                if (candidate.isRecycled) {
+                    it.remove()
+                    continue
+                }
+                if (candidate.width >= w && candidate.height >= h) {
+                    val candPixels = candidate.width.toLong() * candidate.height.toLong()
+                    if (candPixels <= neededPixels * 2L + 262_144L) {
+                        it.remove()
+                        return candidate
+                    }
+                }
+            }
+        }
+        return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    }
+
+    fun release(bitmap: Bitmap?) {
+        if (bitmap == null || bitmap.isRecycled) return
+        // Avoid retaining oversized bitmaps in the pool.
+        if (bitmap.width.toLong() * bitmap.height.toLong() > 1_600_000L) {
+            bitmap.recycle()
+            return
+        }
+        synchronized(lock) {
+            if (pool.size < MAX_POOLED) {
+                pool.addLast(bitmap)
+                return
+            }
+        }
+        bitmap.recycle()
+    }
+}
 
 /** Immutable native-generated commands; hit testing, selection and text are native too. */
 internal class NativeCommandSurface(
@@ -109,8 +161,12 @@ internal class NativeCommandSurface(
         ) {
             return h
         }
-        val pixels = raster?.takeIf { it.width >= w && it.height >= h }
-            ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { raster = it }
+        val pixels = raster?.takeIf { !it.isRecycled && it.width >= w && it.height >= h }
+            ?: DictionaryRasterBitmapPool.obtain(w, h).also { next ->
+                val old = raster
+                raster = next
+                if (old != null && old !== next) DictionaryRasterBitmapPool.release(old)
+            }
         drawing.raster(source, scale, 0, 0, w, h, pixels, textColor)
         rasterBounds.set(0, 0, w, h)
         rasterColor = textColor
@@ -119,8 +175,10 @@ internal class NativeCommandSurface(
 
     @Synchronized
     fun clearRaster() {
+        val old = raster
         raster = null
         rasterBounds.setEmpty()
+        if (old != null) DictionaryRasterBitmapPool.release(old)
     }
 
     @Synchronized
@@ -132,13 +190,15 @@ internal class NativeCommandSurface(
             if (!canvas.getClipBounds(viewport) || !viewport.intersect(0, 0, width, height)) return
             val w = viewport.width()
             val h = viewport.height()
-            var bitmap = raster
+            var bitmap = raster?.takeUnless { it.isRecycled }
             val hit = bitmap != null && rasterColor == textColor && rasterBounds.contains(viewport)
             if (!hit) {
                 val resized = bitmap == null || bitmap.width < w || bitmap.height < h
                 if (resized) {
-                    bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                    val old = bitmap
+                    bitmap = DictionaryRasterBitmapPool.obtain(w, h)
                     raster = bitmap
+                    if (old != null && old !== bitmap) DictionaryRasterBitmapPool.release(old)
                 }
                 val pixels = checkNotNull(bitmap)
                 drawing.raster(source, scale, viewport.left, viewport.top, w, h, pixels, textColor)
