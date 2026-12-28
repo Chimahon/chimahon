@@ -4,6 +4,8 @@ import android.view.View
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.IndicationNodeFactory
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -34,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
@@ -45,6 +48,10 @@ import cafe.adriel.voyager.navigator.Navigator
 import cafe.adriel.voyager.navigator.NavigatorDisposeBehavior
 import chimahon.novel.ui.reader.NovelReaderActivity
 import desktop.anime.DesktopAnimeScreen
+import desktop.input.DesktopFocusIndication
+import desktop.input.DesktopHorizontalWheelBridge
+import desktop.input.LocalKeyboardNavigationActive
+import desktop.input.desktopRootInput
 import desktop.manga.DesktopMangaScreen
 import desktop.novel.DesktopNovelDetailScreen
 import desktop.oauth.DesktopOAuthLoopback
@@ -130,7 +137,17 @@ fun main(args: Array<String>) {
             title = "Chimahon Desktop",
             state = windowState,
         ) {
-            BoxWithConstraints(Modifier.fillMaxSize()) {
+            DisposableEffect(window) {
+                val wheelBridge = DesktopHorizontalWheelBridge.install(window)
+                onDispose { wheelBridge.close() }
+            }
+            val keyboardNavActive = remember { mutableStateOf(false) }
+            val focusManager = LocalFocusManager.current
+            BoxWithConstraints(
+                Modifier
+                    .fillMaxSize()
+                    .desktopRootInput(keyboardNavActive, focusManager),
+            ) {
             val uiPreferences = remember { Injekt.get<UiPreferences>() }
             val themeMode by uiPreferences.themeMode().collectAsState()
             @OptIn(InternalComposeUiApi::class)
@@ -186,16 +203,28 @@ fun main(args: Array<String>) {
                 ) {
                     val appTheme by uiPreferences.appTheme().collectAsState()
                     val isAmoled by uiPreferences.themeDarkAmoled().collectAsState()
-                    val customColor by uiPreferences.colorTheme().collectAsState()
-                    val customStyle by uiPreferences.customThemeStyle().collectAsState()
                     @OptIn(InternalComposeUiApi::class)
                     CompositionLocalProvider(LocalSystemTheme provides resolvedSystemTheme) {
-                    key(themeMode, appTheme, isAmoled, customColor, customStyle) {
                         TachiyomiTheme(appTheme = appTheme, amoled = isAmoled) {
+                        val baseIndication = LocalIndication.current
+                        val focusRingColor = MaterialTheme.colorScheme.primary
+                        val desktopIndication = remember(baseIndication, focusRingColor) {
+                            if (baseIndication is IndicationNodeFactory) {
+                                DesktopFocusIndication(
+                                    delegate = baseIndication,
+                                    focusRingColor = focusRingColor,
+                                    isKeyboardNavActive = { keyboardNavActive.value },
+                                )
+                            } else {
+                                baseIndication
+                            }
+                        }
                         // Same defaults as upstream setComposeContent().
                         CompositionLocalProvider(
                             LocalTextStyle provides MaterialTheme.typography.bodySmall,
                             LocalContentColor provides MaterialTheme.colorScheme.onBackground,
+                            LocalIndication provides desktopIndication,
+                            LocalKeyboardNavigationActive provides keyboardNavActive.value,
                         ) {
                         DisposableEffect(Unit) {
                             desktop.input.DesktopKeyRouting.install()
@@ -231,6 +260,9 @@ fun main(args: Array<String>) {
                                 disposeSteps = true,
                             ),
                         ) { navigator ->
+                            androidx.activity.compose.BackHandler(enabled = navigator.canPop) {
+                                navigator.pop()
+                            }
                             var youtubeVideoUrl by remember { mutableStateOf<String?>(null) }
                             // Upstream code opens readers via ReaderActivity/NovelReaderActivity
                             // + startActivity; push a Voyager screen so exit pops back cleanly.
@@ -359,7 +391,6 @@ fun main(args: Array<String>) {
                         }
                         }
                         }
-                    }
                     }
                 }
             }
