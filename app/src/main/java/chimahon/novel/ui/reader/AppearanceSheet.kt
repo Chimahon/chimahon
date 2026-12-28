@@ -66,6 +66,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -881,9 +882,16 @@ internal fun PreviewSliderItem(
     val isThisActive = activePreviewSlider == id
     val itemAlpha = if (isThisActive) 1f else chromeAlpha
     val pillAlpha = if (isThisActive) 1f - chromeAlpha else 0f
+    val currentOnPreviewChange by rememberUpdatedState(onPreviewChange)
 
     LaunchedEffect(isAdjusting) {
         onPreviewChange(id, isAdjusting)
+    }
+
+    DisposableEffect(id) {
+        onDispose {
+            currentOnPreviewChange(id, false)
+        }
     }
 
     val pillColor = MaterialTheme.colorScheme.surfaceContainerHigh
