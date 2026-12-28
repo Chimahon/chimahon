@@ -143,7 +143,8 @@ private data class RecursivePopupRequest(
     val anchorWidth: Float = 0f,
     val anchorHeight: Float = 0f,
     val screenAnchor: Boolean = false,
-    val deferredResult: kotlinx.coroutines.Deferred<chimahon.DictionaryRepository.LookupResult2>,
+    val deferredResult: kotlinx.coroutines.Deferred<chimahon.DictionaryRepository.LookupResult2>? = null,
+    val profile: chimahon.anki.AnkiProfile? = null,
     val entryJsons: List<String>? = null,
 )
 
@@ -993,13 +994,39 @@ fun OcrLookupPopup(
             ?: charOffset.coerceIn(0, targetSentence.length)
     }
 
+    val profileData by dictionaryPrefs.rawProfiles().collectAsState()
+    val profiles = remember(profileData) { dictionaryPrefs.profileStore.getProfiles() }
+    var recursiveProfileId by remember(visible, lookupString, activeProfile.id) {
+        mutableStateOf(activeProfile.id)
+    }
+    val recursiveProfile = profiles.firstOrNull { it.id == recursiveProfileId } ?: activeProfile
+    val showProfiles = profiles.size > 1
+
     // Callbacks forwarded from the WebView bridge
     val onRecursiveLookupImpl: (String, String?, Int?, Float?, Float?, String?) -> Unit = { word, sentence, offset, x, y, type ->
         val targetSentence = recursiveSentence(sentence)
         val targetOffset = recursiveOffset(sentence, offset)
         val dictionaryPaths = runCatching { getDictionaryPaths(context, activeProfile) }
             .getOrElse { chimahon.DictionaryPaths() }
-        if (type == "kanji" && dictionaryPaths.kanjiPaths.isNotEmpty()) {
+        if (recursiveProfile.id != activeProfile.id) {
+            // Different dictionaries require their own native session. Let the child do the
+            // lookup on its worker, including for character taps in another language.
+            val query = cleanRecursivePopupQuery(word, recursiveProfile.languageCode)
+            if (query.isNotBlank()) {
+                val anchor = nativeRecursiveSelection.resolve(1)
+                childPopupRequest = RecursivePopupRequest(
+                    query = query,
+                    profile = recursiveProfile,
+                    sentence = targetSentence,
+                    sentenceOffset = targetOffset,
+                    tapX = anchor?.left ?: x?.let { it * density.density },
+                    tapY = anchor?.top ?: y?.let { it * density.density },
+                    anchorWidth = anchor?.width() ?: 0f,
+                    anchorHeight = anchor?.height() ?: 0f,
+                    screenAnchor = anchor != null || x != null || y != null,
+                )
+            }
+        } else if (type == "kanji" && dictionaryPaths.kanjiPaths.isNotEmpty()) {
             val kanjiResult = runCatching {
                 repository.queryKanji(word)
             }.getOrNull()
@@ -1419,8 +1446,31 @@ fun OcrLookupPopup(
             shadowElevation = if (eInkMode) 0.dp else 6.dp,
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
+                if (showProfiles) {
+                    var expanded by remember { mutableStateOf(false) }
+                    Box {
+                        TextButton(
+                            onClick = { expanded = true },
+                            modifier = Modifier.height(36.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp),
+                        ) {
+                            Text("Look up in · ${recursiveProfile.name} ▾", maxLines = 1)
+                        }
+                        androidx.compose.material3.DropdownMenu(expanded, { expanded = false }) {
+                            profiles.forEach { profile ->
+                                androidx.compose.material3.DropdownMenuItem(
+                                    text = { Text("${profile.name} (${profile.languageCode})") },
+                                    onClick = {
+                                        recursiveProfileId = profile.id
+                                        expanded = false
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
                 RecursiveLookupChrome()
-                if (recursiveNavMode == "popup" && dismissOnOutsideTap) {
+                if (dismissOnOutsideTap && (recursiveNavMode == "popup" || isRecursiveChild)) {
                     PopupCloseChrome()
                 }
                 activeSelectionController?.let { selCtrl ->
@@ -1618,10 +1668,20 @@ fun OcrLookupPopup(
 
     childPopupRequest?.let { request ->
         androidx.compose.runtime.key(request) {
-        val closeChromePx = if (dismissOnOutsideTap && recursiveNavMode == "popup") {
-            with(density) { 32.dp.toPx() }
+        val childRepository = if (request.profile == null) {
+            repository
         } else {
-            0f
+            remember {
+                DictionaryRepository(context.getExternalFilesDir(null)) { dictionaryPrefs.koreanParserMode().get() }
+            }.also { isolated ->
+                androidx.compose.runtime.DisposableEffect(isolated) {
+                    onDispose { isolated.close() }
+                }
+            }
+        }
+        val closeChromePx = with(density) {
+            (if (showProfiles) 36.dp.toPx() else 0f) +
+                (if (dismissOnOutsideTap && (recursiveNavMode == "popup" || isRecursiveChild)) 32.dp.toPx() else 0f)
         }
         val tapScreenX = (if (request.screenAnchor) 0f else layoutResult.x) + (request.tapX ?: layoutResult.widthPx / 2f)
         val tapScreenY = (if (request.screenAnchor) 0f else layoutResult.y + closeChromePx) + (request.tapY ?: layoutResult.heightPx / 2f)
@@ -1635,13 +1695,13 @@ fun OcrLookupPopup(
                 nativeRecursiveSelection.clear()
             },
             dismissOnOutsideTap = true,
-            repository = repository,
+            repository = childRepository,
             anchorX = tapScreenX,
             anchorY = tapScreenY,
             anchorWidth = request.anchorWidth,
             anchorHeight = request.anchorHeight,
             isVertical = isVertical,
-            activeProfile = activeProfile,
+            activeProfile = request.profile ?: activeProfile,
             type = type,
             mediaInfo = mediaInfo,
             screenshot = screenshot,
