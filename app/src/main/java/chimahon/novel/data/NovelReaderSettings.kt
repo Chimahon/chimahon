@@ -241,29 +241,132 @@ class NovelReaderSettings(private val context: Context, private val namespace: S
     }
 
     suspend fun importWallpapers(uris: List<Uri>): WallpaperBatchImportResult {
-        var imported = 0
+        if (uris.isEmpty()) return WallpaperBatchImportResult()
+
         var tooLarge = 0
         var invalid = 0
         var limitReached = 0
         var failed = 0
-        for (uri in uris) {
-            val result = try {
-                importWallpaper(uri)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                WallpaperImportResult.Failed
+        val importedNames = mutableListOf<String>()
+
+        try {
+            for (uri in uris) {
+                val result = try {
+                    ReaderWallpaperStore.import(context, namespace, uri)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    WallpaperImportResult.Failed
+                }
+                when (result) {
+                    is WallpaperImportResult.Success -> importedNames += result.fileName
+                    WallpaperImportResult.TooLarge -> tooLarge++
+                    WallpaperImportResult.InvalidImage -> invalid++
+                    WallpaperImportResult.LimitReached -> limitReached++
+                    WallpaperImportResult.Failed -> failed++
+                }
             }
-            when (result) {
-                is WallpaperImportResult.Success -> imported++
-                WallpaperImportResult.TooLarge -> tooLarge++
-                WallpaperImportResult.InvalidImage -> invalid++
-                WallpaperImportResult.LimitReached -> limitReached++
-                WallpaperImportResult.Failed -> failed++
+        } catch (e: CancellationException) {
+            // Copies completed before cancellation have not been persisted yet.
+            withContext(NonCancellable) {
+                importedNames.forEach { ReaderWallpaperStore.delete(context, it) }
+            }
+            throw e
+        }
+
+        if (importedNames.isEmpty()) {
+            return WallpaperBatchImportResult(
+                tooLargeCount = tooLarge,
+                invalidCount = invalid,
+                limitReachedCount = limitReached,
+                failureCount = failed,
+            )
+        }
+
+        var acceptedNames: List<String> = emptyList()
+        var rejectedCount = 0
+        var persisted = false
+        var cancellation: CancellationException? = null
+        try {
+            dataStore.edit { prefs ->
+                val existing = resolveSavedWallpaperList(prefs[keys.WALLPAPERS], prefs[keys.WALLPAPER])
+                var next = existing
+                val accepted = mutableListOf<String>()
+                var rejected = 0
+                for (fileName in importedNames) {
+                    val updated = addSavedWallpaper(next, fileName)
+                    if (updated.size == next.size) {
+                        rejected++
+                    } else {
+                        next = updated
+                        accepted += fileName
+                    }
+                }
+                prefs[keys.WALLPAPERS] = encodeWallpaperList(next)
+                if (accepted.isNotEmpty()) {
+                    prefs[keys.WALLPAPER] = accepted.last()
+                }
+                acceptedNames = accepted
+                rejectedCount = rejected
+            }
+            persisted = true
+        } catch (e: CancellationException) {
+            cancellation = e
+        } catch (_: Exception) {
+            // The edit itself may have committed before the failure surfaced;
+            // reconcile against storage below before deleting anything.
+        }
+
+        var importedCount = 0
+        withContext(NonCancellable) {
+            if (persisted) {
+                importedCount = acceptedNames.size
+                limitReached += rejectedCount
+                val persistedNames = acceptedNames.toHashSet()
+                importedNames.forEach { fileName ->
+                    if (fileName !in persistedNames) {
+                        ReaderWallpaperStore.delete(context, fileName)
+                    }
+                }
+            } else {
+                val current = runCatching { dataStore.data.first() }
+                if (current.isSuccess) {
+                    val prefs = current.getOrThrow()
+                    val saved = resolveSavedWallpaperList(
+                        prefs[keys.WALLPAPERS],
+                        prefs[keys.WALLPAPER],
+                    ).toHashSet()
+                    val committed = acceptedNames.isNotEmpty() &&
+                        acceptedNames.all { it in saved }
+                    if (committed) {
+                        importedCount = acceptedNames.size
+                        limitReached += rejectedCount
+                        val persistedNames = acceptedNames.toHashSet()
+                        importedNames.forEach { fileName ->
+                            if (fileName !in persistedNames) {
+                                ReaderWallpaperStore.delete(context, fileName)
+                            }
+                        }
+                    } else if (acceptedNames.isEmpty() && rejectedCount == importedNames.size) {
+                        // Every new copy hit the saved-wallpaper limit.
+                        limitReached += rejectedCount
+                        importedNames.forEach { ReaderWallpaperStore.delete(context, it) }
+                    } else {
+                        // The edit did not commit; none of the new copies are referenced.
+                        failed += importedNames.size
+                        importedNames.forEach { ReaderWallpaperStore.delete(context, it) }
+                    }
+                } else {
+                    // Cannot tell whether the edit committed; leave files in place
+                    // rather than risk deleting a saved wallpaper.
+                    failed += importedNames.size
+                }
             }
         }
+
+        cancellation?.let { throw it }
         return WallpaperBatchImportResult(
-            importedCount = imported,
+            importedCount = importedCount,
             tooLargeCount = tooLarge,
             invalidCount = invalid,
             limitReachedCount = limitReached,

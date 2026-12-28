@@ -1,6 +1,5 @@
 package chimahon.novel.ui.reader
 
-import android.content.res.Configuration
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -12,6 +11,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -443,9 +443,7 @@ private fun AppearanceTab(
             )
         }
 
-        val context = LocalContext.current
-        val isSystemDark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-            Configuration.UI_MODE_NIGHT_YES
+        val isSystemDark = isSystemInDarkTheme()
         val (wallpaperThemeBackground, wallpaperThemeText) = remember(
             viewModel.theme,
             viewModel.systemLightSepia,

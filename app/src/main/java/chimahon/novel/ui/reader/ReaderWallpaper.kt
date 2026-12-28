@@ -64,6 +64,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import chimahon.novel.data.MAX_SAVED_WALLPAPERS
 import chimahon.novel.data.NovelReaderSettings
@@ -81,9 +82,8 @@ import tachiyomi.presentation.core.components.SettingsItemsPaddings
 import tachiyomi.presentation.core.i18n.stringResource
 import kotlin.math.roundToInt
 
-private const val WALLPAPER_PREVIEW_ASPECT_RATIO = 72f / 52f
-private const val WALLPAPER_SAMPLE_COLUMNS = 8
-private const val WALLPAPER_SAMPLE_ROWS = 6
+private const val WALLPAPER_SAMPLE_COLUMNS = 6
+private const val WALLPAPER_SAMPLE_ROWS = 10
 private const val WALLPAPER_SAMPLE_MAX_DIMENSION = 64
 private const val WALLPAPER_SAMPLE_CACHE_SIZE = 48
 
@@ -182,7 +182,7 @@ private object WallpaperContrastSampler {
                 BitmapFactory.decodeStream(it, null, options)
             } ?: return null
             try {
-                sampleCropGrid(bitmap)
+                sampleFullImageGrid(bitmap)
             } finally {
                 bitmap.recycle()
             }
@@ -191,30 +191,18 @@ private object WallpaperContrastSampler {
         }
     }
 
-    private fun sampleCropGrid(bitmap: Bitmap): IntArray {
+    private fun sampleFullImageGrid(bitmap: Bitmap): IntArray {
         val width = bitmap.width
         val height = bitmap.height
         if (width <= 0 || height <= 0) return IntArray(0)
-        val imageAspect = width.toFloat() / height.toFloat()
-        val cropWidth: Float
-        val cropHeight: Float
-        if (imageAspect > WALLPAPER_PREVIEW_ASPECT_RATIO) {
-            cropHeight = height.toFloat()
-            cropWidth = cropHeight * WALLPAPER_PREVIEW_ASPECT_RATIO
-        } else {
-            cropWidth = width.toFloat()
-            cropHeight = cropWidth / WALLPAPER_PREVIEW_ASPECT_RATIO
-        }
-        val left = (width - cropWidth) / 2f
-        val top = (height - cropHeight) / 2f
         val pixels = IntArray(WALLPAPER_SAMPLE_COLUMNS * WALLPAPER_SAMPLE_ROWS)
         var index = 0
         for (row in 0 until WALLPAPER_SAMPLE_ROWS) {
-            val y = (top + (row + 0.5f) * cropHeight / WALLPAPER_SAMPLE_ROWS)
+            val y = ((row + 0.5f) * height / WALLPAPER_SAMPLE_ROWS)
                 .toInt()
                 .coerceIn(0, height - 1)
             for (column in 0 until WALLPAPER_SAMPLE_COLUMNS) {
-                val x = (left + (column + 0.5f) * cropWidth / WALLPAPER_SAMPLE_COLUMNS)
+                val x = ((column + 0.5f) * width / WALLPAPER_SAMPLE_COLUMNS)
                     .toInt()
                     .coerceIn(0, width - 1)
                 pixels[index++] = bitmap.getPixel(x, y)
@@ -382,6 +370,7 @@ internal fun ReaderWallpaperControls(
                 WallpaperNoneCard(
                     label = stringResource(KMR.strings.novel_wallpaper_none),
                     themeBackgroundColor = themeBackgroundColor,
+                    themeTextColor = themeTextColor,
                     selected = activeName.isBlank(),
                     onClick = { selectWallpaper("") },
                 )
@@ -476,12 +465,14 @@ internal fun ReaderWallpaperControls(
 private fun WallpaperNoneCard(
     label: String,
     themeBackgroundColor: Int,
+    themeTextColor: Int,
     selected: Boolean,
     onClick: () -> Unit,
 ) {
     val effectiveBackground = remember(themeBackgroundColor) {
         opaqueReaderBackground(Color(themeBackgroundColor))
     }
+    val effectiveTextColor = remember(themeTextColor) { Color(themeTextColor) }
     Column(
         modifier = Modifier.width(72.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -499,7 +490,15 @@ private fun WallpaperNoneCard(
                     shape = RoundedCornerShape(12.dp),
                 )
                 .clickable(onClick = onClick),
+            contentAlignment = Alignment.Center,
         ) {
+            Text(
+                text = "Aa",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Medium,
+                color = effectiveTextColor,
+                maxLines = 1,
+            )
             if (selected) {
                 Icon(
                     imageVector = Icons.Filled.CheckCircle,
@@ -546,14 +545,17 @@ private fun WallpaperPreviewCard(
         }
     }
 
-    val ratio = sampledPixels?.let { pixels ->
-        worstCaseWallpaperContrast(
-            sampledPixels = pixels,
-            themeBackgroundColor = themeBackgroundColor,
-            themeTextColor = themeTextColor,
-            wallpaperOpacity = liveAlpha,
-        )
+    val ratio = remember(sampledPixels, themeBackgroundColor, themeTextColor, liveAlpha) {
+        sampledPixels?.let { pixels ->
+            worstCaseWallpaperContrast(
+                sampledPixels = pixels,
+                themeBackgroundColor = themeBackgroundColor,
+                themeTextColor = themeTextColor,
+                wallpaperOpacity = liveAlpha,
+            )
+        }
     }
+    val thumbnailAlpha = if (selected) liveAlpha else 1f
 
     Column(
         modifier = Modifier.width(72.dp),
@@ -586,7 +588,7 @@ private fun WallpaperPreviewCard(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .fillMaxSize()
-                        .graphicsLayer { alpha = liveAlpha },
+                        .graphicsLayer { alpha = thumbnailAlpha },
                     onError = { cardFailed = true },
                     onSuccess = { cardFailed = false },
                 )
@@ -621,30 +623,35 @@ private fun WallpaperPreviewCard(
                         .background(MaterialTheme.colorScheme.surface, CircleShape),
                 )
             }
-            ratio?.let { value ->
-                val goodContrast = value >= 4.5
-                Surface(
-                    shape = CircleShape,
-                    color = (if (goodContrast) {
-                        MaterialTheme.colorScheme.secondaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.errorContainer
-                    }).copy(alpha = 1f),
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(3.dp),
-                ) {
-                    Text(
-                        text = "%.1f:1".format(value),
-                        style = MaterialTheme.typography.labelSmall,
+            if (uri.isNotBlank() && !cardFailed) {
+                ratio?.let { value ->
+                    val goodContrast = value >= 4.5
+                    Surface(
+                        shape = CircleShape,
                         color = (if (goodContrast) {
-                            MaterialTheme.colorScheme.onSecondaryContainer
+                            MaterialTheme.colorScheme.secondaryContainer
                         } else {
-                            MaterialTheme.colorScheme.onErrorContainer
+                            MaterialTheme.colorScheme.errorContainer
                         }).copy(alpha = 1f),
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
-                        maxLines = 1,
-                    )
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(3.dp),
+                    ) {
+                        Text(
+                            text = "%.1f:1".format(value),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 9.sp,
+                                lineHeight = 10.sp,
+                            ),
+                            color = (if (goodContrast) {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onErrorContainer
+                            }).copy(alpha = 1f),
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
             DropdownMenu(
