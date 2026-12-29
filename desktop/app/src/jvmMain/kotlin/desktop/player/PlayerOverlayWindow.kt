@@ -1,7 +1,12 @@
 package desktop.player
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.InternalComposeUiApi
+import androidx.compose.ui.LocalSystemTheme
 import androidx.compose.ui.awt.ComposeDialog
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.window.DialogWindow
@@ -24,6 +29,7 @@ import javax.swing.SwingUtilities
  * sheets, side panels, dialogs, and lookup popups render seamlessly over full-GPU
  * video without airspace occlusion or CPU pixel-buffer copies.
  */
+@OptIn(InternalComposeUiApi::class)
 @Composable
 internal fun PlayerOverlayWindow(
     owner: JFrame,
@@ -31,6 +37,10 @@ internal fun PlayerOverlayWindow(
     onPreviewKeyEvent: (KeyEvent) -> Boolean = { false },
     content: @Composable () -> Unit,
 ) {
+    // DialogWindow only uses the handler it is created with.
+    val currentOnPreviewKeyEvent by rememberUpdatedState(onPreviewKeyEvent)
+    // A new window starts with the system's theme instead of the app's.
+    val systemTheme = LocalSystemTheme.current
     DialogWindow(
         create = {
             ComposeDialog(owner, Dialog.ModalityType.MODELESS).apply {
@@ -46,7 +56,7 @@ internal fun PlayerOverlayWindow(
             dialog.focusableWindowState = focusable
             dialog.coverContentOf(owner)
         },
-        onPreviewKeyEvent = onPreviewKeyEvent,
+        onPreviewKeyEvent = { currentOnPreviewKeyEvent(it) },
     ) {
         DisposableEffect(owner, window) {
             fun syncBounds() {
@@ -92,7 +102,7 @@ internal fun PlayerOverlayWindow(
                 owner.removeWindowStateListener(stateListener)
             }
         }
-        content()
+        CompositionLocalProvider(LocalSystemTheme provides systemTheme, content = content)
     }
 }
 

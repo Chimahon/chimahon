@@ -817,7 +817,8 @@ fun DesktopPlayerScreen(
         val ep = currentEpisode ?: return
         val durSec = duration.roundToLong().coerceAtLeast(0L)
         val posSec = timePos.roundToLong().coerceAtLeast(0L)
-        if (durSec <= 0L && posSec <= 0L) return
+        // Unknown until the file is loaded; before that, the position is still the previous episode's.
+        if (durSec <= 0L) return
         val seen = ep.seen || (durSec > 0L && posSec.toDouble() / durSec.toDouble() >= 0.85)
         val durMs = durSec * 1000L
         val posMs = posSec * 1000L
@@ -1929,8 +1930,10 @@ fun DesktopPlayerScreen(
             .filter { it.value.start <= timePos.toFloat() }
             .maxByOrNull { it.value.start }
     }
-    val currentChapter = currentIndexedChapter?.let {
-        Segment(name = it.value.name, start = it.value.start, color = it.value.color)
+    // Never cleared, as on Android: the label still reads it while it fades out.
+    var currentChapter by remember { mutableStateOf<Segment?>(null) }
+    currentIndexedChapter?.let {
+        currentChapter = Segment(name = it.value.name, start = it.value.start, color = it.value.color)
     }
 
     fun onSkipIntro() {
@@ -2178,6 +2181,7 @@ fun DesktopPlayerScreen(
 
     // Resolve standalone URL or anime episode URL whenever activeEpisodeId changes.
     LaunchedEffect(animeId, activeEpisodeId, standaloneUrl) {
+        if (!mpvInitialized) return@LaunchedEffect
         errorMessage = null
         loadingMessage = "Resolving stream..."
         timePos = 0.0
@@ -2463,7 +2467,8 @@ fun DesktopPlayerScreen(
     PlayerOverlayWindow(
         owner = overlayOwner,
         focusable = true,
-        onPreviewKeyEvent = ::handlePlayerKeyEvent,
+        // Not a function reference: those are equal whatever they capture, so it would never update.
+        onPreviewKeyEvent = { handlePlayerKeyEvent(it) },
     ) {
         DesktopPlayerOverlayContent(
             animeId = anime?.id,
@@ -2594,7 +2599,7 @@ fun DesktopPlayerScreen(
             onTapVideo = ::lookupSubtitleAt,
             onLookupCurrentSubtitle = ::lookupCurrentSubtitle,
             onVideoOcrClick = ::openVideoOcr,
-            onPressSkipIntroButton = ::onSkipIntro,
+            onPressSkipIntroButton = { onSkipIntro() },
             onOpenSheet = { sheet ->
                 panelShown = Panels.None
                 sheetShown = sheet
