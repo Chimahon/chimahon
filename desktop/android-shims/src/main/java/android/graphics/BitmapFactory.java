@@ -19,6 +19,7 @@ public class BitmapFactory {
         public boolean inJustDecodeBounds;
         public int inSampleSize = 1;
         public Bitmap.Config inPreferredConfig;
+        public boolean inMutable;
     }
 
     public static Bitmap decodeStream(InputStream is) {

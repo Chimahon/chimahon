@@ -46,6 +46,7 @@ public final class NativeWebViewBridge {
                     Runtime.getRuntime().addShutdownHook(new Thread(() -> {
                         try { nativeShutdown(); } catch (Throwable ignored) {}
                     }, "chimahon-webview-shutdown"));
+                    CookieManager.getInstance().exportToNative();
                 }
             } catch (Throwable t) {
                 Log.w(TAG, "Native WebView unavailable: " + t.getMessage());
@@ -123,6 +124,7 @@ public final class NativeWebViewBridge {
         if (id > 0 && AVAILABLE) nativeDestroy(id);
     }
 
+    /** Deletes the cookie if the value is null. */
     public static void setCookie(String name, String value, String domain, String path, boolean secure, boolean httpOnly) {
         if (AVAILABLE) nativeSetCookie(name, value, domain, path, secure, httpOnly);
     }
@@ -143,9 +145,9 @@ public final class NativeWebViewBridge {
         return view.dispatchNavigationStarting(url, isRedirect);
     }
 
-    public static void onNavigationCompleted(long id, String url, boolean success, int errorStatus) {
+    public static void onNavigationCompleted(long id, String url, boolean success, int errorStatus, int httpStatus) {
         WebView view = INSTANCES.get(id);
-        if (view != null) view.dispatchNavigationCompleted(url, success, errorStatus);
+        if (view != null) view.dispatchNavigationCompleted(url, success, errorStatus, httpStatus);
     }
 
     public static void onTitleChanged(long id, String title) {
@@ -207,6 +209,9 @@ public final class NativeWebViewBridge {
             String reqStr = body != null ? new String(body, StandardCharsets.UTF_8) : "";
             return packResponse(jsBridge.call(reqStr));
         }
+
+        WebResourceResponse data = view.getBaseUrlData(url);
+        if (data != null) return packResponse(data);
 
         WebViewClient client = view.getWebViewClient();
         if (client == null) return null;

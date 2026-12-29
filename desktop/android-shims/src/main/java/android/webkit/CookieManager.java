@@ -62,6 +62,25 @@ public final class CookieManager {
         putLocalCookie(url, value, false);
     }
 
+    /** Called by NativeWebViewBridge once WebView2 runs, for the cookies set before that. */
+    public void exportToNative() {
+        for (List<HttpCookie> list : cookies.values()) {
+            synchronized (list) {
+                list.forEach(CookieManager::exportToNative);
+            }
+        }
+    }
+
+    private static void exportToNative(HttpCookie cookie) {
+        NativeWebViewBridge.setCookie(
+                cookie.getName(),
+                cookie.getMaxAge() == 0 ? null : cookie.getValue(),
+                cookie.getDomain(),
+                cookie.getPath(),
+                cookie.getSecure(),
+                cookie.isHttpOnly());
+    }
+
     private boolean putLocalCookie(String url, String value, boolean pushToNative) {
         boolean ok = false;
         try {
@@ -83,13 +102,7 @@ public final class CookieManager {
                         if (cookie.getMaxAge() != 0) list.add(cookie);
                     }
                     if (pushToNative && cookie.getDomain() != null) {
-                        NativeWebViewBridge.setCookie(
-                                cookie.getName(),
-                                cookie.getValue(),
-                                cookie.getDomain(),
-                                cookie.getPath(),
-                                cookie.getSecure(),
-                                cookie.isHttpOnly());
+                        exportToNative(cookie);
                     }
                     ok = true;
                 }

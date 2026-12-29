@@ -7,7 +7,9 @@ import android.util.AttributeSet;
 import android.view.View;
 import desktopand.webkit.JavascriptBridge;
 import desktopand.webkit.NativeWebViewBridge;
+import java.io.ByteArrayInputStream;
 import java.io.File;
+import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.Map;
 
@@ -32,6 +34,8 @@ public class WebView extends View {
     private volatile String url;
     private volatile String originalUrl;
     private volatile String title = "";
+    private volatile WebResourceResponse baseUrlData;
+    private volatile String baseUrl;
     private volatile boolean canGoBackFlag;
     private volatile boolean canGoForwardFlag;
     private volatile boolean destroyed;
@@ -106,6 +110,7 @@ public class WebView extends View {
 
     public void loadUrl(String url, Map<String, String> additionalHttpHeaders) {
         if (destroyed || url == null) return;
+        this.baseUrlData = null;
         this.url = url;
         if (this.originalUrl == null) this.originalUrl = url;
         if (nativeId > 0) {
@@ -117,9 +122,29 @@ public class WebView extends View {
         if (destroyed) return;
         this.url = baseUrl;
         if (this.originalUrl == null) this.originalUrl = baseUrl;
-        if (nativeId > 0 && data != null) {
+        if (nativeId <= 0 || data == null) return;
+        if (baseUrl != null && baseUrl.startsWith("http")) {
+            this.baseUrl = withoutFragment(baseUrl);
+            this.baseUrlData = new WebResourceResponse(mimeType != null ? mimeType : "text/html", "utf-8",
+                    new ByteArrayInputStream(data.getBytes(StandardCharsets.UTF_8)));
+            NativeWebViewBridge.loadUrl(nativeId, baseUrl, null);
+        } else {
+            this.baseUrlData = null;
             NativeWebViewBridge.loadHtml(nativeId, data);
         }
+    }
+
+    /** The page passed to loadDataWithBaseURL, served once in place of its base address. */
+    public WebResourceResponse getBaseUrlData(String requestUrl) {
+        WebResourceResponse data = baseUrlData;
+        if (data == null || !withoutFragment(requestUrl).equals(baseUrl)) return null;
+        baseUrlData = null;
+        return data;
+    }
+
+    private static String withoutFragment(String url) {
+        String result = url.split("#", 2)[0];
+        return result.endsWith("/") ? result.substring(0, result.length() - 1) : result;
     }
 
     public String getUrl() { return url; }
@@ -198,31 +223,37 @@ public class WebView extends View {
         return false;
     }
 
-    public void dispatchNavigationCompleted(String navUrl, boolean success, int errorStatus) {
+    public void dispatchNavigationCompleted(String navUrl, boolean success, int errorStatus, int httpStatus) {
         if (destroyed) return;
         if (navUrl != null && !navUrl.isEmpty()) this.url = navUrl;
         WebChromeClient chrome = this.webChromeClient;
         if (chrome != null) chrome.onProgressChanged(this, 100);
         WebViewClient client = this.webViewClient;
         if (client != null) {
+            if (httpStatus >= 400) {
+                client.onReceivedHttpError(this, mainFrameRequest(this.url),
+                        new WebResourceResponse("text/html", null, httpStatus, "", Collections.emptyMap(), null));
+            }
             client.onPageFinished(this, this.url);
-            if (!success && this.url != null) {
-                final String failedUrl = this.url;
-                WebResourceRequest req = new WebResourceRequest() {
-                    @Override public Uri getUrl() { return Uri.parse(failedUrl); }
-                    @Override public boolean isForMainFrame() { return true; }
-                    @Override public boolean isRedirect() { return false; }
-                    @Override public boolean hasGesture() { return false; }
-                    @Override public String getMethod() { return "GET"; }
-                    @Override public Map<String, String> getRequestHeaders() { return Collections.emptyMap(); }
-                };
+            if (!success && httpStatus < 400 && this.url != null) {
                 WebResourceError err = new WebResourceError() {
                     @Override public int getErrorCode() { return errorStatus; }
                     @Override public CharSequence getDescription() { return "WebView error " + errorStatus; }
                 };
-                client.onReceivedError(this, req, err);
+                client.onReceivedError(this, mainFrameRequest(this.url), err);
             }
         }
+    }
+
+    private static WebResourceRequest mainFrameRequest(String url) {
+        return new WebResourceRequest() {
+            @Override public Uri getUrl() { return Uri.parse(url); }
+            @Override public boolean isForMainFrame() { return true; }
+            @Override public boolean isRedirect() { return false; }
+            @Override public boolean hasGesture() { return false; }
+            @Override public String getMethod() { return "GET"; }
+            @Override public Map<String, String> getRequestHeaders() { return Collections.emptyMap(); }
+        };
     }
 
     public void dispatchTitleChanged(String newTitle) {

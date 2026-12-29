@@ -44,6 +44,9 @@ static constexpr IID kIID_ICoreWebView2_2 = {
 static constexpr IID kIID_ICoreWebView2Settings2 = {
     0xee9a0f68, 0xf46c, 0x4e32, {0xac, 0x23, 0xef, 0x8c, 0xac, 0x22, 0x4d, 0x2a}
 };
+static constexpr IID kIID_ICoreWebView2NavigationCompletedEventArgs2 = {
+    0xfdf8b738, 0xee1e, 0x4db2, {0xa3, 0x29, 0x8d, 0x7d, 0x7b, 0x74, 0xd7, 0x92}
+};
 
 JavaVM *g_jvm = nullptr;
 jclass g_bridgeClass = nullptr;
@@ -305,6 +308,7 @@ struct WebViewInstance {
     bool visible = false;
     bool destroyed = false;
     std::vector<std::function<void()>> pendingActions;
+    std::wstring referer;
 };
 
 struct StaState {
@@ -320,6 +324,7 @@ struct StaState {
     ICoreWebView2Environment *env = nullptr;
     ICoreWebView2Environment2 *env2 = nullptr;
     ICoreWebView2CookieManager *cookieManager = nullptr;
+    std::vector<std::function<void()>> pendingCookies;
     std::queue<std::function<void()>> tasks;
     std::unordered_map<int64_t, std::shared_ptr<WebViewInstance>> instances;
 };
@@ -372,11 +377,15 @@ LRESULT CALLBACK staWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
-void syncCookiesForUrlOnSta(ICoreWebView2CookieManager *cm, const std::wstring &url) {
-    if (!cm) return;
-    cm->GetCookies(url.empty() ? nullptr : url.c_str(),
-        makeGetCookiesCompletedHandler([](HRESULT hr, ICoreWebView2CookieList *list) -> HRESULT {
-            if (FAILED(hr) || !list) return S_OK;
+void syncCookiesForUrlOnSta(ICoreWebView2CookieManager *cm, const std::wstring &url,
+                            std::function<void()> done = [] {}) {
+    if (!cm) return done();
+    HRESULT started = cm->GetCookies(url.empty() ? nullptr : url.c_str(),
+        makeGetCookiesCompletedHandler([done](HRESULT hr, ICoreWebView2CookieList *list) -> HRESULT {
+            if (FAILED(hr) || !list) {
+                done();
+                return S_OK;
+            }
             UINT count = 0;
             list->get_Count(&count);
             std::string json = "[";
@@ -427,8 +436,10 @@ void syncCookiesForUrlOnSta(ICoreWebView2CookieManager *cm, const std::wstring &
                 jni.env->DeleteLocalRef(jJson);
                 if (jni.env->ExceptionCheck()) jni.env->ExceptionClear();
             }
+            done();
             return S_OK;
         }));
+    if (FAILED(started)) done();
 }
 
 void attachEventsOnSta(const std::shared_ptr<WebViewInstance> &inst) {
@@ -469,22 +480,34 @@ void attachEventsOnSta(const std::shared_ptr<WebViewInstance> &inst) {
             args->get_IsSuccess(&ok);
             COREWEBVIEW2_WEB_ERROR_STATUS errStatus = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
             args->get_WebErrorStatus(&errStatus);
+            int httpStatus = 0;
+            ICoreWebView2NavigationCompletedEventArgs2 *args2 = nullptr;
+            if (SUCCEEDED(args->QueryInterface(kIID_ICoreWebView2NavigationCompletedEventArgs2,
+                                               reinterpret_cast<void **>(&args2))) && args2) {
+                args2->get_HttpStatusCode(&httpStatus);
+                args2->Release();
+            }
             LPWSTR uriW = nullptr;
             sender->get_Source(&uriW);
             std::wstring uriWide = takeCoTaskString(uriW);
             std::string uri = wideToUtf8(uriWide.c_str());
-            if (g_sta.cookieManager && !uriWide.empty()) {
-                syncCookiesForUrlOnSta(g_sta.cookieManager, uriWide);
-            }
-            ScopedJniEnv jni;
-            if (jni.env && g_bridgeClass && g_onNavigationCompleted) {
-                jstring jUri = jni_strings::new_string(jni.env, uri);
-                jni.env->CallStaticVoidMethod(
-                    g_bridgeClass, g_onNavigationCompleted, static_cast<jlong>(id), jUri,
-                    static_cast<jboolean>(ok != FALSE), static_cast<jint>(errStatus));
-                jni.env->DeleteLocalRef(jUri);
-                if (jni.env->ExceptionCheck()) jni.env->ExceptionClear();
-            }
+            // onPageFinished callers read the page's cookies, so import them first. Only the page's
+            // own manager returns those partitioned to its site, like Cloudflare's.
+            ICoreWebView2CookieManager *cookies = nullptr;
+            if (locked->webview2) locked->webview2->get_CookieManager(&cookies);
+            syncCookiesForUrlOnSta(cookies, uriWide, [id, uri, ok, errStatus, httpStatus] {
+                ScopedJniEnv jni;
+                if (jni.env && g_bridgeClass && g_onNavigationCompleted) {
+                    jstring jUri = jni_strings::new_string(jni.env, uri);
+                    jni.env->CallStaticVoidMethod(
+                        g_bridgeClass, g_onNavigationCompleted, static_cast<jlong>(id), jUri,
+                        static_cast<jboolean>(ok != FALSE), static_cast<jint>(errStatus),
+                        static_cast<jint>(httpStatus));
+                    jni.env->DeleteLocalRef(jUri);
+                    if (jni.env->ExceptionCheck()) jni.env->ExceptionClear();
+                }
+            });
+            if (cookies) cookies->Release();
             return S_OK;
         }), &tok);
 
@@ -567,6 +590,11 @@ void attachEventsOnSta(const std::shared_ptr<WebViewInstance> &inst) {
             std::string headersStr;
             ICoreWebView2HttpRequestHeaders *hdrs = nullptr;
             if (SUCCEEDED(req->get_Headers(&hdrs)) && hdrs) {
+                // NavigateWithWebResourceRequest drops the Referer.
+                if (!locked->referer.empty()) {
+                    hdrs->SetHeader(L"Referer", locked->referer.c_str());
+                    locked->referer.clear();
+                }
                 ICoreWebView2HttpHeadersCollectionIterator *it = nullptr;
                 if (SUCCEEDED(hdrs->GetIterator(&it)) && it) {
                     BOOL hasCurrent = FALSE;
@@ -803,7 +831,7 @@ JNIEXPORT jboolean JNICALL Java_desktopand_webkit_NativeWebViewBridge_nativeInit
     if (!g_bridgeClass) {
         g_bridgeClass = static_cast<jclass>(env->NewGlobalRef(cls));
         g_onNavigationStarting = env->GetStaticMethodID(g_bridgeClass, "onNavigationStarting", "(JLjava/lang/String;Z)Z");
-        g_onNavigationCompleted = env->GetStaticMethodID(g_bridgeClass, "onNavigationCompleted", "(JLjava/lang/String;ZI)V");
+        g_onNavigationCompleted = env->GetStaticMethodID(g_bridgeClass, "onNavigationCompleted", "(JLjava/lang/String;ZII)V");
         g_onTitleChanged = env->GetStaticMethodID(g_bridgeClass, "onTitleChanged", "(JLjava/lang/String;)V");
         g_onUrlChanged = env->GetStaticMethodID(g_bridgeClass, "onUrlChanged", "(JLjava/lang/String;)V");
         g_onHistoryChanged = env->GetStaticMethodID(g_bridgeClass, "onHistoryChanged", "(JZZ)V");
@@ -848,6 +876,8 @@ JNIEXPORT jboolean JNICALL Java_desktopand_webkit_NativeWebViewBridge_nativeCrea
                     inst->webview->QueryInterface(kIID_ICoreWebView2_2, reinterpret_cast<void **>(&inst->webview2));
                     if (inst->webview2 && !g_sta.cookieManager) {
                         inst->webview2->get_CookieManager(&g_sta.cookieManager);
+                        for (auto &cookie : g_sta.pendingCookies) cookie();
+                        g_sta.pendingCookies.clear();
                     }
                     attachEventsOnSta(inst);
                 }
@@ -909,7 +939,12 @@ JNIEXPORT void JNICALL Java_desktopand_webkit_NativeWebViewBridge_nativeLoadUrl(
     JNIEnv *env, jclass, jlong id, jstring jUrl, jstring jHeaders) {
     std::wstring urlW = jUrl ? utf8ToWide(jni_strings::to_utf8(env, jUrl)) : L"";
     std::wstring hdrsW = jHeaders ? utf8ToWide(jni_strings::to_utf8(env, jHeaders)) : L"";
-    withWebView(id, [urlW = std::move(urlW), hdrsW = std::move(hdrsW)](const auto &inst) {
+    std::wstring refererW;
+    for (size_t start = 0, end; (end = hdrsW.find(L"\r\n", start)) != std::wstring::npos; start = end + 2) {
+        if (_wcsnicmp(hdrsW.c_str() + start, L"referer: ", 9) == 0) refererW = hdrsW.substr(start + 9, end - start - 9);
+    }
+    withWebView(id, [urlW = std::move(urlW), hdrsW = std::move(hdrsW), refererW = std::move(refererW)](const auto &inst) {
+        inst->referer = refererW;
         if (!hdrsW.empty() && g_sta.env2 && inst->webview2) {
             ICoreWebView2WebResourceRequest *req = nullptr;
             if (SUCCEEDED(g_sta.env2->CreateWebResourceRequest(urlW.c_str(), L"GET", nullptr, hdrsW.c_str(), &req)) && req) {
@@ -950,6 +985,8 @@ JNIEXPORT void JNICALL Java_desktopand_webkit_NativeWebViewBridge_nativeAddDocum
     JNIEnv *env, jclass, jlong id, jstring jScript) {
     std::wstring scriptW = jScript ? utf8ToWide(jni_strings::to_utf8(env, jScript)) : L"";
     withWebView(id, [scriptW = std::move(scriptW)](const auto &inst) {
+        // The interfaces are called through requests that a page's CSP would block.
+        inst->webview->CallDevToolsProtocolMethod(L"Page.setBypassCSP", L"{\"enabled\":true}", nullptr);
         inst->webview->AddScriptToExecuteOnDocumentCreated(scriptW.c_str(), nullptr);
         inst->webview->ExecuteScript(scriptW.c_str(), nullptr);
     });
@@ -1016,15 +1053,20 @@ JNIEXPORT void JNICALL Java_desktopand_webkit_NativeWebViewBridge_nativeSetCooki
     std::wstring valW = jValue ? utf8ToWide(jni_strings::to_utf8(env, jValue)) : L"";
     std::wstring domW = jDomain ? utf8ToWide(jni_strings::to_utf8(env, jDomain)) : L"";
     std::wstring pathW = jPath ? utf8ToWide(jni_strings::to_utf8(env, jPath)) : L"/";
-    postToSta([nameW, valW, domW, pathW, isSecure, isHttpOnly]() {
-        if (!g_sta.cookieManager) return;
+    bool remove = !jValue;
+    auto setCookie = [nameW, valW, domW, pathW, isSecure, isHttpOnly, remove]() {
         ICoreWebView2Cookie *cookie = nullptr;
         if (SUCCEEDED(g_sta.cookieManager->CreateCookie(nameW.c_str(), valW.c_str(), domW.c_str(), pathW.c_str(), &cookie)) && cookie) {
             cookie->put_IsSecure(isSecure ? TRUE : FALSE);
             cookie->put_IsHttpOnly(isHttpOnly ? TRUE : FALSE);
-            g_sta.cookieManager->AddOrUpdateCookie(cookie);
+            if (remove) g_sta.cookieManager->DeleteCookie(cookie);
+            else g_sta.cookieManager->AddOrUpdateCookie(cookie);
             cookie->Release();
         }
+    };
+    postToSta([setCookie]() {
+        if (g_sta.cookieManager) setCookie();
+        else g_sta.pendingCookies.push_back(setCookie);
     });
 }
 
@@ -1038,6 +1080,7 @@ JNIEXPORT void JNICALL Java_desktopand_webkit_NativeWebViewBridge_nativeSyncCook
 
 JNIEXPORT void JNICALL Java_desktopand_webkit_NativeWebViewBridge_nativeRemoveAllCookies(JNIEnv *, jclass) {
     postToSta([]() {
+        g_sta.pendingCookies.clear();
         if (g_sta.cookieManager) g_sta.cookieManager->DeleteAllCookies();
     });
 }
