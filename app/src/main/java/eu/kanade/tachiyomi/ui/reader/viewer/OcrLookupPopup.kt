@@ -142,6 +142,7 @@ private class DirectPopupSession {
     var frame: LookupFrame? = null
     var profile: chimahon.anki.AnkiProfile? = null
     var screenshot: Bitmap? = null
+    var mediaRequest: AnkiMediaRequest? = null
     var pendingAnki: Set<String> = emptySet()
     var ankiJob: kotlinx.coroutines.Job? = null
     var mediaJob: kotlinx.coroutines.Job? = null
@@ -159,6 +160,7 @@ private class DirectPopupSession {
         frame = null
         profile = null
         screenshot = null
+        mediaRequest = null
         pendingAnki = emptySet()
     }
 }
@@ -722,6 +724,8 @@ fun OcrLookupPopup(
         val miningFrame = sessionFrame ?: currentFrame
         val miningResults = miningFrame?.results ?: results
         val miningStyles = miningFrame?.styles ?: styles
+        // Capture the current lookup before export can outlive the popup.
+        val miningMedia = if (directSession.profile != null) directSession.mediaRequest else mediaRequest
         val miningProfile = directSession.profile ?: activeProfile
         if (!miningProfile.ankiEnabled) return
         val result = miningResults.getOrNull(index) ?: return
@@ -821,7 +825,7 @@ fun OcrLookupPopup(
             miningScope.launch {
                 try {
                     val coverBytes = if (effCoverMapped) onRequestCover?.invoke() else null
-                    val sentenceAudioBytes = if (effSentenceAudioMapped && mediaRequest == null) {
+                    val sentenceAudioBytes = if (effSentenceAudioMapped && miningMedia == null) {
                         onRequestSentenceAudio?.invoke()
                     } else {
                         null
@@ -851,7 +855,7 @@ fun OcrLookupPopup(
                         syncOnCreate = effSyncOnCreate,
                         profileId = miningProfile.id,
                         titleId = titleId,
-                        mediaRequest = mediaRequest,
+                        mediaRequest = miningMedia,
                         dictionaryOrder = miningProfile.dictionaryOrder,
                         dictionaryCategories = miningProfile.dictionaryCategoryMap(),
                         fieldOverwriteModes = miningProfile.ankiFieldOverwriteModeMap(),
@@ -913,7 +917,7 @@ fun OcrLookupPopup(
                         encoding?.bytes
                     }
                     val coverBytes = if (effCoverMapped) onRequestCover?.invoke() else null
-                    val sentenceAudioBytes = if (effSentenceAudioMapped && mediaRequest == null) {
+                    val sentenceAudioBytes = if (effSentenceAudioMapped && miningMedia == null) {
                         onRequestSentenceAudio?.invoke()
                     } else {
                         null
@@ -944,7 +948,7 @@ fun OcrLookupPopup(
                         syncOnCreate = effSyncOnCreate,
                         profileId = miningProfile.id,
                         titleId = titleId,
-                        mediaRequest = mediaRequest,
+                        mediaRequest = miningMedia,
                         dictionaryOrder = miningProfile.dictionaryOrder,
                         dictionaryCategories = miningProfile.dictionaryCategoryMap(),
                         fieldOverwriteModes = miningProfile.ankiFieldOverwriteModeMap(),
@@ -1109,6 +1113,7 @@ fun OcrLookupPopup(
                     directSession.pendingAnki = emptySet()
                     directSession.profile = payload.profile
                     directSession.screenshot = payload.screenshot
+                    directSession.mediaRequest = payload.mediaRequest
                     directSession.frame = LookupFrame(
                         id = frameId,
                         query = payload.query,
@@ -1938,7 +1943,7 @@ fun OcrLookupPopup(
             onRequestScreenshot = onRequestScreenshot,
             onRequestCover = onRequestCover,
             onRequestSentenceAudio = onRequestSentenceAudio,
-            mediaRequest = mediaRequest,
+            mediaRequest = if (directSession.profile != null) directSession.mediaRequest else mediaRequest,
             onAnkiMediaWarnings = onAnkiMediaWarnings,
             onCropTriggered = onCropTriggered,
             usePopup = usePopup,

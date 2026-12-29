@@ -29,8 +29,7 @@ data class EpubBook(
             }
         }
 
-    val linearSpineItems: List<SpineItem>
-        get() = spine.items.filter { it.linear }
+    val linearSpineItems: List<SpineItem> by lazy { spine.items.filter { it.linear } }
 
     fun getChapterHref(index: Int): String? {
         val spineItem = linearSpineItems.getOrNull(index) ?: return null

@@ -134,9 +134,24 @@ class AnkiCardCreatorSentenceAudioTest {
         assertEquals(1, bridge.updateNoteCalls)
     }
 
+    @Test
+    fun `novel lookup stores the matched clip and still exports when there is no matching cue`() = runTest {
+        val bridge = FakeBridge(listOf(emptyList()))
+        AnkiCardCreator.bridgeFactory = { bridge }
+        AnkiCardCreator.fieldMapParser = { mapOf("Audio" to "{sentence-audio}") }
+        val clip = AnkiSentenceAudioSource.fromBytes(byteArrayOf(3, 2, 1), "m4a")
+        val matched = AnkiMediaRequest { AnkiSentenceAudioPreparation.Ready(clip) }
+        assertEquals(AnkiResult.Success(7), addCard(mediaRequest = matched))
+        assertEquals(clip, bridge.storedSentenceAudio.single())
+        assertEquals(AnkiResult.Success(7), addCard(mediaRequest = AnkiMediaRequest { null }))
+        assertEquals(1, bridge.storedSentenceAudio.size)
+        assertEquals(2, bridge.addNoteCalls)
+    }
+
     private suspend fun addCard(
         screenshotBytes: ByteArray? = null,
         sentenceAudioBytes: ByteArray? = null,
+        mediaRequest: AnkiMediaRequest? = null,
         dupCheck: Boolean = false,
         dupAction: String = "prevent",
     ): AnkiResult = AnkiCardCreator.addToAnki(
@@ -151,6 +166,7 @@ class AnkiCardCreatorSentenceAudioTest {
         dupAction = dupAction,
         screenshotBytes = screenshotBytes,
         sentenceAudioBytes = sentenceAudioBytes,
+        mediaRequest = mediaRequest,
     )
 
     private fun lookupResult(): LookupResult = LookupResult(

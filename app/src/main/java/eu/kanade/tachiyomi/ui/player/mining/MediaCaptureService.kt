@@ -34,7 +34,7 @@ internal class MediaCaptureService(
     private val getSource: () -> AnimeSource?,
     private val getTimeSeconds: () -> Double,
     private val getOcrPaddingSeconds: () -> Double,
-    private val getSubtitleAudioPaddingMillis: () -> Pair<Int, Int>,
+    private val subtitlePreferences: SubtitlePreferences,
     private val readMpvSnapshot: () -> SentenceAudioMpvSnapshot,
     private val prepareSentenceAudioOverride: (suspend (SentenceAudioCaptureRequest) -> AnkiSentenceAudioPreparation)? = null,
 ) {
@@ -154,40 +154,27 @@ internal class MediaCaptureService(
         }
     }
 
-    fun createSubtitleAudioMediaRequest(startSeconds: Double?, endSeconds: Double?): AnkiMediaRequest {
-        // Padding must not turn missing or invalid cue timings into a usable range.
-        if (startSeconds == null || endSeconds == null || !startSeconds.isFinite() || !endSeconds.isFinite() ||
-            startSeconds < 0.0 || endSeconds <= startSeconds
-        ) {
-            return createSentenceAudioMediaRequest(startSeconds, endSeconds)
-        }
-        val (beforeMillis, afterMillis) = getSubtitleAudioPaddingMillis()
-        val before = beforeMillis.coerceIn(0, SubtitlePreferences.AUDIO_PADDING_MAX_MILLIS) / 1000.0
-        val after = afterMillis.coerceIn(0, SubtitlePreferences.AUDIO_PADDING_MAX_MILLIS) / 1000.0
-        return createSentenceAudioMediaRequest((startSeconds - before).coerceAtLeast(0.0), endSeconds + after)
-    }
+    fun createSubtitleAudioMediaRequest(startSeconds: Double?, endSeconds: Double?) =
+        sentenceAudioRequest(startSeconds, endSeconds).withSubtitlePadding(subtitlePreferences).asMediaRequest()
 
     fun createVideoOcrAudioMediaRequest(): AnkiMediaRequest {
         val center = getTimeSeconds()
         val padding = getOcrPaddingSeconds()
-        return createSentenceAudioMediaRequest(center - padding, center + padding)
+        return sentenceAudioRequest(center - padding, center + padding).asMediaRequest()
     }
 
-    private fun createSentenceAudioMediaRequest(startSeconds: Double?, endSeconds: Double?): AnkiMediaRequest {
+    private fun sentenceAudioRequest(startSeconds: Double?, endSeconds: Double?): SentenceAudioCaptureRequest {
         val video = getVideo()
         val mpv = readMpvSnapshot()
         val activeInput = video?.let { activeSentenceAudioInput(it, mpv) }
-        val frozen = SentenceAudioCaptureRequest(
-            input = activeInput,
-            startSeconds = startSeconds,
-            endSeconds = endSeconds,
-        )
-        return AnkiMediaRequest(
-            LazyAnkiSentenceAudioProvider {
-                prepareSentenceAudioOverride?.invoke(frozen) ?: sentenceAudioCaptureService.prepare(frozen)
-            },
-        )
+        return SentenceAudioCaptureRequest(activeInput, startSeconds, endSeconds)
     }
+
+    private fun SentenceAudioCaptureRequest.asMediaRequest() = AnkiMediaRequest(
+        LazyAnkiSentenceAudioProvider {
+            prepareSentenceAudioOverride?.invoke(this) ?: sentenceAudioCaptureService.prepare(this)
+        },
+    )
 
     /**
      * Mining reads the stream mpv is already playing, including signed HLS URLs and

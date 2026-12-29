@@ -84,7 +84,8 @@ import chimahon.novel.download.NovelDownloadManager
 import chimahon.novel.ui.browse.BrowseNovelSourceScreen
 import chimahon.novel.ui.browse.BrowseNovelSourceScreenModel
 import chimahon.novel.ui.browse.NovelWebViewScreen
-import chimahon.novel.data.BookStorage
+import chimahon.novel.source.LocalNovelFiles
+import chimahon.novel.source.NovelLocalSource
 import chimahon.novel.ui.reader.NovelReaderActivity
 import eu.kanade.domain.ui.UiPreferences
 import eu.kanade.presentation.category.components.ChangeCategoryDialog
@@ -937,7 +938,10 @@ private fun openChapter(
                 }
             } else {
                 val bookDir = withContext(Dispatchers.IO) {
-                    SourceChapterBookBuilder.ensureBookDir(
+                    if (source.id == Novel.LOCAL_SOURCE_ID) {
+                        val folder = NovelLocalSource.stableIdOf(novel.url)
+                        requireNotNull(LocalNovelFiles.ensureReadableDir(context, folder)) { "Could not open book" }
+                    } else SourceChapterBookBuilder.ensureBookDir(
                         context,
                         SourceChapterBookBuilder.bookId(source, novel),
                     )

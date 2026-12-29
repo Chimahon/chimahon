@@ -41,6 +41,7 @@ class NativeContinuousView(context: Context) : View(context) {
     interface Callbacks {
         fun onReadOffsetChanged(readOffset: Float, fromUser: Boolean)
         fun onScrollSettled()
+        fun wordAction(stripX: Float, stripY: Float): (() -> Unit)?
         fun onTap(viewX: Float, viewY: Float, stripX: Float, stripY: Float)
         fun onEdgeSwipeForward()
         fun onEdgeSwipeBackward()
@@ -165,9 +166,7 @@ class NativeContinuousView(context: Context) : View(context) {
         }
     }
 
-    private val detector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
-        override fun onDown(e: MotionEvent): Boolean = true
-
+    private val detector = GestureDetector(context, object : ReaderTapListener(this) {
         override fun onSingleTapUp(e: MotionEvent): Boolean {
             if (stoppedFlingOnDown) {
                 stoppedFlingOnDown = false
@@ -177,11 +176,13 @@ class NativeContinuousView(context: Context) : View(context) {
                 callbacks?.onSelectionCleared()
                 return true
             }
-            val sx = viewToStripX(e.x)
-            val sy = viewToStripY(e.y)
-            callbacks?.onTap(e.x, e.y, sx, sy)
-            performClick()
-            return true
+            return super.onSingleTapUp(e)
+        }
+
+        override fun wordAction(x: Float, y: Float) = callbacks?.wordAction(viewToStripX(x), viewToStripY(y))
+
+        override fun singleTap(x: Float, y: Float) {
+            callbacks?.onTap(x, y, viewToStripX(x), viewToStripY(y))
         }
 
         override fun onScroll(
