@@ -406,6 +406,10 @@ public class View {
         return true;
     }
 
+    public boolean onGenericMotionEvent(MotionEvent event) {
+        return false;
+    }
+
     public boolean dispatchTouchEvent(MotionEvent event) {
         if (touchListener != null && touchListener.onTouch(this, event)) {
             return true;

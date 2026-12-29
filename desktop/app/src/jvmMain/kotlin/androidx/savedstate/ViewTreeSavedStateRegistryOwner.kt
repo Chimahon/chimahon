@@ -25,3 +25,9 @@ object ViewTreeSavedStateRegistryOwner {
         return null
     }
 }
+
+fun View.setViewTreeSavedStateRegistryOwner(owner: SavedStateRegistryOwner?) {
+    ViewTreeSavedStateRegistryOwner.set(this, owner)
+}
+
+fun View.findViewTreeSavedStateRegistryOwner(): SavedStateRegistryOwner? = ViewTreeSavedStateRegistryOwner.get(this)

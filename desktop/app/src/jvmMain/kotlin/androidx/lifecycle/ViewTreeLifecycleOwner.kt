@@ -25,3 +25,9 @@ object ViewTreeLifecycleOwner {
         return null
     }
 }
+
+fun View.setViewTreeLifecycleOwner(lifecycleOwner: LifecycleOwner?) {
+    ViewTreeLifecycleOwner.set(this, lifecycleOwner)
+}
+
+fun View.findViewTreeLifecycleOwner(): LifecycleOwner? = ViewTreeLifecycleOwner.get(this)

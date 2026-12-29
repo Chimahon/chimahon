@@ -27,6 +27,7 @@ object NativeEpub {
     ): Long
 
     @JvmStatic external fun setChapterOverride(handle: Long, spine: Int, xhtml: String)
+    @JvmStatic external fun setDisplayDensity(handle: Long, density: Float)
     @JvmStatic external fun closeBook(handle: Long)
     @JvmStatic external fun readResource(book: Long, resource: String): ByteArray?
     @JvmStatic external fun search(book: Long, query: String, limit: Int): String
@@ -108,6 +109,11 @@ object NativeEpub {
     @JvmStatic external fun selectionEndpoints(document: Long, page: Int, begin: Int, end: Int): FloatArray
     @JvmStatic external fun isVertical(document: Long): Boolean
     @JvmStatic external fun isVerticalRtl(document: Long): Boolean
+    @JvmStatic external fun isHorizontalRtl(document: Long): Boolean
+    @JvmStatic external fun continuousExtent(document: Long): Float
+    @JvmStatic external fun continuousOffsetForSource(document: Long, source: Int): Float
+    @JvmStatic external fun continuousSourceAtOffset(document: Long, readOffset: Float): Int
+    @JvmStatic external fun continuousOffsetForId(document: Long, id: String): Float
 
     /**
      * Renders [page] into [out] (a direct ByteBuffer of at least

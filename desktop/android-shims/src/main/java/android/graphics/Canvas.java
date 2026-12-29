@@ -223,6 +223,18 @@ public class Canvas {
         sk.drawCircle(cx, cy, radius, skPaint(paint));
     }
 
+    public void drawArc(RectF oval, float startAngle, float sweepAngle, boolean useCenter, Paint paint) {
+        if (oval != null && sk != null) {
+            sk.drawArc(oval.left, oval.top, oval.right, oval.bottom, startAngle, sweepAngle, useCenter, skPaint(paint));
+        }
+    }
+
+    public void drawArc(float left, float top, float right, float bottom, float startAngle, float sweepAngle, boolean useCenter, Paint paint) {
+        if (sk != null) {
+            sk.drawArc(left, top, right, bottom, startAngle, sweepAngle, useCenter, skPaint(paint));
+        }
+    }
+
     public void drawPath(Path path, Paint paint) {
         if (path != null && sk != null) {
             sk.drawPath(path.skiaPath(), skPaint(paint));

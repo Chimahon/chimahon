@@ -12,6 +12,14 @@ public class Paint {
         LEFT, CENTER, RIGHT
     }
 
+    public enum Cap {
+        BUTT, ROUND, SQUARE
+    }
+
+    public enum Join {
+        MITER, ROUND, BEVEL
+    }
+
     public static class FontMetrics {
         public float top;
         public float ascent;
@@ -26,6 +34,9 @@ public class Paint {
     private boolean dither;
     private boolean filterBitmap;
     private float strokeWidth = 0f;
+    private Cap strokeCap = Cap.BUTT;
+    private Join strokeJoin = Join.MITER;
+    private Typeface typeface;
     private float textSize = 12f;
     private boolean underlineText;
     private Shader shader;
@@ -66,6 +77,20 @@ public class Paint {
 
     public void setStrokeWidth(float width) { strokeWidth = width; invalidateSkia(); }
     public float getStrokeWidth() { return strokeWidth; }
+
+    public void setStrokeCap(Cap cap) { strokeCap = cap != null ? cap : Cap.BUTT; invalidateSkia(); }
+    public Cap getStrokeCap() { return strokeCap; }
+
+    public void setStrokeJoin(Join join) { strokeJoin = join != null ? join : Join.MITER; invalidateSkia(); }
+    public Join getStrokeJoin() { return strokeJoin; }
+
+    public Typeface setTypeface(Typeface typeface) {
+        this.typeface = typeface;
+        invalidateSkia();
+        return typeface;
+    }
+
+    public Typeface getTypeface() { return typeface; }
 
     public void setTextSize(float textSize) {
         this.textSize = textSize;
@@ -166,6 +191,28 @@ public class Paint {
                     break;
             }
             paint.setStrokeWidth(strokeWidth);
+            switch (strokeCap) {
+                case ROUND:
+                    paint.setStrokeCap(org.jetbrains.skia.PaintStrokeCap.ROUND);
+                    break;
+                case SQUARE:
+                    paint.setStrokeCap(org.jetbrains.skia.PaintStrokeCap.SQUARE);
+                    break;
+                default:
+                    paint.setStrokeCap(org.jetbrains.skia.PaintStrokeCap.BUTT);
+                    break;
+            }
+            switch (strokeJoin) {
+                case ROUND:
+                    paint.setStrokeJoin(org.jetbrains.skia.PaintStrokeJoin.ROUND);
+                    break;
+                case BEVEL:
+                    paint.setStrokeJoin(org.jetbrains.skia.PaintStrokeJoin.BEVEL);
+                    break;
+                default:
+                    paint.setStrokeJoin(org.jetbrains.skia.PaintStrokeJoin.MITER);
+                    break;
+            }
             cachedSkiaPaint = paint;
         }
         return cachedSkiaPaint;

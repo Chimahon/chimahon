@@ -99,6 +99,9 @@ kotlin {
                 // Compile directly against :desktop:android-shims's android.*/org.json.*/desktopand.*
                 // API jar (excluding runtime-only androidx.*/tachiyomi.* overrides so they
                 // do not shadow full AndroidX/decoder AAR signatures at compile time).
+                compileOnly(files(layout.buildDirectory.file("desktop-compile/android-compile-api.jar")) {
+                    builtBy("prepareAndroidCompileApi")
+                })
                 compileOnly(project(":desktop:android-shims", configuration = "bridgeApiElements"))
                 runtimeOnly(project(":desktop:android-shims"))
 
@@ -470,6 +473,25 @@ val resolvedAndroidJar: File = run {
         }
         ?: error("No platforms/android-*/android.jar found under ${sdkDir.absolutePath}")
     File(best, "android.jar")
+}
+
+val prepareAndroidCompileApi by tasks.registering {
+    group = "build"
+    description = "Grafts missing Android SDK members onto :desktop:android-shims apiJar and appends android/* APIs for compile-time rebase resilience."
+    val apiJarTask = project(":desktop:android-shims").tasks.named<Jar>("apiJar")
+    dependsOn(apiJarTask)
+    val inApiJar = apiJarTask.flatMap { it.archiveFile }
+    val outApiJar = layout.buildDirectory.file("desktop-compile/android-compile-api.jar")
+    inputs.file(resolvedAndroidJar)
+    inputs.file(inApiJar)
+    outputs.file(outApiJar)
+    doLast {
+        ResolveAndroidStubsTask.graftCompileApiJar(
+            resolvedAndroidJar.get().toPath(),
+            inApiJar.get().asFile.toPath(),
+            outApiJar.get().asFile.toPath(),
+        )
+    }
 }
 
 val resolveAndroidStubs by tasks.registering(ResolveAndroidStubsTask::class) {

@@ -843,12 +843,19 @@ public abstract class ResolveAndroidStubsTask extends DefaultTask {
             missingFields.add(fm);
         }
         boolean isShimInterface = (shimMeta.access & Opcodes.ACC_INTERFACE) != 0;
+        Set<String> shimParamSigs = new HashSet<>();
+        for (MethodMeta sm : shimMeta.methods.values()) {
+            int rp = sm.desc.indexOf(')');
+            if (rp >= 0) shimParamSigs.add(sm.name + sm.desc.substring(0, rp + 1));
+        }
         List<MethodMeta> missingMethods = new ArrayList<>();
         for (var e : androidMeta.methods.entrySet()) {
             MethodMeta mm = e.getValue();
             if ((mm.access & Opcodes.ACC_PRIVATE) != 0) continue;
             if ("<clinit>".equals(mm.name)) continue;
             if (shimMeta.methods.containsKey(e.getKey())) continue;
+            int rp = mm.desc.indexOf(')');
+            if (rp >= 0 && shimParamSigs.contains(mm.name + mm.desc.substring(0, rp + 1))) continue;
             if (isShimInterface && "<init>".equals(mm.name)) continue;
             if (!isShimInterface && !"<init>".equals(mm.name) && (mm.access & Opcodes.ACC_STATIC) == 0
                 && hasInheritedConcreteShimMethod(shimMeta, e.getKey(), allShimMeta)) {
@@ -905,6 +912,111 @@ public abstract class ResolveAndroidStubsTask extends DefaultTask {
             }
         }, 0);
         return new GraftOutcome(cw.toByteArray(), missingMethods.size(), missingFields.size());
+    }
+
+    /**
+     * Compile-time companion to {@link #resolve()}: reads a filtered shim API JAR,
+     * grafts missing non-private Android SDK members from {@code androidJar} onto
+     * matching {@code android/*} shim classes, and includes remaining {@code android/*}
+     * classes from {@code androidJar} (never {@code java/*}, {@code javax/*}, or
+     * {@code org/*}) so upstream Android sources compile without manual stubs.
+     */
+    public static void graftCompileApiJar(Path androidJar, Path apiJar, Path outJar) throws IOException {
+        Map<String, byte[]> shimClasses = new LinkedHashMap<>();
+        Map<String, ClassMeta> shimMeta = new HashMap<>();
+        Map<String, byte[]> shimResources = new LinkedHashMap<>();
+        try (ZipFile apiZip = new ZipFile(apiJar.toFile())) {
+            Enumeration<? extends ZipEntry> en = apiZip.entries();
+            while (en.hasMoreElements()) {
+                ZipEntry ze = en.nextElement();
+                if (ze.isDirectory()) continue;
+                String name = ze.getName();
+                byte[] bytes = readZipEntry(apiZip, ze);
+                if (name.endsWith(".class")) {
+                    String internal = name.substring(0, name.length() - 6);
+                    shimClasses.put(internal, bytes);
+                    ClassMeta cm = parseMeta(bytes);
+                    if (cm != null) shimMeta.put(internal, cm);
+                } else {
+                    shimResources.put(name, bytes);
+                }
+            }
+        }
+
+        Files.createDirectories(outJar.toAbsolutePath().getParent());
+        Path tmpJar = outJar.resolveSibling(outJar.getFileName().toString() + ".tmp");
+        try (ZipFile androidZip = new ZipFile(androidJar.toFile())) {
+            Map<String, ZipEntry> androidEntries = new HashMap<>();
+            Enumeration<? extends ZipEntry> en = androidZip.entries();
+            while (en.hasMoreElements()) {
+                ZipEntry ze = en.nextElement();
+                String name = ze.getName();
+                if (!ze.isDirectory() && name.endsWith(".class")) {
+                    androidEntries.put(name.substring(0, name.length() - 6), ze);
+                }
+            }
+
+            Map<String, ClassMeta> androidMetaCache = new HashMap<>();
+            SuperCtorLookup superCtorLookup = superName -> {
+                if (superName == null || "java/lang/Object".equals(superName)) return "()V";
+                ClassMeta sm = shimMeta.get(superName);
+                if (sm != null && !sm.constructors.isEmpty()) return pickSimplestCtor(sm.constructors);
+                ClassMeta am = androidMetaCache.get(superName);
+                if (am == null && androidEntries.containsKey(superName)) {
+                    try {
+                        am = parseMeta(readZipEntry(androidZip, androidEntries.get(superName)));
+                        if (am != null) androidMetaCache.put(superName, am);
+                    } catch (IOException ignored) {}
+                }
+                if (am != null && !am.constructors.isEmpty()) return pickSimplestCtor(am.constructors);
+                return "()V";
+            };
+
+            Set<String> written = new HashSet<>();
+            try (ZipOutputStream zos = new ZipOutputStream(new BufferedOutputStream(Files.newOutputStream(tmpJar), 1 << 20))) {
+                zos.setLevel(Deflater.BEST_SPEED);
+                for (var e : shimResources.entrySet()) {
+                    if (!written.add(e.getKey())) continue;
+                    zos.putNextEntry(new ZipEntry(e.getKey()));
+                    zos.write(e.getValue());
+                    zos.closeEntry();
+                }
+                for (var e : shimClasses.entrySet()) {
+                    String cls = e.getKey();
+                    byte[] finalBytes = e.getValue();
+                    if (cls.startsWith("android/") && androidEntries.containsKey(cls)) {
+                        ClassMeta aMeta = androidMetaCache.get(cls);
+                        if (aMeta == null) {
+                            aMeta = parseMeta(readZipEntry(androidZip, androidEntries.get(cls)));
+                            if (aMeta != null) androidMetaCache.put(cls, aMeta);
+                        }
+                        ClassMeta sMeta = shimMeta.get(cls);
+                        if (aMeta != null && sMeta != null) {
+                            GraftOutcome go = graftMissingMembers(finalBytes, sMeta, aMeta, shimMeta, superCtorLookup, false);
+                            if (go.methodsAdded > 0 || go.fieldsAdded > 0) finalBytes = go.bytes;
+                        }
+                    }
+                    String entryName = cls + ".class";
+                    if (!written.add(entryName)) continue;
+                    zos.putNextEntry(new ZipEntry(entryName));
+                    zos.write(finalBytes);
+                    zos.closeEntry();
+                }
+                for (var e : androidEntries.entrySet()) {
+                    String cls = e.getKey();
+                    if (!cls.startsWith("android/")) continue;
+                    String entryName = cls + ".class";
+                    if (!written.add(entryName)) continue;
+                    zos.putNextEntry(new ZipEntry(entryName));
+                    zos.write(readZipEntry(androidZip, e.getValue()));
+                    zos.closeEntry();
+                }
+            }
+            Files.move(tmpJar, outJar, StandardCopyOption.REPLACE_EXISTING);
+        } catch (Throwable ex) {
+            Files.deleteIfExists(tmpJar);
+            throw ex;
+        }
     }
 
     private static void emitSuperCtorCall(MethodVisitor mv, String superName, String superCtorDesc) {

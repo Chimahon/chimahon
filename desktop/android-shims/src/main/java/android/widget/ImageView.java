@@ -60,6 +60,7 @@ public class ImageView extends View {
     }
 
     private android.content.res.ColorStateList imageTintList;
+    private android.graphics.ColorFilter colorFilter;
     private boolean adjustViewBounds;
 
     public void setImageTintList(android.content.res.ColorStateList tint) {
@@ -68,6 +69,18 @@ public class ImageView extends View {
 
     public android.content.res.ColorStateList getImageTintList() {
         return imageTintList;
+    }
+
+    public void setColorFilter(android.graphics.ColorFilter cf) {
+        this.colorFilter = cf;
+    }
+
+    public android.graphics.ColorFilter getColorFilter() {
+        return colorFilter;
+    }
+
+    public void clearColorFilter() {
+        this.colorFilter = null;
     }
 
     public boolean getAdjustViewBounds() { return adjustViewBounds; }

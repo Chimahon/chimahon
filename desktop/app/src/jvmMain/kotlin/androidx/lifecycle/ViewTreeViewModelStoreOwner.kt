@@ -25,3 +25,9 @@ object ViewTreeViewModelStoreOwner {
         return null
     }
 }
+
+fun View.setViewTreeViewModelStoreOwner(viewModelStoreOwner: ViewModelStoreOwner?) {
+    ViewTreeViewModelStoreOwner.set(this, viewModelStoreOwner)
+}
+
+fun View.findViewTreeViewModelStoreOwner(): ViewModelStoreOwner? = ViewTreeViewModelStoreOwner.get(this)

@@ -27,6 +27,11 @@ public class Typeface {
         return new Typeface(style, family != null ? family.file : null);
     }
 
+    public static Typeface create(Typeface family, int weight, boolean italic) {
+        int style = (weight >= 600 ? BOLD : NORMAL) | (italic ? ITALIC : NORMAL);
+        return new Typeface(style, family != null ? family.file : null);
+    }
+
     public static Typeface create(String familyName, int style) {
         return new Typeface(style, null);
     }
