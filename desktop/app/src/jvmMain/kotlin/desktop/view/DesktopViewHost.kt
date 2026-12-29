@@ -124,6 +124,28 @@ class DesktopViewHost(val root: View) {
             MotionEvent.obtain(downTime, System.currentTimeMillis(), action, x, y, 0),
         )
     }
+
+    companion object {
+        private val activeHosts = java.util.concurrent.CopyOnWriteArrayList<DesktopViewHost>()
+
+        internal fun registerActive(host: DesktopViewHost) {
+            activeHosts.remove(host)
+            activeHosts.add(host)
+        }
+
+        internal fun unregisterActive(host: DesktopViewHost) {
+            activeHosts.remove(host)
+        }
+
+        /** Dispatches a scroll delta (positive = forward) to the most recently mounted visible host. */
+        fun scrollActive(deltaY: Float): Boolean {
+            for (i in activeHosts.size - 1 downTo 0) {
+                val host = activeHosts.getOrNull(i) ?: continue
+                if (host.scrollWheel(deltaY)) return true
+            }
+            return false
+        }
+    }
 }
 
 /**

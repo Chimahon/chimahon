@@ -510,20 +510,35 @@ fun DesktopNovelReaderScreen(
             } else {
                 val vm = readerViewModel
                 val rtlPaging = if (vm != null) (vm.verticalWriting || vm.rtlReading) else isVerticalWriting
+                val continuous = vm?.continuousMode == true
+                fun step(forward: Boolean) {
+                    if (continuous && desktop.view.DesktopViewHost.scrollActive(if (forward) 1.5f else -1.5f)) {
+                        return
+                    }
+                    vm?.bridge?.paginate(forward)
+                }
                 when (key) {
                     Key.DirectionLeft -> {
-                        vm?.bridge?.paginate(rtlPaging)
+                        step(rtlPaging)
                         true
                     }
                     Key.DirectionRight -> {
-                        vm?.bridge?.paginate(!rtlPaging)
+                        step(!rtlPaging)
                         true
                     }
-                    Key.DirectionUp, Key.PageUp -> {
+                    Key.DirectionUp -> {
+                        step(false)
+                        true
+                    }
+                    Key.DirectionDown -> {
+                        step(true)
+                        true
+                    }
+                    Key.PageUp -> {
                         vm?.bridge?.paginate(false)
                         true
                     }
-                    Key.DirectionDown, Key.PageDown, Key.Spacebar -> {
+                    Key.PageDown, Key.Spacebar -> {
                         vm?.bridge?.paginate(true)
                         true
                     }

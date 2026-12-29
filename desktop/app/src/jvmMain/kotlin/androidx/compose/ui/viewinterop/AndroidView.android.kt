@@ -99,7 +99,9 @@ fun <T : View> AndroidView(
         }
         desktopand.ViewHooks.addInvalidateListener(onInvalidate)
         desktopand.ViewHooks.addLayoutListener(onLayout)
+        DesktopViewHost.registerActive(host)
         onDispose {
+            DesktopViewHost.unregisterActive(host)
             desktopand.ViewHooks.removeInvalidateListener(onInvalidate)
             desktopand.ViewHooks.removeLayoutListener(onLayout)
         }
