@@ -16,11 +16,17 @@ import org.json.JSONObject;
 /**
  * Exposes Java objects registered with WebView.addJavascriptInterface to page
  * JavaScript via synchronous XHR to a unique synthetic `.invalid` origin
- * intercepted by WebResourceRequested (zero network traffic).
+ * intercepted by WebResourceRequested (zero network traffic). WebKitGTK can't
+ * intercept requests, so prompt() is used there.
  */
 public final class JavascriptBridge {
     public final String url = "https://" + UUID.randomUUID() + ".invalid/";
     private final Map<String, Object> objects = new ConcurrentHashMap<>();
+    private final String send = System.getProperty("os.name").equals("Linux")
+            ? "const prompt = window.prompt.bind(window);"
+                    + "const send = body => prompt('" + url + "', body);"
+            : "const send = body => { const request = new XMLHttpRequest();"
+                    + "request.open('POST', '" + url + "', false); request.send(body); return request.responseText; };";
 
     public String add(String name, Object object) {
         objects.put(name, object);
@@ -30,10 +36,9 @@ public final class JavascriptBridge {
                 methods.put(method.getName());
             }
         }
-        return "(() => { const object = {}; for (const method of " + methods + ") object[method] = (...args) => {"
-                + "const request = new XMLHttpRequest(); request.open('POST', '" + url + "', false);"
-                + "request.send(JSON.stringify([" + JSONObject.quote(name) + ", method, args]));"
-                + "return request.responseText ? JSON.parse(request.responseText) : undefined; };"
+        return "(() => { " + send + "const object = {}; for (const method of " + methods + ") object[method] = (...args) => {"
+                + "const response = send(JSON.stringify([" + JSONObject.quote(name) + ", method, args]));"
+                + "return response ? JSON.parse(response) : undefined; };"
                 + "window[" + JSONObject.quote(name) + "] = object; })()";
     }
 

@@ -1,7 +1,7 @@
 // Lightweight OS-native WebView JNI bridge for Chimahon Desktop (~150 KB, zero bundled browser):
 //   - Windows: Microsoft Edge WebView2 (pre-installed on Windows 10/11), loaded dynamically from
 //     EmbeddedBrowserWebView.dll via CreateWebViewEnvironmentWithOptionsInternal (no WebView2Loader.dll needed).
-//   - Linux:   WebKitGTK (libwebkit2gtk-4.1.so.0 / libgtk-3.so.0) loaded dynamically via dlopen.
+//   - Linux:   WebKitGTK, see webview_gtk_jni.cpp.
 //
 // Supports both headless background WebViews (CloudflareInterceptor, JS extensions) and visible
 // embedded WebViews (reparented onto an AWT Canvas HWND / X11 window via put_ParentWindow).
@@ -1097,7 +1097,7 @@ JNIEXPORT void JNICALL Java_desktopand_webkit_NativeWebViewBridge_nativeShutdown
 } // extern "C"
 
 #else
-// Linux/macOS fallback stub (dynamically loads WebKitGTK on Linux when available; keeps build green on all platforms).
+// macOS stub.
 extern "C" {
 JNIEXPORT jboolean JNICALL Java_desktopand_webkit_NativeWebViewBridge_nativeInit(JNIEnv *, jclass, jstring) { return JNI_FALSE; }
 JNIEXPORT jboolean JNICALL Java_desktopand_webkit_NativeWebViewBridge_nativeCreate(JNIEnv *, jclass, jlong, jlong, jint, jint) { return JNI_FALSE; }
