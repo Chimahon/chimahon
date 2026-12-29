@@ -113,7 +113,8 @@ public class LinearLayoutManager extends RecyclerView.LayoutManager {
         int rightMargin = lp instanceof android.view.ViewGroup.MarginLayoutParams ? ((android.view.ViewGroup.MarginLayoutParams) lp).rightMargin : 0;
         int topMargin = lp instanceof android.view.ViewGroup.MarginLayoutParams ? ((android.view.ViewGroup.MarginLayoutParams) lp).topMargin : 0;
         int bottomMargin = lp instanceof android.view.ViewGroup.MarginLayoutParams ? ((android.view.ViewGroup.MarginLayoutParams) lp).bottomMargin : 0;
-        int availW = Math.max(1, mRecyclerView.getWidth() - leftMargin - rightMargin);
+        int paddingW = mRecyclerView.getPaddingLeft() + mRecyclerView.getPaddingRight();
+        int availW = Math.max(1, mRecyclerView.getWidth() - paddingW - leftMargin - rightMargin);
         int wSpec = View.MeasureSpec.makeMeasureSpec(availW, View.MeasureSpec.EXACTLY);
         int hSpec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
         child.measure(wSpec, hSpec);
@@ -153,6 +154,14 @@ public class LinearLayoutManager extends RecyclerView.LayoutManager {
         return arr;
     }
 
+    private int paddingStart() {
+        return mOrientation == VERTICAL ? mRecyclerView.getPaddingTop() : mRecyclerView.getPaddingLeft();
+    }
+
+    private int paddingEnd() {
+        return mOrientation == VERTICAL ? mRecyclerView.getPaddingBottom() : mRecyclerView.getPaddingRight();
+    }
+
     private int totalContentHeight() {
         int viewport = mRecyclerView == null ? 0 : (mOrientation == VERTICAL ? mRecyclerView.getHeight() : mRecyclerView.getWidth());
         int fallback = estimatedHeight(viewport);
@@ -164,7 +173,7 @@ public class LinearLayoutManager extends RecyclerView.LayoutManager {
 
     int getMaxScrollOffset() {
         if (mRecyclerView == null) return 0;
-        int total = totalContentHeight();
+        int total = paddingStart() + totalContentHeight() + paddingEnd();
         int viewport = mOrientation == VERTICAL ? mRecyclerView.getHeight() : mRecyclerView.getWidth();
         return Math.max(0, total - viewport);
     }
@@ -212,7 +221,7 @@ public class LinearLayoutManager extends RecyclerView.LayoutManager {
             }
             mScrollOffset = Math.max(0, accPending - mPendingScrollOffset);
             anchorPos = mPendingScrollPosition;
-            anchorTop = mPendingScrollOffset;
+            anchorTop = paddingStart() + mPendingScrollOffset;
             mPendingScrollPosition = RecyclerView.NO_POSITION;
             mPendingScrollOffset = 0;
         } else if (explicitAnchorPos != RecyclerView.NO_POSITION) {
@@ -243,7 +252,7 @@ public class LinearLayoutManager extends RecyclerView.LayoutManager {
         int[] heights = new int[positions.length];
         java.util.Set<Integer> keep = new java.util.HashSet<>();
 
-        int acc = 0;
+        int acc = paddingStart();
         int anchorIndex = -1;
         for (int i = 0; i < positions.length; i++) {
             int p = positions[i];
@@ -290,7 +299,7 @@ public class LinearLayoutManager extends RecyclerView.LayoutManager {
         // Preserve anchor item position if earlier items grew/shrank
         if (anchorIndex >= 0) {
             int newOffset = Math.max(0, starts[anchorIndex] - anchorTop);
-            int maxOffset = Math.max(0, acc - viewport);
+            int maxOffset = Math.max(0, acc + paddingEnd() - viewport);
             mScrollOffset = Math.min(newOffset, maxOffset);
             windowStart = mScrollOffset - extra;
             windowEnd = mScrollOffset + viewport + extra;
@@ -328,7 +337,9 @@ public class LinearLayoutManager extends RecyclerView.LayoutManager {
             int topMargin = lp instanceof android.view.ViewGroup.MarginLayoutParams ? ((android.view.ViewGroup.MarginLayoutParams) lp).topMargin : 0;
             int bottomMargin = lp instanceof android.view.ViewGroup.MarginLayoutParams ? ((android.view.ViewGroup.MarginLayoutParams) lp).bottomMargin : 0;
             if (mOrientation == VERTICAL) {
-                holder.itemView.layout(leftMargin, top + topMargin, Math.max(leftMargin, width - rightMargin), top + h - bottomMargin);
+                int left = mRecyclerView.getPaddingLeft() + leftMargin;
+                int right = width - mRecyclerView.getPaddingRight() - rightMargin;
+                holder.itemView.layout(left, top + topMargin, Math.max(left, right), top + h - bottomMargin);
             } else {
                 holder.itemView.layout(top + leftMargin, topMargin, top + h - rightMargin, Math.max(topMargin, mRecyclerView.getHeight() - bottomMargin));
             }
