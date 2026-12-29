@@ -87,6 +87,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import eu.kanade.tachiyomi.ui.player.VideoAspect
+import eu.kanade.tachiyomi.ui.player.settings.GesturePreferences
 import eu.kanade.tachiyomi.ui.player.settings.PlayerPreferences
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -145,6 +146,7 @@ import chimahon.player.DownloadedSubtitles
 import desktop.input.DesktopReaderInput
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import eu.kanade.domain.entries.anime.interactor.SetAnimeViewerFlags
 import eu.kanade.domain.source.anime.interactor.GetAnimeIncognitoState
 import eu.kanade.presentation.util.Screen
 import eu.kanade.tachiyomi.animesource.AnimeSource
@@ -268,6 +270,7 @@ import javax.swing.JFileChooser
 import javax.swing.JFrame
 import javax.swing.SwingUtilities
 import javax.swing.filechooser.FileNameExtensionFilter
+import kotlin.concurrent.thread
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
@@ -587,6 +590,8 @@ class DesktopPlayerVoyagerScreen(
     @Composable
     override fun Content() {
         val navigator = LocalNavigator.currentOrThrow
+        // The native video window can't fade out with the screen.
+        if (navigator.lastItem !== this) return
         DesktopPlayerScreen(
             animeId = animeId,
             episodeId = episodeId,
@@ -621,6 +626,8 @@ fun DesktopPlayerScreen(
     val scope = rememberCoroutineScope()
 
     val getAnime = remember { Injekt.get<GetAnime>() }
+    val setAnimeViewerFlags = remember { Injekt.get<SetAnimeViewerFlags>() }
+    val gesturePreferences = remember { Injekt.get<GesturePreferences>() }
     val getEpisode = remember { Injekt.get<GetEpisode>() }
     val getEpisodesByAnimeId = remember { Injekt.get<GetEpisodesByAnimeId>() }
     val updateEpisode = remember { Injekt.get<UpdateEpisode>() }
@@ -659,6 +666,7 @@ fun DesktopPlayerScreen(
     var activeSecondarySid by remember { mutableIntStateOf(-1) }
 
     var playerWindow by remember { mutableStateOf<JFrame?>(null) }
+    var videoCanvas by remember { mutableStateOf<Canvas?>(null) }
     var sheetShown by remember { mutableStateOf(Sheets.None) }
     var panelShown by remember { mutableStateOf(Panels.None) }
     var dialogShown by remember { mutableStateOf<Dialogs>(Dialogs.None) }
@@ -1603,6 +1611,25 @@ fun DesktopPlayerScreen(
         }
     }
 
+    fun skipIntroLength(): Int {
+        val default = gesturePreferences.defaultIntroLength().get()
+        val current = anime ?: return default
+        return when {
+            current.skipIntroDisable -> 0
+            current.skipIntroLength <= 0 -> default
+            else -> current.skipIntroLength
+        }
+    }
+
+    fun setSkipIntroLength(length: Long) {
+        val current = anime?.takeIf { it.favorite } ?: return
+        if (length == skipIntroLength().toLong()) return
+        scope.launch(Dispatchers.IO) {
+            setAnimeViewerFlags.awaitSetSkipIntroLength(current.id, length)
+            anime = getAnime.await(current.id)
+        }
+    }
+
     fun handleLuaInvocation(property: String, value: String) {
         val data = value.removePrefix("\"").removeSuffix("\"").ifEmpty { return }
         when (property.substringAfterLast("/")) {
@@ -1695,6 +1722,8 @@ fun DesktopPlayerScreen(
                 }
             }
         }
+        // Otherwise the same value again isn't a change.
+        MPVLib.setPropertyString(property, "")
     }
 
     BackHandler { dismissActiveOverlayOrExit() }
@@ -1724,6 +1753,7 @@ fun DesktopPlayerScreen(
                     when (property) {
                         "duration" -> duration = value.toDouble().coerceAtLeast(0.0)
                         "volume" -> volume = value.toInt().coerceIn(0, 200)
+                        "user-data/current-anime/intro-length" -> setSkipIntroLength(value)
                     }
                 }
             }
@@ -1844,23 +1874,6 @@ fun DesktopPlayerScreen(
             MPVLib.observeProperty("sub-text", MPVLib.mpvFormat.MPV_FORMAT_STRING)
             MPVLib.observeProperty("chapter-list", MPVLib.mpvFormat.MPV_FORMAT_NONE)
             MPVLib.observeProperty("hwdec-current", MPVLib.mpvFormat.MPV_FORMAT_STRING)
-            listOf(
-                "user-data/aniyomi/show_text",
-                "user-data/aniyomi/toggle_ui",
-                "user-data/aniyomi/show_panel",
-                "user-data/aniyomi/set_button_title",
-                "user-data/aniyomi/reset_button_title",
-                "user-data/aniyomi/toggle_button",
-                "user-data/aniyomi/switch_episode",
-                "user-data/aniyomi/pause",
-                "user-data/aniyomi/seek_by",
-                "user-data/aniyomi/seek_to",
-                "user-data/aniyomi/seek_by_with_text",
-                "user-data/aniyomi/seek_to_with_text",
-                "user-data/aniyomi/launch_int_picker",
-            ).forEach { prop ->
-                MPVLib.observeProperty(prop, MPVLib.mpvFormat.MPV_FORMAT_STRING)
-            }
             // Apply saved audio channels preference on init.
             audioPreferences?.audioChannels()?.get()?.let { channels ->
                 if (channels == AudioChannels.ReverseStereo) {
@@ -1887,6 +1900,14 @@ fun DesktopPlayerScreen(
                 MPVLib.removeObserver(observer)
                 runCatching {
                     mpvView.isExiting = true
+                    // The canvas is white between mpv closing its window and the next repaint.
+                    val clearCanvas = { videoCanvas?.run { graphics?.clearRect(0, 0, width, height) } }
+                    clearCanvas()
+                    val closing = thread { MPVLib.setPropertyString("vo", "null") }
+                    while (closing.isAlive) {
+                        closing.join(10)
+                        clearCanvas()
+                    }
                     mpvView.dispatchSurfaceDestroyed()
                     mpvView.destroyPlayer()
                 }.onFailure { err ->
@@ -2298,6 +2319,7 @@ fun DesktopPlayerScreen(
         }
 
         resolved.onSuccess { playback ->
+            MPVLib.setPropertyInt("user-data/current-anime/intro-length", skipIntroLength())
             displayTitle = playback.title
             displaySubtitle = playback.subtitle
             currentPlayback = playback
@@ -2455,6 +2477,7 @@ fun DesktopPlayerScreen(
                     onDoubleTap = { _, _, _, _ -> onToggleFullscreen() },
                     onWheel = { delta -> adjustVolume(delta * 5) },
                 ).also { canvas ->
+                    videoCanvas = canvas
                     canvas.addHierarchyListener {
                         playerWindow = SwingUtilities.getWindowAncestor(canvas) as? JFrame
                     }
