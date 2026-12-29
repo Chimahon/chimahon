@@ -16,10 +16,37 @@ public class PackageManager {
 
     private final PackageInstaller packageInstaller = new PackageInstaller();
 
-    public java.util.List<ResolveInfo> queryIntentActivities(android.content.Intent intent, int flags) { return java.util.List.of(); }
-    public java.util.List<ResolveInfo> queryIntentActivities(android.content.Intent intent, ResolveInfoFlags flags) { return java.util.List.of(); }
-    public ResolveInfo resolveActivity(android.content.Intent intent, int flags) { return null; }
-    public ResolveInfo resolveActivity(android.content.Intent intent, ResolveInfoFlags flags) { return null; }
+    private static boolean isSupportedDesktopPickerIntent(android.content.Intent intent) {
+        if (intent == null) return false;
+        String action = intent.getAction();
+        return android.content.Intent.ACTION_OPEN_DOCUMENT_TREE.equals(action)
+                || android.content.Intent.ACTION_OPEN_DOCUMENT.equals(action)
+                || android.content.Intent.ACTION_CREATE_DOCUMENT.equals(action)
+                || android.content.Intent.ACTION_GET_CONTENT.equals(action);
+    }
+
+    private static ResolveInfo desktopPickerResolveInfo() {
+        ResolveInfo ri = new ResolveInfo();
+        ri.activityInfo = new ActivityInfo();
+        ri.activityInfo.packageName = "app.chimahon.desktop";
+        ri.activityInfo.name = "desktop.util.NativeFileDialogs";
+        return ri;
+    }
+
+    public java.util.List<ResolveInfo> queryIntentActivities(android.content.Intent intent, int flags) {
+        if (isSupportedDesktopPickerIntent(intent)) return java.util.List.of(desktopPickerResolveInfo());
+        return java.util.List.of();
+    }
+    public java.util.List<ResolveInfo> queryIntentActivities(android.content.Intent intent, ResolveInfoFlags flags) {
+        return queryIntentActivities(intent, 0);
+    }
+    public ResolveInfo resolveActivity(android.content.Intent intent, int flags) {
+        if (isSupportedDesktopPickerIntent(intent)) return desktopPickerResolveInfo();
+        return null;
+    }
+    public ResolveInfo resolveActivity(android.content.Intent intent, ResolveInfoFlags flags) {
+        return resolveActivity(intent, 0);
+    }
     public ProviderInfo resolveContentProvider(String authority, int flags) { return null; }
     public PackageInstaller getPackageInstaller() { return packageInstaller; }
     public boolean hasSystemFeature(String featureName) { return false; }

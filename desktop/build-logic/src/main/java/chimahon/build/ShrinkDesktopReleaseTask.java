@@ -147,9 +147,10 @@ public abstract class ShrinkDesktopReleaseTask extends DefaultTask {
 
         String javaExe = resolveJavaExe();
         String r8Cp = joinPaths(getR8Classpath().getFiles());
+        String r8Xmx = System.getProperty("chimahon.r8.xmx", "3g");
         List<String> cmd = new ArrayList<>();
         cmd.add(javaExe);
-        cmd.add("-Xmx4g");
+        cmd.add("-Xmx" + r8Xmx);
         cmd.add("-cp");
         cmd.add(r8Cp);
         cmd.add("com.android.tools.r8.R8");

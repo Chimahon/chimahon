@@ -43,13 +43,19 @@ public class AssetManager {
             File f = new File(new File(res, "assets"), rel);
             if (f.isFile()) return f;
         }
+        String installDir = System.getProperty("chimahon.installDir");
+        if (installDir != null && !installDir.isBlank()) {
+            File f = new File(new File(new File(installDir), "res/assets"), rel);
+            if (f.isFile()) return f;
+        }
         File user = userAssetsDir();
         if (user != null) {
             File f = new File(user, rel);
             if (f.isFile()) return f;
         }
-        // Dev fallback: upstream assets next to the checkout (gradle runs).
+        // Dev & packaged fallback roots.
         String[] devRoots = {
+            "res/assets",
             "app/src/main/assets",
             "chimahon/src/main/assets",
             "../../app/src/main/assets",

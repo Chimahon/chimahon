@@ -73,6 +73,8 @@ kotlin {
                     "chimahon/nativeepub/NativeEpub.kt",
                     // Desktop AnkiConnect settings card (replaces Android AnkiDroid/kuma3 app picker).
                     "eu/kanade/presentation/more/settings/screen/SettingsAnkiScreen.kt",
+                    // Desktop modular hot updater replaces Android APK PackageInstaller job.
+                    "eu/kanade/tachiyomi/data/updater/AppUpdateDownloadJob.kt",
                     "mihon/app/shizuku/ShellInterface.kt",
                 )
                 srcDir(mihon.resolve("app/src/main/java")).exclude(*appExcludes)
@@ -480,14 +482,15 @@ val prepareAndroidCompileApi by tasks.registering {
     description = "Grafts missing Android SDK members onto :desktop:android-shims apiJar and appends android/* APIs for compile-time rebase resilience."
     val apiJarTask = project(":desktop:android-shims").tasks.named<Jar>("apiJar")
     dependsOn(apiJarTask)
+    val androidJarFile = resolvedAndroidJar
     val inApiJar = apiJarTask.flatMap { it.archiveFile }
     val outApiJar = layout.buildDirectory.file("desktop-compile/android-compile-api.jar")
-    inputs.file(resolvedAndroidJar)
+    inputs.file(androidJarFile)
     inputs.file(inApiJar)
     outputs.file(outApiJar)
     doLast {
         ResolveAndroidStubsTask.graftCompileApiJar(
-            resolvedAndroidJar.get().toPath(),
+            androidJarFile.toPath(),
             inApiJar.get().asFile.toPath(),
             outApiJar.get().asFile.toPath(),
         )
@@ -936,7 +939,19 @@ val buildNativeLibs by tasks.registering {
             else -> emptyList()
         }
         val compilerArgs = buildList {
-            if (isWin && mingwGpp != null) {
+            val builtLauncher = buildDir.resolve("Chimahon$exeSuffix")
+        if (builtLauncher.isFile) {
+            val destLauncher = outDir.resolve(builtLauncher.name)
+            builtLauncher.copyTo(destLauncher, overwrite = true)
+            if (stripExe != null) {
+                ProcessBuilder(stripExe.absolutePath, "--strip-unneeded", destLauncher.absolutePath)
+                    .redirectErrorStream(true)
+                    .start()
+                    .waitFor()
+            }
+            if (!isWin) destLauncher.setExecutable(true)
+        }
+        if (isWin && mingwGpp != null) {
                 val gcc = File(mingwGpp.parentFile, "gcc.exe")
                 add("-DCMAKE_CXX_COMPILER=${mingwGpp.absolutePath.replace('\\', '/')}")
                 if (gcc.isFile) add("-DCMAKE_C_COMPILER=${gcc.absolutePath.replace('\\', '/')}")
@@ -996,6 +1011,18 @@ val buildNativeLibs by tasks.registering {
                     .waitFor()
             }
         }
+        val builtLauncher = buildDir.resolve("Chimahon$exeSuffix")
+        if (builtLauncher.isFile) {
+            val destLauncher = outDir.resolve(builtLauncher.name)
+            builtLauncher.copyTo(destLauncher, overwrite = true)
+            if (stripExe != null) {
+                ProcessBuilder(stripExe.absolutePath, "--strip-unneeded", destLauncher.absolutePath)
+                    .redirectErrorStream(true)
+                    .start()
+                    .waitFor()
+            }
+            if (!isWin) destLauncher.setExecutable(true)
+        }
         if (isWin && mingwGpp != null) {
             val winpthread = File(mingwGpp.parentFile, "libwinpthread-1.dll")
             if (winpthread.isFile) winpthread.copyTo(outDir.resolve(winpthread.name), overwrite = true)
@@ -1007,28 +1034,31 @@ val buildNativeLibs by tasks.registering {
 // JVM 17 bytecode, so any newer runtime works). Only the modules the desktop
 // app actually loads are included; output is ~48 MB raw.
 val jlinkRuntimeDir = layout.buildDirectory.dir("jlink-runtime")
-val jlinkModules = "java.base,java.desktop,java.sql,java.xml,java.net.http,java.naming,java.management,java.prefs,jdk.crypto.ec,jdk.unsupported,java.logging,jdk.charsets,jdk.zipfs"
+val jlinkModules = "java.base,java.desktop,java.sql,java.xml,java.net.http,java.naming,java.management,java.prefs,jdk.crypto.ec,jdk.unsupported,java.logging,jdk.charsets,jdk.zipfs,jdk.localedata"
 tasks.register<Exec>("generateJlinkRuntime") {
     group = "application"
     description = "Builds the trimmed bundled JRE (jlink) for the release."
     val jlinkOutProvider = jlinkRuntimeDir
     val isWindows = System.getProperty("os.name").lowercase().contains("win")
-    val jlinkCandidates = listOf(
-        file(System.getProperty("java.home")).resolve(if (isWindows) "bin/jlink.exe" else "bin/jlink"),
-        file(System.getenv("JAVA_HOME") ?: "").resolve(if (isWindows) "bin/jlink.exe" else "bin/jlink"),
-    )
+    val jlinkRel = if (isWindows) "bin/jlink.exe" else "bin/jlink"
+    val jlinkCandidates = buildList {
+        System.getProperty("java.home")?.takeIf { it.isNotBlank() }?.let { add(File(it, jlinkRel)) }
+        System.getenv("JAVA_HOME")?.takeIf { it.isNotBlank() }?.let { add(File(it, jlinkRel)) }
+    }
     val jlinkExe = jlinkCandidates.firstOrNull { it.isFile }
         ?: throw GradleException("jlink not found (looked in java.home and JAVA_HOME); a JDK is required to build the bundled runtime")
+    val compressFlag = if (Runtime.version().feature() >= 21) "--compress=zip-6" else "--compress=2"
     commandLine(
         jlinkExe.absolutePath,
         "--add-modules", jlinkModules,
         "--strip-debug",
-        "--compress=zip-6",
+        compressFlag,
         "--no-header-files",
         "--no-man-pages",
         "--output", jlinkOutProvider.get().asFile.absolutePath,
     )
     inputs.property("modules", jlinkModules)
+    inputs.property("compress", compressFlag)
     outputs.dir(jlinkOutProvider)
     doFirst {
         jlinkOutProvider.get().asFile.deleteRecursively()
@@ -1038,35 +1068,79 @@ tasks.register<Exec>("generateJlinkRuntime") {
 val launchersDir = layout.buildDirectory.dir("generated-launchers")
 val generateLaunchScripts by tasks.registering {
     group = "application"
-    description = "Generates chimahon.bat, chimahon.sh, and README.txt for the desktop release."
+    description = "Generates chimahon.bat (javaw), chimahon-debug.bat, chimahon.sh, and README.txt with modular hot-update bootstrapping."
     val outDir = launchersDir
     outputs.dir(outDir)
-    val batContent = """
+    val batCore = """
         @echo off
-        setlocal
+        setlocal EnableDelayedExpansion
         set "DIR=%~dp0"
-        set "PATH=%DIR%native;%PATH%"
+        set "UPDATES=%DIR%updates"
+        if exist "%UPDATES%\pending.env" (
+            if exist "%UPDATES%\current.env" copy /y "%UPDATES%\current.env" "%UPDATES%\previous.env" >nul
+            move /y "%UPDATES%\pending.env" "%UPDATES%\current.env" >nul
+        )
+        set "APP_DIR=%DIR%app"
+        set "LIB_DIR=%DIR%lib"
+        set "NATIVE_DIR=%DIR%native"
+        if exist "%UPDATES%\current.env" (
+            for /f "usebackq tokens=1,* delims==" %%A in ("%UPDATES%\current.env") do (
+                if "%%A"=="APP_DIR" set "APP_DIR=%DIR%%%B"
+                if "%%A"=="LIB_DIR" set "LIB_DIR=%DIR%%%B"
+                if "%%A"=="NATIVE_DIR" set "NATIVE_DIR=%DIR%%%B"
+            )
+        )
+        set "PATH=%NATIVE_DIR%;%DIR%native;%PATH%"
+    """.trimIndent()
+    val batContent = batCore + "\n" + """
+        if exist "%DIR%jre\bin\javaw.exe" (set "JAVAW=%DIR%jre\bin\javaw.exe") else if defined JAVA_HOME (set "JAVAW=%JAVA_HOME%\bin\javaw.exe") else (set "JAVAW=javaw")
+        start "" "%JAVAW%" -Xmx2g -Xss4m --add-opens java.desktop/sun.awt=ALL-UNNAMED --add-opens java.desktop/sun.awt.windows=ALL-UNNAMED -Dchimahon.installDir="%DIR%" -Dchimahon.resDir="%DIR%res" -Djava.library.path="%NATIVE_DIR%;%DIR%native" -cp "%APP_DIR%\app.jar;%DIR%lib-first\*;%LIB_DIR%\*" desktop.MainKt %*
+    """.trimIndent() + "\n"
+    val batDebugContent = batCore + "\n" + """
         if exist "%DIR%jre\bin\java.exe" (set "JAVA=%DIR%jre\bin\java.exe") else if defined JAVA_HOME (set "JAVA=%JAVA_HOME%\bin\java.exe") else (set "JAVA=java")
-        "%JAVA%" -Xmx2g --add-opens java.desktop/sun.awt=ALL-UNNAMED --add-opens java.desktop/sun.awt.windows=ALL-UNNAMED -Dchimahon.resDir="%DIR%res" -Djava.library.path="%DIR%native" -cp "%DIR%app\app.jar;%DIR%lib-first\*;%DIR%lib\*" desktop.MainKt %*
+        "%JAVA%" -Xmx2g -Xss4m --add-opens java.desktop/sun.awt=ALL-UNNAMED --add-opens java.desktop/sun.awt.windows=ALL-UNNAMED -Dchimahon.installDir="%DIR%" -Dchimahon.resDir="%DIR%res" -Djava.library.path="%NATIVE_DIR%;%DIR%native" -cp "%APP_DIR%\app.jar;%DIR%lib-first\*;%LIB_DIR%\*" desktop.MainKt %*
     """.trimIndent() + "\n"
     val shContent = listOf(
         "#!/bin/sh",
         "DIR=\"\$(cd \"\$(dirname \"\$0\")\" && pwd)\"",
+        "UPDATES=\"\$DIR/updates\"",
+        "if [ -f \"\$UPDATES/pending.env\" ]; then",
+        "  [ -f \"\$UPDATES/current.env\" ] && cp -f \"\$UPDATES/current.env\" \"\$UPDATES/previous.env\"",
+        "  mv -f \"\$UPDATES/pending.env\" \"\$UPDATES/current.env\"",
+        "fi",
+        "APP_DIR=\"\$DIR/app\"",
+        "LIB_DIR=\"\$DIR/lib\"",
+        "NATIVE_DIR=\"\$DIR/native\"",
+        "if [ -f \"\$UPDATES/current.env\" ]; then",
+        "  while IFS='=' read -r k v; do",
+        "    case \"\$k\" in",
+        "      APP_DIR) APP_DIR=\"\$DIR/\$v\" ;;",
+        "      LIB_DIR) LIB_DIR=\"\$DIR/\$v\" ;;",
+        "      NATIVE_DIR) NATIVE_DIR=\"\$DIR/\$v\" ;;",
+        "    esac",
+        "  done < \"\$UPDATES/current.env\"",
+        "fi",
+        "export PATH=\"\$NATIVE_DIR:\$DIR/native:\$PATH\"",
+        "export LD_LIBRARY_PATH=\"\$NATIVE_DIR:\$DIR/native\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}\"",
         "if [ -x \"\$DIR/jre/bin/java\" ]; then JAVA=\"\$DIR/jre/bin/java\"; elif [ -n \"\$JAVA_HOME\" ]; then JAVA=\"\$JAVA_HOME/bin/java\"; else JAVA=\"java\"; fi",
-        "exec \"\$JAVA\" -Xmx2g --add-opens java.desktop/sun.awt=ALL-UNNAMED --add-opens java.desktop/sun.awt.X11=ALL-UNNAMED -Dchimahon.resDir=\"\$DIR/res\" -Djava.library.path=\"\$DIR/native\" -cp \"\$DIR/app/app.jar:\$DIR/lib-first/*:\$DIR/lib/*\" desktop.MainKt \"\$@\"",
+        "EXTRA_OPENS=\"\"",
+        "if [ \"\$(uname -s)\" = \"Linux\" ]; then EXTRA_OPENS=\"--add-opens java.desktop/sun.awt.X11=ALL-UNNAMED\"; fi",
+        "exec \"\$JAVA\" -Xmx2g -Xss4m --add-opens java.desktop/sun.awt=ALL-UNNAMED \$EXTRA_OPENS -Dchimahon.installDir=\"\$DIR\" -Dchimahon.resDir=\"\$DIR/res\" -Djava.library.path=\"\$NATIVE_DIR:\$DIR/native\" -cp \"\$APP_DIR/app.jar:\$DIR/lib-first/*:\$LIB_DIR/*\" desktop.MainKt \"\$@\"",
         "",
     ).joinToString("\n")
     val readmeContent = "Chimahon Desktop\n" +
         "Bundled trimmed JRE in jre/ is used when present; otherwise Java 17+ via JAVA_HOME or java on PATH.\n" +
-        "Run chimahon.bat (Windows) or ./chimahon.sh (macOS/Linux).\n" +
+        "Run chimahon.bat (Windows, no console), chimahon-debug.bat (Windows, with console logs), or ./chimahon.sh (Linux/macOS).\n" +
         "Optional screen routes: extensions | source:<id> | manga:<id> | reader:<mangaId>:<chapterId>\n"
     inputs.property("bat", batContent)
+    inputs.property("batDebug", batDebugContent)
     inputs.property("sh", shContent)
     inputs.property("readme", readmeContent)
     doLast {
         val dir = outDir.get().asFile
         dir.mkdirs()
         File(dir, "chimahon.bat").writeText(batContent)
+        File(dir, "chimahon-debug.bat").writeText(batDebugContent)
         File(dir, "chimahon.sh").apply {
             writeText(shContent)
             setExecutable(true)
@@ -1190,6 +1264,12 @@ tasks.register<Sync>("prepareRelease") {
         }
         from(stripSqliteJdbc.map { it.archiveFile }) { into("lib") }
         from(layout.buildDirectory.dir("generated-trimmed-lib").get().asFile) { into("lib") }
+    }
+    from(nativeBuildOutDir) {
+        include("Chimahon.exe", "Chimahon")
+    }
+    from(mihonDir().resolve("desktop/native-build/launcher")) {
+        include("Chimahon.desktop", "chimahon.png")
     }
     from(nativeBuildOutDir) {
         into("native")

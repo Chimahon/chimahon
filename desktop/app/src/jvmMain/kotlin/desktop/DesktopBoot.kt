@@ -1,6 +1,7 @@
 ﻿package desktop
 
 import android.app.Application
+import desktop.ui.addDesktopCoilComponents
 import desktopand.DesktopApplication
 import eu.kanade.domain.AnimeDomainModule
 import eu.kanade.domain.DomainModule
@@ -17,6 +18,7 @@ import mihon.domain.extension.interactor.AddExtensionStore
 import mihon.domain.extension.repository.ExtensionStoreRepository
 import tachiyomi.domain.storage.service.StoragePreferences
 import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.addSingletonFactory
 import uy.kohesive.injekt.api.get
 
 /** Extension store used by the desktop bootstrap (same link a user pastes). */
@@ -50,6 +52,12 @@ fun bootDesktop(application: Application = DesktopApplication()): Application {
     Injekt.importModule(KMKDomainModule())
     Injekt.importModule(SYDomainModule())
     Injekt.importModule(AppModule(application))
+
+    // Desktop release service: tracks Android v* tags & changelogs while routing
+    // downloads to the rolling desktop-channel manifest.
+    Injekt.addSingletonFactory<tachiyomi.domain.release.service.ReleaseService> {
+        desktop.updater.DesktopReleaseService(Injekt.get(), Injekt.get())
+    }
 
     // NOTE: intentionally NOT calling WorkManager.initialize(...) — the real
     // patched work-runtime needs Room (excluded on desktop). Execution is
@@ -97,11 +105,17 @@ fun bootDesktop(application: Application = DesktopApplication()): Application {
     }
 
     // Use Chimahon's real Coil ImageLoader factory (App.newImageLoader) so
-    // cover fetchers/keyers and decoders are registered on the JVM runtime.
+    // cover fetchers/keyers and decoders are registered on the JVM runtime,
+    // augmented with desktop Drawable/Bitmap fetchers and Windows file path mapping.
     try {
-        val loader = eu.kanade.tachiyomi.App().newImageLoader(application)
+        val baseLoader = eu.kanade.tachiyomi.App().newImageLoader(application)
+        val loader = baseLoader.newBuilder()
+            .components {
+                addDesktopCoilComponents()
+            }
+            .build()
         coil3.SingletonImageLoader.setUnsafe(loader)
-        System.err.println("[desktop] image loader installed from App.newImageLoader")
+        System.err.println("[desktop] image loader installed from App.newImageLoader (+ desktop Coil components)")
     } catch (t: Throwable) {
         System.err.println("[desktop] image loader setup failed: $t")
         t.printStackTrace()

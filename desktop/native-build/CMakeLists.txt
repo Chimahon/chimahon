@@ -144,6 +144,22 @@ if(WIN32)
     target_link_libraries(chimahon_webview_jni PRIVATE ole32 shlwapi advapi32 user32 uuid)
 endif()
 
+if(WIN32)
+    add_executable(Chimahon WIN32
+        "${CMAKE_CURRENT_SOURCE_DIR}/launcher/chimahon_launcher.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/launcher/chimahon.rc"
+    )
+    target_link_libraries(Chimahon PRIVATE shell32 user32)
+    if(MINGW)
+        target_link_options(Chimahon PRIVATE -mwindows -municode -static)
+    endif()
+else()
+    add_executable(Chimahon "${CMAKE_CURRENT_SOURCE_DIR}/launcher/chimahon_launcher.cpp")
+    if(UNIX AND NOT APPLE AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        target_link_options(Chimahon PRIVATE -static-libgcc -static-libstdc++)
+    endif()
+endif()
+
 if(MINGW)
     target_link_options(dictionary_core PRIVATE -static-libgcc -static-libstdc++)
     target_link_options(word_audio_jni PRIVATE -static-libgcc -static-libstdc++)

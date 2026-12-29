@@ -197,7 +197,7 @@ public final class ResourceTable {
         ensureDrawableIds();
         String name = DRAWABLE_NAMES.get(id);
         if (name == null || name.isBlank()) return null;
-        String[] exts = { ".png", ".webp", ".jpg", ".jpeg" };
+        String[] exts = { ".png", ".webp", ".jpg", ".jpeg", ".xml" };
         for (File root : RES_ROOTS) {
             if (!root.isDirectory()) continue;
             File[] dirs = root.listFiles();
@@ -235,13 +235,74 @@ public final class ResourceTable {
             String key = file.getCanonicalPath();
             Bitmap bmp = BITMAP_CACHE.get(key);
             if (bmp == null || bmp.isRecycled()) {
-                bmp = BitmapFactory.decodeFile(key);
+                if (key.toLowerCase(java.util.Locale.ROOT).endsWith(".xml")) {
+                    bmp = decodeVectorXml(file, 96);
+                } else {
+                    bmp = BitmapFactory.decodeFile(key);
+                }
                 if (bmp != null) BITMAP_CACHE.put(key, bmp);
             }
             return bmp != null ? new BitmapDrawable(bmp) : null;
         } catch (Throwable t) {
             return null;
         }
+    }
+
+    private static Bitmap decodeVectorXml(File file, int sizePx) {
+        try (InputStream in = new java.io.FileInputStream(file)) {
+            DocumentBuilderFactory f = DocumentBuilderFactory.newInstance();
+            f.setNamespaceAware(false);
+            org.w3c.dom.Document doc = f.newDocumentBuilder().parse(in);
+            Element root = doc.getDocumentElement();
+            if (root == null || !"vector".equals(root.getTagName())) return null;
+            float vw = parseFloatAttr(root.getAttribute("android:viewportWidth"), 24f);
+            float vh = parseFloatAttr(root.getAttribute("android:viewportHeight"), 24f);
+            if (vw <= 0f || vh <= 0f) return null;
+
+            org.jetbrains.skia.Bitmap skBitmap = new org.jetbrains.skia.Bitmap();
+            skBitmap.allocN32Pixels(sizePx, sizePx, false);
+            skBitmap.erase(0);
+            org.jetbrains.skia.Surface surface = org.jetbrains.skia.Surface.Companion.makeRasterDirect(skBitmap.peekPixels());
+            try {
+                org.jetbrains.skia.Canvas canvas = surface.getCanvas();
+                canvas.scale(sizePx / vw, sizePx / vh);
+                NodeList paths = doc.getElementsByTagName("path");
+                for (int i = 0; i < paths.getLength(); i++) {
+                    Element pe = (Element) paths.item(i);
+                    String d = pe.getAttribute("android:pathData");
+                    if (d == null || d.isBlank()) continue;
+                    String fill = pe.getAttribute("android:fillColor");
+                    int argb = parseVectorColor(fill);
+                    org.jetbrains.skia.Path skPath = org.jetbrains.skia.Path.Companion.makeFromSVGString(d);
+                    org.jetbrains.skia.Paint paint = new org.jetbrains.skia.Paint();
+                    paint.setColor(argb);
+                    paint.setAntiAlias(true);
+                    canvas.drawPath(skPath, paint);
+                    skPath.close();
+                    paint.close();
+                }
+            } finally {
+                surface.close();
+            }
+            return Bitmap.fromSkiaBitmapOwned(skBitmap);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static float parseFloatAttr(String v, float fallback) {
+        if (v == null || v.isBlank()) return fallback;
+        try { return Float.parseFloat(v.trim()); } catch (Throwable ignored) { return fallback; }
+    }
+
+    private static int parseVectorColor(String hex) {
+        if (hex == null || !hex.startsWith("#")) return 0xFF000000;
+        try {
+            String s = hex.substring(1).trim();
+            if (s.length() == 6) return (int) (0xFF000000L | Long.parseLong(s, 16));
+            if (s.length() == 8) return (int) Long.parseLong(s, 16);
+        } catch (Throwable ignored) { }
+        return 0xFF000000;
     }
 
     public static void registerPackageIcon(String pkgName, String iconPath) {

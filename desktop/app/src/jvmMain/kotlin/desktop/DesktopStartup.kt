@@ -19,6 +19,7 @@ import uy.kohesive.injekt.api.get
  * on its own, here they have to be set up every time.
  */
 internal suspend fun runStartupTasks(context: Context) {
+    desktop.updater.DesktopHotUpdater.markCurrentHealthy()
     Injekt.get<BasePreferences>().incognitoMode().set(false)
     if (Injekt.get<LibraryPreferences>().autoClearChapterCache().get()) Injekt.get<ChapterCache>().clear()
 

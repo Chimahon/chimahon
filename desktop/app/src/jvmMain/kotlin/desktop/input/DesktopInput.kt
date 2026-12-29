@@ -1,196 +1,50 @@
 package desktop.input
 
-import androidx.compose.foundation.IndicationNodeFactory
-import androidx.compose.foundation.interaction.FocusInteraction
-import androidx.compose.foundation.interaction.InteractionSource
-import androidx.compose.runtime.MutableState
-import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.tooling.ComposeToolingApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.ComposeWindow
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusManager
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.ContentDrawScope
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
-import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.PointerEventType
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.node.DelegatableNode
-import androidx.compose.ui.node.DelegatingNode
-import androidx.compose.ui.node.DrawModifierNode
-import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
-import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.launch
 import java.awt.AWTEvent
 import java.awt.EventQueue
 import java.awt.Toolkit
 import java.awt.event.InputEvent
+import java.awt.event.KeyEvent as AwtKeyEvent
 import java.awt.event.MouseEvent
 import java.awt.event.MouseWheelEvent
 import java.io.Closeable
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.swing.SwingUtilities
 
 /**
- * True when the user's most recent navigation input was keyboard-driven (Tab, Arrows, PageUp/Down,
- * Home/End) rather than a mouse press. Used to emulate CSS `:focus-visible` on Desktop/Skiko so
- * mouse clicks never leave noisy focus rings.
- */
-val LocalKeyboardNavigationActive = compositionLocalOf { false }
-
-/**
- * Wraps the theme's [IndicationNodeFactory] (e.g. Material3 ripple) so every `clickable`,
- * `selectable`, `toggleable`, `Button`, `Card`, and `ListItem` across the app automatically
- * displays a crisp focus ring when focused via keyboard navigation.
- */
-class DesktopFocusIndication(
-    private val delegate: IndicationNodeFactory,
-    private val focusRingColor: Color,
-    private val isKeyboardNavActive: () -> Boolean,
-) : IndicationNodeFactory {
-    override fun create(interactionSource: InteractionSource): DelegatableNode =
-        DesktopFocusIndicationNode(
-            delegateNode = delegate.create(interactionSource),
-            interactionSource = interactionSource,
-            focusRingColor = focusRingColor,
-            isKeyboardNavActive = isKeyboardNavActive,
-        )
-
-    override fun equals(other: Any?): Boolean {
-        if (this === other) return true
-        if (other !is DesktopFocusIndication) return false
-        return delegate == other.delegate &&
-            focusRingColor == other.focusRingColor &&
-            isKeyboardNavActive === other.isKeyboardNavActive
-    }
-
-    override fun hashCode(): Int {
-        var result = delegate.hashCode()
-        result = 31 * result + focusRingColor.hashCode()
-        result = 31 * result + System.identityHashCode(isKeyboardNavActive)
-        return result
-    }
-}
-
-private class DesktopFocusIndicationNode(
-    delegateNode: DelegatableNode,
-    private val interactionSource: InteractionSource,
-    private val focusRingColor: Color,
-    private val isKeyboardNavActive: () -> Boolean,
-) : DelegatingNode(), DrawModifierNode {
-    private var isFocused = false
-
-    init {
-        delegate(delegateNode)
-    }
-
-    override fun onAttach() {
-        coroutineScope.launch {
-            var focusCount = 0
-            interactionSource.interactions.collect { interaction ->
-                when (interaction) {
-                    is FocusInteraction.Focus -> focusCount++
-                    is FocusInteraction.Unfocus -> focusCount = (focusCount - 1).coerceAtLeast(0)
-                }
-                val nowFocused = focusCount > 0
-                if (isFocused != nowFocused) {
-                    isFocused = nowFocused
-                    invalidateDraw()
-                }
-            }
-        }
-    }
-
-    override fun ContentDrawScope.draw() {
-        drawContent()
-        if (isFocused && isKeyboardNavActive()) {
-            val strokePx = 2.dp.toPx()
-            val inset = strokePx / 2f
-            val radius = 8.dp.toPx().coerceAtMost(minOf(size.width, size.height) / 4f)
-            drawRoundRect(
-                color = focusRingColor.copy(alpha = 0.85f),
-                topLeft = Offset(inset, inset),
-                size = Size(
-                    width = (size.width - strokePx).coerceAtLeast(0f),
-                    height = (size.height - strokePx).coerceAtLeast(0f),
-                ),
-                cornerRadius = CornerRadius(radius, radius),
-                style = Stroke(width = strokePx),
-            )
-        }
-    }
-}
-
-/**
- * Root desktop input modifier:
- * - Tracks keyboard vs. pointer modality for `:focus-visible` focus rings.
- * - Handles unconsumed arrow/Tab keys when no node is focused yet so keyboard navigation works
- *   immediately on freshly opened screens without needing an initial mouse click.
+ * Root desktop input modifier: handles unconsumed arrow/Tab keys when no node is
+ * focused yet so keyboard navigation works immediately on freshly opened screens.
  */
 fun Modifier.desktopRootInput(
-    keyboardNavActive: MutableState<Boolean>,
     focusManager: FocusManager,
 ): Modifier = this
-    .pointerInput(keyboardNavActive) {
-        awaitPointerEventScope {
-            while (true) {
-                val event = awaitPointerEvent(PointerEventPass.Initial)
-                if (event.type == PointerEventType.Press && keyboardNavActive.value) {
-                    keyboardNavActive.value = false
-                }
-            }
-        }
-    }
-    .onPreviewKeyEvent { event ->
-        if (event.type == KeyEventType.KeyDown && isNavigationKey(event.key)) {
-            if (!keyboardNavActive.value) {
-                keyboardNavActive.value = true
-            }
-        }
-        false
-    }
     .onKeyEvent { event ->
         if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
         when (event.key) {
             Key.DirectionDown, Key.DirectionRight, Key.Tab -> {
-                keyboardNavActive.value = true
                 focusManager.moveFocus(FocusDirection.Next)
             }
             Key.DirectionUp, Key.DirectionLeft -> {
-                keyboardNavActive.value = true
                 focusManager.moveFocus(FocusDirection.Previous)
             }
             else -> false
         }
     }
-
-private fun isNavigationKey(key: Key): Boolean = when (key) {
-    Key.Tab,
-    Key.DirectionUp,
-    Key.DirectionDown,
-    Key.DirectionLeft,
-    Key.DirectionRight,
-    Key.PageUp,
-    Key.PageDown,
-    Key.MoveHome,
-    Key.MoveEnd,
-    -> true
-    else -> false
-}
 
 /**
  * Translates unmodified vertical mouse-wheel events into Shift+Wheel (horizontal scroll) when the
@@ -203,6 +57,8 @@ private fun isNavigationKey(key: Key): Boolean = when (key) {
  */
 object DesktopHorizontalWheelBridge {
     private val windows = CopyOnWriteArraySet<ComposeWindow>()
+    private val backHandlers = ConcurrentHashMap<ComposeWindow, () -> Boolean>()
+    private val forwardHandlers = ConcurrentHashMap<ComposeWindow, () -> Boolean>()
     private val queueInstalled = AtomicBoolean(false)
 
     fun install(window: ComposeWindow): Closeable {
@@ -210,11 +66,47 @@ object DesktopHorizontalWheelBridge {
         if (queueInstalled.compareAndSet(false, true)) {
             Toolkit.getDefaultToolkit().systemEventQueue.push(HorizontalWheelEventQueue())
         }
-        return Closeable { windows.remove(window) }
+        return Closeable {
+            windows.remove(window)
+            backHandlers.remove(window)
+            forwardHandlers.remove(window)
+        }
+    }
+
+    fun setBackHandler(window: ComposeWindow, handler: (() -> Boolean)?) {
+        if (handler == null) {
+            backHandlers.remove(window)
+        } else {
+            backHandlers[window] = handler
+        }
+    }
+
+    fun setForwardHandler(window: ComposeWindow, handler: (() -> Boolean)?) {
+        if (handler == null) {
+            forwardHandlers.remove(window)
+        } else {
+            forwardHandlers[window] = handler
+        }
     }
 
     private class HorizontalWheelEventQueue : EventQueue() {
         override fun dispatchEvent(event: AWTEvent) {
+            if (event is MouseEvent && event !is MouseWheelEvent && (event.button == 4 || event.button == 5)) {
+                val comp = event.component
+                val win = (comp as? ComposeWindow)
+                    ?: (comp?.let { SwingUtilities.getWindowAncestor(it) } as? ComposeWindow)
+                if (win != null && win in windows) {
+                    if (event.id == MouseEvent.MOUSE_PRESSED) {
+                        if (event.button == 4) {
+                            handleMouseBack(win, comp, event.`when`)
+                        } else {
+                            forwardHandlers[win]?.invoke()
+                        }
+                    }
+                    // Consume press/release/click for XBUTTON1/XBUTTON2 so they never leak into content.
+                    return
+                }
+            }
             if (event is MouseWheelEvent &&
                 event.id == MouseEvent.MOUSE_WHEEL &&
                 event.preciseWheelRotation != 0.0 &&
@@ -251,6 +143,44 @@ object DesktopHorizontalWheelBridge {
                 }
             }
             super.dispatchEvent(event)
+        }
+
+        private fun handleMouseBack(win: ComposeWindow, clickedComp: java.awt.Component?, timestamp: Long) {
+            val target = win.focusOwner ?: clickedComp ?: findFocusableLeaf(win) ?: win
+            val pressed = AwtKeyEvent(
+                target,
+                AwtKeyEvent.KEY_PRESSED,
+                timestamp,
+                0,
+                AwtKeyEvent.VK_ESCAPE,
+                AwtKeyEvent.CHAR_UNDEFINED,
+            )
+            val released = AwtKeyEvent(
+                target,
+                AwtKeyEvent.KEY_RELEASED,
+                timestamp,
+                0,
+                AwtKeyEvent.VK_ESCAPE,
+                AwtKeyEvent.CHAR_UNDEFINED,
+            )
+            val kfm = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager()
+            kfm.dispatchKeyEvent(pressed)
+            if (pressed.isConsumed) {
+                kfm.dispatchKeyEvent(released)
+                return
+            }
+            // Fallback: directly invoke the registered window back handler (e.g. Voyager navigator.pop()).
+            backHandlers[win]?.invoke()
+        }
+
+        private fun findFocusableLeaf(root: java.awt.Container): java.awt.Component? {
+            for (c in root.components) {
+                if (c.javaClass.name.contains("SkiaLayer")) return c
+                if (c is java.awt.Container) {
+                    findFocusableLeaf(c)?.let { return it }
+                }
+            }
+            return null
         }
     }
 

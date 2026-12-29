@@ -4,8 +4,6 @@ import android.view.View
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.IndicationNodeFactory
-import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -48,9 +46,7 @@ import cafe.adriel.voyager.navigator.Navigator
 import cafe.adriel.voyager.navigator.NavigatorDisposeBehavior
 import chimahon.novel.ui.reader.NovelReaderActivity
 import desktop.anime.DesktopAnimeScreen
-import desktop.input.DesktopFocusIndication
 import desktop.input.DesktopHorizontalWheelBridge
-import desktop.input.LocalKeyboardNavigationActive
 import desktop.input.desktopRootInput
 import desktop.manga.DesktopMangaScreen
 import desktop.novel.DesktopNovelDetailScreen
@@ -132,21 +128,26 @@ fun main(args: Array<String>) {
                 WindowPlacement.Fullscreen
             }
         }
+        val windowIcon = remember { desktop.ui.rememberDesktopAppIconPainter() }
         Window(
-            onCloseRequest = ::exitApplication,
-            title = "Chimahon Desktop",
+            onCloseRequest = {
+                exitApplication()
+                kotlin.system.exitProcess(0)
+            },
+            title = "Chimahon",
+            icon = windowIcon,
             state = windowState,
         ) {
             DisposableEffect(window) {
+                desktop.ui.DesktopAppIcon.applyTo(window)
                 val wheelBridge = DesktopHorizontalWheelBridge.install(window)
                 onDispose { wheelBridge.close() }
             }
-            val keyboardNavActive = remember { mutableStateOf(false) }
             val focusManager = LocalFocusManager.current
             BoxWithConstraints(
                 Modifier
                     .fillMaxSize()
-                    .desktopRootInput(keyboardNavActive, focusManager),
+                    .desktopRootInput(focusManager),
             ) {
             val uiPreferences = remember { Injekt.get<UiPreferences>() }
             val themeMode by uiPreferences.themeMode().collectAsState()
@@ -206,25 +207,11 @@ fun main(args: Array<String>) {
                     @OptIn(InternalComposeUiApi::class)
                     CompositionLocalProvider(LocalSystemTheme provides resolvedSystemTheme) {
                         TachiyomiTheme(appTheme = appTheme, amoled = isAmoled) {
-                        val baseIndication = LocalIndication.current
-                        val focusRingColor = MaterialTheme.colorScheme.primary
-                        val desktopIndication = remember(baseIndication, focusRingColor) {
-                            if (baseIndication is IndicationNodeFactory) {
-                                DesktopFocusIndication(
-                                    delegate = baseIndication,
-                                    focusRingColor = focusRingColor,
-                                    isKeyboardNavActive = { keyboardNavActive.value },
-                                )
-                            } else {
-                                baseIndication
-                            }
-                        }
-                        // Same defaults as upstream setComposeContent().
+                        // Same defaults as upstream setComposeContent() — keep Material3's
+                        // native LocalIndication untouched so press/hover/focus ripples draw.
                         CompositionLocalProvider(
                             LocalTextStyle provides MaterialTheme.typography.bodySmall,
                             LocalContentColor provides MaterialTheme.colorScheme.onBackground,
-                            LocalIndication provides desktopIndication,
-                            LocalKeyboardNavigationActive provides keyboardNavActive.value,
                         ) {
                         DisposableEffect(Unit) {
                             desktop.input.DesktopKeyRouting.install()
@@ -260,6 +247,46 @@ fun main(args: Array<String>) {
                                 disposeSteps = true,
                             ),
                         ) { navigator ->
+                            val forwardStack = remember(navigator) { mutableListOf<cafe.adriel.voyager.core.screen.Screen>() }
+                            val prevItems = remember(navigator) { mutableListOf<cafe.adriel.voyager.core.screen.Screen>() }
+                            val navigatingForward = remember(navigator) { java.util.concurrent.atomic.AtomicBoolean(false) }
+                            LaunchedEffect(navigator.items) {
+                                val current = navigator.items
+                                if (prevItems.isNotEmpty()) {
+                                    if (current.size == prevItems.size - 1 &&
+                                        current.indices.all { current[it] === prevItems[it] }
+                                    ) {
+                                        // Normal pop: remember popped screen for mouse Forward button.
+                                        forwardStack.add(prevItems.last())
+                                        if (forwardStack.size > 20) forwardStack.removeAt(0)
+                                    } else if (!navigatingForward.getAndSet(false)) {
+                                        // Any non-forward navigation (new push / replace) clears forward history.
+                                        forwardStack.clear()
+                                    }
+                                }
+                                prevItems.clear()
+                                prevItems.addAll(current)
+                            }
+                            DisposableEffect(window, navigator) {
+                                DesktopHorizontalWheelBridge.setBackHandler(window) {
+                                    if (navigator.canPop) {
+                                        navigator.pop()
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
+                                DesktopHorizontalWheelBridge.setForwardHandler(window) {
+                                    val next = forwardStack.removeLastOrNull() ?: return@setForwardHandler false
+                                    navigatingForward.set(true)
+                                    navigator.push(next)
+                                    true
+                                }
+                                onDispose {
+                                    DesktopHorizontalWheelBridge.setBackHandler(window, null)
+                                    DesktopHorizontalWheelBridge.setForwardHandler(window, null)
+                                }
+                            }
                             androidx.activity.compose.BackHandler(enabled = navigator.canPop) {
                                 navigator.pop()
                             }
@@ -430,16 +457,7 @@ private fun chooseChimahonRoot() {
             System.err.println("[desktop] chimahon root pointer unreadable, re-choosing: $t")
         }
     }
-    var chosen = java.io.File(home, "Chimahon")
-    if (!java.awt.GraphicsEnvironment.isHeadless()) {
-        val picked = desktop.util.NativeFileDialogs.pickFolder(
-            title = "Choose Chimahon folder",
-            initialDir = chosen.takeIf { it.isDirectory } ?: home,
-        )
-        if (picked != null) {
-            chosen = picked
-        }
-    }
+    val chosen = java.io.File(home, "Chimahon")
     chosen.mkdirs()
     bootstrapDir.mkdirs()
     try {
