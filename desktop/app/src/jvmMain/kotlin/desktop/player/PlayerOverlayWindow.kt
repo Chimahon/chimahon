@@ -2,6 +2,8 @@ package desktop.player
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.awt.ComposeDialog
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.window.DialogWindow
@@ -31,6 +33,8 @@ internal fun PlayerOverlayWindow(
     onPreviewKeyEvent: (KeyEvent) -> Boolean = { false },
     content: @Composable () -> Unit,
 ) {
+    // DialogWindow only uses the handler it is created with.
+    val currentOnPreviewKeyEvent by rememberUpdatedState(onPreviewKeyEvent)
     DialogWindow(
         create = {
             ComposeDialog(owner, Dialog.ModalityType.MODELESS).apply {
@@ -46,7 +50,7 @@ internal fun PlayerOverlayWindow(
             dialog.focusableWindowState = focusable
             dialog.coverContentOf(owner)
         },
-        onPreviewKeyEvent = onPreviewKeyEvent,
+        onPreviewKeyEvent = { currentOnPreviewKeyEvent(it) },
     ) {
         DisposableEffect(owner, window) {
             fun syncBounds() {
