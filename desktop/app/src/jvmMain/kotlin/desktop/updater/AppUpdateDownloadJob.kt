@@ -31,7 +31,7 @@ import java.net.URI
  *
  * Implements modular background hot updates:
  * 1. Fetches `desktop-manifest.json` from the rolling `desktop-channel` release.
- * 2. Diffs `app`, `deps`, and platform `native-<os>-<arch>` hashes against `updates/installed.json`.
+ * 2. Diffs `app`, `deps-<os>-<arch>` and `native-<os>-<arch>` hashes against `updates/installed.json`.
  * 3. Downloads only changed modules into side-by-side `updates/modules/<name>-<hash>/` folders
  *    while the running app stays responsive (zero locked-file overwrites on Windows).
  * 4. Verifies SHA-256, writes `updates/pending.env`, and relaunches via the bootstrapper.
@@ -81,8 +81,9 @@ class AppUpdateDownloadJob(private val context: Context, workerParams: WorkerPar
                 val manifest = json.decodeFromString<DesktopUpdateManifest>(manifestBody)
                 val installed = DesktopHotUpdater.readInstalledState(installDir)
 
-                val nativeKey = DesktopHotUpdater.platformNativeKey()
-                val desiredKeys = listOf("app", "deps", nativeKey).filter { it in manifest.modules }
+                val depsKey = DesktopHotUpdater.platformKey("deps")
+                val nativeKey = DesktopHotUpdater.platformKey("native")
+                val desiredKeys = listOf("app", depsKey, nativeKey).filter { it in manifest.modules }
                 val toDownload = desiredKeys.filter { key ->
                     val mod = manifest.modules[key] ?: return@filter false
                     val existingHash = installed.hashes[key]
@@ -168,7 +169,7 @@ class AppUpdateDownloadJob(private val context: Context, workerParams: WorkerPar
                 DesktopHotUpdater.writePendingEnv(
                     installDir = installDir,
                     appRelDir = newDirs["app"],
-                    libRelDir = newDirs["deps"],
+                    libRelDir = newDirs[depsKey],
                     nativeRelDir = newDirs[nativeKey],
                 )
                 notifier.cancel()
