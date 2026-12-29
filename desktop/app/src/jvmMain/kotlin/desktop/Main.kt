@@ -38,6 +38,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.LocalWebViewVisible
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.application
@@ -397,7 +398,9 @@ fun main(args: Array<String>) {
                                             it is DesktopPlayerVoyagerScreen
                                     }
                                     if (!isReaderOrPlayer) desktop.ui.DesktopStateBanners(navigator)
-                                    DefaultNavigatorScreenTransition(navigator, Modifier.weight(1f).fillMaxWidth())
+                                    CompositionLocalProvider(LocalWebViewVisible provides (youtubeVideoUrl == null)) {
+                                        DefaultNavigatorScreenTransition(navigator, Modifier.weight(1f).fillMaxWidth())
+                                    }
                                 }
                                 // Above the YouTube page, which stays open as below the player activity.
                                 youtubeVideoUrl?.let { url ->
