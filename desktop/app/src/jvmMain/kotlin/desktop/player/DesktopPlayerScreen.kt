@@ -2181,6 +2181,7 @@ fun DesktopPlayerScreen(
 
     // Resolve standalone URL or anime episode URL whenever activeEpisodeId changes.
     LaunchedEffect(animeId, activeEpisodeId, standaloneUrl) {
+        if (!mpvInitialized) return@LaunchedEffect
         errorMessage = null
         loadingMessage = "Resolving stream..."
         timePos = 0.0
