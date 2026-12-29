@@ -31,17 +31,24 @@ object HostFontProvider {
 
     private enum class Style { SERIF, SANS }
 
-    private data class Choice(val style: Style, val cjk: Boolean) {
-        val key: String get() = "${if (cjk) "cjk" else "latin"}-${style.name.lowercase()}"
+    private enum class CjkRegion { JP, SC, TC, KR }
+
+    private data class Choice(val style: Style, val cjk: Boolean, val region: CjkRegion = CjkRegion.JP) {
+        val key: String
+            get() = if (cjk) "cjk-${region.name.lowercase()}-${style.name.lowercase()}" else "latin-${style.name.lowercase()}"
     }
+
+    /** Active BCP-47 language hint set by the novel reader (book lang or active profile lang). */
+    @Volatile
+    var preferredLanguage: String? = null
 
     private val lock = Any()
     private val resolved = HashMap<String, String>()
 
     /** Returns a font file path the native engine can open. */
-    fun resolve(requestedPath: String): String {
+    fun resolve(requestedPath: String, languageHint: String? = null): String {
         existingFilePath(requestedPath)?.let { return it }
-        val choice = classify(requestedPath)
+        val choice = classify(requestedPath, parseRegion(languageHint ?: preferredLanguage))
         synchronized(lock) {
             resolved[choice.key]?.let { cached ->
                 if (File(cached).isFile) return cached
@@ -71,14 +78,24 @@ object HostFontProvider {
      * Those two fallbacks are therefore treated as the user-facing choice they
      * stand for rather than the literal Android file name.
      */
-    private fun classify(requestedPath: String): Choice {
+    private fun parseRegion(lang: String?): CjkRegion {
+        val tag = lang?.trim()?.lowercase()?.replace('_', '-') ?: return CjkRegion.JP
+        return when {
+            tag == "ko" || tag.startsWith("ko-") -> CjkRegion.KR
+            tag.startsWith("zh-hant") || tag == "zh-tw" || tag == "zh-hk" || tag == "zh-mo" -> CjkRegion.TC
+            tag == "zh" || tag.startsWith("zh-") -> CjkRegion.SC
+            else -> CjkRegion.JP
+        }
+    }
+
+    private fun classify(requestedPath: String, region: CjkRegion): Choice {
         val name = requestedPath.replace('\\', '/').substringAfterLast('/').lowercase()
         // Default system serif/sans fallbacks must cover CJK + Latin so
         // Japanese/Chinese/Korean EPUBs do not render as tofu boxes.
-        if (name == "roboto-regular.ttf") return Choice(Style.SERIF, cjk = true)
-        if (name == "notoserifcjk-regular.ttc") return Choice(Style.SANS, cjk = true)
+        if (name == "roboto-regular.ttf") return Choice(Style.SERIF, cjk = true, region = region)
+        if (name == "notoserifcjk-regular.ttc") return Choice(Style.SANS, cjk = true, region = region)
         val serif = name.contains("serif") && !name.contains("sans")
-        return Choice(if (serif) Style.SERIF else Style.SANS, cjk = true)
+        return Choice(if (serif) Style.SERIF else Style.SANS, cjk = true, region = region)
     }
 
     private fun cacheBaseDir(): File {
@@ -107,7 +124,7 @@ object HostFontProvider {
 
     private fun pickTypeface(fm: FontMgr, choice: Choice): Typeface? {
         val normal = FontStyle.NORMAL
-        if (choice.cjk) return pickCjkTypeface(fm, choice.style, normal)
+        if (choice.cjk) return pickCjkTypeface(fm, choice.style, normal, choice.region)
         val candidates = when (choice.style) {
             Style.SERIF -> listOf(
                 "Noto Serif", "Times New Roman", "Georgia", "Cambria",
@@ -125,20 +142,54 @@ object HostFontProvider {
         return runCatching { fm.matchFamilyStyleCharacter(null, normal, null, 'A'.code) }.getOrNull()
     }
 
-    private fun pickCjkTypeface(fm: FontMgr, style: Style, normal: FontStyle): Typeface? {
+    private fun pickCjkTypeface(fm: FontMgr, style: Style, normal: FontStyle, region: CjkRegion): Typeface? {
         val preferred = when (style) {
-            Style.SERIF -> listOf(
-                "Noto Serif CJK JP", "Noto Serif CJK SC", "Noto Serif CJK TC", "Noto Serif CJK KR",
-                "Noto Serif CJK", "Source Han Serif SC", "Songti SC", "SimSun", "NSimSun",
-                "Yu Mincho", "MS Mincho", "Batang",
-            )
-            Style.SANS -> listOf(
-                "Noto Sans CJK JP", "Noto Sans CJK SC", "Noto Sans CJK TC", "Noto Sans CJK KR",
-                "Noto Sans CJK", "Source Han Sans SC", "Malgun Gothic", "Microsoft YaHei",
-                "Yu Gothic UI", "Meiryo", "MS Gothic", "SimHei", "DengXian", "Gulim",
-            )
+            Style.SERIF -> when (region) {
+                CjkRegion.JP -> listOf(
+                    "Noto Serif CJK JP", "Source Han Serif JP", "Yu Mincho", "MS Mincho", "Hiragino Mincho ProN",
+                    "Noto Serif CJK SC", "Noto Serif CJK TC", "Noto Serif CJK KR", "Noto Serif CJK",
+                    "Songti SC", "SimSun", "NSimSun", "Batang",
+                )
+                CjkRegion.SC -> listOf(
+                    "Noto Serif CJK SC", "Source Han Serif SC", "Songti SC", "SimSun", "NSimSun",
+                    "Noto Serif CJK TC", "Noto Serif CJK JP", "Noto Serif CJK KR", "Noto Serif CJK",
+                    "Yu Mincho", "MS Mincho", "Batang",
+                )
+                CjkRegion.TC -> listOf(
+                    "Noto Serif CJK TC", "Noto Serif CJK HK", "Source Han Serif TC", "PMingLiU", "MingLiU",
+                    "Noto Serif CJK SC", "Noto Serif CJK JP", "Noto Serif CJK KR", "Noto Serif CJK",
+                    "Songti SC", "Yu Mincho", "Batang",
+                )
+                CjkRegion.KR -> listOf(
+                    "Noto Serif CJK KR", "Source Han Serif K", "Batang", "Gungsuh",
+                    "Noto Serif CJK JP", "Noto Serif CJK SC", "Noto Serif CJK TC", "Noto Serif CJK",
+                    "Malgun Gothic", "Yu Mincho",
+                )
+            }
+            Style.SANS -> when (region) {
+                CjkRegion.JP -> listOf(
+                    "Noto Sans CJK JP", "Source Han Sans JP", "Yu Gothic UI", "Yu Gothic", "Meiryo", "MS Gothic",
+                    "Hiragino Sans", "Noto Sans CJK SC", "Noto Sans CJK TC", "Noto Sans CJK KR", "Noto Sans CJK",
+                    "Microsoft YaHei", "Malgun Gothic",
+                )
+                CjkRegion.SC -> listOf(
+                    "Noto Sans CJK SC", "Source Han Sans SC", "Microsoft YaHei", "SimHei", "DengXian", "PingFang SC",
+                    "Noto Sans CJK TC", "Noto Sans CJK JP", "Noto Sans CJK KR", "Noto Sans CJK",
+                    "Yu Gothic UI", "Malgun Gothic",
+                )
+                CjkRegion.TC -> listOf(
+                    "Noto Sans CJK TC", "Noto Sans CJK HK", "Source Han Sans TC", "Microsoft JhengHei", "PingFang TC",
+                    "Noto Sans CJK SC", "Noto Sans CJK JP", "Noto Sans CJK KR", "Noto Sans CJK",
+                    "Microsoft YaHei", "Yu Gothic UI", "Malgun Gothic",
+                )
+                CjkRegion.KR -> listOf(
+                    "Noto Sans CJK KR", "Source Han Sans K", "Malgun Gothic", "Gulim", "Apple SD Gothic Neo",
+                    "Noto Sans CJK JP", "Noto Sans CJK SC", "Noto Sans CJK TC", "Noto Sans CJK",
+                    "Yu Gothic UI", "Microsoft YaHei",
+                )
+            }
         }
-        // Also pick up locale-specific CJK family names installed on this host
+        // Pick up locale-specific CJK family names installed on this host
         // (e.g. "Noto Sans CJK KR", "Source Han Sans CN").
         val extra = ArrayList<String>()
         val count = runCatching { fm.familiesCount }.getOrDefault(0)
@@ -156,23 +207,30 @@ object HostFontProvider {
         var bestScore = 0
         for (name in names) {
             val tf = runCatching { fm.matchFamilyStyle(name, normal) }.getOrNull() ?: continue
-            val score = cjkScore(tf)
+            val score = cjkScore(tf, region)
             if (score > bestScore) {
                 bestScore = score
                 best = tf
             }
         }
         if (best != null) return best
-        return runCatching { fm.matchFamilyStyleCharacter(null, normal, null, 0x6F22) }.getOrNull()
+        val fallbackCp = if (region == CjkRegion.KR) 0xD55C else 0x6F22
+        return runCatching { fm.matchFamilyStyleCharacter(null, normal, null, fallbackCp) }.getOrNull()
     }
 
     private fun covers(tf: Typeface, codePoint: Int): Boolean =
         runCatching { tf.getUTF32Glyphs(intArrayOf(codePoint))[0].toInt() != 0 }.getOrDefault(false)
 
-    /** Prefer a face that can render Han, Kana, Hangul and Latin. */
-    private fun cjkScore(tf: Typeface): Int =
+    /** Score a face for the target CJK region's primary scripts + Latin. */
+    private fun cjkScore(tf: Typeface, region: CjkRegion): Int =
         runCatching {
-            val glyphs = tf.getUTF32Glyphs(intArrayOf('A'.code, 0x6F22, 0x3042, 0xD55C))
+            val cps = when (region) {
+                CjkRegion.JP -> intArrayOf('A'.code, 0x6F22, 0x3042, 0x30A2) // Latin, Han, Hiragana, Katakana
+                CjkRegion.SC -> intArrayOf('A'.code, 0x6F22, 0x4F53, 0x56FD) // Latin, Han, Simplified 体/国
+                CjkRegion.TC -> intArrayOf('A'.code, 0x6F22, 0x9AD4, 0x570B) // Latin, Han, Traditional 體/國
+                CjkRegion.KR -> intArrayOf('A'.code, 0xD55C, 0xAE00, 0x6F22) // Latin, Hangul 한/글, Han
+            }
+            val glyphs = tf.getUTF32Glyphs(cps)
             var score = 0
             if (glyphs[0].toInt() != 0) score += 1
             if (glyphs[1].toInt() != 0) score += 2

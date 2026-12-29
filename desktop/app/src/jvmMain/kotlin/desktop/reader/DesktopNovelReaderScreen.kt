@@ -400,6 +400,16 @@ fun DesktopNovelReaderScreen(
     }
 
     val activeNamespace = metadata?.let { getOrRefreshLookupPaths().first.id.takeIf { id -> id.isNotEmpty() } }
+    DisposableEffect(metadata, activeNamespace) {
+        val meta = metadata
+        val lang = meta?.lang?.takeIf { it.isNotBlank() }
+            ?: meta?.novelSourceId?.let(::sourceLangOf)?.takeIf { it.isNotBlank() }
+            ?: runCatching { getOrRefreshLookupPaths().first.languageCode }.getOrNull()
+        desktop.epub.HostFontProvider.preferredLanguage = lang
+        onDispose {
+            desktop.epub.HostFontProvider.preferredLanguage = null
+        }
+    }
     LaunchedEffect(activeNamespace) {
         val settings = NovelReaderSettings(context, activeNamespace)
         settings.verticalWriting.collect { isVerticalWriting = it }
