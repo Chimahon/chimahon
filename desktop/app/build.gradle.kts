@@ -248,7 +248,7 @@ kotlin {
                 desktopJarImpl(desktopLibs.comGoogleCodeGsonGson)
                 desktopJarImpl(desktopLibs.comGoogleHttpClientGoogleHttpClientGson)
                 desktopJarImpl(desktopLibs.comGoogleGuavaGuava)
-                desktopJarImpl(desktopLibs.devChrisbanesHazeHazeAndroid, "aar")
+                desktopJarImpl(desktopLibs.devChrisbanesHazeHazeJvm)
                 desktopJarImpl(desktopLibs.orgApacheHttpcomponentsHttpclient)
                 desktopJarImpl(desktopLibs.orgApacheHttpcomponentsHttpcore)
                 desktopJarImpl(desktopLibs.comGithubMihonappInjekt)
