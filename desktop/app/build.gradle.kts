@@ -1,7 +1,9 @@
 import chimahon.build.CheckAndroidLinkageTask
 import chimahon.build.PatchCoilJvmTask
 import chimahon.build.PatchMokoJvmTask
+import chimahon.build.PatchSavedStateJvmTask
 import chimahon.build.PatchWorkJvmTask
+import chimahon.build.ResolveAndroidStubsTask
 import chimahon.build.ShrinkDesktopReleaseTask
 import chimahon.build.desktopJarCompileOnly
 import chimahon.build.desktopJarImpl
@@ -207,9 +209,15 @@ kotlin {
                 desktopJarImpl(desktopLibs.orgConscryptConscryptAndroid, "aar")
                 desktopJarImpl(desktopLibs.androidxConstraintlayoutConstraintlayout, "aar")
                 desktopJarImpl(desktopLibs.androidxConstraintlayoutConstraintlayoutComposeAndroid, "aar")
+                implementation(desktopLibs.androidxConstraintlayoutConstraintlayoutCore)
                 desktopJarImpl(desktopLibs.androidxCoreCore, "aar")
                 desktopJarImpl(desktopLibs.androidxCoreCoreKtx, "aar")
                 desktopJarImpl(desktopLibs.androidxCoreCoreSplashscreen, "aar")
+                desktopJarImpl(desktopLibs.androidxCustomviewCustomview, "aar")
+                desktopJarImpl(desktopLibs.androidxCustomviewCustomviewPoolingcontainer, "aar")
+                desktopJarImpl(desktopLibs.androidxEmoji2Emoji2ViewsHelper, "aar")
+                desktopJarImpl(desktopLibs.androidxLoaderLoader, "aar")
+                desktopJarImpl(desktopLibs.androidxTransitionTransition, "aar")
                 desktopJarImpl(desktopLibs.androidxDatastoreDatastoreAndroid, "aar")
                 desktopJarImpl(desktopLibs.androidxDatastoreDatastoreCoreAndroid, "aar")
                 desktopJarImpl(desktopLibs.androidxDatastoreDatastorePreferencesAndroid, "aar")
@@ -410,6 +418,12 @@ val patchWorkJvm by tasks.registering(PatchWorkJvmTask::class) {
     })
     outputJar.set(layout.buildDirectory.file("generated/work/work-runtime-patched.jar"))
 }
+val patchSavedStateJvm by tasks.registering(PatchSavedStateJvmTask::class) {
+    inputJar.fileProvider(lifecycleRuntime.elements.map { elems ->
+        elems.single { it.asFile.name.startsWith("savedstate-desktop-") }.asFile
+    })
+    outputJar.set(layout.buildDirectory.file("generated/savedstate/savedstate-desktop-patched.jar"))
+}
 
 // Only the direct artifact jars are prepended. Transitives must not shadow
 // the app's declared deps (older coroutines from lifecycle breaks
@@ -418,7 +432,6 @@ val patchWorkJvm by tasks.registering(PatchWorkJvmTask::class) {
 val lifecycleRuntimeFiles = lifecycleRuntime.elements.map { elems ->
     elems.map { it.asFile }.filter { file ->
         listOf(
-            "savedstate-desktop",
             "lifecycle-common-jvm",
             "lifecycle-runtime-desktop",
             "lifecycle-runtime-compose-desktop",
@@ -435,9 +448,33 @@ val coilOtherFiles = coilOtherRuntime.elements.map { elems ->
     }
 }
 
-val checkAndroidLinkage by tasks.registering(CheckAndroidLinkageTask::class) {
-    group = "verification"
-    description = "Verifies via ASM bytecode scan that all android.*/dalvik.*/javax.microedition.* APIs referenced by app and desktop project modules exist in :desktop:android-shims."
+val resolvedAndroidJar: File = run {
+    val propsFile = rootProject.file("local.properties")
+    val propsSdk = if (propsFile.isFile) {
+        Properties().apply { propsFile.inputStream().use { load(it) } }.getProperty("sdk.dir")
+    } else {
+        null
+    }
+    val sdkDir = listOfNotNull(
+        propsSdk,
+        System.getenv("ANDROID_HOME"),
+        System.getenv("ANDROID_SDK_ROOT"),
+    ).map { File(it) }.firstOrNull { it.isDirectory }
+        ?: error("Android SDK not found (set sdk.dir in local.properties or ANDROID_HOME)")
+    val platformsDir = File(sdkDir, "platforms")
+    val best = platformsDir.listFiles()
+        ?.filter { it.isDirectory && it.name.startsWith("android-") && File(it, "android.jar").isFile }
+        ?.maxByOrNull { dir ->
+            val ver = dir.name.removePrefix("android-")
+            ver.split(".").firstOrNull()?.toIntOrNull() ?: 0
+        }
+        ?: error("No platforms/android-*/android.jar found under ${sdkDir.absolutePath}")
+    File(best, "android.jar")
+}
+
+val resolveAndroidStubs by tasks.registering(ResolveAndroidStubsTask::class) {
+    group = "build"
+    description = "Auto-extracts needed android/* stubs from android.jar and grafts missing members onto :desktop:android-shims."
     dependsOn(
         "compileKotlinJvm",
         ":desktop:android-shims:compileJava",
@@ -447,6 +484,62 @@ val checkAndroidLinkage by tasks.registering(CheckAndroidLinkageTask::class) {
         patchCoilJvm,
         patchMokoJvm,
         patchWorkJvm,
+        patchSavedStateJvm,
+    )
+    val main = kotlin.targets.getByName("jvm").compilations.getByName("main")
+    androidJar.set(resolvedAndroidJar)
+    appClasses.from(
+        main.output.classesDirs,
+        project(":desktop:bridges:core").tasks.named("desktopJar"),
+        project(":desktop:bridges:data").tasks.named("desktopJar"),
+    )
+    shimClasses.from(project(":desktop:android-shims").layout.buildDirectory.dir("classes/java/main"))
+    shimModules.set(listOf(":desktop:android-shims"))
+    depth.set((project.findProperty("chimahon.linkageWrapperDepth") as String?)?.toIntOrNull() ?: 4)
+    logStubCalls.set(false)
+    runtimeJars.from(lifecycleRuntimeFiles)
+    runtimeJars.from(
+        patchCoilCore.map { it.outputJar.get().asFile },
+        patchCoilJvm.map { it.outputJar.get().asFile },
+        patchMokoJvm.map { it.outputJar.get().asFile },
+        patchWorkJvm.map { it.outputJar.get().asFile },
+        patchSavedStateJvm.map { it.outputJar.get().asFile },
+    )
+    runtimeJars.from(coilOtherFiles)
+    runtimeJars.from(
+        main.runtimeDependencyFiles!!.filter { f ->
+            val n = f.name
+            n != "classes.jar" &&
+                !n.startsWith("android-shims") &&
+                !n.startsWith("work-runtime-") &&
+                !n.startsWith("coil-core-jvm-") &&
+                !n.startsWith("coil-jvm-") &&
+                !n.startsWith("resources-jvm-") &&
+                !n.startsWith("icu4j-") &&
+                !(n.startsWith("guava-") && n.endsWith("-android.jar")) &&
+                n != "runtime.jar" &&
+                n != "paging-common.jar" &&
+                n != "navigationevent.jar" &&
+                n != "navigationevent-compose.jar" &&
+                !n.startsWith("android-image-cropper-")
+        },
+    )
+    outputJar.set(layout.buildDirectory.file("android-stubs/android-shims-resolved.jar"))
+}
+
+val checkAndroidLinkage by tasks.registering(CheckAndroidLinkageTask::class) {
+    group = "verification"
+    description = "Verifies via ASM bytecode scan that all android.*/dalvik.*/javax.microedition.* APIs referenced by app and desktop project modules exist in :desktop:android-shims + resolved android.jar stubs."
+    dependsOn(
+        "compileKotlinJvm",
+        resolveAndroidStubs,
+        ":desktop:bridges:core:desktopJar",
+        ":desktop:bridges:data:desktopJar",
+        patchCoilCore,
+        patchCoilJvm,
+        patchMokoJvm,
+        patchWorkJvm,
+        patchSavedStateJvm,
     )
     val main = kotlin.targets.getByName("jvm").compilations.getByName("main")
     scanTargets.from(
@@ -454,7 +547,7 @@ val checkAndroidLinkage by tasks.registering(CheckAndroidLinkageTask::class) {
         project(":desktop:bridges:core").tasks.named("desktopJar"),
         project(":desktop:bridges:data").tasks.named("desktopJar"),
     )
-    desktopandClasses.from(project(":desktop:android-shims").layout.buildDirectory.dir("classes/java/main"))
+    desktopandClasses.from(resolveAndroidStubs.map { it.outputJar.get().asFile })
     supportJars.from(main.compileDependencyFiles)
     // Runtime jars: match the exact shipped runtime classpath order so
     // androidx/* checks catch Android-vs-Desktop mismatches at build time.
@@ -464,12 +557,14 @@ val checkAndroidLinkage by tasks.registering(CheckAndroidLinkageTask::class) {
         patchCoilJvm.map { it.outputJar.get().asFile },
         patchMokoJvm.map { it.outputJar.get().asFile },
         patchWorkJvm.map { it.outputJar.get().asFile },
+        patchSavedStateJvm.map { it.outputJar.get().asFile },
     )
     runtimeJars.from(coilOtherFiles)
     runtimeJars.from(
         main.runtimeDependencyFiles!!.filter { f ->
             val n = f.name
             n != "classes.jar" &&
+                !n.startsWith("android-shims") &&
                 !n.startsWith("work-runtime-") &&
                 !n.startsWith("coil-core-jvm-") &&
                 !n.startsWith("coil-jvm-") &&
@@ -484,7 +579,7 @@ val checkAndroidLinkage by tasks.registering(CheckAndroidLinkageTask::class) {
         },
     )
     maxWrapperDepth.set(
-        (project.findProperty("chimahon.linkageWrapperDepth") as String?)?.toIntOrNull() ?: 2,
+        (project.findProperty("chimahon.linkageWrapperDepth") as String?)?.toIntOrNull() ?: 4,
     )
     failOnAndroidxGaps.set(
         (project.findProperty("chimahon.failOnAndroidxGaps") as String?)?.toBoolean() ?: true,
@@ -569,7 +664,7 @@ fun desktopNativePath(): String = listOf(nativeBuildOutDir.get().asFile, mpvDesk
 fun JavaExec.configureDesktopExec(screenArg: String? = null) {
     group = "application"
     mainClass.set("desktop.MainKt")
-    dependsOn("buildNativeLibs", "extractMpvDesktop", "extractMpvAssets", patchCoilCore, patchCoilJvm, patchMokoJvm, patchWorkJvm)
+    dependsOn("buildNativeLibs", "extractMpvDesktop", "extractMpvAssets", resolveAndroidStubs, patchCoilCore, patchCoilJvm, patchMokoJvm, patchWorkJvm, patchSavedStateJvm)
     systemProperty("java.library.path", desktopNativePath())
     systemProperty("chimahon.mpvAssetsDir", mpvAssetsDir.get().asFile.absolutePath)
     jvmArgs(awtOpensArgs)
@@ -579,14 +674,15 @@ fun JavaExec.configureDesktopExec(screenArg: String? = null) {
     val main = kotlin.targets.getByName("jvm").compilations.getByName("main")
     classpath = files(
         main.output.allOutputs,
-        project(":desktop:android-shims").layout.buildDirectory.dir("classes/java/main"),
+        resolveAndroidStubs.map { it.outputJar.get().asFile },
         lifecycleRuntimeFiles,
         patchCoilCore.map { it.outputJar.get().asFile },
         patchCoilJvm.map { it.outputJar.get().asFile },
         patchMokoJvm.map { it.outputJar.get().asFile },
         patchWorkJvm.map { it.outputJar.get().asFile },
+        patchSavedStateJvm.map { it.outputJar.get().asFile },
         coilOtherFiles,
-        main.runtimeDependencyFiles,
+        main.runtimeDependencyFiles!!.filter { !it.name.startsWith("android-shims") },
     )
     if (screenArg != null) {
         args(screenArg)
@@ -651,13 +747,13 @@ tasks.named("compileKotlinJvm") {
 // ~15.8k loose .class files (90 MB -> ~37 MB on disk).
 val jarApp by tasks.registering(Jar::class) {
     group = "application"
-    description = "Packages app + android-shims classes into one compressed app.jar."
-    dependsOn("compileKotlinJvm", ":desktop:android-shims:compileJava")
+    description = "Packages app + resolved android-shims/stubs classes into one compressed app.jar."
+    dependsOn("compileKotlinJvm", resolveAndroidStubs)
     val main = kotlin.targets.getByName("jvm").compilations.getByName("main")
     archiveFileName.set("app.jar")
     destinationDirectory.set(layout.buildDirectory.dir("generated-app-jar"))
     from(main.output.allOutputs)
-    from(project(":desktop:android-shims").layout.buildDirectory.dir("classes/java/main"))
+    from(resolveAndroidStubs.map { zipTree(it.outputJar.get().asFile) })
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
 }
 
@@ -693,7 +789,7 @@ val stripSqliteJdbc by tasks.registering(Jar::class) {
 val trimLibJars by tasks.registering(chimahon.build.ClosureTrimJarsTask::class) {
     group = "application"
     description = "Repacks allowlisted lib jars with only app-reachable classes (closure trim)."
-    dependsOn(jarApp, patchCoilCore, patchCoilJvm, patchMokoJvm, patchWorkJvm)
+    dependsOn(jarApp, patchCoilCore, patchCoilJvm, patchMokoJvm, patchWorkJvm, patchSavedStateJvm)
     val main = kotlin.targets.getByName("jvm").compilations.getByName("main")
     rootJars.from(
         jarApp.map { it.archiveFile.get() },
@@ -701,6 +797,7 @@ val trimLibJars by tasks.registering(chimahon.build.ClosureTrimJarsTask::class) 
         patchCoilJvm.map { it.outputJar.get() },
         patchMokoJvm.map { it.outputJar.get() },
         patchWorkJvm.map { it.outputJar.get() },
+        patchSavedStateJvm.map { it.outputJar.get() },
     )
     allJars.from(main.runtimeDependencyFiles!!)
     trimPatterns.set(
@@ -972,7 +1069,7 @@ val nativeOrSpiLibPrefixes = listOf(
 val shrinkRelease by tasks.registering(ShrinkDesktopReleaseTask::class) {
     group = "application"
     description = "Runs R8 (--classfile) over app + pure-JVM release jars to shrink desktop release size."
-    dependsOn(jarApp, stripSqliteJdbc, patchCoilCore, patchCoilJvm, patchMokoJvm, patchWorkJvm)
+    dependsOn(jarApp, stripSqliteJdbc, patchCoilCore, patchCoilJvm, patchMokoJvm, patchWorkJvm, patchSavedStateJvm)
     val main = kotlin.targets.getByName("jvm").compilations.getByName("main")
     val nativePrefixes = nativeOrSpiLibPrefixes
     r8Classpath.from(r8Tool)
@@ -989,6 +1086,7 @@ val shrinkRelease by tasks.registering(ShrinkDesktopReleaseTask::class) {
         patchCoilJvm.map { it.outputJar.get().asFile },
         patchMokoJvm.map { it.outputJar.get().asFile },
         patchWorkJvm.map { it.outputJar.get().asFile },
+        patchSavedStateJvm.map { it.outputJar.get().asFile },
     )
     programJars.from(coilOtherFiles)
     programJars.from(
@@ -996,6 +1094,7 @@ val shrinkRelease by tasks.registering(ShrinkDesktopReleaseTask::class) {
             val n = f.name
             f.isFile && n.endsWith(".jar") &&
                 n != "classes.jar" &&
+                !n.startsWith("android-shims") &&
                 !n.startsWith("work-runtime-") &&
                 !n.startsWith("coil-core-jvm-") &&
                 !n.startsWith("coil-jvm-") &&
@@ -1034,7 +1133,7 @@ tasks.register<Sync>("prepareRelease") {
     if (useR8Release) {
         dependsOn(shrinkRelease)
     } else {
-        dependsOn(jarApp, trimLibJars, patchCoilCore, patchCoilJvm, patchMokoJvm, patchWorkJvm)
+        dependsOn(jarApp, trimLibJars, patchCoilCore, patchCoilJvm, patchMokoJvm, patchWorkJvm, patchSavedStateJvm)
     }
     val main = kotlin.targets.getByName("jvm").compilations.getByName("main")
     val nativePrefixes = nativeOrSpiLibPrefixes
@@ -1057,11 +1156,12 @@ tasks.register<Sync>("prepareRelease") {
         from(patchCoilJvm.map { it.outputJar.get().asFile }) { into("lib-first") }
         from(patchMokoJvm.map { it.outputJar.get().asFile }) { into("lib-first") }
         from(patchWorkJvm.map { it.outputJar.get().asFile }) { into("lib-first") }
+        from(patchSavedStateJvm.map { it.outputJar.get().asFile }) { into("lib-first") }
         from(coilOtherFiles) { into("lib-first") }
         from(main.runtimeDependencyFiles!!) {
             into("lib")
             exclude("**/classes.jar")
-            exclude("work-runtime-*.jar", "coil-core-jvm-*.jar", "coil-jvm-*.jar", "resources-jvm-*.jar", "sqlite-jdbc-*.jar")
+            exclude("android-shims*.jar", "work-runtime-*.jar", "coil-core-jvm-*.jar", "coil-jvm-*.jar", "resources-jvm-*.jar", "sqlite-jdbc-*.jar")
             exclude("icu4j-*.jar")
             exclude("guava-*-android.jar", "runtime.jar", "paging-common.jar", "navigationevent.jar", "navigationevent-compose.jar", "android-image-cropper-*.jar")
             exclude("material-icons-extended-desktop-*.jar", "foundation-desktop-*.jar", "material3-desktop-*.jar", "ui-desktop-*.jar", "material-desktop-*.jar", "guava-*-jre.jar", "runtime-desktop-*.jar", "animation-desktop-*.jar", "paging-common-desktop-*.jar", "batik-*.jar", "xmlgraphics-commons-*.jar", "xml-apis-*.jar")

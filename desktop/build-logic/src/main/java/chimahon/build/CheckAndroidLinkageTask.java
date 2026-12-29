@@ -186,7 +186,7 @@ public abstract class CheckAndroidLinkageTask extends DefaultTask {
         }
         GapMaps androidxGaps = new GapMaps();
         scanAndroidxLinkage(getScanTargets().getFiles(), runtimeJarFiles, wrapperTargets,
-                runtimeIndex, moduleIndex, androidxGaps, maxDepth);
+                desktopandIndex, runtimeIndex, moduleIndex, androidxGaps, maxDepth);
 
         StringBuilder report = new StringBuilder();
         report.append("SCANNED_CLASSES=").append(scannedCount[0]).append('\n');
@@ -497,6 +497,12 @@ public abstract class CheckAndroidLinkageTask extends DefaultTask {
                 String callerMethod = clsName + "." + name + descriptor;
                 return new MethodVisitor(Opcodes.ASM9) {
                     @Override
+                    public void visitTryCatchBlock(org.objectweb.asm.Label start, org.objectweb.asm.Label end,
+                            org.objectweb.asm.Label handler, String type) {
+                        if (type != null) checkType(type);
+                    }
+
+                    @Override
                     public void visitTypeInsn(int opcode, String type) {
                         checkType(type);
                     }
@@ -619,6 +625,7 @@ public abstract class CheckAndroidLinkageTask extends DefaultTask {
             pending.put(e.getKey(), new TreeSet<>(e.getValue()));
         }
         Set<String> scannedTargets = new HashSet<>();
+        Set<String> verifiedWrapperClasses = new HashSet<>();
 
         for (int depth = 0; depth < maxDepth && !pending.isEmpty(); depth++) {
             // Group pending targets by declaring class owner.
@@ -654,8 +661,9 @@ public abstract class CheckAndroidLinkageTask extends DefaultTask {
                         try (InputStream is = jf.getInputStream(entry)) {
                             bytes = is.readAllBytes();
                         }
-                        scanLibraryWrapperClass(bytes, internalName, targetMethods, desktopandIndex, libraryIndex,
-                                moduleIndex, libraryGaps, wrapperStats, next);
+                        boolean firstClassVisit = verifiedWrapperClasses.add(internalName);
+                        scanLibraryWrapperClass(bytes, internalName, targetMethods, firstClassVisit, desktopandIndex,
+                                libraryIndex, moduleIndex, libraryGaps, wrapperStats, next);
                     }
                 }
             }
@@ -667,6 +675,7 @@ public abstract class CheckAndroidLinkageTask extends DefaultTask {
             byte[] bytes,
             String expectedInternalName,
             Map<String, Set<String>> targetMethods,
+            boolean firstClassVisit,
             Map<String, ClassInfo> desktopandIndex,
             Map<String, ClassInfo> libraryIndex,
             Map<String, ClassInfo> moduleIndex,
@@ -678,29 +687,87 @@ public abstract class CheckAndroidLinkageTask extends DefaultTask {
         if (!clsName.equals(expectedInternalName)) return;
         if (clsName.startsWith("android/") || clsName.startsWith("desktopand/")) return;
 
+        // Representative app caller for class-level checks (<clinit>, fields, verifier checks).
+        String classFirstCaller = "<unknown>";
+        Set<String> allClassCallers = new TreeSet<>();
+        for (Set<String> cs : targetMethods.values()) {
+            allClassCallers.addAll(cs);
+        }
+        if (!allClassCallers.isEmpty()) {
+            classFirstCaller = allClassCallers.iterator().next();
+        }
+        final String classCallerSuffix = " <- " + classFirstCaller;
+
         boolean[] classCounted = new boolean[] { false };
         cr.accept(new ClassVisitor(Opcodes.ASM9) {
             @Override
             public void visit(int version, int access, String name, String signature, String superName, String[] interfaces) {
+                if (!firstClassVisit) return;
                 // Class must resolve its supertype/interfaces when loaded.
-                checkAndroidType(superName, clsName, gaps.classes, desktopandIndex);
+                checkAndroidType(superName, clsName + classCallerSuffix, gaps.classes, desktopandIndex);
                 if (interfaces != null) {
-                    for (String i : interfaces) checkAndroidType(i, clsName, gaps.classes, desktopandIndex);
+                    for (String i : interfaces) {
+                        checkAndroidType(i, clsName + classCallerSuffix, gaps.classes, desktopandIndex);
+                    }
                 }
+            }
+
+            @Override
+            public FieldVisitor visitField(int access, String name, String descriptor, String signature, Object value) {
+                if (firstClassVisit) {
+                    checkAndroidDescriptor(descriptor, clsName + "." + name + classCallerSuffix, gaps.classes, desktopandIndex);
+                }
+                return null;
             }
 
             @Override
             public MethodVisitor visitMethod(int access, String name, String descriptor, String signature, String[] exceptions) {
                 String methodKey = name + descriptor;
                 Set<String> appCallers = targetMethods.get(methodKey);
-                if (appCallers == null) return null;
+                boolean isClinit = firstClassVisit && "<clinit>".equals(name) && "()V".equals(descriptor);
                 if ((access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_NATIVE)) != 0) return null;
+
+                if (appCallers == null && !isClinit) {
+                    // Uncalled method on a reached library class: the JVM verifier still
+                    // verifies every method of the class on first use (loading catch types
+                    // and android.* classes referenced in assignability/signature checks,
+                    // e.g. ActivityCompat.setEnterSharedElementCallback -> SharedElementCallback).
+                    if (!firstClassVisit) return null;
+                    String verifierLabel = clsName + "." + methodKey + " [verify]" + classCallerSuffix;
+                    checkAndroidDescriptor(descriptor, verifierLabel, gaps.classes, desktopandIndex);
+                    return new MethodVisitor(Opcodes.ASM9) {
+                        @Override
+                        public void visitTryCatchBlock(org.objectweb.asm.Label start, org.objectweb.asm.Label end,
+                                org.objectweb.asm.Label handler, String type) {
+                            if (type != null) checkAndroidType(type, verifierLabel, gaps.classes, desktopandIndex);
+                        }
+
+                        @Override
+                        public void visitTypeInsn(int opcode, String type) {
+                            checkAndroidType(type, verifierLabel, gaps.classes, desktopandIndex);
+                        }
+
+                        @Override
+                        public void visitMethodInsn(int opcode, String owner, String mname, String mdesc, boolean isInterface) {
+                            checkAndroidType(owner, verifierLabel, gaps.classes, desktopandIndex);
+                            checkAndroidDescriptor(mdesc, verifierLabel, gaps.classes, desktopandIndex);
+                        }
+
+                        @Override
+                        public void visitFieldInsn(int opcode, String owner, String fname, String fdesc) {
+                            checkAndroidType(owner, verifierLabel, gaps.classes, desktopandIndex);
+                            checkAndroidDescriptor(fdesc, verifierLabel, gaps.classes, desktopandIndex);
+                        }
+                    };
+                }
+
+                Set<String> effectiveCallers = (appCallers != null) ? appCallers : allClassCallers;
                 if (!classCounted[0]) {
                     classCounted[0] = true;
                     wrapperStats[0]++;
                 }
                 wrapperStats[1]++;
-                String firstAppCaller = appCallers.isEmpty() ? "<unknown>" : appCallers.iterator().next();
+                String firstAppCaller = effectiveCallers.isEmpty() ? "<unknown>" : effectiveCallers.iterator().next();
                 String callerLabel = clsName + "." + methodKey + " <- " + firstAppCaller;
 
                 checkAndroidDescriptor(descriptor, callerLabel, gaps.classes, desktopandIndex);
@@ -725,10 +792,16 @@ public abstract class CheckAndroidLinkageTask extends DefaultTask {
                         if (target == null) return;
                         String classKey = target;
                         if (nextTargets.containsKey(classKey)) {
-                            nextTargets.get(classKey).addAll(appCallers);
+                            nextTargets.get(classKey).addAll(effectiveCallers);
                         } else {
-                            nextTargets.put(classKey, new TreeSet<>(appCallers));
+                            nextTargets.put(classKey, new TreeSet<>(effectiveCallers));
                         }
+                    }
+
+                    @Override
+                    public void visitTryCatchBlock(org.objectweb.asm.Label start, org.objectweb.asm.Label end,
+                            org.objectweb.asm.Label handler, String type) {
+                        if (type != null) checkType(type);
                     }
 
                     @Override
@@ -860,6 +933,7 @@ public abstract class CheckAndroidLinkageTask extends DefaultTask {
             Set<File> scanTargets,
             List<File> runtimeJars,
             Map<String, Set<String>> initialTargets,
+            Map<String, ClassInfo> desktopandIndex,
             Map<String, ClassInfo> runtimeIndex,
             Map<String, ClassInfo> moduleIndex,
             GapMaps gaps,
@@ -916,7 +990,7 @@ public abstract class CheckAndroidLinkageTask extends DefaultTask {
                         String internalName = entryName.substring(0, entryName.length() - 6);
                         if (internalName.equals("androidx/activity/compose/ComponentActivityKt")) continue;
                         Map<String, Set<String>> targetMethods = byOwner.remove(internalName);
-                        if (targetMethods == null || moduleIndex.containsKey(internalName)) continue;
+                        if (targetMethods == null || moduleIndex.containsKey(internalName) || desktopandIndex.containsKey(internalName)) continue;
                         try (InputStream is = jf.getInputStream(entry)) {
                             byte[] bytes = is.readAllBytes();
                             scanClassForAndroidx(bytes, targetMethods, runtimeIndex, gaps);

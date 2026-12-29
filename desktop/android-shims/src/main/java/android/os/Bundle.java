@@ -20,6 +20,10 @@ public class Bundle {
         if (bundle != null) map.putAll(bundle.map);
     }
 
+    public boolean isEmpty() {
+        return map.isEmpty();
+    }
+
     public void putBundle(String k, Bundle v) { map.put(k, v); }
     public void putString(String k, String v) { map.put(k, v); }
     public void putCharSequence(String k, CharSequence v) { map.put(k, v); }

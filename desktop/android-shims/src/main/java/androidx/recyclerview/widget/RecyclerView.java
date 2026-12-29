@@ -84,8 +84,10 @@ public class RecyclerView extends ViewGroup {
 
         public void onAttachedToRecyclerView(RecyclerView recyclerView) { }
         public void onDetachedFromRecyclerView(RecyclerView recyclerView) { }
+        private boolean mHasStableIds;
         public long getItemId(int position) { return NO_POSITION; }
-        public boolean hasStableIds() { return false; }
+        public boolean hasStableIds() { return mHasStableIds; }
+        public void setHasStableIds(boolean hasStableIds) { mHasStableIds = hasStableIds; }
         public void onViewRecycled(VH holder) { }
         public void onViewAttachedToWindow(VH holder) { }
         public void onViewDetachedFromWindow(VH holder) { }
@@ -144,6 +146,25 @@ public class RecyclerView extends ViewGroup {
         public boolean canAnimate() { return false; }
     }
 
+    public static abstract class ItemDecoration {
+        public void onDraw(android.graphics.Canvas c, RecyclerView parent, State state) { }
+        public void onDrawOver(android.graphics.Canvas c, RecyclerView parent, State state) { }
+        public void getItemOffsets(android.graphics.Rect outRect, View view, RecyclerView parent, State state) {
+            outRect.set(0, 0, 0, 0);
+        }
+    }
+
+    public interface OnChildAttachStateChangeListener {
+        void onChildViewAttachedToWindow(View view);
+        void onChildViewDetachedFromWindow(View view);
+    }
+
+    public interface OnItemTouchListener {
+        boolean onInterceptTouchEvent(RecyclerView rv, MotionEvent e);
+        void onTouchEvent(RecyclerView rv, MotionEvent e);
+        void onRequestDisallowInterceptTouchEvent(boolean disallowIntercept);
+    }
+
     public interface OnFlingListener {
         boolean onFling(int velocityX, int velocityY);
     }
@@ -180,6 +201,12 @@ public class RecyclerView extends ViewGroup {
 
         public LayoutParams generateDefaultLayoutParams() {
             return new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+        }
+
+        public LayoutParams generateLayoutParams(ViewGroup.LayoutParams lp) {
+            if (lp instanceof LayoutParams) return new LayoutParams((LayoutParams) lp);
+            if (lp != null) return new LayoutParams(lp);
+            return generateDefaultLayoutParams();
         }
 
         public int getChildCount() {
@@ -732,4 +759,14 @@ public class RecyclerView extends ViewGroup {
     public int computeHorizontalScrollOffset() {
         return Math.max(0, -getScrollX());
     }
+
+    public void addItemDecoration(ItemDecoration decor) { }
+    public void addItemDecoration(ItemDecoration decor, int index) { }
+    public void removeItemDecoration(ItemDecoration decor) { }
+
+    public void addOnChildAttachStateChangeListener(OnChildAttachStateChangeListener listener) { }
+    public void removeOnChildAttachStateChangeListener(OnChildAttachStateChangeListener listener) { }
+
+    public void addOnItemTouchListener(OnItemTouchListener listener) { }
+    public void removeOnItemTouchListener(OnItemTouchListener listener) { }
 }
