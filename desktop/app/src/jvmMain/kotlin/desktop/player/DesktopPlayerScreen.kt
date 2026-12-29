@@ -160,7 +160,6 @@ import eu.kanade.tachiyomi.data.cache.AnimeCoverCache
 import eu.kanade.tachiyomi.data.track.TrackerManager
 import eu.kanade.tachiyomi.data.track.anilist.Anilist
 import eu.kanade.tachiyomi.data.track.myanimelist.MyAnimeList
-import eu.kanade.tachiyomi.network.NetworkHelper
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryNativeWarmup
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.dictionary.getDictionaryPaths
@@ -634,8 +633,6 @@ fun DesktopPlayerScreen(
     val upsertAnimeHistory = remember { Injekt.get<UpsertAnimeHistory>() }
     val getAnimeIncognitoState = remember { Injekt.get<GetAnimeIncognitoState>() }
     val sourceManager = remember { Injekt.get<AnimeSourceManager>() }
-    val networkHelper = remember { Injekt.get<NetworkHelper>() }
-    val streamProxy = remember { MpvStreamProxy(networkHelper.client) }
     val subtitlePreferences = remember { Injekt.get<SubtitlePreferences>() }
     val dictionaryPreferences = remember { Injekt.get<DictionaryPreferences>() }
     val dictionaryRepository = remember { Injekt.get<DictionaryRepository>() }
@@ -1731,14 +1728,8 @@ fun DesktopPlayerScreen(
     // Initialize libmpv once and attach event observer.
     DisposableEffect(mpvView) {
         val observer = object : MPVLib.EventObserver {
-            private fun addTrack(command: String, track: Track, playback: ResolvedPlayback, flag: String = "auto") {
-                val useProxy = System.getProperty("os.name").lowercase().contains("win")
-                val target = if (useProxy && track.url.startsWith("https://", true)) {
-                    streamProxy.wrap(track.url, playback.headers)
-                } else {
-                    track.url
-                }
-                MPVLib.command(arrayOf(command, target, flag, track.lang))
+            private fun addTrack(command: String, track: Track, flag: String = "auto") {
+                MPVLib.command(arrayOf(command, track.url, flag, track.lang))
             }
 
             override fun eventProperty(property: String) {
@@ -1810,8 +1801,8 @@ fun DesktopPlayerScreen(
                     val separateAudio = !loaded?.externalAudio.isNullOrEmpty() &&
                         MPVLib.getPropertyString("aid")?.toIntOrNull() == null
                     if (loaded != null) {
-                        if (separateAudio) addTrack("audio-add", loaded.externalAudio.first(), loaded, "select")
-                        loaded.externalSubs.forEach { addTrack("sub-add", it, loaded) }
+                        if (separateAudio) addTrack("audio-add", loaded.externalAudio.first(), "select")
+                        loaded.externalSubs.forEach { addTrack("sub-add", it) }
                         loaded.localSubs.forEach { sub ->
                             MPVLib.command(arrayOf("sub-add", sub.path, "auto", sub.title))
                         }
@@ -1844,7 +1835,7 @@ fun DesktopPlayerScreen(
                         currentDecoder = getDecoderFromValue(MPVLib.getPropertyString("hwdec-current").orEmpty())
                     }
                     loaded?.externalAudio?.drop(if (separateAudio) 1 else 0)
-                        ?.forEach { addTrack("audio-add", it, loaded) }
+                        ?.forEach { addTrack("audio-add", it) }
                 } else if (eventId == MPVLib.mpvEventId.MPV_EVENT_END_FILE) {
                     SwingUtilities.invokeLater {
                         persistProgress()
@@ -1895,7 +1886,6 @@ fun DesktopPlayerScreen(
 
         onDispose {
             persistProgress()
-            streamProxy.close()
             if (ok) {
                 MPVLib.removeObserver(observer)
                 runCatching {
@@ -2337,18 +2327,10 @@ fun DesktopPlayerScreen(
         if (!mpvInitialized || !canvasReady) return@LaunchedEffect
         pendingPlayback = null
 
-        val isWindows = System.getProperty("os.name").lowercase().contains("win")
-        val targetUrl = if (isWindows && playback.url.startsWith("https://", ignoreCase = true)) {
-            streamProxy.clearSession()
-            MPVLib.setOptionString("http-header-fields", "")
-            streamProxy.wrap(playback.url, playback.headers)
-        } else {
-            val headerLines = playback.headers.joinToString(",") { (k, v) -> "$k: $v" }
-            MPVLib.setOptionString("http-header-fields", headerLines)
-            playback.url
-        }
+        val headerLines = playback.headers.joinToString(",") { (k, v) -> "$k: ${v.replace(",", "\\,")}" }
+        MPVLib.setOptionString("http-header-fields", headerLines)
         loadingMessage = "Buffering..."
-        mpvView.loadFileWhenSurfaceReady(targetUrl)
+        mpvView.loadFileWhenSurfaceReady(playback.url)
     }
 
     val audioTracks = remember(tracks) {
