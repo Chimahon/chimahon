@@ -8,6 +8,7 @@ import exh.log.EHLogLevel
 import exh.pref.DelegateSourcePreferences
 import logcat.LogPriority
 import okhttp3.Cache
+import okhttp3.Dns
 import okhttp3.Headers
 import okhttp3.OkHttpClient
 import okhttp3.Response
@@ -84,6 +85,10 @@ import kotlin.random.Random
             PREF_DOH_SHECAN -> builder.dohShecan()
             else -> builder
         }
+
+        // DNS over HTTPS can't resolve servers on this device, such as local audio.
+        val dns = builder.build().dns
+        builder.dns { host -> (if (host == "localhost") Dns.SYSTEM else dns).lookup(host) }
     }
 
     /* SY --> */ open /* SY <-- */ val client /* KMK --> */ by lazy /* KMK <-- */ {
