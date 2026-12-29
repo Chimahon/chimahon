@@ -56,7 +56,7 @@ object DesktopHotUpdater {
         return dir.takeIf { it.isDirectory }
     }
 
-    fun platformNativeKey(): String {
+    fun platformKey(module: String): String {
         val os = System.getProperty("os.name", "").lowercase()
         val arch = System.getProperty("os.arch", "").lowercase()
         val osToken = when {
@@ -68,7 +68,7 @@ object DesktopHotUpdater {
             arch.contains("aarch64") || arch.contains("arm64") -> "arm64"
             else -> "x64"
         }
-        return "native-$osToken-$archToken"
+        return "$module-$osToken-$archToken"
     }
 
     fun readInstalledState(installDir: File): InstalledModulesState {

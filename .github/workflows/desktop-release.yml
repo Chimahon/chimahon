@@ -100,7 +100,7 @@ jobs:
             (cd desktop/build && tar -czf "../../dist-upload/chimahon-desktop-linux-x64.tar.gz" chimahon-desktop)
           fi
 
-          # Modular hot-update payloads (app, deps, native-<platform>)
+          # Modular hot-update payloads (app, deps-<platform>, native-<platform>)
           app_jar="desktop/build/chimahon-desktop/app/app.jar"
           app_hash=$(sha256sum "$app_jar" | awk '{print $1}')
           app_short="${app_hash:0:12}"
@@ -194,7 +194,8 @@ jobs:
                   uploads.append(entry["file"])
 
           add_mod("app", "all-artifacts/desktop-windows-x64", win_meta["app"])
-          add_mod("deps", "all-artifacts/desktop-windows-x64", win_meta["deps"])
+          add_mod("deps-windows-x64", "all-artifacts/desktop-windows-x64", win_meta["deps"])
+          add_mod("deps-linux-x64", "all-artifacts/desktop-linux-x64", lin_meta["deps"])
           add_mod("native-windows-x64", "all-artifacts/desktop-windows-x64", win_meta["native"])
           add_mod("native-linux-x64", "all-artifacts/desktop-linux-x64", lin_meta["native"])
 
