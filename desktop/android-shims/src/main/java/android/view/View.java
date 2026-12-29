@@ -810,9 +810,7 @@ public class View {
 
     public void setMinimumWidth(int minWidth, boolean unused) { minWidthPx = minWidth; }
 
-    public int getDrawableState() { return 0; }
-
-    public int[] getDrawableStateArray() { return new int[0]; }
+    public final int[] getDrawableState() { return new int[0]; }
 
     public void setPressed(boolean pressed, boolean unused) { this.pressed = pressed; }
 
