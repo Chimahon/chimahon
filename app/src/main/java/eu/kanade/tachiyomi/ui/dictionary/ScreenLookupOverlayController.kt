@@ -11,11 +11,15 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.LazyGridState
@@ -23,6 +27,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -42,8 +48,11 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.ComposeView
@@ -92,6 +101,13 @@ import kotlin.math.abs
 import tachiyomi.core.common.i18n.stringResource as contextStringResource
 
 private const val HISTORY_SWIPE_THRESHOLD_DP = 48
+
+private data class NormalizedRegion(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
+)
 
 private class HistoryPage(
     val image: Bitmap,
@@ -342,12 +358,16 @@ private fun OverlayContentHost(
             DisposableEffect(content) {
                 onDispose { content.screenshot.recycleIfNeeded() }
             }
+            val regionSelect = remember(content) {
+                Injekt.get<DictionaryPreferences>().screenLookupRegionSelect().get()
+            }
             ScreenLookupOverlay(
                 screenshot = content.screenshot,
                 activeProfile = activeProfile,
                 onClose = onClose,
                 onBack = onBack,
                 onOcrCompleted = content.onOcrCompleted,
+                initialRegionSelect = regionSelect,
             )
         }
         is OverlayContent.History -> {
@@ -382,6 +402,30 @@ private fun Bitmap.recycleIfNeeded() {
     if (!isRecycled) recycle()
 }
 
+private fun OcrTextBlock.remapFromCrop(
+    ox: Float,
+    oy: Float,
+    sx: Float,
+    sy: Float,
+): OcrTextBlock {
+    fun remapX(v: Float) = (ox + v * sx).coerceIn(0f, 1f)
+    fun remapY(v: Float) = (oy + v * sy).coerceIn(0f, 1f)
+    return copy(
+        xmin = remapX(xmin),
+        ymin = remapY(ymin),
+        xmax = remapX(xmax),
+        ymax = remapY(ymax),
+        lineGeometries = lineGeometries?.map { line ->
+            line.copy(
+                xmin = remapX(line.xmin),
+                ymin = remapY(line.ymin),
+                xmax = remapX(line.xmax),
+                ymax = remapY(line.ymax),
+            )
+        },
+    )
+}
+
 @Composable
 internal fun ScreenLookupOverlay(
     screenshot: Bitmap,
@@ -393,6 +437,7 @@ internal fun ScreenLookupOverlay(
     historyLabel: String? = null,
     onHistorySwipe: ((ScreenOcrHistorySwipe) -> Unit)? = null,
     onOcrCompleted: ((List<OcrTextBlock>) -> Unit)? = null,
+    initialRegionSelect: Boolean = false,
     type: String = "screen",
     mediaInfo: MediaInfo? = null,
     titleId: String? = null,
@@ -417,6 +462,14 @@ internal fun ScreenLookupOverlay(
     var selection by remember(screenshot) { mutableStateOf<OcrSelection?>(null) }
     var selectionPanel by remember(screenshot) { mutableStateOf<OcrSelectionPanelState?>(null) }
     var lookupNonce by remember(screenshot) { mutableIntStateOf(0) }
+    var awaitingRegion by remember(screenshot, initialBlocks) {
+        mutableStateOf(initialRegionSelect && initialBlocks == null)
+    }
+    var selectedRegion by remember(screenshot, initialBlocks) {
+        mutableStateOf<NormalizedRegion?>(null)
+    }
+    var dragStart by remember(screenshot, initialBlocks) { mutableStateOf<Offset?>(null) }
+    var dragCurrent by remember(screenshot, initialBlocks) { mutableStateOf<Offset?>(null) }
 
     val canSwipeHistory = displayImage != null && selection == null && selectionPanel == null && onHistorySwipe != null
     val historySwipeThreshold = with(localDensity) { HISTORY_SWIPE_THRESHOLD_DP.dp.toPx() }
@@ -424,6 +477,7 @@ internal fun ScreenLookupOverlay(
     SideEffect {
         onBack?.invoke {
             when {
+                awaitingRegion -> onClose()
                 selectionPanel != null -> selectionPanel = null
                 selection != null -> selection = null
                 else -> onClose()
@@ -432,9 +486,15 @@ internal fun ScreenLookupOverlay(
         }
     }
 
-    LaunchedEffect(screenshot, activeProfile.languageCode, initialBlocks) {
+    LaunchedEffect(screenshot, activeProfile.languageCode, initialBlocks, awaitingRegion, selectedRegion) {
         if (initialBlocks != null) {
             blocks = initialBlocks
+            isLoading = false
+            error = null
+            return@LaunchedEffect
+        }
+
+        if (awaitingRegion) {
             isLoading = false
             error = null
             return@LaunchedEffect
@@ -447,19 +507,55 @@ internal fun ScreenLookupOverlay(
             it.bcp47.equals(activeProfile.languageCode, ignoreCase = true)
         } ?: OcrLanguage.JAPANESE
 
-        runCatching {
-            withContext(Dispatchers.Default) {
-                recognizePage(screenshot, language)
-                    .toScreenLookupBlocks(language.bcp47)
+        val region = selectedRegion
+        val fullWidth = screenshot.width
+        val fullHeight = screenshot.height
+        var cropLeft = 0
+        var cropTop = 0
+        var cropW = fullWidth
+        var cropH = fullHeight
+        val cropped: Bitmap? = if (region != null) {
+            if (screenshot.isRecycled || fullWidth <= 0 || fullHeight <= 0) {
+                return@LaunchedEffect
             }
-        }.onSuccess {
-            blocks = it
-            currentOnOcrCompleted?.invoke(it)
-            if (it.isEmpty()) {
-                error = context.contextStringResource(MR.strings.screen_lookup_no_text)
+            cropLeft = (region.left * fullWidth).toInt().coerceIn(0, fullWidth - 1)
+            cropTop = (region.top * fullHeight).toInt().coerceIn(0, fullHeight - 1)
+            val cropRight = (region.right * fullWidth).toInt().coerceIn(cropLeft + 1, fullWidth)
+            val cropBottom = (region.bottom * fullHeight).toInt().coerceIn(cropTop + 1, fullHeight)
+            cropW = (cropRight - cropLeft).coerceAtLeast(1)
+            cropH = (cropBottom - cropTop).coerceAtLeast(1)
+            Bitmap.createBitmap(screenshot, cropLeft, cropTop, cropW, cropH)
+        } else {
+            null
+        }
+
+        try {
+            runCatching {
+                withContext(Dispatchers.Default) {
+                    if (cropped != null) {
+                        val ox = cropLeft.toFloat() / fullWidth
+                        val oy = cropTop.toFloat() / fullHeight
+                        val sx = cropW.toFloat() / fullWidth
+                        val sy = cropH.toFloat() / fullHeight
+                        recognizePage(cropped, language)
+                            .toScreenLookupBlocks(language.bcp47)
+                            .map { it.remapFromCrop(ox, oy, sx, sy) }
+                    } else {
+                        recognizePage(screenshot, language)
+                            .toScreenLookupBlocks(language.bcp47)
+                    }
+                }
+            }.onSuccess {
+                blocks = it
+                currentOnOcrCompleted?.invoke(it)
+                if (it.isEmpty()) {
+                    error = context.contextStringResource(MR.strings.screen_lookup_no_text)
+                }
+            }.onFailure {
+                error = it.message ?: context.contextStringResource(MR.strings.screen_lookup_capture_failed)
             }
-        }.onFailure {
-            error = it.message ?: context.contextStringResource(MR.strings.screen_lookup_capture_failed)
+        } finally {
+            if (cropped != null && cropped !== screenshot && !cropped.isRecycled) cropped.recycle()
         }
         isLoading = false
     }
@@ -537,64 +633,169 @@ internal fun ScreenLookupOverlay(
             )
         }
 
-        OcrBlockCanvas(
-            blocks = canvasBlocks,
-            showBoxes = displayImage != null || showOverlay,
-            boxScaleX = boxScaleX,
-            boxScaleY = boxScaleY,
-            activeBlock = selection?.block,
-            activeMatchCount = matchedCharCount,
-            activeMatchOffset = matchOffset,
-            selection = selection,
-            onBlockTapped = { tapped, tapX, tapY ->
-                selectionPanel = null
-                val lineHit = tapped.screenLookupLineHit(tapX, tapY, widthPx, heightPx)
-                val charOffset = tapped.toOrderedOffset(tapped.screenLookupCharOffset(tapX, tapY, widthPx, heightPx))
-                val text = tapped.orderedFullText
-                if (selection?.block == tapped && selection?.sentenceOffset == charOffset) {
-                    selection = null
-                    matchedCharCount = 0
-                    matchOffset = 0
-                } else if (charOffset in text.indices && isLookupStartChar(text[charOffset])) {
-                    val lookupString = extractOcrLookupString(text, charOffset)
-                    if (lookupString.isNotBlank()) {
-                        val anchorGeo = lineHit?.let { tapped.lineGeometries?.getOrNull(it.value) }
-                        val anchorMinX = anchorGeo?.xmin ?: tapped.xmin
-                        val anchorMinY = anchorGeo?.ymin ?: tapped.ymin
-                        val anchorMaxX = anchorGeo?.xmax ?: tapped.xmax
-                        val anchorMaxY = anchorGeo?.ymax ?: tapped.ymax
-                        lookupNonce++
+        if (awaitingRegion) {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(awaitingRegion) {
+                        if (!awaitingRegion) return@pointerInput
+                        val minDragPx = 24.dp.toPx()
+                        val canvasWidth = size.width.toFloat()
+                        val canvasHeight = size.height.toFloat()
+                        var start = Offset.Zero
+                        var end = Offset.Zero
+                        detectDragGestures(
+                            onDragStart = { offset ->
+                                start = offset
+                                end = offset
+                                dragStart = offset
+                                dragCurrent = offset
+                            },
+                            onDrag = { change, _ ->
+                                change.consume()
+                                end = change.position
+                                dragCurrent = end
+                            },
+                            onDragEnd = {
+                                val dx = abs(end.x - start.x)
+                                val dy = abs(end.y - start.y)
+                                if (dx >= minDragPx && dy >= minDragPx && canvasWidth > 0f && canvasHeight > 0f) {
+                                    val left = (minOf(start.x, end.x) / canvasWidth).coerceIn(0f, 1f)
+                                    val top = (minOf(start.y, end.y) / canvasHeight).coerceIn(0f, 1f)
+                                    val right = (maxOf(start.x, end.x) / canvasWidth).coerceIn(0f, 1f)
+                                    val bottom = (maxOf(start.y, end.y) / canvasHeight).coerceIn(0f, 1f)
+                                    selectedRegion = NormalizedRegion(left, top, right, bottom)
+                                    awaitingRegion = false
+                                }
+                                dragStart = null
+                                dragCurrent = null
+                            },
+                            onDragCancel = {
+                                dragStart = null
+                                dragCurrent = null
+                            },
+                        )
+                    },
+            ) {
+                val scrim = Color.Black.copy(alpha = 0.4f)
+                val start = dragStart
+                val current = dragCurrent
+                if (start == null || current == null) {
+                    drawRect(color = scrim, size = size)
+                } else {
+                    val left = minOf(start.x, current.x).coerceIn(0f, size.width)
+                    val right = maxOf(start.x, current.x).coerceIn(0f, size.width)
+                    val top = minOf(start.y, current.y).coerceIn(0f, size.height)
+                    val bottom = maxOf(start.y, current.y).coerceIn(0f, size.height)
+                    drawRect(scrim, Offset(0f, 0f), Size(size.width, top))
+                    drawRect(scrim, Offset(0f, bottom), Size(size.width, size.height - bottom))
+                    drawRect(scrim, Offset(0f, top), Size(left, bottom - top))
+                    drawRect(scrim, Offset(right, top), Size(size.width - right, bottom - top))
+                    drawRect(
+                        color = Color.White,
+                        topLeft = Offset(left, top),
+                        size = Size(right - left, bottom - top),
+                        style = Stroke(width = 2.dp.toPx()),
+                    )
+                }
+            }
+
+            Surface(
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = 16.dp),
+                shape = RoundedCornerShape(50),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                tonalElevation = 3.dp,
+            ) {
+                Text(
+                    text = "Drag to select an area",
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
+
+            Row(
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 32.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Button(
+                    onClick = {
+                        dragStart = null
+                        dragCurrent = null
+                        selectedRegion = null
+                        awaitingRegion = false
+                    },
+                ) {
+                    Text("Full screen")
+                }
+                FilledTonalButton(
+                    onClick = onClose,
+                ) {
+                    Text("Cancel")
+                }
+            }
+        }
+
+        if (!awaitingRegion) {
+            OcrBlockCanvas(
+                blocks = canvasBlocks,
+                showBoxes = displayImage != null || showOverlay,
+                boxScaleX = boxScaleX,
+                boxScaleY = boxScaleY,
+                activeBlock = selection?.block,
+                activeMatchCount = matchedCharCount,
+                activeMatchOffset = matchOffset,
+                selection = selection,
+                onBlockTapped = { tapped, tapX, tapY ->
+                    selectionPanel = null
+                    val lineHit = tapped.screenLookupLineHit(tapX, tapY, widthPx, heightPx)
+                    val charOffset = tapped.toOrderedOffset(tapped.screenLookupCharOffset(tapX, tapY, widthPx, heightPx))
+                    val text = tapped.orderedFullText
+                    if (selection?.block == tapped && selection?.sentenceOffset == charOffset) {
+                        selection = null
                         matchedCharCount = 0
                         matchOffset = 0
-                        selection = OcrSelection(
-                            block = tapped,
-                            lookupString = lookupString,
-                            sentence = text,
-                            sentenceOffset = charOffset,
-                            anchorX = anchorMinX * widthPx,
-                            anchorY = anchorMinY * heightPx,
-                            anchorWidth = (anchorMaxX - anchorMinX) * widthPx,
-                            anchorHeight = (anchorMaxY - anchorMinY) * heightPx,
-                        )
+                    } else if (charOffset in text.indices && isLookupStartChar(text[charOffset])) {
+                        val lookupString = extractOcrLookupString(text, charOffset)
+                        if (lookupString.isNotBlank()) {
+                            val anchorGeo = lineHit?.let { tapped.lineGeometries?.getOrNull(it.value) }
+                            val anchorMinX = anchorGeo?.xmin ?: tapped.xmin
+                            val anchorMinY = anchorGeo?.ymin ?: tapped.ymin
+                            val anchorMaxX = anchorGeo?.xmax ?: tapped.xmax
+                            val anchorMaxY = anchorGeo?.ymax ?: tapped.ymax
+                            lookupNonce++
+                            matchedCharCount = 0
+                            matchOffset = 0
+                            selection = OcrSelection(
+                                block = tapped,
+                                lookupString = lookupString,
+                                sentence = text,
+                                sentenceOffset = charOffset,
+                                anchorX = anchorMinX * widthPx,
+                                anchorY = anchorMinY * heightPx,
+                                anchorWidth = (anchorMaxX - anchorMinX) * widthPx,
+                                anchorHeight = (anchorMaxY - anchorMinY) * heightPx,
+                            )
+                        } else {
+                            selection = null
+                        }
                     } else {
                         selection = null
                     }
-                } else {
+                },
+                onEmptyTap = {
                     selection = null
-                }
-            },
-            onEmptyTap = {
-                selection = null
-                selectionPanel = null
-            },
-            onBlockLongPressed = { tapped, ax, ay, aw, ah ->
-                val text = tapped.orderedFullText
-                if (text.isNotBlank()) {
-                    selection = null
-                    selectionPanel = OcrSelectionPanelState(text, ax, ay, aw, ah)
-                }
-            },
-        )
+                    selectionPanel = null
+                },
+                onBlockLongPressed = { tapped, ax, ay, aw, ah ->
+                    val text = tapped.orderedFullText
+                    if (text.isNotBlank()) {
+                        selection = null
+                        selectionPanel = OcrSelectionPanelState(text, ax, ay, aw, ah)
+                    }
+                },
+            )
+        }
 
         selectionPanel?.let { panel ->
             OcrSelectionPanel(
@@ -604,22 +805,26 @@ internal fun ScreenLookupOverlay(
             )
         }
 
-        OcrStatusOverlay(
-            isLoading = isLoading,
-            error = error,
-            loadingText = stringResource(MR.strings.screen_lookup_finding_text),
-            modifier = Modifier.align(Alignment.Center),
-        )
+        if (!awaitingRegion) {
+            OcrStatusOverlay(
+                isLoading = isLoading,
+                error = error,
+                loadingText = stringResource(MR.strings.screen_lookup_finding_text),
+                modifier = Modifier.align(Alignment.Center),
+            )
+        }
 
         if (displayImage == null) {
-            FilledTonalIconButton(
-                onClick = { overlayPreference.set(!showOverlay) },
-                modifier = Modifier.align(Alignment.TopEnd).padding(top = 16.dp, end = 16.dp),
-            ) {
-                Icon(
-                    imageVector = if (showOverlay) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                    contentDescription = if (showOverlay) "Hide OCR overlay" else "Show OCR overlay",
-                )
+            if (!awaitingRegion) {
+                FilledTonalIconButton(
+                    onClick = { overlayPreference.set(!showOverlay) },
+                    modifier = Modifier.align(Alignment.TopEnd).padding(top = 16.dp, end = 16.dp),
+                ) {
+                    Icon(
+                        imageVector = if (showOverlay) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                        contentDescription = if (showOverlay) "Hide OCR overlay" else "Show OCR overlay",
+                    )
+                }
             }
         } else if (historyLabel != null) {
             Surface(

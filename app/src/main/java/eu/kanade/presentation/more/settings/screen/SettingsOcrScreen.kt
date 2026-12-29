@@ -358,6 +358,11 @@ object SettingsOcrScreen : SearchableSettings {
                             }
                         },
                     ),
+                    Preference.PreferenceItem.SwitchPreference(
+                        preference = dictionaryPreferences.screenLookupRegionSelect(),
+                        title = "Select region before OCR",
+                        subtitle = "Drag a box over the screen to scan only that area. Faster on busy screens; tap Full screen to scan everything.",
+                    ),
                 ),
             ),
 
