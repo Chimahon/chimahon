@@ -939,19 +939,7 @@ val buildNativeLibs by tasks.registering {
             else -> emptyList()
         }
         val compilerArgs = buildList {
-            val builtLauncher = buildDir.resolve("Chimahon$exeSuffix")
-        if (builtLauncher.isFile) {
-            val destLauncher = outDir.resolve(builtLauncher.name)
-            builtLauncher.copyTo(destLauncher, overwrite = true)
-            if (stripExe != null) {
-                ProcessBuilder(stripExe.absolutePath, "--strip-unneeded", destLauncher.absolutePath)
-                    .redirectErrorStream(true)
-                    .start()
-                    .waitFor()
-            }
-            if (!isWin) destLauncher.setExecutable(true)
-        }
-        if (isWin && mingwGpp != null) {
+            if (isWin && mingwGpp != null) {
                 val gcc = File(mingwGpp.parentFile, "gcc.exe")
                 add("-DCMAKE_CXX_COMPILER=${mingwGpp.absolutePath.replace('\\', '/')}")
                 if (gcc.isFile) add("-DCMAKE_C_COMPILER=${gcc.absolutePath.replace('\\', '/')}")
