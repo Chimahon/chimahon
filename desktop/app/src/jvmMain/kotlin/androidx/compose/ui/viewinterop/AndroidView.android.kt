@@ -38,8 +38,16 @@ import desktop.player.DesktopNativeWindow
 import desktop.view.DesktopViewHost
 import desktop.view.desktopTouchInput
 import kotlinx.coroutines.delay
+import org.jetbrains.skiko.SkiaLayer
+import java.awt.Rectangle
 import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
+import java.awt.event.MouseAdapter
+import java.awt.event.MouseEvent
+import java.awt.geom.Area
+import java.awt.geom.Rectangle2D
+import javax.swing.JPanel
+import javax.swing.SwingUtilities
 
 /**
  * Desktop AndroidView host: creates the Android view, measures it with the
@@ -198,10 +206,21 @@ private val NoOpUpdate: (View) -> Unit = {}
 /** False while something covers the page: its native window is always above Compose content. */
 val LocalWebViewVisible = compositionLocalOf { true }
 
-/** Also true for dialogs, but not for tooltips, which have nothing to click. */
+/** Also of dialogs, but not of tooltips, which have nothing to click. */
 @OptIn(ComposeToolingApi::class)
-private fun ComposeWindow.isMenuOpen(): Boolean =
-    semanticsOwners.drop(1).any { it.rootSemanticsNode.isClickable() }
+private fun ComposeWindow.menuBounds(): Rectangle? {
+    val scale = graphicsConfiguration.defaultTransform.scaleX
+    return semanticsOwners.drop(1)
+        .map { it.rootSemanticsNode }
+        .filter { it.isClickable() }
+        .map { root ->
+            // The nodes around a menu fill the window.
+            val nodes = generateSequence(root) { it.children.singleOrNull() }
+            (nodes.firstOrNull { it.size != root.size } ?: root).boundsInWindow
+        }
+        .map { Rectangle2D.Double(it.left / scale, it.top / scale, it.width / scale, it.height / scale).bounds }
+        .reduceOrNull(Rectangle::union)
+}
 
 private fun SemanticsNode.isClickable(): Boolean =
     SemanticsActions.OnClick in config || children.any { it.isClickable() }
@@ -217,55 +236,99 @@ private fun NativeWebViewHost(
     modifier: Modifier = Modifier,
 ) {
     val window = remember { java.awt.Window.getWindows().firstNotNullOf { it as? ComposeWindow } }
-    val menuOpen by produceState(false, window) {
+    val menuBounds by produceState<Rectangle?>(null, window) {
         while (true) {
-            value = window.isMenuOpen()
+            value = window.menuBounds()
             delay(50)
         }
     }
-    if (!LocalWebViewVisible.current || menuOpen) return
+    if (!LocalWebViewVisible.current) return
     SwingPanel(
         background = Color.Transparent,
         modifier = modifier.fillMaxSize(),
         factory = {
-            object : java.awt.Canvas() {
-                init {
-                    isFocusable = true
-                    addComponentListener(
-                        object : ComponentAdapter() {
-                            override fun componentResized(e: ComponentEvent) = dispatchSize()
-                            override fun componentShown(e: ComponentEvent) = dispatchSize()
-                        },
-                    )
-                }
-
-                override fun addNotify() {
-                    super.addNotify()
-                    val hwnd = DesktopNativeWindow.getWindowHandle(this)
-                    if (hwnd != 0L) {
-                        val (pxW, pxH) = currentPixelSize()
-                        view.attachNativeWindow(hwnd, pxW, pxH)
-                    }
-                }
-
-                override fun removeNotify() {
-                    view.detachNativeWindow()
-                    super.removeNotify()
-                }
-
-                private fun currentPixelSize(): Pair<Int, Int> {
-                    val tx = graphicsConfiguration?.defaultTransform
-                    val sx = tx?.scaleX ?: 1.0
-                    val sy = tx?.scaleY ?: 1.0
-                    return (width * sx).toInt().coerceAtLeast(1) to (height * sy).toInt().coerceAtLeast(1)
-                }
-
-                private fun dispatchSize() {
-                    if (!isDisplayable) return
-                    val (pxW, pxH) = currentPixelSize()
-                    view.resizeNativeWindow(pxW, pxH)
-                }
-            }
+            WebPagePanel(window, WebPageCanvas(view))
         },
+        update = { it.showThrough(menuBounds) },
     )
+}
+
+/** Lets menus of the app show through the page, whose native window is always above them. */
+private class WebPagePanel(private val window: ComposeWindow, private val page: WebPageCanvas) : JPanel(null) {
+    private val hole = JPanel()
+    private val content get() = SwingUtilities.getDeepestComponentAt(window.contentPane, 0, 0)
+
+    init {
+        add(hole)
+        add(page)
+        // A click on the disabled page ends up here and closes the menu.
+        addMouseListener(
+            object : MouseAdapter() {
+                override fun mousePressed(e: MouseEvent) = forward(e)
+                override fun mouseReleased(e: MouseEvent) = forward(e)
+            },
+        )
+    }
+
+    override fun doLayout() {
+        page.setBounds(0, 0, width, height)
+    }
+
+    fun showThrough(menu: Rectangle?) {
+        hole.bounds = menu?.let { SwingUtilities.convertRectangle(window.contentPane, it, this) } ?: Rectangle()
+        page.isEnabled = menu == null
+        // Compose doesn't draw below the page otherwise.
+        if (menu != null) (content.parent as SkiaLayer).clipComponents.clear()
+        // In window coordinates, and a pixel wider because an empty shape means something else.
+        parent?.setMixingCutoutShape(
+            menu?.let {
+                Area(SwingUtilities.convertRectangle(this, Rectangle(-1, 0, width + 1, height), window)).apply {
+                    subtract(Area(SwingUtilities.convertRectangle(window.contentPane, it, window)))
+                }
+            },
+        )
+    }
+
+    private fun forward(e: MouseEvent) {
+        content.dispatchEvent(SwingUtilities.convertMouseEvent(this, e, content))
+    }
+}
+
+private class WebPageCanvas(private val view: WebView) : java.awt.Canvas() {
+    init {
+        isFocusable = true
+        addComponentListener(
+            object : ComponentAdapter() {
+                override fun componentResized(e: ComponentEvent) = dispatchSize()
+                override fun componentShown(e: ComponentEvent) = dispatchSize()
+            },
+        )
+    }
+
+    override fun addNotify() {
+        super.addNotify()
+        val hwnd = DesktopNativeWindow.getWindowHandle(this)
+        if (hwnd != 0L) {
+            val (pxW, pxH) = currentPixelSize()
+            view.attachNativeWindow(hwnd, pxW, pxH)
+        }
+    }
+
+    override fun removeNotify() {
+        view.detachNativeWindow()
+        super.removeNotify()
+    }
+
+    private fun currentPixelSize(): Pair<Int, Int> {
+        val tx = graphicsConfiguration?.defaultTransform
+        val sx = tx?.scaleX ?: 1.0
+        val sy = tx?.scaleY ?: 1.0
+        return (width * sx).toInt().coerceAtLeast(1) to (height * sy).toInt().coerceAtLeast(1)
+    }
+
+    private fun dispatchSize() {
+        if (!isDisplayable) return
+        val (pxW, pxH) = currentPixelSize()
+        view.resizeNativeWindow(pxW, pxH)
+    }
 }
