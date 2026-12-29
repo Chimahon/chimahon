@@ -78,7 +78,11 @@ jobs:
         with:
           packages: 'platforms;android-36'
 
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
       - name: Build desktop release package
+        shell: bash
         env:
           GRADLE_OPTS: '-Xmx3g -Dorg.gradle.daemon=false'
         run: |
@@ -106,12 +110,12 @@ jobs:
           app_short="${app_hash:0:12}"
           cp "$app_jar" "dist-upload/app-${app_short}.jar"
 
-          (cd desktop/build/chimahon-desktop/lib && zip -qr "../../../../dist-upload/deps.zip" .)
+          "$JAVA_HOME/bin/jar" -cMf dist-upload/deps.zip -C desktop/build/chimahon-desktop/lib .
           deps_hash=$(sha256sum dist-upload/deps.zip | awk '{print $1}')
           deps_short="${deps_hash:0:12}"
           mv dist-upload/deps.zip "dist-upload/deps-${deps_short}.zip"
 
-          (cd desktop/build/chimahon-desktop/native && zip -qr "../../../../dist-upload/native.zip" .)
+          "$JAVA_HOME/bin/jar" -cMf dist-upload/native.zip -C desktop/build/chimahon-desktop/native .
           native_hash=$(sha256sum dist-upload/native.zip | awk '{print $1}')
           native_short="${native_hash:0:12}"
           mv dist-upload/native.zip "dist-upload/native-${{ matrix.platform }}-${native_short}.zip"
@@ -215,6 +219,7 @@ jobs:
           else
             gh release create "$tag" release-zips/* \
               --repo "${{ github.repository }}" \
+              --draft \
               --title "$tag" \
               --generate-notes
           fi
