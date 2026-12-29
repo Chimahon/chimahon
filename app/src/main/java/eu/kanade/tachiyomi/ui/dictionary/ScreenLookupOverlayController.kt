@@ -3,6 +3,7 @@ package eu.kanade.tachiyomi.ui.dictionary
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
+import android.graphics.RectF
 import android.os.Build
 import android.view.Gravity
 import android.view.KeyEvent
@@ -11,15 +12,14 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
-import androidx.compose.foundation.Canvas
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.OnBackPressedDispatcherOwner
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.LazyGridState
@@ -27,7 +27,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
-import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
@@ -35,6 +34,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -48,11 +48,8 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.ComposeView
@@ -77,7 +74,9 @@ import chimahon.ocr.OcrLanguage
 import chimahon.ocr.history.ScreenOcrHistoryEntry
 import chimahon.ocr.history.ScreenOcrHistoryPopup
 import chimahon.ocr.history.ScreenOcrHistorySwipe
+import eu.kanade.presentation.reader.OcrRegionSelector
 import eu.kanade.tachiyomi.data.ocr.recognizePage
+import eu.kanade.tachiyomi.ui.reader.viewer.OcrCoordinateMapper
 import eu.kanade.tachiyomi.ui.reader.viewer.OcrLookupPopup
 import eu.kanade.tachiyomi.ui.reader.viewer.OcrTextBlock
 import eu.kanade.tachiyomi.ui.reader.viewer.extractOcrLookupString
@@ -212,13 +211,15 @@ internal class ScreenLookupOverlayController(
             setViewTreeSavedStateRegistryOwner(owner)
             setViewTreeViewModelStoreOwner(owner)
             setComposeContent {
-                OverlayContentHost(
-                    contentState = content,
-                    activeProfile = activeProfileState.value ?: profile,
-                    onClose = { dismiss() },
-                    onBack = { overlayBackHandler = it },
-                    gridState = historyGridState,
-                )
+                CompositionLocalProvider(LocalOnBackPressedDispatcherOwner provides owner) {
+                    OverlayContentHost(
+                        contentState = content,
+                        activeProfile = activeProfileState.value ?: profile,
+                        onClose = { dismiss() },
+                        onBack = { overlayBackHandler = it },
+                        gridState = historyGridState,
+                    )
+                }
             }
         }
 
@@ -313,7 +314,8 @@ internal class ScreenLookupOverlayController(
 private class OverlayLifecycleOwner :
     LifecycleOwner,
     SavedStateRegistryOwner,
-    ViewModelStoreOwner {
+    ViewModelStoreOwner,
+    OnBackPressedDispatcherOwner {
 
     private val lifecycleRegistry = LifecycleRegistry(this)
     private val savedStateController = SavedStateRegistryController.create(this)
@@ -322,6 +324,7 @@ private class OverlayLifecycleOwner :
     override val lifecycle: Lifecycle = lifecycleRegistry
     override val savedStateRegistry: SavedStateRegistry = savedStateController.savedStateRegistry
     override val viewModelStore: ViewModelStore = store
+    override val onBackPressedDispatcher: OnBackPressedDispatcher = OnBackPressedDispatcher()
 
     fun performCreate() {
         savedStateController.performAttach()
@@ -402,30 +405,6 @@ private fun Bitmap.recycleIfNeeded() {
     if (!isRecycled) recycle()
 }
 
-private fun OcrTextBlock.remapFromCrop(
-    ox: Float,
-    oy: Float,
-    sx: Float,
-    sy: Float,
-): OcrTextBlock {
-    fun remapX(v: Float) = (ox + v * sx).coerceIn(0f, 1f)
-    fun remapY(v: Float) = (oy + v * sy).coerceIn(0f, 1f)
-    return copy(
-        xmin = remapX(xmin),
-        ymin = remapY(ymin),
-        xmax = remapX(xmax),
-        ymax = remapY(ymax),
-        lineGeometries = lineGeometries?.map { line ->
-            line.copy(
-                xmin = remapX(line.xmin),
-                ymin = remapY(line.ymin),
-                xmax = remapX(line.xmax),
-                ymax = remapY(line.ymax),
-            )
-        },
-    )
-}
-
 @Composable
 internal fun ScreenLookupOverlay(
     screenshot: Bitmap,
@@ -468,8 +447,6 @@ internal fun ScreenLookupOverlay(
     var selectedRegion by remember(screenshot, initialBlocks) {
         mutableStateOf<NormalizedRegion?>(null)
     }
-    var dragStart by remember(screenshot, initialBlocks) { mutableStateOf<Offset?>(null) }
-    var dragCurrent by remember(screenshot, initialBlocks) { mutableStateOf<Offset?>(null) }
 
     val canSwipeHistory = displayImage != null && selection == null && selectionPanel == null && onHistorySwipe != null
     val historySwipeThreshold = with(localDensity) { HISTORY_SWIPE_THRESHOLD_DP.dp.toPx() }
@@ -533,13 +510,15 @@ internal fun ScreenLookupOverlay(
             runCatching {
                 withContext(Dispatchers.Default) {
                     if (cropped != null) {
-                        val ox = cropLeft.toFloat() / fullWidth
-                        val oy = cropTop.toFloat() / fullHeight
-                        val sx = cropW.toFloat() / fullWidth
-                        val sy = cropH.toFloat() / fullHeight
-                        recognizePage(cropped, language)
+                        val regionBounds = RectF(
+                            cropLeft.toFloat() / fullWidth,
+                            cropTop.toFloat() / fullHeight,
+                            (cropLeft + cropW).toFloat() / fullWidth,
+                            (cropTop + cropH).toFloat() / fullHeight,
+                        )
+                        val blocks = recognizePage(cropped, language)
                             .toScreenLookupBlocks(language.bcp47)
-                            .map { it.remapFromCrop(ox, oy, sx, sy) }
+                        OcrCoordinateMapper.blocksFromRegion(blocks, regionBounds)
                     } else {
                         recognizePage(screenshot, language)
                             .toScreenLookupBlocks(language.bcp47)
@@ -633,106 +612,33 @@ internal fun ScreenLookupOverlay(
             )
         }
 
-        if (awaitingRegion) {
-            Canvas(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .pointerInput(awaitingRegion) {
-                        if (!awaitingRegion) return@pointerInput
-                        val minDragPx = 24.dp.toPx()
-                        val canvasWidth = size.width.toFloat()
-                        val canvasHeight = size.height.toFloat()
-                        var start = Offset.Zero
-                        var end = Offset.Zero
-                        detectDragGestures(
-                            onDragStart = { offset ->
-                                start = offset
-                                end = offset
-                                dragStart = offset
-                                dragCurrent = offset
-                            },
-                            onDrag = { change, _ ->
-                                change.consume()
-                                end = change.position
-                                dragCurrent = end
-                            },
-                            onDragEnd = {
-                                val dx = abs(end.x - start.x)
-                                val dy = abs(end.y - start.y)
-                                if (dx >= minDragPx && dy >= minDragPx && canvasWidth > 0f && canvasHeight > 0f) {
-                                    val left = (minOf(start.x, end.x) / canvasWidth).coerceIn(0f, 1f)
-                                    val top = (minOf(start.y, end.y) / canvasHeight).coerceIn(0f, 1f)
-                                    val right = (maxOf(start.x, end.x) / canvasWidth).coerceIn(0f, 1f)
-                                    val bottom = (maxOf(start.y, end.y) / canvasHeight).coerceIn(0f, 1f)
-                                    selectedRegion = NormalizedRegion(left, top, right, bottom)
-                                    awaitingRegion = false
-                                }
-                                dragStart = null
-                                dragCurrent = null
-                            },
-                            onDragCancel = {
-                                dragStart = null
-                                dragCurrent = null
-                            },
+        if (awaitingRegion || (selectedRegion != null && isLoading)) {
+            OcrRegionSelector(
+                scanning = isLoading,
+                onCancel = onClose,
+                onSelected = { rect ->
+                    if (widthPx > 0f && heightPx > 0f) {
+                        selectedRegion = NormalizedRegion(
+                            left = (rect.left / widthPx).coerceIn(0f, 1f),
+                            top = (rect.top / heightPx).coerceIn(0f, 1f),
+                            right = (rect.right / widthPx).coerceIn(0f, 1f),
+                            bottom = (rect.bottom / heightPx).coerceIn(0f, 1f),
                         )
-                    },
-            ) {
-                val scrim = Color.Black.copy(alpha = 0.4f)
-                val start = dragStart
-                val current = dragCurrent
-                if (start == null || current == null) {
-                    drawRect(color = scrim, size = size)
-                } else {
-                    val left = minOf(start.x, current.x).coerceIn(0f, size.width)
-                    val right = maxOf(start.x, current.x).coerceIn(0f, size.width)
-                    val top = minOf(start.y, current.y).coerceIn(0f, size.height)
-                    val bottom = maxOf(start.y, current.y).coerceIn(0f, size.height)
-                    drawRect(scrim, Offset(0f, 0f), Size(size.width, top))
-                    drawRect(scrim, Offset(0f, bottom), Size(size.width, size.height - bottom))
-                    drawRect(scrim, Offset(0f, top), Size(left, bottom - top))
-                    drawRect(scrim, Offset(right, top), Size(size.width - right, bottom - top))
-                    drawRect(
-                        color = Color.White,
-                        topLeft = Offset(left, top),
-                        size = Size(right - left, bottom - top),
-                        style = Stroke(width = 2.dp.toPx()),
-                    )
-                }
-            }
-
-            Surface(
-                modifier = Modifier.align(Alignment.TopCenter).padding(top = 16.dp),
-                shape = RoundedCornerShape(50),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
-                contentColor = MaterialTheme.colorScheme.onSurface,
-                tonalElevation = 3.dp,
-            ) {
-                Text(
-                    text = "Drag to select an area",
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    style = MaterialTheme.typography.labelMedium,
-                )
-            }
-
-            Row(
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 32.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Button(
-                    onClick = {
-                        dragStart = null
-                        dragCurrent = null
-                        selectedRegion = null
                         awaitingRegion = false
-                    },
-                ) {
-                    Text("Full screen")
-                }
-                FilledTonalButton(
-                    onClick = onClose,
-                ) {
-                    Text("Cancel")
-                }
+                    }
+                },
+            )
+        }
+
+        if (awaitingRegion && !isLoading) {
+            FilledTonalButton(
+                onClick = {
+                    selectedRegion = null
+                    awaitingRegion = false
+                },
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 32.dp),
+            ) {
+                Text("Full screen")
             }
         }
 
@@ -805,7 +711,7 @@ internal fun ScreenLookupOverlay(
             )
         }
 
-        if (!awaitingRegion) {
+        if (!awaitingRegion && !(selectedRegion != null && isLoading)) {
             OcrStatusOverlay(
                 isLoading = isLoading,
                 error = error,
