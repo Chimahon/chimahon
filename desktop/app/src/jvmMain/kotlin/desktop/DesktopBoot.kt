@@ -1,7 +1,6 @@
 ﻿package desktop
 
 import android.app.Application
-import desktop.ui.addDesktopCoilComponents
 import desktopand.DesktopApplication
 import eu.kanade.domain.AnimeDomainModule
 import eu.kanade.domain.DomainModule
@@ -105,17 +104,13 @@ fun bootDesktop(application: Application = DesktopApplication()): Application {
     }
 
     // Use Chimahon's real Coil ImageLoader factory (App.newImageLoader) so
-    // cover fetchers/keyers and decoders are registered on the JVM runtime,
-    // augmented with desktop Drawable/Bitmap fetchers and Windows file path mapping.
+    // cover fetchers/keyers and decoders are registered on the JVM runtime.
+    // Desktop-only fetchers (local file URIs, Drawable, Bitmap) auto-register via
+    // Coil 3's META-INF/services/coil3.util.FetcherServiceLoaderTarget SPI.
     try {
-        val baseLoader = eu.kanade.tachiyomi.App().newImageLoader(application)
-        val loader = baseLoader.newBuilder()
-            .components {
-                addDesktopCoilComponents()
-            }
-            .build()
+        val loader = eu.kanade.tachiyomi.App().newImageLoader(application)
         coil3.SingletonImageLoader.setUnsafe(loader)
-        System.err.println("[desktop] image loader installed from App.newImageLoader (+ desktop Coil components)")
+        System.err.println("[desktop] image loader installed from App.newImageLoader")
     } catch (t: Throwable) {
         System.err.println("[desktop] image loader setup failed: $t")
         t.printStackTrace()

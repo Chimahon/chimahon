@@ -132,8 +132,8 @@ fun <T : View> AndroidView(
         modifier = modifier.desktopTouchInput(
             host = host,
             onEvent = { drawTick++ },
-            onScroll = { deltaY ->
-                val handled = host.scrollWheel(deltaY)
+            onScrollXY = { deltaY, deltaX, x, y ->
+                val handled = host.scrollWheel(deltaY, deltaX, x, y)
                 if (handled) drawTick++
                 handled
             },

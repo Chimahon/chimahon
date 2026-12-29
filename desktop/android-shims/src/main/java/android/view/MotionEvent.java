@@ -20,6 +20,8 @@ public class MotionEvent {
     private int action;
     private float x;
     private float y;
+    private float vScroll;
+    private float hScroll;
 
     public MotionEvent(long downTime, long eventTime, int action, float x, float y) {
         this(downTime, eventTime, action, x, y, x, y);
@@ -47,6 +49,15 @@ public class MotionEvent {
                 toCopy.x, toCopy.y, toCopy.rawX, toCopy.rawY);
         ev.source = toCopy.source;
         ev.metaState = toCopy.metaState;
+        ev.vScroll = toCopy.vScroll;
+        ev.hScroll = toCopy.hScroll;
+        return ev;
+    }
+
+    public static MotionEvent obtainScroll(long eventTime, float x, float y, float vScroll, float hScroll) {
+        MotionEvent ev = new MotionEvent(eventTime, eventTime, ACTION_SCROLL, x, y, x, y);
+        ev.vScroll = vScroll;
+        ev.hScroll = hScroll;
         return ev;
     }
 
@@ -79,8 +90,10 @@ public class MotionEvent {
 
     public float getAxisValue(int axis) {
         switch (axis) {
-            case 0: return x;
-            case 1: return y;
+            case AXIS_X: return x;
+            case AXIS_Y: return y;
+            case AXIS_VSCROLL: return vScroll;
+            case AXIS_HSCROLL: return hScroll;
             default: return 0f;
         }
     }

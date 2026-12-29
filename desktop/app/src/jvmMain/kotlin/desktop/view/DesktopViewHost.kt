@@ -52,13 +52,36 @@ class DesktopViewHost(val root: View) {
         if (lastWidth > 0 && lastHeight > 0) layout(lastWidth, lastHeight)
     }
 
-    /** Routes desktop scroll wheel deltas to the deepest visible ScrollView or HorizontalScrollView. */
-    fun scrollWheel(deltaY: Float): Boolean {
+    /**
+     * Routes desktop scroll wheel deltas to the deepest visible view via standard
+     * Android `ACTION_SCROLL` (`onGenericMotionEvent`), falling back to
+     * `ScrollView` / `HorizontalScrollView` scrolling if unhandled.
+     */
+    fun scrollWheel(deltaY: Float, deltaX: Float = 0f, x: Float = 0f, y: Float = 0f): Boolean {
+        if (deltaY == 0f && deltaX == 0f) return false
+        val scrollEvent = MotionEvent.obtainScroll(
+            System.currentTimeMillis(),
+            x,
+            y,
+            -deltaY,
+            deltaX,
+        )
+        if (dispatchGenericMotionRecursive(root, scrollEvent)) return true
         val step = (deltaY * 120f).toInt().let {
             if (it == 0 && deltaY != 0f) (if (deltaY > 0f) 120 else -120) else it
         }
         if (step == 0) return false
         return dispatchWheelRecursive(root, step)
+    }
+
+    private fun dispatchGenericMotionRecursive(view: View, event: MotionEvent): Boolean {
+        if (view.visibility != View.VISIBLE) return false
+        if (view is android.view.ViewGroup) {
+            for (i in view.childCount - 1 downTo 0) {
+                if (dispatchGenericMotionRecursive(view.getChildAt(i), event)) return true
+            }
+        }
+        return view.onGenericMotionEvent(event)
     }
 
     private fun dispatchWheelRecursive(view: View, step: Int): Boolean {
@@ -111,6 +134,7 @@ fun Modifier.desktopTouchInput(
     host: DesktopViewHost,
     onEvent: () -> Unit,
     onScroll: (Float) -> Boolean = { false },
+    onScrollXY: ((deltaY: Float, deltaX: Float, x: Float, y: Float) -> Boolean)? = null,
     consumeTouch: Boolean = true,
 ): Modifier = pointerInput(host, consumeTouch) {
     awaitPointerEventScope {
@@ -166,7 +190,13 @@ fun Modifier.desktopTouchInput(
                     }
                 }
                 PointerEventType.Scroll -> {
-                    if (onScroll(change.scrollDelta.y)) {
+                    val handled = onScrollXY?.invoke(
+                        change.scrollDelta.y,
+                        change.scrollDelta.x,
+                        change.position.x,
+                        change.position.y,
+                    ) ?: onScroll(change.scrollDelta.y)
+                    if (handled) {
                         change.consume()
                     }
                 }

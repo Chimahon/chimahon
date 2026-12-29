@@ -54,6 +54,7 @@
     public <init>(android.content.Context, androidx.work.WorkerParameters);
 }
 -keep class * implements java.sql.Driver { *; }
+-keep class * implements coil3.util.FetcherServiceLoaderTarget { <init>(); }
 
 # Suppress warnings for Android-only / optional JVM classes absent on desktop
 -dontwarn **

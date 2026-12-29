@@ -1,10 +1,11 @@
+@file:OptIn(coil3.annotation.InternalCoilApi::class)
+
 package desktop.ui
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
-import coil3.ComponentRegistry
 import coil3.ImageLoader
 import coil3.Uri
 import coil3.asImage
@@ -15,23 +16,34 @@ import coil3.fetch.Fetcher
 import coil3.fetch.ImageFetchResult
 import coil3.fetch.SourceFetchResult
 import coil3.request.Options
+import coil3.util.FetcherServiceLoaderTarget
 import okio.FileSystem
 import okio.Path.Companion.toOkioPath
 import java.io.File
 import java.net.URI
 
 /**
- * Registers desktop-only Coil 3 components missing from `coil-core-jvm`:
- * - [DesktopLocalFileFetcher]: streams local file URIs through Coil's native [ImageSource]
- *   pipeline (works on both Linux `/...` / `file:///...` and Windows `file://C:\...` / `C:\...`,
- *   which upstream Android code constructs via `"file://${file.absolutePath}"`).
- * - [DesktopDrawableFetcher] & [DesktopBitmapFetcher]: renders Android `Drawable` / `Bitmap`
- *   models passed directly to `AsyncImage` (e.g. installed anime extension icons).
+ * Coil 3 `ServiceLoader` targets registered via
+ * `META-INF/services/coil3.util.FetcherServiceLoaderTarget`.
+ *
+ * Coil's `RealImageLoader` loads service-loader targets automatically right after
+ * `App.newImageLoader`'s explicit components and before Coil's built-in `FileUriFetcher`,
+ * so `DesktopBoot` does not need to rebuild or wrap `App.newImageLoader`'s `ImageLoader`.
  */
-fun ComponentRegistry.Builder.addDesktopCoilComponents(): ComponentRegistry.Builder = apply {
-    add(DesktopLocalFileFetcher.Factory())
-    add(DesktopDrawableFetcher.Factory())
-    add(DesktopBitmapFetcher.Factory())
+class DesktopLocalFileFetcherTarget : FetcherServiceLoaderTarget<Uri> {
+    override fun factory(): Fetcher.Factory<Uri> = DesktopLocalFileFetcher.Factory()
+    override fun type() = Uri::class
+    override fun priority() = 1
+}
+
+class DesktopDrawableFetcherTarget : FetcherServiceLoaderTarget<Drawable> {
+    override fun factory(): Fetcher.Factory<Drawable> = DesktopDrawableFetcher.Factory()
+    override fun type() = Drawable::class
+}
+
+class DesktopBitmapFetcherTarget : FetcherServiceLoaderTarget<Bitmap> {
+    override fun factory(): Fetcher.Factory<Bitmap> = DesktopBitmapFetcher.Factory()
+    override fun type() = Bitmap::class
 }
 
 private class DesktopLocalFileFetcher(private val file: File) : Fetcher {
