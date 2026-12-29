@@ -12,7 +12,8 @@ import javax.swing.UIManager
  *
  * - File open (single & multi-select) and save use [java.awt.FileDialog], which
  *   invokes the native Windows Explorer / macOS Cocoa dialog with full multi-file
- *   support and zero extra dependencies.
+ *   support and zero extra dependencies. Linux uses `zenity`/`kdialog` instead: Java's
+ *   GTK dialog runs a second GTK main loop, which crashes WebKitGTK.
  * - Folder selection uses Windows modern Explorer (`IFileOpenDialog` with
  *   `FOS_PICKFOLDERS`), macOS `apple.awt.fileDialogForDirectories`, or
  *   `zenity`/`kdialog` on Linux, with a system-LookAndFeel fallback.
@@ -21,6 +22,11 @@ object NativeFileDialogs {
 
     private val isWindows = System.getProperty("os.name").lowercase().contains("win")
     private val isMac = System.getProperty("os.name").lowercase().contains("mac")
+    private val isLinux = !isWindows && !isMac
+
+    init {
+        System.setProperty("sun.awt.disableGtkFileDialogs", "true")
+    }
 
     private fun ownerFrame(): Frame? =
         Frame.getFrames().firstOrNull { it.isShowing && it.isActive }
@@ -38,6 +44,15 @@ object NativeFileDialogs {
         initialDir: File? = null,
         multiple: Boolean = true,
     ): List<File> {
+        if (isLinux) {
+            pickLinux(
+                title = title,
+                start = initialDir,
+                zenity = if (multiple) listOf("--multiple", "--separator=\n") else emptyList(),
+                kdialog = (if (multiple) listOf("--multiple", "--separate-output") else emptyList()) + "--getopenfilename",
+                extensions = extensions,
+            ).onSuccess { return it }
+        }
         val dialog = FileDialog(ownerFrame(), title, FileDialog.LOAD)
         dialog.isMultipleMode = multiple
         initialDir?.takeIf { it.isDirectory }?.let { dialog.directory = it.absolutePath }
@@ -66,6 +81,15 @@ object NativeFileDialogs {
         extensions: List<String> = emptyList(),
         initialDir: File? = null,
     ): File? {
+        if (isLinux) {
+            pickLinux(
+                title = title,
+                start = File(initialDir ?: File(System.getProperty("user.home")), suggestedName.orEmpty()),
+                zenity = listOf("--save", "--confirm-overwrite"),
+                kdialog = listOf("--getsavefilename"),
+                extensions = extensions,
+            ).onSuccess { return it.firstOrNull() }
+        }
         val dialog = FileDialog(ownerFrame(), title, FileDialog.SAVE)
         initialDir?.takeIf { it.isDirectory }?.let { dialog.directory = it.absolutePath }
         val cleanExts = extensions.map { it.trimStart('.').lowercase() }.filter { it.isNotEmpty() }.distinct()
@@ -92,7 +116,7 @@ object NativeFileDialogs {
         initialDir: File? = null,
     ): File? {
         if (isWindows) {
-            pickFolderWindows(title, initialDir)?.let { return it }
+            pickFolderWindows(title, initialDir).onSuccess { return it }
         } else if (isMac) {
             val prev = System.getProperty("apple.awt.fileDialogForDirectories")
             System.setProperty("apple.awt.fileDialogForDirectories", "true")
@@ -110,12 +134,14 @@ object NativeFileDialogs {
                 else System.setProperty("apple.awt.fileDialogForDirectories", prev)
             }
         } else {
-            pickFolderLinux(title, initialDir)?.let { return it }
+            pickLinux(title, initialDir, zenity = listOf("--directory"), kdialog = listOf("--getexistingdirectory"))
+                .onSuccess { return it.firstOrNull() }
         }
         return pickFolderSwingFallback(title, initialDir)
     }
 
-    private fun pickFolderWindows(title: String, initialDir: File?): File? = runCatching {
+    /** Null if cancelled, a failure if the dialog couldn't be shown. */
+    private fun pickFolderWindows(title: String, initialDir: File?): Result<File?> = runCatching {
         val safeTitle = title.replace("'", "''")
         val initPath = initialDir?.takeIf { it.isDirectory }?.absolutePath?.replace("'", "''").orEmpty()
         val script = """
@@ -185,30 +211,41 @@ object NativeFileDialogs {
             .start()
         val out = proc.inputStream.bufferedReader(Charsets.UTF_8).readText().trim()
         val code = proc.waitFor()
-        if (code == 0 && out.isNotEmpty()) File(out) else null
-    }.getOrNull()
+        check(code == 0) { "Folder dialog exited with $code" }
+        out.ifEmpty { null }?.let(::File)
+    }
 
-    private fun pickFolderLinux(title: String, initialDir: File?): File? {
+    /** Empty if cancelled, a failure if neither program is installed. */
+    private fun pickLinux(
+        title: String,
+        start: File?,
+        zenity: List<String>,
+        kdialog: List<String>,
+        extensions: List<String> = emptyList(),
+    ): Result<List<File>> {
+        val path = start?.let { if (it.isDirectory) "${it.absolutePath}/" else it.absolutePath }
+        // Both match the case of the name.
+        val filter = extensions.map { it.trimStart('.') }.filter { it.isNotEmpty() }
+            .flatMap { listOf(it.lowercase(), it.uppercase()) }.joinToString(" ") { "*.$it" }
         val candidates = listOf(
-            buildList {
-                add("zenity"); add("--file-selection"); add("--directory"); add("--title=$title")
-                initialDir?.takeIf { it.isDirectory }?.let { add("--filename=${it.absolutePath}/") }
-            },
-            listOf("kdialog", "--getexistingdirectory", initialDir?.absolutePath ?: System.getProperty("user.home"), "--title", title),
+            listOf("zenity", "--file-selection", "--title=$title") + zenity +
+                listOfNotNull(path?.let { "--filename=$it" }, "--file-filter=$filter".takeIf { filter.isNotEmpty() }),
+            listOf("kdialog", "--title", title) + kdialog + (path ?: System.getProperty("user.home")) +
+                listOfNotNull(filter.ifEmpty { null }),
         )
-        for (cmd in candidates) {
-            val picked = runCatching {
+        return candidates.firstNotNullOfOrNull { cmd ->
+            runCatching {
                 val proc = ProcessBuilder(cmd).start()
-                val out = proc.inputStream.bufferedReader().readText().trim()
-                if (proc.waitFor() == 0 && out.isNotEmpty()) File(out) else null
-            }.getOrNull()
-            if (picked != null) return picked
-        }
-        return null
+                val out = proc.inputStream.bufferedReader().readLines()
+                // Both exit with 1 when cancelled.
+                check(proc.waitFor() <= 1) { "${cmd.first()} failed" }
+                out.filter { it.isNotEmpty() }.map(::File)
+            }.takeIf { it.isSuccess }
+        } ?: Result.failure(IllegalStateException("No file dialog available"))
     }
 
     private fun pickFolderSwingFallback(title: String, initialDir: File?): File? {
-        runCatching { UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName()) }
+        if (!isLinux) runCatching { UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName()) }
         val chooser = JFileChooser(initialDir).apply {
             dialogTitle = title
             fileSelectionMode = JFileChooser.DIRECTORIES_ONLY

@@ -56,6 +56,16 @@ public final class NativeWebViewBridge {
         return AVAILABLE;
     }
 
+    /** False on Linux without WebKitGTK, which the library links to. */
+    public static boolean isInstalled() {
+        try {
+            System.loadLibrary("chimahon_webview_jni");
+            return true;
+        } catch (UnsatisfiedLinkError e) {
+            return false;
+        }
+    }
+
     public static boolean isAvailable() {
         return AVAILABLE;
     }
