@@ -14,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.dp
+import tachiyomi.presentation.core.util.desktopListNavigation
 import tachiyomi.presentation.core.util.drawVerticalScrollbar
 
 /**
@@ -38,6 +39,7 @@ fun ScrollbarLazyColumn(
     }
     LazyColumn(
         modifier = modifier
+            .desktopListNavigation(state)
             .drawVerticalScrollbar(
                 state = state,
                 reverseScrolling = reverseLayout,
@@ -75,6 +77,7 @@ fun FastScrollLazyColumn(
         endContentPadding = contentPadding.calculateEndPadding(LocalLayoutDirection.current),
     ) {
         LazyColumn(
+            modifier = Modifier.desktopListNavigation(state),
             state = state,
             contentPadding = contentPadding,
             reverseLayout = reverseLayout,

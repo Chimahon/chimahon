@@ -2378,6 +2378,8 @@ internal class NovelPluginLibrary(
                         NovelStatus: { Unknown: 'Unknown', Ongoing: 'Ongoing', Completed: 'Completed', Licensed: 'Licensed', PublishingFinished: 'Publishing Finished', Cancelled: 'Cancelled', OnHiatus: 'On Hiatus' },
                         defaultCover: 'https://github.com/LNReader/lnreader-plugins/blob/main/icons/src/coverNotAvailable.jpg?raw=true'
                     };
+                case '@libs/pluginError':
+                    return undefined;
                 default:
                     console.warn('Unknown module: ' + name);
                     return {};

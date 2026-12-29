@@ -14,8 +14,6 @@ import okhttp3.Call
 import okhttp3.Headers
 import rx.Observable
 import tachiyomi.core.common.util.lang.withIOContext
-import kotlin.reflect.full.superclasses
-import kotlin.reflect.jvm.isAccessible
 
 class PageHandler(
     private val headers: Headers,
@@ -75,16 +73,16 @@ class PageHandler(
 
     @Suppress("UNCHECKED_CAST")
     private fun updateExtensionVariable(mangadex: Source, atHomeRequestUrl: String) {
-        val mangadexSuperclass = mangadex::class.superclasses.first()
-
-        val helperCallable = mangadexSuperclass.members.find { it.name == "helper" } ?: return
-        helperCallable.isAccessible = true
-        val helper = helperCallable.call(mangadex) ?: return
-
-        val tokenTrackerCallable = helper::class.members.find { it.name == "tokenTracker" } ?: return
-        tokenTrackerCallable.isAccessible = true
-        val tokenTracker = tokenTrackerCallable.call(helper) as? HashMap<String, Long> ?: return
+        val helper = mangadex.fieldValue(mangadex.javaClass.superclass, "helper") ?: return
+        val tokenTracker = helper.fieldValue(helper.javaClass, "tokenTracker") as? HashMap<String, Long> ?: return
         tokenTracker[atHomeRequestUrl] = System.currentTimeMillis()
+    }
+
+    // Plain Java reflection: Kotlin's fails to resolve the members of minified extension classes.
+    private fun Any.fieldValue(declaringClass: Class<*>, name: String): Any? {
+        return declaringClass.declaredFields.find { it.name == name }
+            ?.apply { isAccessible = true }
+            ?.get(this)
     }
 
     private fun pageListParse(

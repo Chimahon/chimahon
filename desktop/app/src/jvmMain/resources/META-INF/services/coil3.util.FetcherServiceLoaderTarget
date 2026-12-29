@@ -1,0 +1,3 @@
+desktop.ui.DesktopLocalFileFetcherTarget
+desktop.ui.DesktopDrawableFetcherTarget
+desktop.ui.DesktopBitmapFetcherTarget
