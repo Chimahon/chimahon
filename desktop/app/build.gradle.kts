@@ -644,7 +644,10 @@ val extractMpvDesktop = tasks.register<Sync>("extractMpvDesktop") {
     description = "Unpacks the resolved mpv-desktop release asset into build/mpv-desktop."
     enabled = hasMpvDesktop
     if (hasMpvDesktop) {
-        from(mpvDesktopNative.files.map { zipTree(it) })
+        from(mpvDesktopNative.files.map { zipTree(it) }) {
+            // The name System.loadLibrary("mpv") looks for; libplayer.so finds it by its SONAME.
+            rename("""libmpv\.so\.\d+""", "libmpv.so")
+        }
     }
     into(mpvDesktopDir)
 }
@@ -1297,6 +1300,11 @@ tasks.register<Sync>("prepareRelease") {
     }
     from(jlinkRuntimeDir.get().asFile) {
         into("jre")
+        // jlink's read-only license files couldn't be replaced by the next build.
+        eachFile {
+            val mode = permissions.toUnixNumeric()
+            permissions { unix(mode or 0b010_000_000) }
+        }
     }
 }
 
@@ -1307,5 +1315,7 @@ tasks.register<Zip>("packageRelease") {
     archiveFileName.set("chimahon-desktop.zip")
     destinationDirectory.set(project.parent!!.layout.buildDirectory)
     from(releaseDir) { into("chimahon-desktop") }
+    // Keeps chimahon.sh, java and ffmpeg executable.
+    useFileSystemPermissions()
 }
 

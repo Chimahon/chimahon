@@ -128,12 +128,12 @@ object HostFontProvider {
     private fun pickCjkTypeface(fm: FontMgr, style: Style, normal: FontStyle): Typeface? {
         val preferred = when (style) {
             Style.SERIF -> listOf(
-                "Noto Serif CJK SC", "Noto Serif CJK TC", "Noto Serif CJK JP", "Noto Serif CJK KR",
+                "Noto Serif CJK JP", "Noto Serif CJK SC", "Noto Serif CJK TC", "Noto Serif CJK KR",
                 "Noto Serif CJK", "Source Han Serif SC", "Songti SC", "SimSun", "NSimSun",
                 "Yu Mincho", "MS Mincho", "Batang",
             )
             Style.SANS -> listOf(
-                "Noto Sans CJK SC", "Noto Sans CJK TC", "Noto Sans CJK JP", "Noto Sans CJK KR",
+                "Noto Sans CJK JP", "Noto Sans CJK SC", "Noto Sans CJK TC", "Noto Sans CJK KR",
                 "Noto Sans CJK", "Source Han Sans SC", "Malgun Gothic", "Microsoft YaHei",
                 "Yu Gothic UI", "Meiryo", "MS Gothic", "SimHei", "DengXian", "Gulim",
             )

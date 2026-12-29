@@ -13,7 +13,7 @@ import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Desktop implementation of the `com.arthenica.ffmpegkit` API backed by the
- * bundled `ffmpeg` / `ffprobe` executables shipped beside `mpv.dll` / `libmpv.so.2`
+ * bundled `ffmpeg` / `ffprobe` executables shipped beside `mpv.dll` / `libmpv.so`
  * (sharing the exact same FFmpeg dynamic libraries).
  */
 object Level {
