@@ -129,7 +129,7 @@ body {
 }
 
 .entry {
-  padding: 10px 0 8px;
+  padding: 4px 0;
 }
 
 .entry + .entry {
@@ -142,7 +142,7 @@ body {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-bottom: 6px;
+  margin-bottom: 4px;
   flex-wrap: nowrap;
   overflow: visible;
 }
@@ -235,20 +235,11 @@ body {
 .tag[data-category="frequency"] .tag-label {
   background-color: color-mix(in srgb, var(--secondary) 10%, var(--bg));
   color: var(--secondary);
-  border: 1px solid var(--border);
-  padding: 1px 6px;
-}
-
-.tag[data-category="frequency"] .tag-label-paired {
-  border-right: none;
 }
 
 .tag[data-category="frequency"] .tag-body {
   background-color: color-mix(in srgb, var(--secondary) 15%, var(--bg));
   color: var(--secondary);
-  border: 1px solid var(--border);
-  padding: 1px 6px;
-  margin-left: 0;
 }
 
 .tag[data-category="frequency"] .tag-label-content,
@@ -289,12 +280,12 @@ body {
 
 /* ── Collapsible Dictionary Header ───────────────────── */
 .dictionary-group {
-  margin-top: 4px;
-  padding-top: 2px;
+  margin-top: 2px;
+  padding-top: 0;
 }
 
 .dictionary-group:first-of-type {
-  margin-top: 2px;
+  margin-top: 0;
   padding-top: 0;
 }
 
@@ -303,7 +294,7 @@ body {
   align-items: center;
   cursor: pointer;
   user-select: none;
-  padding: 4px 0 4px 8px;
+  padding: 2px 0 2px 8px;
   margin-left: -8px;
   font-size: 0.9em;
   font-weight: 600;
@@ -573,7 +564,7 @@ body {
 }
 
 .pitches-section {
-  margin: 4px 0 8px 0;
+  margin: 2px 0 4px 0;
   color: var(--fg);
 }
 

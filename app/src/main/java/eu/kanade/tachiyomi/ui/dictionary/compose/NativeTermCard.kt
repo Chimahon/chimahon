@@ -50,9 +50,9 @@ internal class NativeTermCard(val card: TermCard, val pieces: List<NativeCardPie
         val density = layout.density.density
         val sepMarginTopPx = if (index > 0) ((chromeStyle.entrySepMarginTopDp ?: 2f) * density).roundToInt().coerceAtLeast(0) else 0
         val sepHeightPx = if (index > 0) ((chromeStyle.entrySepWidthDp ?: 2f) * density).roundToInt().coerceAtLeast(0) else 0
-        val sepPadTopPx = if (index > 0) ((chromeStyle.entrySepPadTopDp ?: 10f) * density).roundToInt().coerceAtLeast(0) else 0
-        val firstCardTopPx = if (index == 0) ((chromeStyle.entryPadTopDp ?: 10f) * density).roundToInt().coerceAtLeast(0) else sepMarginTopPx + sepHeightPx + sepPadTopPx
-        val cardPadBottomPx = ((chromeStyle.entryPadBottomDp ?: 8f) * density).roundToInt().coerceAtLeast(0)
+        val sepPadTopPx = if (index > 0) ((chromeStyle.entrySepPadTopDp ?: 6f) * density).roundToInt().coerceAtLeast(0) else 0
+        val firstCardTopPx = if (index == 0) ((chromeStyle.entryPadTopDp ?: 4f) * density).roundToInt().coerceAtLeast(0) else sepMarginTopPx + sepHeightPx + sepPadTopPx
+        val cardPadBottomPx = ((chromeStyle.entryPadBottomDp ?: 4f) * density).roundToInt().coerceAtLeast(0)
         val padLeft = ((chromeStyle.entriesPadLeftDp ?: 4f) * density).roundToInt().coerceAtLeast(0)
         val padRight = ((chromeStyle.entriesPadRightDp ?: 12f) * density).roundToInt().coerceAtLeast(0)
         val contentWidth = (layout.viewportWidth - padLeft - padRight).coerceAtLeast(1)
@@ -144,9 +144,9 @@ private fun buildNativeHeaderDocument(
 ): NativeGlossaryDocument {
     val density = layout.density.density
     val fontScale = layout.density.fontScale
-    // Match base.css `.dictionary-header { font-size: 0.9em; font-weight: 600; padding: 4px 0 4px 8px; }`
+    // Match base.css `.dictionary-header { font-size: 0.9em; font-weight: 600; padding: 2px 0 2px 8px; }`
     val textSizePx = (layout.style.fontSize.value * 0.9f * density * fontScale).coerceAtLeast(10f)
-    val padVerticalPx = (4f * density).roundToInt().coerceAtLeast(1)
+    val padVerticalPx = (2f * density).roundToInt().coerceAtLeast(1)
     val chevronGapPx = (3f * density).roundToInt().coerceAtLeast(1)
     val chevronSize = textSizePx * 1.05f
     val availableTextW = (width - (chevronSize + chevronGapPx)).toInt().coerceAtLeast(1)
@@ -282,7 +282,7 @@ internal fun nativeCardPieces(card: TermCard, presentation: TermCardPresentation
         }
     }
     val frequencies = buildFrequencyChips(card.frequencies, options.harmonic, options.average, resolveTitle)
-    if (frequencies.isNotEmpty()) add(before = 4, after = 2) {
+    if (frequencies.isNotEmpty()) add(before = 2, after = 2) {
         element("div", "entry-body-section frequency-top-section") {
             attribute("data-section-type", "frequencies")
             frequencies.forEach { chip ->
@@ -394,8 +394,8 @@ internal fun nativeCardPieces(card: TermCard, presentation: TermCardPresentation
     val resolvedHeaderTypeface = if (useNativeHeaders) (headerTypeface ?: resolveHeaderTypeface(layout)) else null
     val chevronArgb = layout.secondary.toArgb()
     card.dictGroups.forEachIndexed { groupIndex, group ->
-        val beforePx = px(if (groupIndex == 0) 4 else 6)
-        val afterPx = px(2)
+        val beforePx = px(if (groupIndex == 0) 2 else 3)
+        val afterPx = 0
         if (useNativeHeaders && resolvedHeaderTypeface != null) {
             for (expanded in listOf(true, false)) {
                 val markerNodes = listOf<StructuredNode>(StructuredNode.Text(group.title))
@@ -427,7 +427,7 @@ internal fun nativeCardPieces(card: TermCard, presentation: TermCardPresentation
             }
         } else {
             for (expanded in listOf(true, false)) add(group = groupIndex, expanded = expanded,
-                before = if (groupIndex == 0) 4 else 6, after = 2, action = "group:$groupIndex") {
+                before = if (groupIndex == 0) 2 else 3, after = 0, action = "group:$groupIndex") {
                 element("div", "dictionary-group") {
                     attribute("data-dictionary", group.dictName)
                     attribute("data-collapsed", if (expanded) "false" else "true")
@@ -446,7 +446,7 @@ internal fun nativeCardPieces(card: TermCard, presentation: TermCardPresentation
             val combined = compactGlossarySource(group.glosses, layout.compactTags)
             if (combined != null) {
                 parts.add(NativeCardPiece(nativeCoreSource(combined), presentation.groups[groupIndex].css,
-                    width, group.dictName, groupIndex, true, 0, px(4), px(4), definitionIndex = 1))
+                    width, group.dictName, groupIndex, true, 0, px(2), px(2), definitionIndex = 1))
                 return@forEachIndexed
             }
         }
@@ -454,13 +454,13 @@ internal fun nativeCardPieces(card: TermCard, presentation: TermCardPresentation
             val defTags = presentation.groups[groupIndex].definitionTags[glossIndex]
             val left = if (group.glosses.size == 1) 0 else multiDefIndentDp
             val glossWidth = (width - px(left)).coerceAtLeast(1)
-            if (defTags.isNotEmpty()) add(group = groupIndex, expanded = true, left = left, before = 4, after = 2,
+            if (defTags.isNotEmpty()) add(group = groupIndex, expanded = true, left = left, before = 2, after = 2,
                 assignedWidth = glossWidth) {
                 element("div", "definition-tag-list") { defTags.forEach { tagChip(it) } }
             }
             parts.add(NativeCardPiece(group.parsedGlosses[glossIndex], presentation.groups[groupIndex].css,
                 glossWidth, group.dictName, groupIndex, true, px(left),
-                if (defTags.isEmpty()) px(4) else 0, px(4), definitionIndex = glossIndex + 1))
+                if (defTags.isEmpty()) px(2) else 0, px(2), definitionIndex = glossIndex + 1))
         }
     }
     return parts
