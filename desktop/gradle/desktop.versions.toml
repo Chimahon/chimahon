@@ -108,7 +108,7 @@ vgoogleAuth = "1.30.0"
 vcomposeDesktop = "1.12.2"
 # Fork release tag for the desktop natives (patched libmpv + player + shared
 # FFmpeg/svt-av1); separate from the Android AAR tag so PC can pin a build.
-vmpvDesktop = "8.1.2.mpv5"
+vmpvDesktop = "8.1.2.mpv6"
 
 [libraries]
 androidxActivityActivity = { module = "androidx.activity:activity", version.ref = "v0" }
