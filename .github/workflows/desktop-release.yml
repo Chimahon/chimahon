@@ -233,6 +233,29 @@ jobs:
 
           gh release upload desktop-channel channel-upload/* --repo "${{ github.repository }}" --clobber
 
+          # Prune old hashed blobs on desktop-channel no longer referenced by desktop-manifest.json
+          python3 - <<'PY'
+          import json, os, subprocess
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          manifest = json.load(open("channel-upload/desktop-manifest.json"))
+          keep = {"desktop-manifest.json"}
+          for mod in manifest.get("modules", {}).values():
+              keep.add(mod["url"].rsplit("/", 1)[-1])
+
+          out = subprocess.check_output(
+              ["gh", "release", "view", "desktop-channel", "--repo", repo, "--json", "assets"],
+              text=True,
+          )
+          assets = [a["name"] for a in json.loads(out).get("assets", [])]
+          for name in assets:
+              if name not in keep:
+                  print("Pruning stale asset:", name)
+                  subprocess.check_call(
+                      ["gh", "release", "delete-asset", "desktop-channel", name, "--repo", repo, "--yes"]
+                  )
+          PY
+
       - name: Attach clean first-time desktop zips to ${{ needs.resolve_tag.outputs.tag }} release
         run: |
           tag="${{ needs.resolve_tag.outputs.tag }}"
