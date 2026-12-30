@@ -1,0 +1,242 @@
+name: Desktop Release
+
+on:
+  push:
+    tags:
+      - v*
+      - '[0-9]+.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to publish under (e.g. v2.6.2)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  resolve_tag:
+    name: Resolve version tag
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - id: meta
+        run: |
+          if [ -n "${{ inputs.tag }}" ]; then
+            tag="${{ inputs.tag }}"
+          else
+            tag="${GITHUB_REF#refs/tags/}"
+          fi
+          version="${tag#desktop-}"
+          version="${version#v}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build (${{ matrix.platform }})
+    needs: resolve_tag
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-x64
+            os: windows-latest
+          - platform: linux-x64
+            os: ubuntu-24.04
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Setup Eclipse Temurin JDK 21 (self-contained cacerts)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install Linux C++23 & X11 build deps
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            g++-14 gcc-14 cmake ninja-build pkg-config \
+            libx11-dev libgl1-mesa-dev libgtk-3-dev libwebkit2gtk-4.1-dev zip
+          echo "CC=gcc-14" >> "$GITHUB_ENV"
+          echo "CXX=g++-14" >> "$GITHUB_ENV"
+
+      - name: Setup Android SDK (android.jar for stub resolution)
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-36'
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Write client_secrets.json
+        shell: bash
+        env:
+          GOOGLE_DESKTOP_CLIENT_SECRETS_JSON: ${{ secrets.GOOGLE_DESKTOP_CLIENT_SECRETS_JSON }}
+        run: |
+          if [ -n "$GOOGLE_DESKTOP_CLIENT_SECRETS_JSON" ]; then
+            printf '%s' "$GOOGLE_DESKTOP_CLIENT_SECRETS_JSON" > app/src/main/assets/client_secrets.json
+          fi
+
+      - name: Build desktop release package
+        shell: bash
+        env:
+          GRADLE_OPTS: '-Xmx3g -Dorg.gradle.daemon=false'
+        run: |
+          ./gradlew -Pchimahon.desktop=true "-Pchimahon.versionName=${{ needs.resolve_tag.outputs.version }}" -Dchimahon.r8.xmx=3g :desktop:app:packageRelease --no-daemon --stacktrace
+
+      - name: Verify bundled JRE TLS cacerts on Linux
+        if: runner.os == 'Linux'
+        run: |
+          cacerts="desktop/build/chimahon-desktop/jre/lib/security/cacerts"
+          test -f "$cacerts" && test ! -L "$cacerts" && test -s "$cacerts"
+
+      - name: Stage release bundle and modular hot-update blobs
+        shell: bash
+        run: |
+          mkdir -p dist-upload
+          if [ "${{ matrix.platform }}" = "windows-x64" ]; then
+            cp desktop/build/chimahon-desktop.zip "dist-upload/chimahon-desktop-windows-x64.zip"
+          else
+            (cd desktop/build && tar -czf "../../dist-upload/chimahon-desktop-linux-x64.tar.gz" chimahon-desktop)
+          fi
+
+          # Modular hot-update payloads (app, deps-<platform>, native-<platform>, res)
+          app_jar="desktop/build/chimahon-desktop/app/app.jar"
+          app_hash=$(sha256sum "$app_jar" | awk '{print $1}')
+          app_short="${app_hash:0:12}"
+          cp "$app_jar" "dist-upload/app-${app_short}.jar"
+
+          "$JAVA_HOME/bin/jar" -cMf dist-upload/deps.zip -C desktop/build/chimahon-desktop/lib .
+          deps_hash=$(sha256sum dist-upload/deps.zip | awk '{print $1}')
+          deps_short="${deps_hash:0:12}"
+          mv dist-upload/deps.zip "dist-upload/deps-${deps_short}.zip"
+
+          "$JAVA_HOME/bin/jar" -cMf dist-upload/native.zip -C desktop/build/chimahon-desktop/native .
+          native_hash=$(sha256sum dist-upload/native.zip | awk '{print $1}')
+          native_short="${native_hash:0:12}"
+          mv dist-upload/native.zip "dist-upload/native-${{ matrix.platform }}-${native_short}.zip"
+
+          "$JAVA_HOME/bin/jar" -cMf dist-upload/res.zip -C desktop/build/chimahon-desktop/res .
+          res_hash=$(sha256sum dist-upload/res.zip | awk '{print $1}')
+          res_short="${res_hash:0:12}"
+          mv dist-upload/res.zip "dist-upload/res-${res_short}.zip"
+
+          cat > "dist-upload/meta-${{ matrix.platform }}.json" <<EOF
+          {
+            "platform": "${{ matrix.platform }}",
+            "app": { "file": "app-${app_short}.jar", "hash": "${app_hash}", "size": $(wc -c < "dist-upload/app-${app_short}.jar"), "kind": "jar" },
+            "deps": { "file": "deps-${deps_short}.zip", "hash": "${deps_hash}", "size": $(wc -c < "dist-upload/deps-${deps_short}.zip"), "kind": "zip" },
+            "native": { "file": "native-${{ matrix.platform }}-${native_short}.zip", "hash": "${native_hash}", "size": $(wc -c < "dist-upload/native-${{ matrix.platform }}-${native_short}.zip"), "kind": "zip" },
+            "res": { "file": "res-${res_short}.zip", "hash": "${res_hash}", "size": $(wc -c < "dist-upload/res-${res_short}.zip"), "kind": "zip" }
+          }
+          EOF
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.platform }}
+          path: dist-upload/
+
+  publish:
+    name: Publish release & hot-update channel
+    needs: [resolve_tag, build]
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: all-artifacts
+
+      - name: Assemble desktop-manifest.json and upload to rolling desktop-channel
+        run: |
+          mkdir -p channel-upload release-zips
+          cp all-artifacts/desktop-windows-x64/chimahon-desktop-windows-x64.zip release-zips/
+          cp all-artifacts/desktop-linux-x64/chimahon-desktop-linux-x64.tar.gz release-zips/
+
+          # Ensure the single rolling desktop-channel pre-release exists
+          if ! gh release view desktop-channel --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release create desktop-channel \
+              --repo "${{ github.repository }}" \
+              --prerelease \
+              --title "Desktop Hot-Update Channel" \
+              --notes "Automated rolling hot-update channel for Chimahon Desktop. Human downloads live on regular v* releases."
+          fi
+
+          # Collect changed module blobs and build desktop-manifest.json
+          python3 - <<'PY'
+          import json, os, shutil, urllib.request
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          version = "${{ needs.resolve_tag.outputs.version }}"
+          tag = "${{ needs.resolve_tag.outputs.tag }}"
+          base_url = f"https://github.com/{repo}/releases/download/desktop-channel"
+
+          win_meta = json.load(open("all-artifacts/desktop-windows-x64/meta-windows-x64.json"))
+          lin_meta = json.load(open("all-artifacts/desktop-linux-x64/meta-linux-x64.json"))
+
+          prev_hashes = {}
+          try:
+              with urllib.request.urlopen(f"{base_url}/desktop-manifest.json", timeout=10) as r:
+                  prev = json.loads(r.read().decode())
+                  for k, v in prev.get("modules", {}).items():
+                      prev_hashes[k] = v.get("hash")
+          except Exception:
+              pass
+
+          modules = {}
+          uploads = []
+
+          def add_mod(key, src_dir, entry):
+              modules[key] = {
+                  "hash": entry["hash"],
+                  "size": entry["size"],
+                  "url": f"{base_url}/{entry['file']}",
+                  "kind": entry["kind"],
+              }
+              if prev_hashes.get(key) != entry["hash"]:
+                  shutil.copy2(os.path.join(src_dir, entry["file"]), os.path.join("channel-upload", entry["file"]))
+                  uploads.append(entry["file"])
+
+          add_mod("app", "all-artifacts/desktop-windows-x64", win_meta["app"])
+          add_mod("deps-windows-x64", "all-artifacts/desktop-windows-x64", win_meta["deps"])
+          add_mod("deps-linux-x64", "all-artifacts/desktop-linux-x64", lin_meta["deps"])
+          add_mod("native-windows-x64", "all-artifacts/desktop-windows-x64", win_meta["native"])
+          add_mod("native-linux-x64", "all-artifacts/desktop-linux-x64", lin_meta["native"])
+          add_mod("res", "all-artifacts/desktop-windows-x64", win_meta["res"])
+
+          manifest = {"version": version, "tag": tag, "modules": modules}
+          with open("channel-upload/desktop-manifest.json", "w") as f:
+              json.dump(manifest, f, indent=2)
+          print("Modules to upload:", uploads)
+          PY
+
+          gh release upload desktop-channel channel-upload/* --repo "${{ github.repository }}" --clobber
+
+      - name: Attach clean first-time desktop zips to ${{ needs.resolve_tag.outputs.tag }} release
+        run: |
+          tag="${{ needs.resolve_tag.outputs.tag }}"
+          if gh release view "$tag" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$tag" release-zips/* --repo "${{ github.repository }}" --clobber
+          else
+            gh release create "$tag" release-zips/* \
+              --repo "${{ github.repository }}" \
+              --draft \
+              --title "$tag" \
+              --generate-notes
+          fi

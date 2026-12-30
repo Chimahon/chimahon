@@ -26,6 +26,9 @@ pluginManagement {
         mavenCentral()
         maven(url = "https://www.jitpack.io")
     }
+    if (providers.gradleProperty("chimahon.desktop").orNull == "true") {
+        includeBuild("desktop/build-logic")
+    }
 }
 
 dependencyResolutionManagement {
@@ -42,51 +45,81 @@ dependencyResolutionManagement {
         create("sylibs") {
             from(files("gradle/sy.versions.toml"))
         }
+        if (providers.gradleProperty("chimahon.desktop").orNull == "true") {
+            create("desktopLibs") {
+                from(files("desktop/gradle/desktop.versions.toml"))
+            }
+        }
     }
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
         mavenCentral()
         google()
         maven(url = "https://www.jitpack.io")
+        if (providers.gradleProperty("chimahon.desktop").orNull == "true") {
+            ivy(url = "https://github.com/Chimahon/aniyomi-mpv-lib/releases/download") {
+                name = "mpvDesktopReleases"
+                patternLayout {
+                    artifact("[revision]/mpv-desktop-[classifier].[ext]")
+                }
+                metadataSources { artifact() }
+                content { includeModule("io.github.chimahon", "mpv-desktop") }
+            }
+        }
     }
 }
 
 enableFeaturePreview("TYPESAFE_PROJECT_ACCESSORS")
 
 rootProject.name = "Komikku"
-include(":chimahon")
-project(":chimahon").projectDir = file("chimahon")
-if (providers.gradleProperty("includeLocalDictionaryHarness").orNull == "true") {
-    include(":dictionary-fidelity")
-    project(":dictionary-fidelity").projectDir = file("tools/dictionary-harness/fidelity")
-}
-include(":app")
-include(":core-metadata")
-include(":core:archive")
-include(":core:common")
-include(":data")
-include(":domain")
-include(":i18n")
-// ANK -->
-include(":i18n-ank")
-// ANK <--
-// KMK -->
-include(":i18n-kmk")
-include(":flagkit")
-// KMK <--
-// SY -->
-include(":i18n-sy")
-// SY <--
-include(":macrobenchmark")
-include(":presentation-core")
-include(":presentation-widget")
-include(":source-api")
+val desktopBuild = providers.gradleProperty("chimahon.desktop").orNull == "true"
+if (desktopBuild) {
+    include(
+        ":desktop:app",
+        ":desktop:android-shims",
+        ":desktop:dex2jvm",
+        ":desktop:bridges:core",
+        ":desktop:bridges:data",
+        ":desktop:bridges:i18n",
+        ":desktop:bridges:i18n-sy",
+        ":desktop:bridges:i18n-ank",
+        ":desktop:bridges:i18n-kmk",
+    )
+} else {
+    include(":chimahon")
+    project(":chimahon").projectDir = file("chimahon")
+    if (providers.gradleProperty("includeLocalDictionaryHarness").orNull == "true") {
+        include(":dictionary-fidelity")
+        project(":dictionary-fidelity").projectDir = file("tools/dictionary-harness/fidelity")
+    }
+    include(":app")
+    include(":core-metadata")
+    include(":core:archive")
+    include(":core:common")
+    include(":data")
+    include(":domain")
+    include(":i18n")
+    // ANK -->
+    include(":i18n-ank")
+    // ANK <--
+    // KMK -->
+    include(":i18n-kmk")
+    include(":flagkit")
+    // KMK <--
+    // SY -->
+    include(":i18n-sy")
+    // SY <--
+    include(":macrobenchmark")
+    include(":presentation-core")
+    include(":presentation-widget")
+    include(":source-api")
 
 
-include(":source-local")
-val hasLocalOcr = file("chimahon-local-ocr/build.gradle.kts").exists()
-if (hasLocalOcr) {
-    include(":chimahon-local-ocr")
+    include(":source-local")
+    val hasLocalOcr = file("chimahon-local-ocr/build.gradle.kts").exists()
+    if (hasLocalOcr) {
+        include(":chimahon-local-ocr")
+    }
 }
 
 val localProperties = java.util.Properties().apply {

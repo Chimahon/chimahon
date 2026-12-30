@@ -59,6 +59,7 @@ enum class PropId : std::uint8_t {
   WordSpacing,
   TextAlign,
   TextDecoration,
+  TextTransform,
   VerticalAlign,
   EmphasisStyle,
   EmphasisColor,
@@ -222,6 +223,7 @@ PropId map_longhand_prop(std::string_view k) {
   if (k == "word-spacing") return PropId::WordSpacing;
   if (k == "text-align") return PropId::TextAlign;
   if (k == "text-decoration" || k == "text-decoration-line") return PropId::TextDecoration;
+  if (k == "text-transform") return PropId::TextTransform;
   if (k == "vertical-align") return PropId::VerticalAlign;
   if (k == "text-emphasis-style" || k == "-webkit-text-emphasis-style" || k == "-epub-text-emphasis-style") return PropId::EmphasisStyle;
   if (k == "text-emphasis-color" || k == "-webkit-text-emphasis-color" || k == "-epub-text-emphasis-color") return PropId::EmphasisColor;
@@ -1055,6 +1057,12 @@ void apply_decl(ComputedStyle& c, PropId prop, std::string_view v, double parent
       if (icontains(tv, "overline")) c.text_decoration |= 2;
       if (icontains(tv, "line-through")) c.text_decoration |= 4;
       break;
+    case PropId::TextTransform:
+      c.text_transform = iequals(tv, "uppercase") ? 1
+          : iequals(tv, "lowercase") ? 2
+          : iequals(tv, "capitalize") ? 3
+          : 0;
+      break;
     case PropId::VerticalAlign:
       c.vertical_align = iequals(tv, "super") ? 1 : iequals(tv, "sub") ? 2 :
                          iequals(tv, "top") || iequals(tv, "text-top") ? 3 :
@@ -1156,6 +1164,13 @@ void apply_decl(ComputedStyle& c, PropId prop, std::string_view v, double parent
             if (icontains(segs[0], "to ")) {
               to_top = icontains(segs[0], "top");
               idx = 1;
+            } else {
+              // Skip leading angle tokens (e.g. `180deg`, `135deg`, `0.5turn`, `2rad`, `100grad`).
+              const std::string_view s0 = trim_view(segs[0]);
+              if (icontains(s0, "deg") || icontains(s0, "rad") || icontains(s0, "grad") || icontains(s0, "turn")) {
+                to_top = false;
+                idx = 1;
+              }
             }
             if (idx + 1 < segs.size()) {
               const auto toks1 = split_tokens_view(segs[idx]);
@@ -1283,6 +1298,7 @@ inline ComputedStyle inherit_style(const ComputedStyle& parent) {
   c.hyphens = parent.hyphens;
   c.white_space = parent.white_space;
   c.text_decoration = parent.text_decoration;
+  c.text_transform = parent.text_transform;
   c.emphasis_style = parent.emphasis_style;
   c.emphasis_color = parent.emphasis_color_set ? parent.emphasis_color : parent.color;
   c.emphasis_color_set = parent.emphasis_color_set;

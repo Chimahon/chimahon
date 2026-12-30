@@ -2,13 +2,9 @@ package eu.kanade.tachiyomi.ui.dictionary.compose
 
 import android.content.Context
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -32,10 +28,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
@@ -47,10 +39,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
-import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.MenuBook
-import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -75,7 +64,6 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
@@ -91,6 +79,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.Font
@@ -119,6 +108,7 @@ import eu.kanade.tachiyomi.ui.dictionary.getDictionaryColorScheme
 import eu.kanade.tachiyomi.ui.dictionary.getDictionaryTitle
 import eu.kanade.tachiyomi.ui.dictionary.orderLookupResultsForDisplay
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -218,6 +208,90 @@ internal fun parseKanjiEntryJson(json: String): KanjiCard? {
     }.getOrNull()
 }
 
+/**
+ * Direct native push handle allowing [eu.kanade.tachiyomi.ui.reader.viewer.ReaderLookupCoordinator]
+ * to bind Card 0 straight into the live [NativeDictionaryListView] on `Dispatchers.Main.immediate`
+ * without waiting for intermediate Compose recompositions or `LaunchedEffect` hops.
+ */
+internal class NativeDirectSink {
+    @Volatile var listView: NativeDictionaryListView? = null
+    @Volatile var activeDirectFrameKey: String? = null
+    /** Layout-phase only nav-button visibility flag so floating up/down buttons toggle with 0 recompositions. */
+    val directNavVisible = mutableStateOf<Boolean?>(null)
+    @Volatile var density: Float = 1f
+    @Volatile var audioEnabled: Boolean = true
+    @Volatile var autoplay: Boolean = false
+    @Volatile var accent: Color = Color.Black
+    @Volatile var onBg: Color = Color.Black
+    @Volatile var paginatedScrolling: Boolean = false
+    @Volatile var recursiveSelection: NativeRecursiveSelection? = null
+    @Volatile var callbacks: NativeDictionaryListView.Callbacks = NativeDictionaryListView.Callbacks()
+    @Volatile var cardStatesProvider: ((String) -> MutableMap<Int, NativeCardUiState>)? = null
+    @Volatile var resolvedChrome: NativeChromeStyle? = null
+
+    fun isReady(): Boolean = listView?.isAttachedToWindow == true
+
+    fun clearDirectFrame() {
+        activeDirectFrameKey = null
+        directNavVisible.value = null
+    }
+
+    fun bindDirect(
+        frameKey: String,
+        plan: RenderPlan,
+        profile: AnkiProfile,
+        totalResultsCount: Int,
+        firstFrameLatch: java.util.concurrent.CountDownLatch?,
+    ): Boolean {
+        val view = listView ?: return false
+        if (!view.isAttachedToWindow) return false
+        if (plan.kanjiCards.isNotEmpty() || plan.nativeCards.isEmpty()) return false
+        activeDirectFrameKey = frameKey
+        directNavVisible.value = totalResultsCount > 1 || plan.nativeCards.size > 1
+        view.setUserScrollEnabled(!paginatedScrolling)
+        val chrome = plan.chromeStyle ?: resolvedChrome
+        val d = density
+        view.setContentPaddingPx(
+            left = ((chrome?.entriesPadLeftDp ?: 4f) * d).roundToInt().coerceAtLeast(0),
+            top = ((chrome?.entriesPadTopDp ?: 4f) * d).roundToInt().coerceAtLeast(0),
+            right = ((chrome?.entriesPadRightDp ?: 12f) * d).roundToInt().coerceAtLeast(0),
+            bottom = ((chrome?.entriesPadBottomDp ?: 12f) * d).roundToInt().coerceAtLeast(0),
+        )
+        view.visibility = android.view.View.VISIBLE
+        view.bindPlanDirect(
+            frameKey = frameKey,
+            plan = plan,
+            profile = profile,
+            cardStates = cardStatesProvider?.invoke(frameKey),
+            audioEnabled = audioEnabled,
+            autoplay = autoplay,
+            accent = accent,
+            onBg = onBg,
+            recursiveSelection = recursiveSelection,
+            callbacks = callbacks,
+        )
+        if (firstFrameLatch != null && firstFrameLatch.count > 0L) {
+            // Release Cards 1..N workers after this frame's traversal completes.
+            view.postOnAnimation {
+                view.post {
+                    firstFrameLatch.countDown()
+                }
+            }
+        }
+        return true
+    }
+
+    fun detach(view: NativeDictionaryListView?) {
+        if (view != null && listView === view) {
+            listView = null
+            activeDirectFrameKey = null
+            directNavVisible.value = null
+        }
+    }
+}
+
+internal val LocalNativeDirectSink = compositionLocalOf<NativeDirectSink?> { null }
+
 /** One entry in the recursive-lookup tab strip. */
 data class GlossTab(val label: String, val active: Boolean)
 
@@ -225,7 +299,31 @@ data class GlossTab(val label: String, val active: Boolean)
 // workers and 343 ms for the same count with eight, so the extra workers only contend.
 internal val glossaryWorkerCount: Int = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
 
-internal val glossaryPreparationDispatcher = Dispatchers.Default.limitedParallelism(glossaryWorkerCount)
+private fun pinnedDaemonDispatcher(threads: Int, prefix: String): kotlinx.coroutines.CoroutineDispatcher {
+    val counter = java.util.concurrent.atomic.AtomicInteger(0)
+    val executor = java.util.concurrent.Executors.newFixedThreadPool(threads) { runnable ->
+        Thread(runnable, "$prefix-${counter.getAndIncrement()}").apply {
+            isDaemon = true
+        }
+    }
+    return executor.asCoroutineDispatcher()
+}
+
+/**
+ * Pinned single worker for Card 0 shaping, prerasterization, and startup font warmup so
+ * C++ `thread_local FontCache` (FreeType/HarfBuzz faces, glyph outlines, AGG masks) stays
+ * hot across consecutive taps and never hits a cold thread or 4-way font-open stall.
+ */
+internal val glossaryPrimaryWorker: kotlinx.coroutines.CoroutineDispatcher =
+    pinnedDaemonDispatcher(1, "DictRenderer-0")
+
+/** Pinned worker pool for parallel Cards 1..N and interactive dictionary group expansion. */
+internal val glossaryPreparationDispatcher: kotlinx.coroutines.CoroutineDispatcher =
+    pinnedDaemonDispatcher(glossaryWorkerCount, "DictRenderer")
+
+/** Dedicated dispatcher for dictionary lookups so renderer batches can never starve taps. */
+internal val glossaryLookupDispatcher: kotlinx.coroutines.CoroutineDispatcher =
+    pinnedDaemonDispatcher(2, "DictLookup")
 
 internal class GlossaryLayoutWork(
     val nodes: List<StructuredNode>,
@@ -317,8 +415,9 @@ fun DictionaryEntryCompose(
     eInkMode: Boolean = false,
     /** Recursive-lookup stack. Inactive tabs switch entries; the active tab is inert. */
     tabs: List<GlossTab> = emptyList(),
-    historyScrollState: androidx.compose.foundation.lazy.LazyListState? = null,
     historyCardStates: MutableMap<Int, NativeCardUiState>? = null,
+    /** Stable key identifying the active history frame for native list scroll preservation. */
+    frameKey: String = "",
     modifier: Modifier = Modifier,
     onAnkiLookup: ((Int, Int?, String?, String?, Boolean) -> Unit)? = null,
     onRecursiveLookup: ((String, String?, Int?, Float?, Float?, String?) -> Unit)? = null,
@@ -341,8 +440,6 @@ fun DictionaryEntryCompose(
     profilingId: Long = 0,
     /** Actual bounded content width supplied by a host that already calculated its geometry. */
     viewportWidthPx: Int? = null,
-    cardPreparation: DictionaryCardPreparation? = null,
-    renderPreparation: DictionaryPlanPreparation? = null,
     planSlot: DictionaryPlanSlot? = null,
     compactGlossary: Boolean = false,
     /** Show repeated grammar and usage tags once per dictionary, like Yomitan's compact tags. */
@@ -409,13 +506,13 @@ fun DictionaryEntryCompose(
     val builder = rememberDictionaryPlanBuilder(popupWidthPx, fontSize, eInkMode, customCss, activeProfile, groupTerms,
         NativeCardOptions(showFrequencyHarmonic, showFrequencyAverage, showPitchDiagram, showPitchNumber, showPitchText, groupPitches), appearance,
         compactGlossary, compactTags)
-    val providedPlan = planSlot?.matching(builder, results, styles, entryJsons) ?: renderPreparation
-    val suppliedPlan = providedPlan?.takeIf { resultsAreOrdered && it.matches(builder, results, styles, entryJsons) }
+    val suppliedPlan = planSlot?.matching(builder, results, styles, entryJsons)
+        ?.takeIf { resultsAreOrdered }
     // produceState retains its outgoing value when its keys change. A fresh state
     // owner makes it impossible to present another frame's plan during the handoff.
     val planState = remember(builder, results, styles, entryJsons, resultsAreOrdered, isLoading,
         profilingId, planSlot, if (planSlot == null) suppliedPlan else null) {
-        mutableStateOf(if (isLoading) RenderPlan.Empty else suppliedPlan?.ready())
+        mutableStateOf(if (isLoading) RenderPlan.Empty else (suppliedPlan?.ready() ?: planSlot?.partial?.value))
     }
     val plan by planState
     val planReadyCallback = rememberUpdatedState(onPlanReady)
@@ -439,9 +536,6 @@ fun DictionaryEntryCompose(
             return@LaunchedEffect
         }
         if (preparationFinished.get()) return@LaunchedEffect
-        val snapshotCardPreparation = cardPreparation?.takeIf {
-            resultsAreOrdered && it.matches(results, groupTerms, activeProfile.dictionaryOrder)
-        }
         chimahon.diagnostics.LookupProfiler.mark(profilingId, "plan.ui.await", "supplied=${suppliedPlan != null}")
         val publishPartial: (RenderPlan) -> Unit = { partial ->
             if (!preparationFinished.get()) {
@@ -452,13 +546,13 @@ fun DictionaryEntryCompose(
         }
         val preparedPlan = try {
             suppliedPlan?.await() ?: if (planSlot != null && resultsAreOrdered) {
-                planSlot.start(builder, results, styles, profilingId, snapshotCardPreparation, entryJsons,
+                planSlot.start(builder, results, styles, profilingId, entryJsons,
                     onPartial = publishPartial, firstFrame = firstFrame).await()
-            } else withContext(Dispatchers.Default) {
+            } else withContext(glossaryPrimaryWorker) {
                 val planId = NativeRenderDiagnostics.nextPlanId()
                 NativeRenderDiagnostics.mark(profilingId, planId, "plan.queued", "origin=renderer")
                 val shown = if (resultsAreOrdered) results else orderLookupResultsForDisplay(results, activeProfile, context)
-                builder.prepare(shown, styles, profilingId, snapshotCardPreparation, entryJsons, planId,
+                builder.prepare(shown, styles, profilingId, entryJsons, planId,
                     onPartial = publishPartial, firstFrame = firstFrame)
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -472,14 +566,25 @@ fun DictionaryEntryCompose(
         planState.value = preparedPlan
         NativeRenderDiagnostics.mark(profilingId, preparedPlan.profilingPlanId, "plan.ui.publish")
     }
-    LaunchedEffect(planState, plan) {
-        if (plan != null && plan !== RenderPlan.Empty) planReadyCallback.value?.invoke()
-        else onContentReadyChange?.invoke(false)
+    val reportedReadyFrameKey = remember { arrayOfNulls<String>(1) }
+    LaunchedEffect(planState, plan, frameKey) {
         val current = plan
-        if (current != null && current !== RenderPlan.Empty && current.nativeCards.isNotEmpty() && firstFrame.count > 0) {
-            androidx.compose.runtime.withFrameNanos { }
+        if (current != null && current !== RenderPlan.Empty) {
+            val readyKey = frameKey.ifEmpty { "plan-${current.profilingPlanId}" }
+            if (reportedReadyFrameKey[0] != readyKey) {
+                reportedReadyFrameKey[0] = readyKey
+                planReadyCallback.value?.invoke()
+            }
+        } else {
+            reportedReadyFrameKey[0] = null
+            onContentReadyChange?.invoke(false)
+        }
+        if (current != null && current !== RenderPlan.Empty && current.nativeCards.isNotEmpty() &&
+            (firstFrame.count > 0 || (planSlot?.firstFrame?.count ?: 0L) > 0)
+        ) {
             androidx.compose.runtime.withFrameNanos { }
             firstFrame.countDown()
+            planSlot?.firstFrame?.countDown()
         }
     }
     val effectivePlan = plan ?: RenderPlan.Empty
@@ -509,6 +614,7 @@ fun DictionaryEntryCompose(
             )
         }
         SideEffect {
+            val providedPlan = planSlot?.current()
             val rejection = when {
                 !resultsAreOrdered -> listOf("resultsNotOrdered")
                 providedPlan == null -> listOf("noSuppliedPlan")
@@ -532,27 +638,7 @@ fun DictionaryEntryCompose(
 
     CompositionLocalProvider(
         LocalLookupProfilingId provides profilingId,
-        // Phase 3b: decoded media, read ONLY by the image leaf (StructuredImage) and the table
-        // intrinsic memo key. Providing it here (not threading it as a param) means a late media
-        // arrival recomposes just the images, not every card - same idea as LocalExistingExpressions.
-        LocalMediaDataUris provides stableMedia,
-        // Complete worker-prepared document geometry; the glossary host only paints and handles taps.
-        // Read ONLY by the per-card Anki button leaf ([TermCardAnkiActions]). Providing the set
-        // here instead of threading it through TermCardView means an Anki add (which swaps the
-        // set instance) recomposes just the two IconButtons: every card body skips, because none
-        // of TermCardView's parameters changed.
-        LocalExistingExpressions provides existingExpressions,
-        LocalPendingAnkiExpressions provides pendingAnkiExpressions,
         LocalContentColor provides onBg,
-        LocalPopupActionHoverBg provides (
-            if (eInkMode) {
-                onBg.copy(alpha = 0.18f)
-            } else if (appearance.isAmoled && appearance.isDark) {
-                Color.White.copy(alpha = 0.14f)
-            } else {
-                hoverBg
-            }
-            ),
     ) {
     Column(modifier = Modifier.background(bgColor).onSizeChanged { contentViewportHeightPx = it.height }) {
         if (showTabStrip || showBackChip) {
@@ -573,8 +659,16 @@ fun DictionaryEntryCompose(
         }
         // Bounded popup, opens at top: no item ahead to prefetch. Zero window removes the 2.1-2.3s
         // of off-screen card composition the default did on open (compose:lazy:prefetch:idle_frame).
-        val popupListState = historyScrollState ?: androidx.compose.runtime.key(results, entryJsons) {
+        val popupListState = androidx.compose.runtime.key(results, entryJsons) {
             rememberLazyListState(cacheWindow = LazyLayoutCacheWindow(ahead = 0.dp, behind = 0.dp))
+        }
+        val nativeListViewRef = remember { arrayOfNulls<NativeDictionaryListView>(1) }
+        val directSink = LocalNativeDirectSink.current
+        DisposableEffect(directSink) {
+            onDispose {
+                directSink?.detach(nativeListViewRef[0])
+                nativeListViewRef[0]?.release()
+            }
         }
         val recursiveSelection = LocalNativeRecursiveSelection.current
         if (recursiveSelection != null) {
@@ -590,15 +684,24 @@ fun DictionaryEntryCompose(
         val scrollScope = rememberCoroutineScope()
         val pageStepPercent = paginatedScrollStep.coerceIn(50, 100)
         val outerViewportHeight = rememberUpdatedState(contentViewportHeightPx)
+        val instantScroll = scrollBehavior == DictionaryPreferences.SCROLL_INSTANT || eInkMode
+        val isKanjiMode = effectivePlan.kanjiCards.isNotEmpty()
+        val isKanjiModeRef = rememberUpdatedState(isKanjiMode)
+        val instantScrollRef = rememberUpdatedState(instantScroll)
         val scrollByPage: (Int) -> Unit = remember(popupListState, scrollScope, pageStepPercent, outerViewportHeight) {
             { direction ->
-                val viewportHeight = outerViewportHeight.value
-                    .takeIf { it > 0 }
-                    ?: popupListState.layoutInfo.viewportSize.height
-                if (viewportHeight > 0) {
-                    val overlap = (viewportHeight * (1f - pageStepPercent / 100f)).roundToInt()
-                    val step = viewportHeight - overlap
-                    if (step > 0) scrollScope.launch { popupListState.scrollBy(step * direction.toFloat()) }
+                val nativeView = nativeListViewRef[0]
+                if (!isKanjiModeRef.value && nativeView != null && nativeView.visibility == android.view.View.VISIBLE) {
+                    nativeView.scrollByPage(direction, pageStepPercent, instantScrollRef.value)
+                } else {
+                    val viewportHeight = outerViewportHeight.value
+                        .takeIf { it > 0 }
+                        ?: popupListState.layoutInfo.viewportSize.height
+                    if (viewportHeight > 0) {
+                        val overlap = (viewportHeight * (1f - pageStepPercent / 100f)).roundToInt()
+                        val step = viewportHeight - overlap
+                        if (step > 0) scrollScope.launch { popupListState.scrollBy(step * direction.toFloat()) }
+                    }
                 }
             }
         }
@@ -606,23 +709,28 @@ fun DictionaryEntryCompose(
            then the target entry is aligned to the viewport start with the configured behavior. */
         val entryNavigator: (Int) -> Unit = remember(popupListState, scrollScope, scrollBehavior) {
             { delta ->
-                scrollScope.launch {
-                    val info = popupListState.layoutInfo
-                    if (info.visibleItemsInfo.isNotEmpty() && info.totalItemsCount > 0) {
-                        var current = info.visibleItemsInfo.first().index
-                        var closest = Int.MAX_VALUE
-                        for (item in info.visibleItemsInfo) {
-                            val distance = abs(item.offset)
-                            if (distance < closest) {
-                                closest = distance
-                                current = item.index
+                val nativeView = nativeListViewRef[0]
+                if (!isKanjiModeRef.value && nativeView != null && nativeView.visibility == android.view.View.VISIBLE) {
+                    nativeView.navigateEntry(delta, instantScrollRef.value)
+                } else {
+                    scrollScope.launch {
+                        val info = popupListState.layoutInfo
+                        if (info.visibleItemsInfo.isNotEmpty() && info.totalItemsCount > 0) {
+                            var current = info.visibleItemsInfo.first().index
+                            var closest = Int.MAX_VALUE
+                            for (item in info.visibleItemsInfo) {
+                                val distance = abs(item.offset)
+                                if (distance < closest) {
+                                    closest = distance
+                                    current = item.index
+                                }
                             }
-                        }
-                        val target = (current + delta).coerceIn(0, info.totalItemsCount - 1)
-                        if (scrollBehavior == DictionaryPreferences.SCROLL_INSTANT) {
-                            popupListState.scrollToItem(target)
-                        } else {
-                            popupListState.animateScrollToItem(target)
+                            val target = (current + delta).coerceIn(0, info.totalItemsCount - 1)
+                            if (scrollBehavior == DictionaryPreferences.SCROLL_INSTANT) {
+                                popupListState.scrollToItem(target)
+                            } else {
+                                popupListState.animateScrollToItem(target)
+                            }
                         }
                     }
                 }
@@ -697,11 +805,107 @@ fun DictionaryEntryCompose(
             else -> 0
         }
         val showNavButtons = showNavigationButtons && !isLoading && navTargetCount > 1
+        val showNativeCards = !isLoading && effectivePlan !== RenderPlan.Empty &&
+            effectivePlan.kanjiCards.isEmpty() && effectivePlan.nativeCards.isNotEmpty()
+        val keepNativeMounted = effectivePlan.kanjiCards.isEmpty() &&
+            (showNativeCards || isLoading || effectivePlan === RenderPlan.Empty)
+        val activeChrome = effectivePlan.chromeStyle ?: resolvedChrome
+        val effectiveFrameKey = frameKey.ifEmpty { "plan-${System.identityHashCode(results)}" }
+        val nativeCallbacks = remember(onAnkiLookup, onRecursiveLookup, onSelectionControllerChanged, recursiveSelection) {
+            NativeDictionaryListView.Callbacks(
+                onAnkiLookup = onAnkiLookup,
+                onRecursiveLookup = onRecursiveLookup,
+                onTextSelectionActiveChange = { active ->
+                    activeSelectionCards = if (active) setOf(0) else emptySet()
+                },
+                onSelectionControllerChanged = onSelectionControllerChanged,
+                onUserScroll = { recursiveSelection?.onParentScroll?.invoke() },
+            )
+        }
+        SideEffect {
+            directSink?.let { sink ->
+                sink.density = density.density
+                sink.audioEnabled = wordAudioEnabled
+                sink.autoplay = wordAudioAutoplayOverride == true
+                sink.accent = accent
+                sink.onBg = onBg
+                sink.paginatedScrolling = paginatedScrolling
+                sink.recursiveSelection = recursiveSelection
+                sink.callbacks = nativeCallbacks
+                sink.resolvedChrome = resolvedChrome
+            }
+        }
         Box(Modifier.fillMaxSize()) {
+            // Persistent native RecyclerView mounted once — never destroyed across consecutive taps.
+            // Recycles NativeGlossaryView holders in place so document.view.create is 0 on subsequent taps.
+            androidx.compose.ui.viewinterop.AndroidView(
+                modifier = Modifier.fillMaxSize().then(listInputModifier),
+                factory = { ctx ->
+                    NativeDictionaryListView(ctx).also { view ->
+                        nativeListViewRef[0] = view
+                        directSink?.listView = view
+                    }
+                },
+                update = { view ->
+                    nativeListViewRef[0] = view
+                    directSink?.listView = view
+                    view.setUserScrollEnabled(!paginatedScrolling)
+                    val d = density.density
+                    view.setContentPaddingPx(
+                        left = ((activeChrome.entriesPadLeftDp ?: 4f) * d).roundToInt().coerceAtLeast(0),
+                        top = ((activeChrome.entriesPadTopDp ?: 4f) * d).roundToInt().coerceAtLeast(0),
+                        right = ((activeChrome.entriesPadRightDp ?: 12f) * d).roundToInt().coerceAtLeast(0),
+                        bottom = ((activeChrome.entriesPadBottomDp ?: 12f) * d).roundToInt().coerceAtLeast(0),
+                    )
+                    val pendingDirectFrame = directSink?.activeDirectFrameKey
+                    val staleFrameDuringDirectHandoff = pendingDirectFrame != null && pendingDirectFrame != effectiveFrameKey
+                    if (pendingDirectFrame != null && pendingDirectFrame == effectiveFrameKey) {
+                        directSink.clearDirectFrame()
+                    }
+                    view.visibility = when {
+                        keepNativeMounted || staleFrameDuringDirectHandoff -> android.view.View.VISIBLE
+                        effectivePlan.kanjiCards.isNotEmpty() -> android.view.View.GONE
+                        else -> android.view.View.INVISIBLE
+                    }
+                    if (showNativeCards && !staleFrameDuringDirectHandoff) {
+                        view.bindPlan(
+                            frameKey = effectiveFrameKey,
+                            plan = effectivePlan,
+                            profile = activeProfile,
+                            media = stableMedia,
+                            existingExpressions = existingExpressions,
+                            pendingAnkiExpressions = pendingAnkiExpressions,
+                            cardStates = historyCardStates,
+                            audioEnabled = wordAudioEnabled,
+                            autoplay = wordAudioAutoplayOverride == true,
+                            accent = accent,
+                            onBg = onBg,
+                            recursiveSelection = recursiveSelection,
+                            callbacks = nativeCallbacks,
+                        )
+                    } else if (keepNativeMounted && !staleFrameDuringDirectHandoff) {
+                        view.updateDynamicState(stableMedia, existingExpressions, pendingAnkiExpressions)
+                    }
+                },
+            )
             when {
                 isLoading || effectivePlan == RenderPlan.Empty -> {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Outlined.MenuBook, contentDescription = null, tint = secondary, modifier = Modifier.size(32.dp))
+                    if (nativeListViewRef[0]?.adapter?.itemCount == 0) {
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .layout { measurable, constraints ->
+                                    if (directSink?.directNavVisible?.value != null) {
+                                        layout(0, 0) {}
+                                    } else {
+                                        val p = measurable.measure(constraints)
+                                        layout(p.width, p.height) { p.place(0, 0) }
+                                    }
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Outlined.MenuBook, contentDescription = null, tint = secondary, modifier = Modifier.size(32.dp))
+                        }
                     }
                 }
                 effectivePlan.kanjiCards.isNotEmpty() -> {
@@ -736,43 +940,23 @@ fun DictionaryEntryCompose(
                         }
                     }
                 }
-                else -> {
-                    val activeChrome = effectivePlan.chromeStyle ?: resolvedChrome
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize().then(listInputModifier),
-                        state = popupListState,
-                        userScrollEnabled = !paginatedScrolling,
-                        contentPadding = PaddingValues(
-                            start = (activeChrome.entriesPadLeftDp ?: 4f).dp,
-                            end = (activeChrome.entriesPadRightDp ?: 12f).dp,
-                            top = (activeChrome.entriesPadTopDp ?: 4f).dp,
-                            bottom = (activeChrome.entriesPadBottomDp ?: 12f).dp,
-                        ),
-                    ) {
-                        items(count = effectivePlan.nativeCards.size, key = { "native-card-$it" },
-                            contentType = { "native-card" }) { index ->
-                            NativeTermCardContent(effectivePlan.nativeCards[index], activeProfile,
-                                onAnkiLookup, onRecursiveLookup, wordAudioEnabled, wordAudioAutoplayOverride == true,
-                                accent, onBg,
-                                onTextSelectionActiveChange = { active ->
-                                    activeSelectionCards = if (active) {
-                                        activeSelectionCards + index
-                                    } else {
-                                        activeSelectionCards - index
-                                    }
-                                },
-                                onSelectionControllerChanged = onSelectionControllerChanged,
-                                cardStates = historyCardStates)
-                        }
-                    }
-                }
-        }
+                else -> Unit
+            }
             // renderer.js `renderFloatingNav`: fixed bottom-right, 40dp circles 12dp apart.
-            if (showNavButtons) {
+            if (showNavigationButtons && (showNavButtons || directSink != null)) {
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(end = 16.dp, bottom = 16.dp),
+                        .padding(end = 16.dp, bottom = 16.dp)
+                        .layout { measurable, constraints ->
+                            val navOn = directSink?.directNavVisible?.value ?: showNavButtons
+                            if (!navOn) {
+                                layout(0, 0) {}
+                            } else {
+                                val placeable = measurable.measure(constraints)
+                                layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+                            }
+                        },
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     FloatingNavButton(up = true, bgColor = bgColor, contentColor = onBg, eInkMode = eInkMode) {
@@ -1116,162 +1300,6 @@ internal suspend fun buildCards(
 }
 
 
-/**
- * Expressions already in Anki, provided at the [DictionaryEntryCompose] root and read ONLY by
- * [TermCardAnkiActions]. See the provider for why this is a local instead of a parameter.
- */
-private val LocalExistingExpressions = compositionLocalOf { emptySet<String>() }
-private val LocalPendingAnkiExpressions = compositionLocalOf { emptySet<String>() }
-private val LocalPopupActionHoverBg = compositionLocalOf { Color.Unspecified }
-
-@Composable
-@OptIn(ExperimentalFoundationApi::class)
-private fun PopupActionButton(
-    onClick: () -> Unit,
-    onLongClick: (() -> Unit)? = null,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-    active: Boolean = false,
-    onBg: Color,
-    content: @Composable (highlighted: Boolean) -> Unit,
-) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    var tapNonce by remember { mutableIntStateOf(0) }
-    var tapFlash by remember { mutableStateOf(false) }
-    LaunchedEffect(tapNonce) {
-        if (tapNonce > 0) {
-            tapFlash = true
-            delay(220L)
-            tapFlash = false
-        }
-    }
-    val highlighted = isPressed || tapFlash || active
-    val hoverBg = LocalPopupActionHoverBg.current.let {
-        if (it == Color.Unspecified) onBg.copy(alpha = 0.12f) else it
-    }
-    val containerColor by animateColorAsState(
-        targetValue = if (highlighted) hoverBg else Color.Transparent,
-        animationSpec = tween(durationMillis = 180),
-        label = "popupActionBg",
-    )
-    Box(
-        modifier = modifier
-            .size(28.dp)
-            .clip(CircleShape)
-            .background(containerColor)
-            .combinedClickable(
-                onLongClick = onLongClick,
-                onLongClickLabel = if (onLongClick != null) "Choose audio source" else null,
-                interactionSource = interactionSource,
-                indication = ripple(bounded = true, color = onBg),
-                enabled = enabled,
-                onClick = {
-                    tapNonce++
-                    onClick()
-                },
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        content(highlighted)
-    }
-}
-
-/**
- * The per-card Anki add/view buttons in their own recomposition scope.
- *
- * `alreadyAdded` is read here, not by the native document host, so when an Anki add swaps the
- * `existingExpressions` set, only these two buttons recompose. The card body (gloss, ruby,
- * tables) keeps identical parameters and is skipped. [selectedDict] stays owned by the card (the
- * group headers write it on long-press); it is only *passed* here. It is the raw dictionary name
- * from [DictionaryGroup.dictName], not the display title, matching the WebView's export key.
- */
-@Composable
-internal fun TermCardAnkiActions(
-    resultIndex: Int,
-    expression: String,
-    selectedDict: String?,
-    dupAction: String,
-    onAnkiLookup: (Int, Int?, String?, String?, Boolean) -> Unit,
-    onBg: Color,
-    popupSelection: String? = null,
-    hideAdd: Boolean = false,
-    hideOpen: Boolean = false,
-    buttonSize: androidx.compose.ui.unit.Dp = 28.dp,
-    iconSize: androidx.compose.ui.unit.Dp = 20.dp,
-    buttonColor: Color? = null,
-) {
-    val alreadyAdded = expression in LocalExistingExpressions.current
-    val pending = expression in LocalPendingAnkiExpressions.current
-    val showAdd = !hideAdd && (!alreadyAdded || dupAction != "prevent")
-    val addAction = rememberUpdatedState { onAnkiLookup(resultIndex, null, selectedDict, popupSelection, false) }
-    val openAction = rememberUpdatedState { onAnkiLookup(resultIndex, null, selectedDict, popupSelection, true) }
-    val onAdd = remember { { addAction.value() } }
-    val onOpen = remember { { openAction.value() } }
-    val restingTint = buttonColor ?: onBg.copy(alpha = 0.6f)
-    if (showAdd) {
-        PopupActionButton(
-            onClick = onAdd,
-            enabled = !pending,
-            active = pending,
-            onBg = onBg,
-            modifier = Modifier.size(buttonSize),
-        ) { highlighted ->
-            val iconTint by animateColorAsState(
-                targetValue = when {
-                    alreadyAdded -> Color(0xFF4CAF50)
-                    highlighted -> onBg
-                    else -> restingTint
-                },
-                animationSpec = tween(durationMillis = 180),
-                label = "ankiAddTint",
-            )
-            val pulseAlpha = if (pending) {
-                val transition = rememberInfiniteTransition(label = "ankiPendingPulse")
-                transition.animateFloat(
-                    initialValue = 1f,
-                    targetValue = 0.45f,
-                    animationSpec = infiniteRepeatable(
-                        animation = tween(durationMillis = 550),
-                        repeatMode = RepeatMode.Reverse,
-                    ),
-                    label = "ankiPendingAlpha",
-                ).value
-            } else {
-                1f
-            }
-            Icon(
-                imageVector = if (alreadyAdded) Icons.Outlined.Check else Icons.Outlined.Add,
-                contentDescription = null,
-                tint = iconTint,
-                modifier = Modifier
-                    .size(iconSize)
-                    .alpha(pulseAlpha),
-            )
-        }
-    }
-    if (alreadyAdded && !hideOpen) {
-        PopupActionButton(
-            onClick = onOpen,
-            onBg = onBg,
-            modifier = Modifier.size(buttonSize),
-        ) { highlighted ->
-            val iconTint by animateColorAsState(
-                targetValue = if (highlighted) onBg else restingTint,
-                animationSpec = tween(durationMillis = 180),
-                label = "ankiOpenTint",
-            )
-            Icon(
-                imageVector = Icons.Outlined.MenuBook,
-                contentDescription = null,
-                tint = iconTint,
-                modifier = Modifier.size(iconSize),
-            )
-        }
-    }
-}
-
-
 internal fun dictionaryInitiallyExpanded(group: DictionaryGroup, index: Int, mode: String, custom: Set<String>) =
     when (mode) {
         AnkiProfile.DICTIONARY_COLLAPSE_EXPAND_ALL -> true
@@ -1385,93 +1413,6 @@ internal fun buildFrequencyChips(
         }
     }
     return chips
-}
-
-@Composable
-internal fun WordAudioButton(
-    expression: String,
-    reading: String,
-    accent: Color,
-    onBg: Color,
-    autoplay: Boolean,
-    modifier: Modifier = Modifier,
-    iconSize: androidx.compose.ui.unit.Dp = 20.dp,
-    buttonColor: Color? = null,
-) {
-    val scope = rememberCoroutineScope()
-    var playing by remember(expression, reading) { mutableStateOf(false) }
-    var error by remember(expression, reading) { mutableStateOf(false) }
-    var playbackRequest by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-    DisposableEffect(expression, reading) {
-        onDispose { playbackRequest?.cancel() }
-    }
-
-    LaunchedEffect(error) {
-        if (error) {
-            delay(1000L)
-            error = false
-        }
-    }
-
-    LaunchedEffect(expression, reading, autoplay) {
-        if (!autoplay) return@LaunchedEffect
-        val url = WordAudioPlayer.findAudio(expression, reading)
-        if (url != null) WordAudioPlayer.playUrl(url)
-    }
-
-    val restingTint = buttonColor ?: onBg.copy(alpha = 0.6f)
-    var chooseSource by remember(expression, reading) { mutableStateOf(false) }
-    fun play(sourceId: String?) {
-        chooseSource = false
-        playbackRequest?.cancel()
-        playbackRequest = scope.launch {
-            playing = true
-            error = false
-            try {
-                val url = WordAudioPlayer.findAudio(expression, reading, sourceId)
-                error = url == null || !WordAudioPlayer.playUrlAndAwait(url)
-            } finally {
-                playing = false
-            }
-        }
-    }
-    Box {
-        if (chooseSource) {
-            val sources = remember { WordAudioPlayer.availableSources() }
-            DropdownMenu(expanded = true, onDismissRequest = { chooseSource = false }) {
-                if (sources.isEmpty()) {
-                    DropdownMenuItem(text = { Text("No audio sources enabled") }, enabled = false, onClick = {})
-                }
-                sources.forEach { source ->
-                    DropdownMenuItem(text = { Text(source.name) }, onClick = { play(source.id) })
-                }
-            }
-        }
-        PopupActionButton(
-            onClick = { play(null) },
-            onLongClick = { chooseSource = true },
-            active = playing,
-            onBg = onBg,
-            modifier = modifier,
-        ) { highlighted ->
-            val iconTint by animateColorAsState(
-                targetValue = when {
-                    error -> Color(0xFFE57373)
-                    playing -> accent
-                    highlighted -> onBg
-                    else -> restingTint
-                },
-                animationSpec = tween(durationMillis = 180),
-                label = "wordAudioTint",
-            )
-            Icon(
-                imageVector = Icons.Outlined.VolumeUp,
-                contentDescription = null,
-                tint = iconTint,
-                modifier = Modifier.size(iconSize),
-            )
-        }
-    }
 }
 
 @Composable

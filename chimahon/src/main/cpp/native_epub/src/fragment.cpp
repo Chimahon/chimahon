@@ -167,7 +167,7 @@ std::vector<LayoutResult> fragment_pages(LayoutResult flow, bool vertical, bool 
         if (bit == buckets.end()) continue;
         for (const std::size_t u : bit->second) {
           const auto& unit = units[u];
-          if (start <= unit.end + 0.5 && end >= unit.start - 0.5 &&
+          if (start < unit.end - 0.5 && end > unit.start + 0.5 &&
               (image.is_inline || unit.fragments.size() <= 8)) {
             const double overlap = std::min(end, unit.end) - std::max(start, unit.start);
             const bool same_block = (image.block >= 0 && unit.block == image.block);
@@ -394,8 +394,7 @@ std::vector<LayoutResult> fragment_pages(LayoutResult flow, bool vertical, bool 
       }
     }
 
-    if (has_content && size <= page_size &&
-        cursor + gap + size > page_size + 1e-6) {
+    if (has_content && cursor + gap + size > page_size + 1e-6) {
       flush();
       gap = 0;
     }
@@ -560,7 +559,11 @@ std::vector<LayoutResult> fragment_pages(LayoutResult flow, bool vertical, bool 
   // Center standalone single-image pages (covers, full-page illustrations)
   // within the page bounds after flow fragmentation.
   for (auto& pg : pages) {
-    if (pg.fragments.empty() && pg.boxes.empty() &&
+    bool has_visible_text = false;
+    for (const auto& f : pg.fragments) {
+      if (!is_whitespace_fragment(f.text)) { has_visible_text = true; break; }
+    }
+    if (!has_visible_text && pg.boxes.empty() &&
         pg.images.size() == 1 && !pg.images[0].is_inline) {
       auto& im = pg.images[0];
       if (!vertical) {

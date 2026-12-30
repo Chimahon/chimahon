@@ -1,5 +1,6 @@
 # Build files
 .gradle
+.spinel
 # .vscode
 .kotlin
 build

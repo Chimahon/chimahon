@@ -266,18 +266,45 @@ class DictionaryPreferences(
 
     fun displayNames() = preferenceStore.getString("pref_display_names", "{}")
 
+    @Volatile
+    private var cachedDisplayNamesRaw: String? = null
+
+    @Volatile
+    private var cachedDisplayNamesMap: Map<String, String> = emptyMap()
+
+    /**
+     * Snapshot map of all custom dictionary display names (parsed once per raw pref change).
+     */
+    fun getDisplayNamesMap(): Map<String, String> {
+        val json = displayNames().get()
+        if (json.isBlank() || json == "{}") {
+            cachedDisplayNamesRaw = json
+            cachedDisplayNamesMap = emptyMap()
+            return emptyMap()
+        }
+        if (json == cachedDisplayNamesRaw) return cachedDisplayNamesMap
+        val parsed = try {
+            val obj = org.json.JSONObject(json)
+            buildMap(obj.length()) {
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val value = obj.optString(key, null)
+                    if (!value.isNullOrEmpty()) put(key, value)
+                }
+            }
+        } catch (_: Exception) {
+            emptyMap()
+        }
+        cachedDisplayNamesMap = parsed
+        cachedDisplayNamesRaw = json
+        return parsed
+    }
+
     /**
      * Get display name for a directory, or null if none is set.
      */
-    fun getDisplayName(dirName: String): String? {
-        val json = displayNames().get()
-        if (json.isBlank() || json == "{}") return null
-        return try {
-            org.json.JSONObject(json).optString(dirName, null)
-        } catch (_: Exception) {
-            null
-        }
-    }
+    fun getDisplayName(dirName: String): String? = getDisplayNamesMap()[dirName]
 
     /**
      * Set display name for a directory. Pass null to remove it.

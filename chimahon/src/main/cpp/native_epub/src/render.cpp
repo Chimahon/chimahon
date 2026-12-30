@@ -261,7 +261,49 @@ void Canvas::blend(const GrayBitmap& b,double pen_x,double baseline_y,std::uint3
 }
 
 void Canvas::blend(const text::GlyphMask& b,double pen_x,double baseline_y,std::uint32_t color) {
+  if(b.is_color&&!b.pixels.empty()){
+    blend_bgra(b.pixels.data(),int(b.width),int(b.height),b.left,b.top,pen_x,baseline_y,b.color_scale);
+    return;
+  }
   blend_mask(rgba,width,height,b,pen_x,baseline_y,color);
+}
+
+void Canvas::blend_bgra(const std::uint8_t* bgra,int bw,int bh,int left,int top,double pen_x,double baseline_y,float scale) {
+  if(!bgra||bw<=0||bh<=0||scale<=0.f)return;
+  const double vx=pen_x+left*scale;
+  const double vy=baseline_y-top*scale;
+  const double dw=bw*scale,dh=bh*scale;
+  const int x0=std::max(0,int(std::floor(vx)));
+  const int y0=std::max(0,int(std::floor(vy)));
+  const int x1=std::min(int(width),int(std::ceil(vx+dw)));
+  const int y1=std::min(int(height),int(std::ceil(vy+dh)));
+  if(x1<=x0||y1<=y0)return;
+  const std::size_t dst_stride=std::size_t(width)*4;
+  for(int y=y0;y<y1;++y){
+    const int sy=std::clamp(int((y+0.5-vy)/dh*bh),0,bh-1);
+    const std::uint8_t* srow=bgra+std::size_t(sy)*std::size_t(bw)*4;
+    std::uint8_t* drow=rgba.data()+std::size_t(y)*dst_stride;
+    for(int x=x0;x<x1;++x){
+      const int sx=std::clamp(int((x+0.5-vx)/dw*bw),0,bw-1);
+      const std::uint8_t* s=srow+std::size_t(sx)*4;
+      const unsigned a=s[3];
+      if(!a)continue;
+      std::uint8_t* d=drow+std::size_t(x)*4;
+      // Premultiplied BGRA -> premultiplied RGBA canvas
+      if(a>=255u){
+        d[0]=s[2];
+        d[1]=s[1];
+        d[2]=s[0];
+        d[3]=255;
+      }else{
+        const unsigned inv=255u-a;
+        d[0]=std::uint8_t(std::min<unsigned>(255u,s[2]+div255(unsigned(d[0])*inv)));
+        d[1]=std::uint8_t(std::min<unsigned>(255u,s[1]+div255(unsigned(d[1])*inv)));
+        d[2]=std::uint8_t(std::min<unsigned>(255u,s[0]+div255(unsigned(d[2])*inv)));
+        d[3]=std::uint8_t(a+div255(unsigned(d[3])*inv));
+      }
+    }
+  }
 }
 
 void write_png(const std::filesystem::path& path,const Canvas& canvas) {

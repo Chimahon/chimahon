@@ -43,6 +43,7 @@ struct ComputedStyle {
   bool text_align_set{false}; // false => CSS initial `start` (left in LTR, right in RTL)
   int direction{0}; // 0 ltr, 1 rtl (inherited; from CSS direction or the dir attribute)
   int text_decoration{0}; // 1 underline, 2 overline, 4 line-through
+  int text_transform{0}; // 0 none, 1 uppercase, 2 lowercase, 3 capitalize
   int vertical_align{0}; // 0 baseline, 1 super, 2 sub, 3 top, 4 middle, 5 text-bottom, 6 bottom
   int emphasis_style{0}; // 0 none, 1 dot, 2 circle, 3 sesame
   std::uint32_t emphasis_color{0x000000ffu};

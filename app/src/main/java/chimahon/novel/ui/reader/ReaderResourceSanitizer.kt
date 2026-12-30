@@ -116,10 +116,23 @@ private fun declarations(indent: String, vararg pairs: Pair<String, String>): St
  */
 internal fun sanitizeReaderHtml(html: String): String {
     val withoutScripts = readerScriptRegex.replace(html, "")
-    return readerStyleBlockRegex.replace(withoutScripts) { match ->
+    val cssSanitized = readerStyleBlockRegex.replace(withoutScripts) { match ->
         "${match.groupValues[1]}${sanitizeReaderCss(match.groupValues[2])}${match.groupValues[3]}"
     }
+    return promoteBareDivParagraphs(cssSanitized)
 }
+
+/**
+ * Some web-novel sources (e.g. Novelight) emit every paragraph as a bare
+ * `<div>...</div>` with zero `<p>` elements, so the reader's `p` paragraph
+ * spacing rule matches nothing. Promote only unattributed leaf `<div>` blocks
+ * containing non-blank text (no nested block elements) to `<p>`.
+ */
+internal fun promoteBareDivParagraphs(html: String): String =
+    bareLeafDivRegex.replace(html) { match ->
+        val inner = match.groupValues[1]
+        if (inner.isBlank()) match.value else "<p>$inner</p>"
+    }
 
 private val readerScriptRegex =
     Regex(
@@ -153,3 +166,9 @@ private val publisherWritingModeDeclarationRegex =
 
 private val whiteSpaceNoWrapDeclarationRegex =
     Regex("""(?i)(^|[;{])\s*white-space\s*:\s*nowrap(?:\s*!\s*important)?\s*;?""")
+
+private val bareLeafDivRegex =
+    Regex(
+        """<div\s*>((?:(?!<(?:div|p|table|ul|ol|li|blockquote|section|article|header|footer|nav|aside|figure|figcaption|form|pre|h[1-6]|hr|script|style)\b)[\s\S])*?)</div\s*>""",
+        setOf(RegexOption.IGNORE_CASE),
+    )

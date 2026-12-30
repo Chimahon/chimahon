@@ -1287,6 +1287,8 @@ int dc_drawing_finish(dc_drawing_plan *d, dc_error *error) {
                         if(f.background || f.stroke)
                             d->emit_box({1,s,0,0,0,box.style,bx,by,bw,bh,0,f.background,f.border,f.stroke,f.radius,0});
                     };
+                    const auto box_disp = d->property(d->v, box.style, "display");
+                    const bool is_inline_block = (box_disp == "inline-block" || box_disp == "inline-flex");
                     for(const auto& c:paragraph.commands) {
                         if(c.kind!=0 || c.flags&2)continue;
                         const auto run=d->request_runs[c.resource];
@@ -1297,7 +1299,9 @@ int dc_drawing_finish(dc_drawing_plan *d, dc_error *error) {
                         const float scale=f.size/d->fonts[c.style].size;
                         if(!std::isfinite(baseline)) {
                             baseline=line;left=c.x;right=c.x+c.width;
-                            top=c.baseline+m.ascent*scale;bottom=c.baseline+m.descent*scale;
+                            const float glyph_h = (m.descent - m.ascent) * scale;
+                            const float half_lead = (is_inline_block && f.line_height > glyph_h) ? (f.line_height - glyph_h) * 0.5f : 0.f;
+                            top=c.baseline+m.ascent*scale-half_lead;bottom=c.baseline+m.descent*scale+half_lead;
                         } else {left=std::min(left,c.x);right=std::max(right,c.x+c.width);}
                     }
                     emit();
@@ -1364,6 +1368,8 @@ void dc_drawing_plan_destroy(dc_drawing_plan *d) { delete d; }
 
 float dc_card_place(const float *parts, size_t count, float *rectangles) {
     float y = 0;
+    float pending_after = 0;
+    bool has_prev = false;
     for (size_t i = 0; i < count; ++i) {
         const auto *p = parts + i * 6;
         auto *r = rectangles + i * 4;
@@ -1372,11 +1378,14 @@ float dc_card_place(const float *parts, size_t count, float *rectangles) {
         r[2] = p[1];
         r[3] = 0;
         if (p[5] == 0) continue;
-        y += p[3];
+        y += has_prev ? std::max(pending_after, p[3]) : p[3];
         r[1] = y;
         r[3] = p[0];
-        y += p[0] + p[4];
+        y += p[0];
+        pending_after = p[4];
+        has_prev = true;
     }
+    if (has_prev) y += pending_after;
     return y;
 }
 

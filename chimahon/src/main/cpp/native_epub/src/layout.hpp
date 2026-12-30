@@ -51,6 +51,11 @@ const Node* find_principal_body(const Node& node);
 WritingMode principal_writing_mode(const Node& root);
 using FontLookup = std::function<text::FontFace&(double pixel_size, bool bold, bool italic)>;
 using FamilyFontLookup = std::function<text::FontFace&(const std::string& family, double pixel_size, bool bold, bool italic)>;
+// Resolves a missing glyph cluster (primary font returned glyph id 0) to a
+// platform fallback face and its 1-based slot id. Returning {nullptr, 0} keeps
+// the primary face's missing glyph.
+using FallbackFontLookup = std::function<std::pair<text::FontFace*, std::uint16_t>(
+    std::string_view cluster_utf8, double pixel_size, bool bold, bool italic)>;
 using ResourceResolver = std::function<std::string(const std::string& href)>;
 using ImageSizeLookup = std::function<bool(const std::string& resource, int& width, int& height)>;
 // Shapes all visible text with the supplied real font faces and returns cluster geometry
@@ -64,6 +69,7 @@ LayoutResult layout_shaped_document(const Node& root, double viewport_width,
                                     bool snap_pages = false,
                                     const FamilyFontLookup& font_for_family = {},
                                     double css_px_scale = 0.0,
+                                    const FallbackFontLookup& fallback_font = {},
                                     bool has_text_color = false);
 
 // Splits a continuous shaped flow into page/column fragmentainers without

@@ -986,7 +986,8 @@ open class ReaderPageImageView @JvmOverloads constructor(
 
         ocrPopupLookupString = lookupString
 
-        val anchorBounds = getOcrBlockScreenBounds(block, viewX, viewY, ssiv)
+        val anchorBounds = getTermRect(block, charOffset, 1)
+            ?: getOcrBlockScreenBounds(block, viewX, viewY, ssiv)
 
         onShowOcrPopup?.invoke(
             lookupString, sentenceText, sentenceOffset,

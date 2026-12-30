@@ -1,0 +1,7 @@
+build/
+.gradle/
+.kotlin/
+native-build/out/
+!build-logic/src/**/build/
+!docs/
+!docs/**

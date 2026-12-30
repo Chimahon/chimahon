@@ -1,5 +1,8 @@
 #include "styled_document.h"
+#include "drawing_plan.h"
+#include "../src/css_color.hpp"
 #include <cmath>
+#include <cstdio>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
@@ -273,6 +276,85 @@ void inline_flex_frequency_pills() {
     if (v.inline_box_count < 4)
         throw std::runtime_error("expected inline boxes for pills and segments, got " + std::to_string(v.inline_box_count));
 }
+void named_and_hsl_colors() {
+    auto expect_color = [](std::string_view raw, uint32_t expected) {
+        const uint32_t actual = dictionary_core::css_color(raw, 0x01020304u);
+        if (actual != expected) {
+            char buf[128];
+            std::snprintf(buf, sizeof buf, "css_color('%.*s') expected 0x%08X, got 0x%08X",
+                          static_cast<int>(raw.size()), raw.data(), expected, actual);
+            throw std::runtime_error(buf);
+        }
+    };
+    // Exact mixed-case W3C CSS named colors used by Meikyo Japanese-Chinese Dictionary (issue #266).
+    expect_color("OrangeRed", 0xffff4500u);
+    expect_color("DarkRed", 0xff8b0000u);
+    expect_color("DodgerBlue", 0xff1e90ffu);
+    expect_color("darkgreen", 0xff006400u);
+    expect_color("LimeGreen", 0xff32cd32u);
+    expect_color("Indigo", 0xff4b0082u);
+    expect_color("Yellow", 0xffffff00u);
+    expect_color("DarkTurquoise", 0xff00ced1u);
+    expect_color("RebeccaPurple", 0xff663399u);
+    expect_color("TRANSPARENT", 0x00000000u);
+    expect_color("RGB(30, 144, 255)", 0xff1e90ffu);
+    expect_color("hsl(120, 100%, 50%)", 0xff00ff00u);
+    expect_color("hsla(240, 100%, 50%, 0.5)", 0x800000ffu);
+    expect_color("hsl(0.5turn 100% 50%)", 0xff00ffffu);
+
+    // End-to-end Meikyo Japanese-Chinese Dictionary (issue #266): mixed-case named CSS colors
+    // across text, background, and border resolved through lexbor + dc_drawing_begin.
+    constexpr std::string_view meikyo_css = R"CSS(
+        span[data-sc-class="type"] { color: OrangeRed; font-weight: bold; }
+        span[data-sc-class="num"] { color: DarkRed; font-weight: bold; }
+        span[data-sc-class="dfcn"] { color: DodgerBlue; }
+        span[data-sc-class="exjp"] { color: darkgreen; }
+        span[data-sc-class="excn"] { color: LimeGreen; }
+        span[data-sc-class="biaoji"] { color: Yellow; background-color: Indigo; border: 0.1em solid Indigo; }
+    )CSS";
+    constexpr std::string_view meikyo_json =
+        R"({"type":"structured-content","content":{"tag":"div","content":[)"
+        R"({"tag":"span","data":{"class":"type"},"content":"〈他五〉"},)"
+        R"({"tag":"span","data":{"class":"num"},"content":"①"},)"
+        R"({"tag":"span","data":{"class":"dfcn"},"content":"/ 旋转"},)"
+        R"({"tag":"span","data":{"class":"exjp"},"content":"▲ 例"},)"
+        R"({"tag":"span","data":{"class":"excn"},"content":"翻译"},)"
+        R"({"tag":"span","data":{"class":"biaoji"},"content":"表記"}]}})";
+    Document meikyo(meikyo_css, {meikyo_json}, {745.f}, {"明鏡日汉双解辞典"});
+    const float w = 745.f;
+    dc_drawing_plan* plan = nullptr;
+    dc_error err{};
+    if (dc_drawing_begin(meikyo.doc.get(), &w, 1, 0xFF1F1F1Fu, 0xFFE0D0D6u, &plan, &err))
+        throw std::runtime_error(err.message);
+    struct PlanGuard { dc_drawing_plan* p; ~PlanGuard() { dc_drawing_plan_destroy(p); } } guard{plan};
+    const auto dv = dc_drawing_plan_view(plan);
+    auto expect_run_color = [&](std::string_view needle, uint32_t expected_fg, uint32_t expected_bg = 0) {
+        for (size_t i = 0; i < meikyo.view.run_count; ++i) {
+            if (meikyo.text(meikyo.view.runs[i]) != needle) continue;
+            const auto& f = dv.fonts[meikyo.view.runs[i].style];
+            if (f.color != expected_fg) {
+                char buf[128];
+                std::snprintf(buf, sizeof buf, "run '%.*s' fg expected 0x%08X, got 0x%08X",
+                              static_cast<int>(needle.size()), needle.data(), expected_fg, f.color);
+                throw std::runtime_error(buf);
+            }
+            if (expected_bg && f.background != expected_bg) {
+                char buf[128];
+                std::snprintf(buf, sizeof buf, "run '%.*s' bg expected 0x%08X, got 0x%08X",
+                              static_cast<int>(needle.size()), needle.data(), expected_bg, f.background);
+                throw std::runtime_error(buf);
+            }
+            return;
+        }
+        throw std::runtime_error("Missing Meikyo run: " + std::string(needle));
+    };
+    expect_run_color("〈他五〉", 0xFFFF4500u);
+    expect_run_color("①", 0xFF8B0000u);
+    expect_run_color("/ 旋转", 0xFF1E90FFu);
+    expect_run_color("▲ 例", 0xFF006400u);
+    expect_run_color("翻译", 0xFF32CD32u);
+    expect_run_color("表記", 0xFFFFFF00u, 0xFF4B0082u);
+}
 }
 
 int main() try {
@@ -284,6 +366,7 @@ int main() try {
     background_shorthand_cascade();
     inline_box_whitespace();
     inline_flex_frequency_pills();
+    named_and_hsl_colors();
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
     return 1;
