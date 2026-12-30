@@ -1,24 +1,354 @@
-﻿package chimahon.dictionary.ko
+package chimahon.dictionary.ko
 
 import chimahon.LookupResult
 import chimahon.TermResult
 import chimahon.dictionary.DeinflectionResult
 import chimahon.dictionary.Deinflector
-import chimahon.dictionary.Rule
-import chimahon.dictionary.RuleDeinflector
-import chimahon.dictionary.suffixInflection
+import java.text.Normalizer
 
+/**
+ * Korean deinflector powered by the upstream `bee-san/hoshidicts` Korean ruleset
+ * plus guarded modern, spoken, copula, and auxiliary extensions.
+ *
+ * Pipeline:
+ * 1. Fast-path Unicode NFC normalization + full compound-Jamo disassembly (`disassembleFull`).
+ * 2. Reversed-suffix trie + exact whole-word lookup with `Int` condition bitmask chaining
+ *    and stem constraints (`stemMinLength`, `stemEndsWith`, `stemNotEndsWith`).
+ * 3. Filtering of intermediate-only states (`isDictionaryForm = false`) before
+ *    reassembling Jamo back into Hangul syllables (`assembleFull`).
+ */
 object KoreanDeinflector : Deinflector {
 
-    override fun preProcess(text: String): List<String> = KoreanTextProcessors.allVariants(text)
+    private const val MAX_RESULTS = 200
+    private const val MAX_DEPTH = 10
+    private const val CHAIN_MASK = 1 shl 30
+
+    private val CONDITIONS: List<Pair<String, Boolean>> = listOf(
+        "v" to true,
+        "adj" to true,
+        "ida" to true,
+        "p" to false,
+        "f" to false,
+        "eusi" to false,
+        "euob" to false,
+        "euo" to false,
+        "sao" to false,
+        "saob" to false,
+        "sab" to false,
+        "jaob" to false,
+        "jao" to false,
+        "do" to false,
+        "n" to true,
+        "pron" to true,
+        "particle" to true,
+        "-시" to false,
+        "-었" to false,
+        "-겠" to false,
+        "-다" to false,
+    )
+
+    private class CompiledRule(
+        val inflected: String,
+        val deinflected: String,
+        val conditionsInMask: Int,
+        val conditionsOutMask: Int,
+        val stemMinLength: Int,
+        val stemEndsWith: CharClassMatcher?,
+        val stemNotEndsWith: CharClassMatcher?,
+    ) {
+        fun matchesStem(stem: String): Boolean {
+            if (stemMinLength > 0 && stem.length < stemMinLength) return false
+            if (stemEndsWith != null && (stem.isEmpty() || !stemEndsWith.matches(stem[stem.length - 1]))) {
+                return false
+            }
+            if (stemNotEndsWith != null && stem.isNotEmpty() && stemNotEndsWith.matches(stem[stem.length - 1])) {
+                return false
+            }
+            return true
+        }
+    }
+
+    private class SuffixTrieNode {
+        var children: HashMap<Char, SuffixTrieNode>? = null
+        var mutableRules: ArrayList<CompiledRule>? = null
+        var rules: Array<CompiledRule>? = null
+
+        fun childOrCreate(ch: Char): SuffixTrieNode {
+            val map = children ?: HashMap<Char, SuffixTrieNode>(4).also { children = it }
+            return map.getOrPut(ch) { SuffixTrieNode() }
+        }
+
+        fun addRule(rule: CompiledRule) {
+            val list = mutableRules ?: ArrayList<CompiledRule>(2).also { mutableRules = it }
+            list.add(rule)
+        }
+
+        fun freeze() {
+            mutableRules?.let { list ->
+                if (list.isNotEmpty()) {
+                    rules = list.toTypedArray()
+                }
+                mutableRules = null
+            }
+            children?.values?.forEach { it.freeze() }
+        }
+    }
+
+    private class Engine(
+        val suffixRoot: SuffixTrieNode,
+        val wholeWordRules: Map<String, Array<CompiledRule>>,
+        val dictionaryFormMask: Int,
+    ) {
+        data class State(val text: String, val conditions: Int, val depth: Int)
+
+        private data class SeenKey(val text: String, val conditions: Int)
+
+        fun deinflect(text: String): List<State> {
+            if (text.isEmpty()) return emptyList()
+
+            val queue = ArrayList<State>(32)
+            val seen = HashSet<SeenKey>(64)
+            queue.add(State(text, 0, 0))
+            seen.add(SeenKey(text, 0))
+
+            var index = 0
+            while (index < queue.size && queue.size < MAX_RESULTS) {
+                val current = queue[index++]
+                if (current.depth >= MAX_DEPTH) continue
+
+                // 1. Exact whole-word rules
+                wholeWordRules[current.text]?.let { rules ->
+                    for (rIdx in rules.indices) {
+                        val rule = rules[rIdx]
+                        if (!conditionsMatch(current.conditions, rule.conditionsInMask)) continue
+                        if (enqueue(queue, seen, rule.deinflected, rule.conditionsOutMask, current.depth + 1)) break
+                    }
+                }
+                if (queue.size >= MAX_RESULTS) break
+
+                // 2. Reversed suffix trie walk
+                var node: SuffixTrieNode? = suffixRoot
+                var pos = current.text.length
+                while (node != null && queue.size < MAX_RESULTS) {
+                    val rules = node.rules
+                    if (rules != null) {
+                        val stem = current.text.substring(0, pos)
+                        for (rIdx in rules.indices) {
+                            val rule = rules[rIdx]
+                            if (!conditionsMatch(current.conditions, rule.conditionsInMask)) continue
+                            if (!rule.matchesStem(stem)) continue
+                            val nextText = stem + rule.deinflected
+                            if (nextText.isEmpty()) continue
+                            if (enqueue(queue, seen, nextText, rule.conditionsOutMask, current.depth + 1)) break
+                        }
+                    }
+                    if (pos == 0) break
+                    node = node.children?.get(current.text[--pos])
+                }
+            }
+
+            return queue.filter { state ->
+                state.depth == 0 ||
+                    state.conditions == 0 ||
+                    (state.conditions and dictionaryFormMask) != 0
+            }
+        }
+
+        private fun conditionsMatch(current: Int, ruleIn: Int): Boolean {
+            return current == 0 || current == CHAIN_MASK || (current and ruleIn) != 0
+        }
+
+        private fun enqueue(
+            queue: ArrayList<State>,
+            seen: HashSet<SeenKey>,
+            text: String,
+            conditions: Int,
+            depth: Int,
+        ): Boolean {
+            if (seen.add(SeenKey(text, conditions))) {
+                queue.add(State(text, conditions, depth))
+                return queue.size >= MAX_RESULTS
+            }
+            return false
+        }
+    }
+
+    /**
+     * Zero-regex character-class matcher for stem constraints
+     * (`{vowel}`, `{consonant}`, and bracket classes such as `[ㅏㅓㅕㅡ]` or `[\u3131-\u3138\u313A-\u314E]`).
+     */
+    private class CharClassMatcher(
+        private val ranges: IntArray,
+        private val singles: CharArray,
+    ) {
+        fun matches(ch: Char): Boolean {
+            for (i in singles.indices) {
+                if (singles[i] == ch) return true
+            }
+            val code = ch.code
+            var i = 0
+            while (i < ranges.size) {
+                if (code in ranges[i]..ranges[i + 1]) return true
+                i += 2
+            }
+            return false
+        }
+
+        companion object {
+            private val VOWEL_RANGE = intArrayOf(0x314F, 0x3163)
+            private val CONSONANT_RANGE = intArrayOf(0x3131, 0x314E)
+            private val EMPTY_CHARS = CharArray(0)
+
+            fun compile(pattern: String): CharClassMatcher {
+                when (pattern) {
+                    "{vowel}" -> return CharClassMatcher(VOWEL_RANGE, EMPTY_CHARS)
+                    "{consonant}" -> return CharClassMatcher(CONSONANT_RANGE, EMPTY_CHARS)
+                }
+                val body = if (pattern.startsWith("[") && pattern.endsWith("]")) {
+                    pattern.substring(1, pattern.length - 1)
+                } else {
+                    pattern
+                }
+                val ranges = ArrayList<Int>()
+                val singles = ArrayList<Char>()
+                var i = 0
+                while (i < body.length) {
+                    val (first, nextIdx) = readClassChar(body, i)
+                    if (nextIdx + 1 < body.length && body[nextIdx] == '-') {
+                        val (last, afterRange) = readClassChar(body, nextIdx + 1)
+                        ranges.add(first.code)
+                        ranges.add(last.code)
+                        i = afterRange
+                    } else {
+                        if (first !in singles) singles.add(first)
+                        i = nextIdx
+                    }
+                }
+                return CharClassMatcher(ranges.toIntArray(), singles.toCharArray())
+            }
+
+            private fun readClassChar(s: String, index: Int): Pair<Char, Int> {
+                if (s[index] == '\\' && index + 5 < s.length && s[index + 1] == 'u') {
+                    val hex = s.substring(index + 2, index + 6)
+                    return hex.toInt(16).toChar() to (index + 6)
+                }
+                return s[index] to (index + 1)
+            }
+        }
+    }
+
+    private val engine: Engine by lazy { loadEngine() }
+
+    private fun loadEngine(): Engine {
+        val conditionBits = HashMap<String, Int>(CONDITIONS.size * 2)
+        var dictFormMask = 0
+        for ((bit, entry) in CONDITIONS.withIndex()) {
+            val (key, isDict) = entry
+            val mask = 1 shl bit
+            conditionBits[key] = mask
+            if (isDict) dictFormMask = dictFormMask or mask
+        }
+
+        fun toMask(csv: String): Int {
+            if (csv.isEmpty()) return 0
+            if (csv == "chain") return CHAIN_MASK
+            var mask = 0
+            var start = 0
+            while (start <= csv.length) {
+                val end = csv.indexOf(',', start).let { if (it < 0) csv.length else it }
+                if (end > start) {
+                    val b = conditionBits[csv.substring(start, end)]
+                    if (b != null) mask = mask or b
+                }
+                start = end + 1
+            }
+            return mask
+        }
+
+        val matcherCache = HashMap<String, CharClassMatcher>()
+        fun matcher(pattern: String): CharClassMatcher? {
+            if (pattern.isEmpty()) return null
+            return matcherCache.getOrPut(pattern) { CharClassMatcher.compile(pattern) }
+        }
+
+        val suffixRoot = SuffixTrieNode()
+        val wholeWordMutable = HashMap<String, ArrayList<CompiledRule>>()
+
+        fun ingestTable(table: String) {
+            var lineStart = 0
+            val len = table.length
+            while (lineStart < len) {
+                val lineEnd = table.indexOf('\n', lineStart).let { if (it < 0) len else it }
+                if (lineEnd > lineStart && table[lineStart] != '#') {
+                    val line = table.substring(lineStart, lineEnd)
+                    val parts = line.split('|')
+                    if (parts.size >= 5) {
+                        val type = parts[0]
+                        val inflected = parts[1]
+                        val deinflected = parts[2]
+                        val cIn = parts[3]
+                        val cOut = parts[4]
+                        val stemMinLength = if (parts.size > 5 && parts[5].isNotEmpty()) parts[5].toInt() else 0
+                        val stemEndsWith = if (parts.size > 6) parts[6] else ""
+                        val stemNotEndsWith = if (parts.size > 7) parts[7] else ""
+
+                        val compiled = CompiledRule(
+                            inflected = inflected,
+                            deinflected = deinflected,
+                            conditionsInMask = toMask(cIn),
+                            conditionsOutMask = toMask(cOut),
+                            stemMinLength = stemMinLength,
+                            stemEndsWith = matcher(stemEndsWith),
+                            stemNotEndsWith = matcher(stemNotEndsWith),
+                        )
+                        when (type) {
+                            "s" -> {
+                                var node = suffixRoot
+                                for (i in inflected.lastIndex downTo 0) {
+                                    node = node.childOrCreate(inflected[i])
+                                }
+                                node.addRule(compiled)
+                            }
+                            "w" -> {
+                                wholeWordMutable.getOrPut(inflected) { ArrayList(2) }.add(compiled)
+                            }
+                        }
+                    }
+                }
+                lineStart = lineEnd + 1
+            }
+        }
+
+        for (table in ruleTables()) {
+            ingestTable(table)
+        }
+
+        suffixRoot.freeze()
+        val wholeWordMap = HashMap<String, Array<CompiledRule>>(wholeWordMutable.size)
+        for ((k, list) in wholeWordMutable) {
+            wholeWordMap[k] = list.toTypedArray()
+        }
+
+        return Engine(suffixRoot, wholeWordMap, dictFormMask)
+    }
+
+    override fun preProcess(text: String): List<String> = listOf(disassembleFull(text))
 
     override fun deinflect(
         text: String,
         languageCode: String,
     ): List<DeinflectionResult> {
-        return deinflector.deinflect(text).map { result ->
-            DeinflectionResult(KoreanTextProcessors.assemble(result.text), result.conditionsOut)
+        val states = engine.deinflect(text)
+        val seen = HashSet<String>(states.size * 2)
+        val results = ArrayList<DeinflectionResult>(states.size)
+        for (i in states.indices) {
+            val state = states[i]
+            val assembled = assembleFull(state.text)
+            if (seen.add(assembled)) {
+                results.add(DeinflectionResult(assembled, state.conditions))
+            }
         }
+        return results
     }
 
     override fun wrapResults(
@@ -26,7 +356,7 @@ object KoreanDeinflector : Deinflector {
         candidates: List<String>,
         terms: List<TermResult>,
     ): List<LookupResult> {
-        val assembledCandidates = candidates.map { KoreanTextProcessors.assemble(it) }
+        val assembledCandidates = candidates.map { assembleFull(it) }
         val allLookups = (assembledCandidates + candidates).distinct()
         val termsByText = terms.groupBy { it.expression }
         return allLookups.flatMap { candidate ->
@@ -47,2728 +377,3985 @@ object KoreanDeinflector : Deinflector {
         }
     }
 
-    private val allRules: List<Rule> = buildList {
-        addAll(koreanRulesPart1())
-        addAll(koreanRulesPart2())
-        addAll(koreanRulesPart3())
+    // Full Jamo disassembly/assembly matching `hoshidicts` `hangul.disassemble` / `hangul.assemble`:
+    // normalizes NFC first (handling NFD conjoining Jamo) and splits/rejoins compound vowels
+    // (ㅘ→ㅗㅏ, ㅝ→ㅜㅓ, ...) and compound finals (ㄶ→ㄴㅎ, ㄺ→ㄹㄱ, ...) using zero-allocation tables.
+    private const val S_BASE = 0xAC00
+    private const val JAMO_BASE = 0x3131
+    private const val JAMO_SPAN = 51 // 0x3131 ('ㄱ') .. 0x3163 ('ㅣ')
+    private const val CHO = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ"
+    private const val JUNG = "ㅏㅐㅑㅒㅓㅔㅕㅖㅗㅘㅙㅚㅛㅜㅝㅞㅟㅠㅡㅢㅣ"
+    private val JUNG_DISASSEMBLED = arrayOf(
+        "ㅏ", "ㅐ", "ㅑ", "ㅒ", "ㅓ", "ㅔ", "ㅕ", "ㅖ", "ㅗ", "ㅗㅏ", "ㅗㅐ",
+        "ㅗㅣ", "ㅛ", "ㅜ", "ㅜㅓ", "ㅜㅔ", "ㅜㅣ", "ㅠ", "ㅡ", "ㅡㅣ", "ㅣ",
+    )
+    private val JONG = arrayOf(
+        "", "ㄱ", "ㄲ", "ㄳ", "ㄴ", "ㄵ", "ㄶ", "ㄷ", "ㄹ", "ㄺ", "ㄻ", "ㄼ", "ㄽ", "ㄾ",
+        "ㄿ", "ㅀ", "ㅁ", "ㅂ", "ㅄ", "ㅅ", "ㅆ", "ㅇ", "ㅈ", "ㅊ", "ㅋ", "ㅌ", "ㅍ", "ㅎ",
+    )
+    private val JONG_DISASSEMBLED = arrayOf(
+        "", "ㄱ", "ㄲ", "ㄱㅅ", "ㄴ", "ㄴㅈ", "ㄴㅎ", "ㄷ", "ㄹ", "ㄹㄱ", "ㄹㅁ", "ㄹㅂ", "ㄹㅅ", "ㄹㅌ",
+        "ㄹㅍ", "ㄹㅎ", "ㅁ", "ㅂ", "ㅂㅅ", "ㅅ", "ㅆ", "ㅇ", "ㅈ", "ㅊ", "ㅋ", "ㅌ", "ㅍ", "ㅎ",
+    )
+
+    private val CHO_IDX = IntArray(JAMO_SPAN) { -1 }.apply {
+        for (idx in CHO.indices) this[CHO[idx].code - JAMO_BASE] = idx
+    }
+    private val JUNG_IDX = IntArray(JAMO_SPAN) { -1 }.apply {
+        for (idx in JUNG.indices) this[JUNG[idx].code - JAMO_BASE] = idx
+    }
+    private val JONG_SINGLE_IDX = IntArray(JAMO_SPAN) { 0 }.apply {
+        for (idx in 1 until JONG.size) {
+            val s = JONG[idx]
+            if (s.length == 1) this[s[0].code - JAMO_BASE] = idx
+        }
     }
 
-    private val deinflector = RuleDeinflector(allRules)
+    private fun choIndex(c: Char): Int {
+        val o = c.code - JAMO_BASE
+        return if (o in 0 until JAMO_SPAN) CHO_IDX[o] else -1
+    }
 
-    private fun koreanRulesPart1(): List<Rule> = listOf(
-        suffixInflection("ㅂ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅃ", "ㅃㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅈ", "ㅈㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅉ", "ㅉㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄷ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄸ", "ㄸㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄱ", "ㄱㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄲ", "ㄲㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅆ", "ㅆㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅁ", "ㅁㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴ", "ㄴㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇ", "ㅇㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅎ", "ㅎㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅋ", "ㅋㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅌ", "ㅌㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅊ", "ㅊㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅍ", "ㅍㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅛ", "ㅛㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅕ", "ㅕㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅑ", "ㅑㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅐ", "ㅐㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅒ", "ㅒㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅔ", "ㅔㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅖ", "ㅖㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅘ", "ㅗㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅝ", "ㅜㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅙ", "ㅚㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅘㅇㅛ", "ㅗㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅝㅇㅛ", "ㅜㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅙㅇㅛ", "ㅚㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅘㄹㅏ", "ㅗㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅝㄹㅏ", "ㅜㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅙㄹㅏ", "ㅚㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅘㅅㅓ", "ㅗㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅐㅅㅓ", "ㅓㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓㅅㅓ", "ㅜㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅝㅅㅓ", "ㄼㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅜㄴㅣㄲㅏ", "ㄼㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅜㅁㅕㄴ", "ㄼㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅜㅅㅣㅂㄴㅣㄷㅏ", "ㄼㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅐㅅㅓ", "ㅏㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅔㅅㅓ", "ㅓㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅖㅅㅓ", "ㅕㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅒㅅㅓ", "ㅑㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅏㄴㅔ", "ㅏㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅓㄴㅔ", "ㅓㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅕㄴㅔ", "ㅕㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅑㄴㅔ", "ㅑㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅗ", "ㅗㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓ", "ㅓㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅏ", "ㅏㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅣ", "ㅣㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅠ", "ㅠㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅜ", "ㅜㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅡ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄱㅓㄴㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄱㅓㄴㅏ", "", emptySet(), setOf("p", "f", "euob", "eusi")),
-        suffixInflection("ㄱㅓㄴㅡㄹ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄱㅓㄴㅡㄹ", "", emptySet(), setOf("p", "f", "euob", "eusi")),
-        suffixInflection("ㄱㅓㄴㅣ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄱㅓㄴㅣ", "", emptySet(), setOf("p", "f", "euob", "eusi")),
-        suffixInflection("ㄱㅓㄴㅣㅇㅘ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄱㅓㄴㅣㅇㅘ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄱㅓㄷㅓㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄱㅓㄷㅓㄴ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄱㅓㄷㅡㅁㅕㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄱㅓㄷㅡㅁㅕㄴ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄱㅓㄷㅡㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄱㅓㄷㅡㄴ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄱㅓㄷㅡㄹㄹㅏㅇ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄱㅓㄷㅡㄹㄹㅏㅇ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄱㅓㄹㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄱㅓㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄱㅓㄴ", "", emptySet(), setOf("p", "f", "euob", "eusi")),
-        suffixInflection("ㄱㅓㄴㄷㅐ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄱㅓㄴㄷㅐ", "", emptySet(), setOf("p", "eusi", "jaob")),
-        suffixInflection("ㄱㅓㄴㅁㅏㄴㅡㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄱㅓㄴㅁㅏㄴㅡㄴ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄱㅓㄴㅁㅏㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄱㅓㄴㅁㅏㄴ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄱㅓㄹㄹㅏㅇ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄱㅓㄹㄹㅏㅇ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄱㅓㅅㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄱㅓㅅㄷㅏ", "", emptySet(), setOf("p", "eusi")),
-        suffixInflection("ㄱㅓㅅㅁㅏㄴㅡㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄱㅓㅅㅁㅏㄴㅡㄴ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄱㅔ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄱㅔ", "", emptySet(), setOf("p", "eusi")),
-        suffixInflection("ㄱㅔㄲㅡㅁ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄱㅔㄲㅡㅁ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄱㅔㄴㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄱㅔㄴㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄱㅔㅅㅣㄹㅣ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄱㅔㅅㅣㄹㅣ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄱㅔㅆ", "ㄷㅏ", setOf("f"), setOf("v", "adj", "ida")),
-        suffixInflection("ㄱㅔㅆ", "", setOf("f"), setOf("p", "eusi")),
-        suffixInflection("ㄱㅗ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄱㅗ", "", emptySet(), setOf("p", "f", "eusi", "saob", "euob", "euo", "sab", "jaob", "jab")),
-        suffixInflection("ㄱㅗㄴㅡㄴ ㅎㅏㄷㅏ", "ㄷㅏ", setOf("v"), setOf("v")),
-        suffixInflection("ㄱㅗㄴㅡㄴ ㅎㅏㄷㅏ", "", setOf("v"), setOf("eusi")),
-        suffixInflection("ㄱㅗㄴ ㅎㅏㄷㅏ", "ㄷㅏ", setOf("v"), setOf("v")),
-        suffixInflection("ㄱㅗㄴ ㅎㅏㄷㅏ", "", setOf("v"), setOf("eusi")),
-        suffixInflection("ㄱㅗㄴㅡㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄱㅗㄴㅡㄴ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄱㅗㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄱㅗㄴ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄱㅗㄷㅗ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄱㅗㄷㅗ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄱㅗㅁㅏㄹㄱㅗ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄱㅗㅁㅏㄹㄱㅗ", "", emptySet(), setOf("p", "eusi")),
-        suffixInflection("ㄱㅗㅅㅓ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄱㅗㅅㅓ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅏㄴㅣㄱㅗㅅㅓ", "ㅇㅏㄴㅣㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄱㅗㅇㅑ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄱㅗㅇㅑ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄱㅗㅈㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄱㅗㅈㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅣㅆㄱㅗㅈㅏ", "있다", emptySet(), emptySet()),
-        suffixInflection("ㅇㅓㅂㅅㄱㅗㅈㅏ", "없다", emptySet(), emptySet()),
-        suffixInflection("ㄱㅗㅈㅓ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄱㅗㅈㅓ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅣㅆㄱㅗㅈㅓ", "있다", emptySet(), emptySet()),
-        suffixInflection("ㅇㅓㅂㅅㄱㅗㅈㅓ", "없다", emptySet(), emptySet()),
-        suffixInflection("ㄱㅘㄴㄷㅔ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄱㅘㄴㄷㅔ", "", emptySet(), setOf("p", "eusi")),
-        suffixInflection("ㄱㅜㄴㅏ", "ㄷㅏ", emptySet(), setOf("adj", "ida")),
-        suffixInflection("ㄱㅜㄴㅏ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄱㅜㄹㅕ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄱㅜㄹㅕ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄱㅜㄹㅛ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄱㅜㄹㅛ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄱㅜㅁㅏㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄱㅜㅁㅏㄴ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄱㅜㅁㅓㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄱㅜㅁㅓㄴ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄱㅜㅁㅕㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄱㅜㅁㅕㄴ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄱㅜㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄱㅜㄴ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄱㅣ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄱㅣ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄱㅣㄹㅗ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄱㅣㄹㅗㄴㅣ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄱㅣㄹㅗㅅㅓ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄱㅣㄹㅗㅅㅓ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄱㅣㄹㅗㅅㅓㄴㅣ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄱㅣㄹㅗㅅㅓㄴㅣ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄱㅣㄹㅗㅅㅓㄴㄷㅡㄹ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄱㅣㄹㅗㅅㅓㄴㄷㅡㄹ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄱㅣㅇㅔ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄱㅣㅇㅔ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄱㅣㄹㄹㅐ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄱㅣㄹㄹㅐ", "", emptySet(), setOf("p", "eusi")),
-        suffixInflection("ㄹ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㄱㅓㄴㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㄱㅓㄴㅏ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㄱㅓㄴㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㄱㅓㄴㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㄱㅓㄴㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄱㅓㄴㅏ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㄱㅓㄴㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄱㅓㄴㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㄱㅓㄴㅏ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㄹㄱㅓㄹ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㄱㅓㄹ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㄱㅓㄹ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㄱㅓㄹ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㄱㅓㄹ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄱㅓㄹ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㄱㅓㄹ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄱㅓㄹ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㄱㅓㄹ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㄱㅔ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㄱㅔ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㄱㅔ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅜㄹㄱㅔ", "ㅂㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㄱㅔ", "ㅅㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅡㄹㄱㅔ", "ㄷㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹ ㄱㅓㅇㅑ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹ ㄱㅓㅇㅑ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹ ㄱㅓㅇㅑ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹ ㄱㅓㅇㅑ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹ ㄱㅓㅇㅑ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹ ㄱㅓㅇㅑ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹ ㄱㅓㅇㅑ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹ ㄱㅓㅇㅖㅇㅛ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹ ㄱㅓㅇㅖㅇㅛ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹ ㄱㅓㅇㅖㅇㅛ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹ ㄱㅓㅇㅖㅇㅛ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹ ㄱㅓㅇㅖㅇㅛ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹ ㄱㅓㅇㅖㅇㅛ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹ ㄱㅓㅇㅖㅇㅛ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹ ㄱㅓㅅㅇㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹ ㄱㅓㅅㅇㅣㄷㅏ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹ ㄱㅓㅅㅇㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹ ㄱㅓㅅㅇㅣㄷㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹ ㄱㅓㅅㅇㅣㄷㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹ ㄱㅓㅅㅇㅣㄷㅏ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹ ㄱㅓㅅㅇㅣㄷㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹ ㄱㅓㅅㅇㅣㅂㄴㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹ ㄱㅓㅅㅇㅣㅂㄴㅣㄷㅏ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹ ㄱㅓㅅㅇㅣㅂㄴㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹ ㄱㅓㅅㅇㅣㅂㄴㅣㄷㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹ ㄱㅓㅅㅇㅣㅂㄴㅣㄷㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹ ㄱㅓㅅㅇㅣㅂㄴㅣㄷㅏ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹ ㄱㅓㅅㅇㅣㅂㄴㅣㄷㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹ ㄱㅓㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹ ㄱㅓㄷㅏ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹ ㄱㅓㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹ ㄱㅓㄷㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹ ㄱㅓㄷㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹ ㄱㅓㄷㅏ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹ ㄱㅓㄷㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹ ㄱㅓㅂㄴㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹ ㄱㅓㅂㄴㅣㄷㅏ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹ ㄱㅓㅂㄴㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹ ㄱㅓㅂㄴㅣㄷㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹ ㄱㅓㅂㄴㅣㄷㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹ ㄱㅓㅂㄴㅣㄷㅏ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹ ㄱㅓㅂㄴㅣㄷㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄲㅔ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㄲㅔ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㄲㅔ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㄲㅔ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㄲㅔ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄲㅔ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㄲㅔ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅇㅡㄴㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄴㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄴㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㅏ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄴㅏ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅡㄴㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄴㅏ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㄴㅏ", "", emptySet(), setOf("p", "f", "eusi", "sao")),
-        suffixInflection("ㄴㅏㄴㅣ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㅏㄴㅣ", "", emptySet(), setOf("p", "f", "eusi", "sab", "euob")),
-        suffixInflection("ㄴㅏㅁㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅇㅡㄴㅏㅁㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄴㅏㅁㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄴㅏㅁㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㅏㅁㅏ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄴㅏㅁㅏ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅡㄴㅏㅁㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㅏㅁㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄴㅏㅁㅏ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㄴㅏㅇㅣㄲㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㅏㅇㅣㄲㅏ", "", emptySet(), setOf("p", "f", "eusi", "saob", "euob")),
-        suffixInflection("ㄴㅏㅇㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㅏㅇㅣㄷㅏ", "", emptySet(), setOf("p", "f", "eusi", "saob", "jaob", "jab", "euob")),
-        suffixInflection("ㄴㅏㅁ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㅏㅁ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄴㅑ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅇㅡㄴㅑ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄴㅑ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄴㅑ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㅑ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄴㅑ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅡㄴㅑ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㅑ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㅇㅡㄴㅑ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄴㅑㄱㅗ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅇㅡㄴㅑㄱㅗ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄴㅑㄱㅗ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄴㅑㄱㅗ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㅑㄱㅗ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄴㅑㄱㅗ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅡㄴㅑㄱㅗ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㅑㄱㅗ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㅇㅡㄴㅑㄱㅗ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄴㅓㄹㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㅔ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄴㅔ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㅔ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄴㅗㄴㅣ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㅗㄴㅣ", "", emptySet(), setOf("p", "f", "eusi", "sab", "euob")),
-        suffixInflection("ㄴㅗㄹㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㅗㄹㅏ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㄴㅗㄹㅏㄱㅗ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㅗㄹㅏㄴㅣ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㅗㄹㅏㄴㅣㄲㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㅗㄹㅏㅁㅕㄴ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㅗㄹㅏㅁㅕㄴ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅣㅆㄴㅗㄹㅏㅁㅕㄴ", "있다", emptySet(), emptySet()),
-        suffixInflection("ㅇㅓㅂㅅㄴㅗㄹㅏㅁㅕㄴ", "없다", emptySet(), emptySet()),
-        suffixInflection("ㄴㅛ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅇㅡㄴㅛ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄴㅛ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄴㅛ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㅛ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄴㅛ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅡㄴㅛ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㅛ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄴㅜ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㅜ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㄴㅜㄴㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㅜㄴㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄴㅜㅁㅏㄴ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㅜㅁㅏㄴ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄴㅜㅁㅓㄴ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㅜㅁㅓㄴ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄴㅡㄴㅑ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㅡㄴㅑ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄴㅡㄴㅑㄱㅗ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㅡㄴㅑㄱㅗ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄴㅡㄴㅛ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㅡㄴㅛ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄴㅡㄴㅣ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㅡㄴㅣ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄴㅡㄴㅣㅁㅏㄴ ㅁㅗㅅㅎㅏㄷㅏ", "ㄷㅏ", setOf("v"), setOf("v", "adj")),
-        suffixInflection("ㄴㅡㄹㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㅡㄹㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄴㅡㄹㅏㄱㅗ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㅡㄹㅏㄱㅗ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄴㅡㄴ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㅡㄴ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㅡㄴ", "", emptySet(), setOf("eusi", "f")),
-        suffixInflection("ㅇㅓㅂㅅㄴㅡㄴ", "없다", emptySet(), setOf("adj")),
-        suffixInflection("ㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄴ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄴ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄴ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄴ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴ", "", emptySet(), setOf("eusi", "f")),
-        suffixInflection("ㄴㄱㅏ", "ㄷㅏ", emptySet(), setOf("adj", "ida")),
-        suffixInflection("ㄴㄱㅏ", "ㄹㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄴㅡㄴㄱㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄴㄱㅏ", "ㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅇㅡㄴㄱㅏ", "ㄹㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅇㅜㄴㄱㅏ", "ㅂㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅇㅡㄴㄱㅏ", "ㅅㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄴㄱㅏ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄴㄱㅏ", "ㄷㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄴㄱㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄴㅡㄴㄱㅏ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㅇㅓㅂㅅㄴㅡㄴㄱㅏ", "없다", emptySet(), emptySet()),
-        suffixInflection("ㄴㄱㅏㅁ", "ㄷㅏ", emptySet(), setOf("adj", "ida")),
-        suffixInflection("ㄴㄱㅏㅁ", "ㄹㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄴㅡㄴㄱㅏㅁ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄴㄱㅏㅁ", "ㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅇㅡㄴㄱㅏㅁ", "ㄹㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅇㅜㄴㄱㅏㅁ", "ㅂㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅇㅡㄴㄱㅏㅁ", "ㅅㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄴㄱㅏㅁ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄴㄱㅏㅁ", "ㄷㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄴㄱㅏㅁ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄴㅡㄴㄱㅏㅁ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㅇㅓㅂㅅㄴㅡㄴㄱㅏㅁ", "없다", emptySet(), emptySet()),
-        suffixInflection("ㄴㄱㅓㄹ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄴㄱㅓㄹ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㅡㄴㄱㅓㄹ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄴㄱㅓㄹ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄴㄱㅓㄹ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄴㄱㅓㄹ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄴㄱㅓㄹ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㄱㅓㄹ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄴㄱㅓㄹ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㄱㅓㄹ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄴㅡㄴㄱㅓㄹ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㅇㅓㅂㅅㄴㅡㄴㄱㅓㄹ", "없다", emptySet(), emptySet()),
-        suffixInflection("ㄴㄱㅗ", "ㄷㅏ", emptySet(), setOf("adj", "ida")),
-        suffixInflection("ㄴㄱㅗ", "ㄹㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄴㅡㄴㄱㅗ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄴㄱㅗ", "ㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅇㅡㄴㄱㅗ", "ㄹㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅇㅜㄴㄱㅗ", "ㅂㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅇㅡㄴㄱㅗ", "ㅅㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄴㄱㅗ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄴㄱㅗ", "ㄷㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄴㄱㅗ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄴㅡㄴㄱㅗ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㅇㅓㅂㅅㄴㅡㄴㄱㅗ", "없다", emptySet(), emptySet()),
-        suffixInflection("ㄴㅡㄴㄱㅜㄴㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㅡㄴㄱㅜㄴㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄴㅡㄴㄱㅜㄹㅕ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㅡㄴㄱㅜㄹㅕ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄴㅡㄴㄱㅜㄹㅛ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㅡㄴㄱㅜㄹㅛ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄴㅡㄴㄱㅜㅁㅏㄴ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㅡㄴㄱㅜㅁㅏㄴ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄴㅡㄴㄱㅜㅁㅓㄴ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㅡㄴㄱㅜㅁㅓㄴ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄴㅡㄴㄱㅜㅁㅕㄴ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㅡㄴㄱㅜㅁㅕㄴ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄴㅡㄴㄱㅜㄴ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㅡㄴㄱㅜㄴ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄴㅡㄴㄱㅝㄴㅣ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㅡㄴㄱㅝㄴㅣ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㅇㅣㅆㄴㅡㄴㄱㅝㄴㅣ", "있다", emptySet(), emptySet()),
-        suffixInflection("ㅇㅓㅂㅅㄴㅡㄴㄱㅝㄴㅣ", "없다", emptySet(), emptySet()),
-        suffixInflection("ㄴㅡㄴㄱㅘㄴㅣ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㅡㄴㄱㅘㄴㅣ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㅇㅣㅆㄴㅡㄴㄱㅘㄴㅣ", "있다", emptySet(), emptySet()),
-        suffixInflection("ㅇㅓㅂㅅㄴㅡㄴㄱㅘㄴㅣ", "없다", emptySet(), emptySet()),
-        suffixInflection("ㄴㄷㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㅡㄴㄷㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㄷㅏ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㄷㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄴㄷㅏㄱㅗ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㅡㄴㄷㅏㄱㅗ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㄷㅏㄱㅗ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㄷㅏㄱㅗ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄷㅏㄱㅗ", "ㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄷㅏㄱㅗ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄴㄷㅏㄴㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㅡㄴㄷㅏㄴㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㄷㅏㄴㅏ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㄷㅏㄴㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄷㅏㄴㅏ", "ㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄷㅏㄴㅏ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄴㄷㅏㄴㅔ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㅡㄴㄷㅏㄴㅔ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㄷㅏㄴㅔ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㄷㅏㄴㅔ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄷㅏㄴㅔ", "ㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄷㅏㄴㅔ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄴㄷㅏㄴㅡㄴㅣ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㅡㄴㄷㅏㄴㅡㄴㅣ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㄷㅏㄴㅡㄴㅣ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㄷㅏㄴㅡㄴㅣ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄷㅏㄴㅡㄴㅣ", "ㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄷㅏㄴㅡㄴㅣ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄴㄷㅏㄴㅣ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㅡㄴㄷㅏㄴㅣ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㄷㅏㄴㅣ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㄷㅏㄴㅣ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄷㅏㄴㅣ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄷㅏㄴㅣ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄴㄷㅏㄴㅣㄲㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㅡㄴㄷㅏㄴㅣㄲㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㄷㅏㄴㅣㄲㅏ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㄷㅏㄴㅣㄲㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄷㅏㄴㅣㄲㅏ", "ㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄷㅏㄴㅣㄲㅏ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄴㄷㅏㄷㅓㄹㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㅡㄴㄷㅏㄷㅓㄹㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㄷㅏㄷㅓㄹㅏ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㄷㅏㄷㅓㄹㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄷㅏㄷㅓㄹㅏ", "ㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄷㅏㄷㅓㄹㅏ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄴㄷㅏㅁㅏㄴㅡㄴ", "ㄷㅏ", emptySet(), setOf("v", "ida")),
-        suffixInflection("ㄴㅡㄴㄷㅏㅁㅏㄴㅡㄴ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㄷㅏㅁㅏㄴㅡㄴ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㄷㅏㅁㅏㄴㅡㄴ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄷㅏㅁㅏㄴㅡㄴ", "ㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄷㅏㅁㅏㄴㅡㄴ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄴㄷㅏㅁㅏㄴ", "ㄷㅏ", emptySet(), setOf("v", "ida")),
-        suffixInflection("ㄴㅡㄴㄷㅏㅁㅏㄴ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㄷㅏㅁㅏㄴ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㄷㅏㅁㅏㄴ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄷㅏㅁㅏㄴ", "ㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄷㅏㅁㅏㄴ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄴㄷㅏㅁㅕ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㅡㄴㄷㅏㅁㅕ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㄷㅏㅁㅕ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㄷㅏㅁㅕ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄷㅏㅁㅕ", "ㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄷㅏㅁㅕ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄴㄷㅏㅁㅕㄴ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㅡㄴㄷㅏㅁㅕㄴ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㄷㅏㅁㅕㄴ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㄷㅏㅁㅕㄴ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄷㅏㅁㅕㄴ", "ㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄷㅏㅁㅕㄴ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄴㄷㅏㅁㅕㄴㅅㅓ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㅡㄴㄷㅏㅁㅕㄴㅅㅓ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㄷㅏㅁㅕㄴㅅㅓ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㄷㅏㅁㅕㄴㅅㅓ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄷㅏㅁㅕㄴㅅㅓ", "ㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄷㅏㅁㅕㄴㅅㅓ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄴㄷㅏㅅㅗㄴ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㅡㄴㄷㅏㅅㅗㄴ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㄷㅏㅅㅗㄴ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㄷㅏㅅㅗㄴ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄷㅏㅁㅕㄴㅅㅗㄴ", "ㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄷㅏㅁㅕㄴㅅㅗㄴ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄴㄷㅏㅇㅗ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㅡㄴㄷㅏㅇㅗ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㄷㅏㅇㅗ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㄷㅏㅇㅗ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄷㅏㅇㅗ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄷㅏㅇㅗ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄴㄷㅏㅈㅣ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㅡㄴㄷㅏㅈㅣ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㄷㅏㅈㅣ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㄷㅏㅈㅣ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄷㅏㅈㅣ", "ㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄷㅏㅈㅣ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄴㄷㅏㄴㄷㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㅡㄴㄷㅏㄴㄷㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㄷㅏㄴㄷㅏ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㄷㅏㄴㄷㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄷㅏㄴㄷㅏ", "ㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄷㅏㄴㄷㅏ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄴㄷㅏㅁ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㅡㄴㄷㅏㅁ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㄷㅏㅁ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㄷㅏㅁ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄷㅏㅁ", "ㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄷㅏㅁ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄴㄷㅏㅂㄴㅣㄲㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㅡㄴㄷㅏㅂㄴㅣㄲㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㄷㅏㅂㄴㅣㄲㅏ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㄷㅏㅂㄴㅣㄲㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄷㅏㅂㄴㅣㄲㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄷㅏㅂㄴㅣㄲㅏ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄴㄷㅏㅂㄴㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㅡㄴㄷㅏㅂㄴㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㄷㅏㅂㄴㅣㄷㅏ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㄷㅏㅂㄴㅣㄷㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄷㅏㅂㄴㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄷㅏㅂㄴㅣㄷㅏ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄴㄷㅏㅂㅅㅣㄱㅗ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㅡㄴㄷㅏㅂㅅㅣㄱㅗ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㄷㅏㅂㅅㅣㄱㅗ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㅡㄴㄷㅏㅂㅅㅣㄱㅗ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄷㅏㅂㅅㅣㄱㅗ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄷㅏㅂㅅㅣㄱㅗ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄴㄷㅐ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㅡㄴㄷㅐ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㄷㅐ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㄷㅐ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄷㅐ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄷㅐ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄴㄷㅐㅇㅛ", "ㄷㅏ", emptySet(), setOf("v", "ida")),
-        suffixInflection("ㄴㅡㄴㄷㅐㅇㅛ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㄷㅐㅇㅛ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㄷㅐㅇㅛ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄷㅐㅇㅛ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄷㅐㅇㅛ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㅇㅣㅆㄴㅡㄴㄷㅐㅇㅛ", "있다", emptySet(), emptySet()),
-        suffixInflection("ㅇㅓㅂㅅㄴㅡㄴㄷㅐㅇㅛ", "없다", emptySet(), emptySet()),
-        suffixInflection("ㄴㄷㅐㄴㄷㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㅡㄴㄷㅐㄴㄷㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㄷㅐㄴㄷㅏ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㄷㅐㄴㄷㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄷㅐㄴㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄷㅐㄴㄷㅏ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄴㄷㅔ", "ㄷㅏ", emptySet(), setOf("adj", "ida")),
-        suffixInflection("ㄴㄷㅔ", "ㄹㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄴㅡㄴㄷㅔ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄴㄷㅔ", "ㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅇㅜㄴㄷㅔ", "ㅂㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅇㅡㄴㄷㅔ", "ㅅㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄴㄷㅔ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄴㄷㅔ", "ㄷㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄴㄷㅔ", "", emptySet(), setOf("eusi", "sao")),
-        suffixInflection("ㄴㅡㄴㄷㅔ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㅇㅣㅆㄴㅡㄴㄷㅔ", "있다", emptySet(), emptySet()),
-        suffixInflection("ㅇㅓㅂㅅㄴㅡㄴㄷㅔ", "없다", emptySet(), emptySet()),
-        suffixInflection("ㄴㄷㅔㅂㅅㅛ", "ㄷㅏ", emptySet(), setOf("adj", "ida")),
-        suffixInflection("ㄴㄷㅔㅂㅅㅛ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㅡㄴㄷㅔㅂㅅㅛ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄴㄷㅔㅂㅅㅛ", "ㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅇㅜㄴㄷㅔㅂㅅㅛ", "ㅂㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅇㅡㄴㄷㅔㅂㅅㅛ", "ㅅㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄴㄷㅔㅂㅅㅛ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄴㄷㅔㅂㅅㅛ", "ㄷㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄴㄷㅔㅂㅅㅛ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄴㅡㄴㄷㅔㅂㅅㅛ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㅇㅣㅆㄴㅡㄴㄷㅔㅂㅅㅛ", "", emptySet(), emptySet()),
-        suffixInflection("ㅇㅓㅂㅅㄴㅡㄴㄷㅔㅂㅅㅛ", "", emptySet(), emptySet()),
-        suffixInflection("ㄴㅡㄴㄷㅗㄷㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄴㅂㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄴㅂㅏ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㅡㄴㅂㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄴㅂㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄴㅂㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄴㅂㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㅂㅏ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄴㅂㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㅂㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄴㅡㄴㅂㅏ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㅇㅡㄴㅂㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅣㅆㄴㅡㄴㅂㅏ", "있다", emptySet(), emptySet()),
-        suffixInflection("ㅇㅓㅂㅅㄴㅡㄴㅂㅏ", "없다", emptySet(), emptySet()),
-        suffixInflection("ㄴㅈㅣ", "ㄷㅏ", emptySet(), setOf("adj", "ida")),
-        suffixInflection("ㄴㅈㅣ", "ㄹㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄴㅡㄴㅈㅣ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄴㅈㅣ", "ㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅇㅜㄴㅈㅣ", "ㅂㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅇㅡㄴㅈㅣ", "ㅅㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄴㅈㅣ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄴㅈㅣ", "ㄷㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄴㅈㅣ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄴㅡㄴㅈㅣ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㅇㅣㅆㄴㅡㄴㅈㅣ", "있다", emptySet(), emptySet()),
-        suffixInflection("ㅇㅓㅂㅅㄴㅡㄴㅈㅣ", "없다", emptySet(), emptySet()),
-        suffixInflection("ㄴㅈㅣㄱㅗ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄴㅈㅣㄱㅗ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㅡㄴㅈㅣㄱㅗ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄴㅈㅣㄱㅗ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄴㅈㅣㄱㅗ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄴㅈㅣㄱㅗ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㅈㅣㄱㅗ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄴㅈㅣㄱㅗ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㅈㅣㄱㅗ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄴㅡㄴㅈㅣㄱㅗ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㅇㅣㅆㄴㅡㄴㅈㅣㄱㅗ", "있다", emptySet(), emptySet()),
-        suffixInflection("ㅇㅓㅂㅅㄴㅡㄴㅈㅣㄱㅗ", "없다", emptySet(), emptySet()),
-        suffixInflection("ㄴㅈㅣㄹㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄴㅈㅣㄹㅏ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㅡㄴㅈㅣㄹㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄴㅈㅣㄹㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄴㅈㅣㄹㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄴㅈㅣㄹㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㅈㅣㄹㅏ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄴㅈㅣㄹㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㅈㅣㄹㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄴㅡㄴㅈㅣㄹㅏ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㅇㅣㅆㄴㅡㄴㅈㅣㄹㅏ", "있다", emptySet(), emptySet()),
-        suffixInflection("ㅇㅓㅂㅅㄴㅡㄴㅈㅣㄹㅏ", "없다", emptySet(), emptySet()),
-        suffixInflection("ㄴㅣ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅇㅡㄴㅣ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄴㅣ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄴㅣ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㅣ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄴㅣ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅡㄴㅣ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄴㅣ", "", emptySet(), setOf("p", "f", "eusi", "euo", "sao", "jao")),
-        suffixInflection("ㄴㅣㄲㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅇㅡㄴㅣㄲㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄴㅣㄲㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄴㅣㄲㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㅣㄲㅏ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄴㅣㄲㅏ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅡㄴㅣㄲㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㅣㄲㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄴㅣㄲㅏ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㄴㅣㄲㅏㄴㅡㄹㅜ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅇㅡㄴㅣㄲㅏㄴㅡㄹㅜ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄴㅣㄲㅏㄴㅡㄹㅜ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄴㅣㄲㅏㄴㅡㄹㅜ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㅣㄲㅏㄴㅡㄹㅜ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄴㅣㄲㅏㄴㅡㄹㅜ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅡㄴㅣㄲㅏㄴㅡㄹㅜ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㅣㄲㅏㄴㅡㄹㅜ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄴㅣㄲㅏㄴㅡㄹㅜ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㄴㅣㄲㅏㄴㅡㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅇㅡㄴㅣㄲㅏㄴㅡㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄴㅣㄲㅏㄴㅡㄴ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄴㅣㄲㅏㄴㅡㄴ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㅣㄲㅏㄴㅡㄴ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄴㅣㄲㅏㄴㅡㄴ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅡㄴㅣㄲㅏㄴㅡㄴ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㅣㄲㅏㄴㅡㄴ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄴㅣㄲㅏㄴㅡㄴ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㄴㅣㄲㅏㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅇㅡㄴㅣㄲㅏㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄴㅣㄲㅏㄴ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄴㅣㄲㅏㄴ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㅣㄲㅏㄴ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄴㅣㄲㅏㄴ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅡㄴㅣㄲㅏㄴ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㅣㄲㅏㄴ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄴㅣㄲㅏㄴ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㄴㅣㄹㅏ", "ㄷㅏ", emptySet(), setOf("adj", "ida")),
-        suffixInflection("ㄴㅣㄹㅏ", "ㄹㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄴㅡㄴㅣㄹㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄴㅣㄹㅏ", "ㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅇㅜㄴㅣㄹㅏ", "ㅂㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅇㅡㄴㅣㄹㅏ", "ㅅㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄴㅣㄹㅏ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄴㅣㄹㅏ", "ㄷㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄴㅣㄹㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄴㅣㄹㅏ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄴㅣㅁㅏㄴㅊㅣ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄴㅣㅁㅏㄴㅊㅣ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㅡㄴㅣㅁㅏㄴㅊㅣ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄴㅣㅁㅏㄴㅊㅣ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄴㅣㅁㅏㄴㅊㅣ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄴㅣㅁㅏㄴㅊㅣ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㅣㅁㅏㄴㅊㅣ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄴㅣㅁㅏㄴㅊㅣ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㅣㅁㅏㄴㅊㅣ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄴㅡㄴㅣㅁㅏㄴㅊㅣ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄴㅣㅁㅏㄴㅊㅣ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㄴㅣㅁㅏㄴㅋㅡㅁ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄴㅣㅁㅏㄴㅋㅡㅁ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㅡㄴㅣㅁㅏㄴㅋㅡㅁ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄴㅣㅁㅏㄴㅋㅡㅁ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄴㅣㅁㅏㄴㅋㅡㅁ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄴㅣㅁㅏㄴㅋㅡㅁ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㅣㅁㅏㄴㅋㅡㅁ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄴㅣㅁㅏㄴㅋㅡㅁ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㅣㅁㅏㄴㅋㅡㅁ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄴㅡㄴㅣㅁㅏㄴㅋㅡㅁ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄴㅣㅁㅏㄴㅋㅡㅁ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㄷㅏ", "", emptySet(), setOf("p", "f", "eusi", "ida")),
-        suffixInflection("ㄷㅏㄱㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄷㅏㄱㅏ", "", emptySet(), setOf("p", "eusi")),
-        suffixInflection("ㄷㅏㄱㅏㄴㅡㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅏㄱㅏㄴㅡㄴ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄷㅏㄱㅏㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄷㅏㄱㅏㄴ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄷㅏㅁㅏㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅏㅁㅏㄷㅏ", "", emptySet(), setOf("p", "eusi")),
-        suffixInflection("ㄷㅏㅅㅣㅍㅣ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄷㅏㅅㅣㅍㅣ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅇㅣㅆㄷㅏㅅㅣㅍㅣ", "있다", emptySet(), emptySet()),
-        suffixInflection("ㅇㅓㅂㅅㄷㅏㅅㅣㅍㅣ", "없다", emptySet(), emptySet()),
-        suffixInflection("ㄷㅏㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅏㄴ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄷㅓ", "ㄷㅏ", setOf("do"), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅓ", "", setOf("do"), setOf("p", "f", "eusi")),
-        suffixInflection("ㄷㅓㄱㅜㄴㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅓㄱㅜㄴㅏ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄷㅓㄱㅜㄹㅕ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅓㄱㅜㄹㅕ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄷㅓㄱㅜㄹㅛ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅓㄱㅜㄹㅛ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄷㅓㄱㅜㅁㅏㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅓㄱㅜㅁㅏㄴ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄷㅓㄱㅜㅁㅓㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅓㄱㅜㅁㅓㄴ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄷㅓㄱㅜㅁㅕㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅓㄱㅜㅁㅕㄴ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄷㅓㄱㅜㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅓㄱㅜㄴ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄷㅓㄴㅑ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅓㄴㅑ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄷㅓㄴㅛ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅓㄴㅛ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄷㅓㄴㅣ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅓㄴㅣ", "", emptySet(), setOf("p", "f", "eusi", "euob", "euo", "sab")),
-        suffixInflection("ㄷㅓㄴㅣㄹㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅓㄴㅣㄹㅏ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄷㅓㄴㅣㅁㅏㄴㅡㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅓㄴㅣㅁㅏㄴㅡㄴ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄷㅓㄴㅣㅁㅏㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅓㄴㅣㅁㅏㄴ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄷㅓㄴㅣㅇㅣㄲㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅓㄴㅣㅇㅣㄲㅏ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄷㅓㄴㅣㅇㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅓㄴㅣㅇㅣㄷㅏ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄷㅓㄹㅏㄷㅗ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅓㄹㅏㄷㅗ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄷㅓㅇㅣㄲㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅓㅇㅣㄲㅏ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄷㅓㅇㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅓㅇㅣㄷㅏ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄷㅓㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅓㄴ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄷㅓㄴㄱㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅓㄴㄱㅏ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄷㅓㄴㄱㅏㅁ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅓㄴㄱㅏㅁ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄷㅓㄴㄱㅓㄹ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅓㄴㄱㅓㄹ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄷㅓㄴㄱㅗ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅓㄴㄱㅗ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄷㅓㄴㄷㅔ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅓㄴㄷㅔ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄷㅓㄴㄷㅡㄹ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄷㅓㄴㅂㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅓㄴㅂㅏ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄷㅓㄴㅈㅣ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅓㄴㅈㅣ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄷㅔ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅔ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄷㅔㅇㅛ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅔㅇㅛ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄷㅗㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅗㄷㅏ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄷㅗㄹㅗㄱ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄷㅗㄹㅗㄱ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄷㅚ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅇㅡㄷㅚ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄷㅚ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄷㅚ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㄷㅡㄱㅜㄴㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅡㄱㅜㄴㅏ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄷㅡㄱㅜㄹㅛ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅡㄱㅜㄹㅛ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄷㅡㄱㅜㅁㅕㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅡㄱㅜㅁㅕㄴ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄷㅡㄱㅜㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅡㄱㅜㄴ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄷㅡㄴㅑ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅡㄴㅑ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄷㅡㄴㅣ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅡㄴㅣ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄷㅡㄴㅣㄹㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅡㄴㅣㄹㅏ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄷㅡㄹㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅡㄹㅏ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄷㅡㄹㅏㄷㅗ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅡㄹㅏㄷㅗ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄷㅡㄹㅏㅁㅕㄴ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄷㅡㄹㅐㄷㅗ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅡㄹㅐㄷㅗ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄷㅡㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅡㄴ", "", emptySet(), setOf("p", "eusi")),
-        suffixInflection("ㄷㅡㄴㄱㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅡㄴㄱㅏ", "", emptySet(), setOf("p", "eusi")),
-        suffixInflection("ㄷㅡㄴㄱㅓㄹ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅡㄴㄱㅓㄹ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄷㅡㄴㄱㅗ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅡㄴㄱㅗ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄷㅡㄴㄷㅔ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅡㄴㄷㅔ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄷㅡㄴㄷㅡㄹ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄷㅡㄴㅈㅣ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅡㄴㅈㅣ", "", emptySet(), setOf("p", "eusi")),
-        suffixInflection("ㄷㅡㅅ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅡㅅ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄷㅡㅅㅇㅣ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅡㅅㅇㅣ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄷㅣ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅣ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㄹㅏ", "ㄷㅏ", emptySet(), setOf("v", "ida")),
-        suffixInflection("ㄹㅏ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅜㄹㅏ", "ㅂㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅏ", "ㅅㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅡㄹㅏ", "ㄷㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅏㄴㅣㄹㅏ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅏ", "", emptySet(), setOf("eusi", "do")),
-        suffixInflection("ㄹㅏㄱㅗ", "ㄷㅏ", emptySet(), setOf("v", "ida")),
-        suffixInflection("ㄹㅏㄱㅗ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅏㄱㅗ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅜㄹㅏㄱㅗ", "ㅂㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅏㄱㅗ", "ㅅㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅡㄹㅏㄱㅗ", "ㄷㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅏㄴㅣㄹㅏㄱㅗ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅏㄱㅗ", "", emptySet(), setOf("eusi", "do")),
-        suffixInflection("ㄹㅏㄱㅜ", "ㄷㅏ", emptySet(), setOf("v", "ida")),
-        suffixInflection("ㄹㅏㄱㅜ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅏㄱㅜ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅜㄹㅏㄱㅜ", "ㅂㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅏㄱㅜ", "ㅅㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅡㄹㅏㄱㅜ", "ㄷㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅏㄴㅣㄹㅏㄱㅜ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅏㄱㅜ", "", emptySet(), setOf("eusi", "do")),
-        suffixInflection("ㄹㅏㄴㅏ", "ㄷㅏ", emptySet(), setOf("v", "ida")),
-        suffixInflection("ㄹㅏㄴㅏ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅏㄴㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅜㄹㅏㄴㅏ", "ㅂㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅏㄴㅏ", "ㅅㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅡㄹㅏㄴㅏ", "ㄷㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅏㄴㅣㄹㅏㄴㅏ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅏㄴㅏ", "", emptySet(), setOf("eusi", "do")),
-        suffixInflection("ㄹㅏㄴㅔ", "ㄷㅏ", emptySet(), setOf("v", "ida")),
-        suffixInflection("ㄹㅏㄴㅔ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅏㄴㅔ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅜㄹㅏㄴㅔ", "ㅂㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅏㄴㅔ", "ㅅㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅡㄹㅏㄴㅔ", "ㄷㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅏㄴㅣㄹㅏㄴㅔ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅏㄴㅔ", "", emptySet(), setOf("eusi", "do")),
-        suffixInflection("ㄹㅏㄴㅡㄴㅣ", "ㄷㅏ", emptySet(), setOf("v", "ida")),
-        suffixInflection("ㄹㅏㄴㅡㄴㅣ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅏㄴㅡㄴㅣ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅜㄹㅏㄴㅡㄴㅣ", "ㅂㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅏㄴㅡㄴㅣ", "ㅅㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅡㄹㅏㄴㅡㄴㅣ", "ㄷㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅏㄴㅣㄹㅏㄴㅡㄴㅣ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅏㄴㅡㄴㅣ", "", emptySet(), setOf("eusi", "do")),
-        suffixInflection("ㄹㅏㄴㅣ", "ㄷㅏ", emptySet(), setOf("v", "ida")),
-        suffixInflection("ㄹㅏㄴㅣ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅏㄴㅣ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅜㄹㅏㄴㅣ", "ㅂㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅏㄴㅣ", "ㅅㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅡㄹㅏㄴㅣ", "ㄷㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅏㄴㅣㄹㅏㄴㅣ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅏㄴㅣ", "", emptySet(), setOf("eusi", "do")),
-        suffixInflection("ㄹㅏㄴㅣㄲㅏ", "ㄷㅏ", emptySet(), setOf("v", "ida")),
-        suffixInflection("ㄹㅏㄴㅣㄲㅏ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅏㄴㅣㄲㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅜㄹㅏㄴㅣㄲㅏ", "ㅂㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅏㄴㅣㄲㅏ", "ㅅㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅡㄹㅏㄴㅣㄲㅏ", "ㄷㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅏㄴㅣㄹㅏㄴㅣㄲㅏ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅏㄴㅣㄲㅏ", "", emptySet(), setOf("eusi", "do")),
-        suffixInflection("ㅇㅏㄴㅣㄹㅏㄷㅗ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅏㄷㅗ", "ㄷㅏ", emptySet(), setOf("ida")),
-        suffixInflection("ㄹㅏㅁㅕ", "ㄷㅏ", emptySet(), setOf("v", "ida")),
-        suffixInflection("ㄹㅏㅁㅕ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅏㅁㅕ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅜㄹㅏㅁㅕ", "ㅂㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅏㅁㅕ", "ㅅㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅡㄹㅏㅁㅕ", "ㄷㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅏㄴㅣㄹㅏㅁㅕ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅏㅁㅕ", "", emptySet(), setOf("eusi", "do")),
-        suffixInflection("ㄹㅏㅁㅕㄴ", "ㄷㅏ", emptySet(), setOf("v", "ida")),
-        suffixInflection("ㄹㅏㅁㅕㄴ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅏㅁㅕㄴ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅜㄹㅏㅁㅕㄴ", "ㅂㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅏㅁㅕㄴ", "ㅅㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅡㄹㅏㅁㅕㄴ", "ㄷㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅏㄴㅣㄹㅏㅁㅕㄴ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅏㅁㅕㄴ", "", emptySet(), setOf("eusi", "do")),
-        suffixInflection("ㄹㅏㅁㅕㄴㅅㅓ", "ㄷㅏ", emptySet(), setOf("v", "ida")),
-        suffixInflection("ㄹㅏㅁㅕㄴㅅㅓ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅏㅁㅕㄴㅅㅓ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅜㄹㅏㅁㅕㄴㅅㅓ", "ㅂㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅏㅁㅕㄴㅅㅓ", "ㅅㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅡㄹㅏㅁㅕㄴㅅㅓ", "ㄷㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅏㄴㅣㄹㅏㅁㅕㄴㅅㅓ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅏㅁㅕㄴㅅㅓ", "", emptySet(), setOf("eusi", "do")),
-        suffixInflection("ㅇㅏㄴㅣㄹㅏㅅㅓ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅏㅅㅓ", "다", emptySet(), setOf("ida")),
-        suffixInflection("ㄹㅏㅅㅓ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄹㅏㅅㅗㄴ", "ㄷㅏ", emptySet(), setOf("v", "ida")),
-        suffixInflection("ㄹㅏㅅㅗㄴ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅏㅅㅗㄴ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅜㄹㅏㅅㅗㄴ", "ㅂㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅏㅅㅗㄴ", "ㅅㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅡㄹㅏㅅㅗㄴ", "ㄷㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅏㄴㅣㄹㅏㅅㅗㄴ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅏㅅㅗㄴ", "", emptySet(), setOf("eusi", "do")),
+    private fun jungIndex(c: Char): Int {
+        val o = c.code - JAMO_BASE
+        return if (o in 0 until JAMO_SPAN) JUNG_IDX[o] else -1
+    }
+
+    private fun jongSingleIndex(c: Char): Int {
+        val o = c.code - JAMO_BASE
+        return if (o in 0 until JAMO_SPAN) JONG_SINGLE_IDX[o] else 0
+    }
+
+    private fun splitCompoundJamo(ch: Char): String? = when (ch) {
+        'ㅘ' -> "ㅗㅏ"
+        'ㅙ' -> "ㅗㅐ"
+        'ㅚ' -> "ㅗㅣ"
+        'ㅝ' -> "ㅜㅓ"
+        'ㅞ' -> "ㅜㅔ"
+        'ㅟ' -> "ㅜㅣ"
+        'ㅢ' -> "ㅡㅣ"
+        'ㄳ' -> "ㄱㅅ"
+        'ㄵ' -> "ㄴㅈ"
+        'ㄶ' -> "ㄴㅎ"
+        'ㄺ' -> "ㄹㄱ"
+        'ㄻ' -> "ㄹㅁ"
+        'ㄼ' -> "ㄹㅂ"
+        'ㄽ' -> "ㄹㅅ"
+        'ㄾ' -> "ㄹㅌ"
+        'ㄿ' -> "ㄹㅍ"
+        'ㅀ' -> "ㄹㅎ"
+        'ㅄ' -> "ㅂㅅ"
+        else -> null
+    }
+
+    private fun joinVowel(a: Char, b: Char): Char = when (a) {
+        'ㅗ' -> when (b) {
+            'ㅏ' -> 'ㅘ'
+            'ㅐ' -> 'ㅙ'
+            'ㅣ' -> 'ㅚ'
+            else -> '\u0000'
+        }
+        'ㅜ' -> when (b) {
+            'ㅓ' -> 'ㅝ'
+            'ㅔ' -> 'ㅞ'
+            'ㅣ' -> 'ㅟ'
+            else -> '\u0000'
+        }
+        'ㅡ' -> if (b == 'ㅣ') 'ㅢ' else '\u0000'
+        else -> '\u0000'
+    }
+
+    private fun joinJongIndex(a: Char, b: Char): Int = when (a) {
+        'ㄱ' -> if (b == 'ㅅ') 3 else 0
+        'ㄴ' -> when (b) {
+            'ㅈ' -> 5
+            'ㅎ' -> 6
+            else -> 0
+        }
+        'ㄹ' -> when (b) {
+            'ㄱ' -> 9
+            'ㅁ' -> 10
+            'ㅂ' -> 11
+            'ㅅ' -> 12
+            'ㅌ' -> 13
+            'ㅍ' -> 14
+            'ㅎ' -> 15
+            else -> 0
+        }
+        'ㅂ' -> if (b == 'ㅅ') 18 else 0
+        else -> 0
+    }
+
+    internal fun disassembleFull(text: String): String {
+        val normalized = if (Normalizer.isNormalized(text, Normalizer.Form.NFC)) {
+            text
+        } else {
+            Normalizer.normalize(text, Normalizer.Form.NFC)
+        }
+        val sb = StringBuilder(normalized.length * 3)
+        for (i in 0 until normalized.length) {
+            val ch = normalized[i]
+            val code = ch.code - S_BASE
+            if (code in 0 until 11172) {
+                val ci = code / 588
+                val ji = (code % 588) / 28
+                val ti = code % 28
+                sb.append(CHO[ci])
+                sb.append(JUNG_DISASSEMBLED[ji])
+                if (ti > 0) {
+                    sb.append(JONG_DISASSEMBLED[ti])
+                }
+            } else {
+                val split = splitCompoundJamo(ch)
+                if (split != null) {
+                    sb.append(split)
+                } else {
+                    sb.append(ch)
+                }
+            }
+        }
+        return sb.toString()
+    }
+
+    internal fun assembleFull(text: String): String {
+        val sb = StringBuilder(text.length)
+        val n = text.length
+        var i = 0
+        while (i < n) {
+            val ci = choIndex(text[i])
+            if (ci >= 0 && i + 1 < n) {
+                var vLen = 1
+                var vChar = text[i + 1]
+                if (i + 2 < n) {
+                    val joinedV = joinVowel(vChar, text[i + 2])
+                    if (joinedV != '\u0000') {
+                        vChar = joinedV
+                        vLen = 2
+                    }
+                }
+                val ji = jungIndex(vChar)
+                if (ji >= 0) {
+                    var ti = 0
+                    var step = 1 + vLen
+                    val p = i + step
+                    val compoundTi = if (p + 1 < n) joinJongIndex(text[p], text[p + 1]) else 0
+                    val nextAfterCompoundIsVowel = compoundTi != 0 && p + 2 < n && jungIndex(text[p + 2]) >= 0
+                    if (compoundTi != 0 && !nextAfterCompoundIsVowel) {
+                        ti = compoundTi
+                        step += 2
+                    } else if (p < n) {
+                        val singleTi = jongSingleIndex(text[p])
+                        val nextAfterSingleIsVowel = singleTi > 0 && p + 1 < n && jungIndex(text[p + 1]) >= 0
+                        if (singleTi > 0 && !nextAfterSingleIsVowel) {
+                            ti = singleTi
+                            step += 1
+                        }
+                    }
+                    sb.append((S_BASE + ci * 588 + ji * 28 + ti).toChar())
+                    i += step
+                    continue
+                }
+            }
+            sb.append(text[i++])
+        }
+        return sb.toString()
+    }
+
+    private fun ruleTables(): List<String> = listOf(
+        BASE_RULES_PART_1,
+        BASE_RULES_PART_2,
+        BASE_RULES_PART_3,
+        BASE_RULES_PART_4,
+        EXTENDED_RULES,
     )
 
-    private fun koreanRulesPart2(): List<Rule> = listOf(
-        suffixInflection("ㅇㅏㄴㅣㄹㅏㅇㅑ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅏㅇㅑ", "다", emptySet(), setOf("ida")),
-        suffixInflection("ㄹㅏㅇㅑ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅏㄴㅣㄹㅏㅇㅑㅁㅏㄴ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅏㅇㅑㅁㅏㄴ", "다", emptySet(), setOf("ida")),
-        suffixInflection("ㄹㅏㅇㅑㅁㅏㄴ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄹㅏㅇㅗ", "ㄷㅏ", emptySet(), setOf("v", "ida")),
-        suffixInflection("ㄹㅏㅇㅗ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅏㅇㅗ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅜㄹㅏㅇㅗ", "ㅂㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅏㅇㅗ", "ㅅㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅡㄹㅏㅇㅗ", "ㄷㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅏㄴㅣㄹㅏㅇㅗ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅏㅇㅗ", "", emptySet(), setOf("eusi", "do")),
-        suffixInflection("ㄹㅏㅈㅣ", "ㄷㅏ", emptySet(), setOf("v", "ida")),
-        suffixInflection("ㄹㅏㅈㅣ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅏㅈㅣ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅜㄹㅏㅈㅣ", "ㅂㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅏㅈㅣ", "ㅅㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅡㄹㅏㅈㅣ", "ㄷㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅏㄴㅣㄹㅏㅈㅣ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅏㅈㅣ", "", emptySet(), setOf("eusi", "do")),
-        suffixInflection("ㄹㅏㄱ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅏㄱ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅏㄱ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㅏㄱ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅏㄱ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅏㄱ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㅏㄱ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅏㄴ", "ㄷㅏ", emptySet(), setOf("v", "ida")),
-        suffixInflection("ㄹㅏㄴ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅏㄴ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅜㄹㅏㄴ", "ㅂㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅏㄴ", "ㅅㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅡㄹㅏㄴ", "ㄷㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅏㄴㅣㄹㅏㄴ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅏㄴ", "", emptySet(), setOf("eusi", "do")),
-        suffixInflection("ㄹㅏㄴㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "ida")),
-        suffixInflection("ㄹㅏㄴㄷㅏ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅏㄴㄷㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅜㄹㅏㄴㄷㅏ", "ㅂㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅏㄴㄷㅏ", "ㅅㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅡㄹㅏㄴㄷㅏ", "ㄷㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅏㄴㅣㄹㅏㄴㄷㅏ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅏㄴㄷㅏ", "", emptySet(), setOf("eusi", "do")),
-        suffixInflection("ㄹㅏㅁ", "ㄷㅏ", emptySet(), setOf("v", "ida")),
-        suffixInflection("ㄹㅏㅁ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅏㅁ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅜㄹㅏㅁ", "ㅂㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅏㅁ", "ㅅㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅡㄹㅏ", "ㄷㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅏㄴㅣㄹㅏㅁ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅏㅁ", "", emptySet(), setOf("eusi", "do")),
-        suffixInflection("ㄹㅏㅂㄴㅣㄲㅏ", "ㄷㅏ", emptySet(), setOf("v", "ida")),
-        suffixInflection("ㄹㅏㅂㄴㅣㄲㅏ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅏㅂㄴㅣㄲㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅜㄹㅏㅂㄴㅣㄲㅏ", "ㅂㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅏㅂㄴㅣㄲㅏ", "ㅅㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅡㄹㅏㅂㄴㅣㄲㅏ", "ㄷㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅏㄴㅣㄹㅏㅂㄴㅣㄲㅏ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅏㅂㄴㅣㄲㅏ", "", emptySet(), setOf("eusi", "do")),
-        suffixInflection("ㄹㅏㅂㄴㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "ida")),
-        suffixInflection("ㄹㅏㅂㄴㅣㄷㅏ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅏㅂㄴㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅜㄹㅏㅂㄴㅣㄷㅏ", "ㅂㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅏㅂㄴㅣㄷㅏ", "ㅅㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅡㄹㅏㅂㄴㅣㄷㅏ", "ㄷㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅏㄴㅣㄹㅏㅂㄴㅣㄷㅏ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅏㅂㄴㅣㄷㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅏㄴㅣㄹㅏㅂㅅㅣㄱㅗ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅏㅂㅅㅣㄱㅗ", "다", emptySet(), setOf("ida")),
-        suffixInflection("ㄹㅏㅂㅅㅣㄱㅗ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄹㅐ", "ㄷㅏ", emptySet(), setOf("v", "ida")),
-        suffixInflection("ㄹㅐ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅐ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅜㄹㅐ", "ㅂㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅐ", "ㅅㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅡㄹㅐ", "ㄷㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅏㄴㅣㄹㅐ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅐ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄹㅐㅇㅛ", "ㄷㅏ", emptySet(), setOf("v", "ida")),
-        suffixInflection("ㄹㅐㅇㅛ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅐㅇㅛ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅜㄹㅐㅇㅛ", "ㅂㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅐㅇㅛ", "ㅅㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅡㄹㅐㅇㅛ", "ㄷㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅏㄴㅣㄹㅐㅇㅛ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅐㅇㅛ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄹㅑ", "ㄷㅏ", emptySet(), setOf("v", "ida")),
-        suffixInflection("ㄹㅑ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅑ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅜㄹㅑ", "ㅂㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅑ", "ㅅㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅡㄹㅑ", "ㄷㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅑ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄹㅓ", "ㄷㅏ", emptySet(), setOf("v", "ida")),
-        suffixInflection("ㄹㅓ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅓ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅜㄹㅓ", "ㅂㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅓ", "ㅅㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅡㄹㅓ", "ㄷㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅓ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅏㄴㅣㄹㅓㄴㅣ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅓㄴㅣ", "다", emptySet(), setOf("ida")),
-        suffixInflection("ㄹㅓㄴㅣ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅏㄴㅣㄹㅓㄴㅣㄹㅏ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅓㄴㅣㄹㅏ", "다", emptySet(), setOf("ida")),
-        suffixInflection("ㄹㅓㄴㅣㄹㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅏㄴㅣㄹㅓㄴㅣㅇㅣㄲㅏ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅓㄴㅣㅇㅣㄲㅏ", "다", emptySet(), setOf("ida")),
-        suffixInflection("ㄹㅓㄴㅣㅇㅣㄲㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅏㄴㅣㄹㅓㄴㅣㅇㅣㄷㅏ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅓㄴㅣㅇㅣㄷㅏ", "다", emptySet(), setOf("ida")),
-        suffixInflection("ㄹㅓㄴㅣㅇㅣㄷㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅏㄴㅣㄹㅓㄹㅏ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅓㄹㅏ", "다", emptySet(), setOf("ida")),
-        suffixInflection("ㄹㅓㄹㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅏㄴㅣㄹㅓㅇㅣㄲㅏ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅓㅇㅣㄲㅏ", "다", emptySet(), setOf("ida")),
-        suffixInflection("ㄹㅓㅇㅣㄲㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅏㄴㅣㄹㅓㅇㅣㄷㅏ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅓㅇㅣㄷㅏ", "다", emptySet(), setOf("ida")),
-        suffixInflection("ㄹㅓㅇㅣㄷㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅏㄴㅣㄹㅓㄴㄱㅏ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅓㄴㄱㅏ", "다", emptySet(), setOf("ida")),
-        suffixInflection("ㄹㅓㄴㄱㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅏㄴㅣㄹㅓㄴㄷㅡㄹ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅓㄴㄷㅡㄹ", "다", emptySet(), setOf("ida")),
-        suffixInflection("ㄹㅓㄴㄷㅡㄹ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄹㅕ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅕ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅕ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅜㄹㅕ", "ㅂㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅕ", "ㅅㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅡㄹㅕ", "ㄷㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅕ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㅕ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅕㄱㅓㄷㅡㄴ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅕㄱㅓㄷㅡㄴ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅕㄱㅓㄷㅡㄴ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅜㄹㅕㄱㅓㄷㅡㄴ", "ㅂㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅕㄱㅓㄷㅡㄴ", "ㅅㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅡㄹㅕㄱㅓㄷㅡㄴ", "ㄷㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅕㄱㅓㄷㅡㄴ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㅕㄱㅓㄷㅡㄴ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅕㄱㅗ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅕㄱㅗ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅕㄱㅗ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㅕㄱㅗ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅕㄱㅗ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅡㄹㅕㄱㅗ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅕㄱㅗ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㅕㄱㅗ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅕㄴㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㅕㄴㅏ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅕㄴㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㅕㄴㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅕㄴㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅕㄴㅏ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㅕㄴㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅕㄴㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㅕㄴㅏ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅕㄴㅣ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㅕㄴㅣ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅕㄴㅣ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㅕㄴㅣ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅕㄴㅣ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅕㄴㅣ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㅕㄴㅣ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅕㄴㅣ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㅕㄴㅣ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅕㄴㅣㅇㅘ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㅕㄴㅣㅇㅘ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅕㄴㅣㅇㅘ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㅕㄴㅣㅇㅘ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅕㄴㅣㅇㅘ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅕㄴㅣㅇㅘ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㅕㄴㅣㅇㅘ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅕㄴㅣㅇㅘ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㅕㄴㅣㅇㅘ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅕㄷㅡㄴ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅕㄷㅡㄴ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅕㄷㅡㄴ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅜㄹㅕㄷㅡㄴ", "ㅂㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅕㄷㅡㄴ", "ㅅㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅡㄹㅕㄷㅡㄴ", "ㄷㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅕㄷㅡㄴ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㅕㄷㅡㄴ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅕㅁㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅕㅁㅏ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅕㅁㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅜㄹㅕㅁㅏ", "ㅂㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅕㅁㅏ", "ㅅㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅡㄹㅕㅁㅏ", "ㄷㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅕㅁㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㅕㅁㅏ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅕㅁㅕㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㅕㅁㅕㄴ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅕㅁㅕㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㅕㅁㅕㄴ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅕㅁㅕㄴ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅕㅁㅕㄴ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㅕㅁㅕㄴ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅕㅁㅕㄴ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㅕㅁㅕㄴ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅕㅁㅜㄴㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅕㅁㅜㄴㅏ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅕㅁㅜㄴㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅜㄹㅕㅁㅜㄴㅏ", "ㅂㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅕㅁㅜㄴㅏ", "ㅅㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅡㄹㅕㅁㅜㄴㅏ", "ㄷㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅕㅁㅜㄴㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㅕㅁㅜㄴㅏ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅕㄴ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅕㄴ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅕㄴ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅜㄹㅕㄴ", "ㅂㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅕㄴ", "ㅅㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅡㄹㅕㄴ", "ㄷㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅕㄴ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㅕㄴ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅕㄴㅁㅏㄴㅡㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㅕㄴㅁㅏㄴㅡㄴ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅕㄴㅁㅏㄴㅡㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㅕㄴㅁㅏㄴㅡㄴ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅕㄴㅁㅏㄴㅡㄴ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅕㄴㅁㅏㄴㅡㄴ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㅕㄴㅁㅏㄴㅡㄴ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅕㄴㅁㅏㄴㅡㄴ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㅕㄴㅁㅏㄴㅡㄴ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅕㄴㅁㅏㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㅕㄴㅁㅏㄴ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅕㄴㅁㅏㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㅕㄴㅁㅏㄴ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅕㄴㅁㅏㄴ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅕㄴㅁㅏㄴ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㅕㄴㅁㅏㄴ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅕㄴㅁㅏㄴ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㅕㄴㅁㅏㄴ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅕㅁ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅕㅁ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅕㅁ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅜㄹㅕㅁ", "ㅂㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅕㅁ", "ㅅㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅡㄹㅕㅁ", "ㄷㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅕㅁ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㅕㅁ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅕㅂㄴㅣㄲㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅕㅂㄴㅣㄲㅏ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅕㅂㄴㅣㄲㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅜㄹㅕㅂㄴㅣㄲㅏ", "ㅂㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅕㅂㄴㅣㄲㅏ", "ㅅㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅡㄹㅕㅂㄴㅣㄲㅏ", "ㄷㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅕㅂㄴㅣㄲㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㅕㅂㄴㅣㄲㅏ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅕㅂㄴㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅕㅂㄴㅣㄷㅏ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅕㅂㄴㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅜㄹㅕㅂㄴㅣㄷㅏ", "ㅂㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅕㅂㄴㅣㄷㅏ", "ㅅㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅡㄹㅕㅂㄴㅣㄷㅏ", "ㄷㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅕㅂㄴㅣㄷㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㅕㅂㄴㅣㄷㅏ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅕㅅㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㅕㅅㄷㅏ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅕㅅㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㅕㅅㄷㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅕㅅㄷㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅕㅅㄷㅏ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㅕㅅㄷㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅕㅅㄷㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㅕㅅㄷㅏ", "", emptySet(), setOf("p")),
-        suffixInflection("ㅇㅏㄴㅣㄹㅗㄱㅗ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅗㄱㅗ", "다", emptySet(), setOf("ida")),
-        suffixInflection("ㄹㅗㄱㅗ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅏㄴㅣㄹㅗㄱㅗㄴㅏ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅗㄱㅗㄴㅏ", "다", emptySet(), setOf("ida")),
-        suffixInflection("ㄹㅗㄱㅗㄴㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅏㄴㅣㄹㅗㄱㅜㄴㅏ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅗㄱㅜㄴㅏ", "다", emptySet(), setOf("ida")),
-        suffixInflection("ㄹㅗㄱㅜㄴㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅏㄴㅣㄹㅗㄱㅜㄹㅕ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅗㄱㅜㄹㅕ", "다", emptySet(), setOf("ida")),
-        suffixInflection("ㄹㅗㄱㅜㄹㅕ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅏㄴㅣㄹㅗㄱㅜㄹㅛ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅗㄱㅜㄹㅛ", "다", emptySet(), setOf("ida")),
-        suffixInflection("ㄹㅗㄱㅜㄹㅛ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅏㄴㅣㄹㅗㄱㅜㅁㅏㄴ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅗㄱㅜㅁㅏㄴ", "다", emptySet(), setOf("ida")),
-        suffixInflection("ㄹㅗㄱㅜㅁㅏㄴ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅏㄴㅣㄹㅗㄱㅜㅁㅓㄴ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅗㄱㅜㅁㅓㄴ", "다", emptySet(), setOf("ida")),
-        suffixInflection("ㄹㅗㄱㅜㅁㅓㄴ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅏㄴㅣㄹㅗㄱㅜㅁㅕㄴ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅗㄱㅜㅁㅕㄴ", "다", emptySet(), setOf("ida")),
-        suffixInflection("ㄹㅗㄱㅜㅁㅕㄴ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅏㄴㅣㄹㅗㄱㅜㄴ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅗㄱㅜㄴ", "다", emptySet(), setOf("ida")),
-        suffixInflection("ㄹㅗㄱㅜㄴ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅏㄴㅣㄹㅗㄷㅏ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅗㄷㅏ", "다", emptySet(), setOf("ida")),
-        suffixInflection("ㄹㅗㄷㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅏㄴㅣㄹㅗㄷㅚ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅗㄷㅚ", "다", emptySet(), setOf("ida")),
-        suffixInflection("ㄹㅗㄷㅚ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅏㄴㅣㄹㅗㄹㅏ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅗㄹㅏ", "다", emptySet(), setOf("ida")),
-        suffixInflection("ㅇㅏㄴㅣㄹㅗㅅㅓㄴㅣ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅗㅅㅓㄴㅣ", "다", emptySet(), setOf("ida")),
-        suffixInflection("ㄹㅗㅅㅓㄴㅣ", "다", emptySet(), setOf("ida")),
-        suffixInflection("ㅇㅏㄴㅣㄹㅗㅅㅔ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅗㅅㅔ", "다", emptySet(), setOf("ida")),
-        suffixInflection("ㄹㅗㅅㅔ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄹㅣ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㅣ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅣ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㅣ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅣ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅣ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㅣ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅣ", "", emptySet(), setOf("eusi", "euo")),
-        suffixInflection("ㅇㅡㄹㅣ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅣㄲㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㅣㄲㅏ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅣㄲㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㅣㄲㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅣㄲㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅣㄲㅏ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㅣㄲㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅣㄲㅏ", "", emptySet(), setOf("eusi", "euo")),
-        suffixInflection("ㅇㅡㄹㅣㄲㅏ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅣㄴㅣ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㅣㄴㅣ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅣㄴㅣ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㅣㄴㅣ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅣㄴㅣ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅣㄴㅣ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㅣㄴㅣ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅣㄴㅣ", "", emptySet(), setOf("eusi", "euo")),
-        suffixInflection("ㅇㅡㄹㅣㄴㅣ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅣㄴㅣㄹㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㅣㄴㅣㄹㅏ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅣㄴㅣㄹㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㅣㄴㅣㄹㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅣㄴㅣㄹㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅣㄴㅣㄹㅏ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㅣㄴㅣㄹㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅣㄴㅣㄹㅏ", "", emptySet(), setOf("eusi", "euo")),
-        suffixInflection("ㅇㅡㄹㅣㄴㅣㄹㅏ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㅣㄷㅏ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㅣㄷㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅣㄷㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅣㄷㅏ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㅣㄷㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅣㄷㅏ", "", emptySet(), setOf("eusi", "euo")),
-        suffixInflection("ㅇㅡㄹㅣㄷㅏ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅣㄹㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㅣㄹㅏ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅣㄹㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㅣㄹㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅣㄹㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅣㄹㅏ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㅣㄹㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅣㄹㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㅣㄹㅏ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅣㄹㅗㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㅣㄹㅗㄷㅏ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅣㄹㅗㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㅣㄹㅗㄷㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅣㄹㅗㄷㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅣㄹㅗㄷㅏ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㅣㄹㅗㄷㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅣㄹㅗㄷㅏ", "", emptySet(), setOf("eusi", "euo")),
-        suffixInflection("ㅇㅡㄹㅣㄹㅗㄷㅏ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅣㅁㅏㄴㅊㅣ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㅣㅁㅏㄴㅊㅣ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅣㅁㅏㄴㅊㅣ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㅣㅁㅏㄴㅊㅣ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅣㅁㅏㄴㅊㅣ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅣㅁㅏㄴㅊㅣ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㅣㅁㅏㄴㅊㅣ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅣㅁㅏㄴㅊㅣ", "", emptySet(), setOf("eusi", "euo")),
-        suffixInflection("ㅇㅡㄹㅣㅁㅏㄴㅊㅣ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅣㅁㅏㄴㅋㅡㅁ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㅣㅁㅏㄴㅋㅡㅁ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅣㅁㅏㄴㅋㅡㅁ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㅣㅁㅏㄴㅋㅡㅁ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅣㅁㅏㄴㅋㅡㅁ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅣㅁㅏㄴㅋㅡㅁ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㅣㅁㅏㄴㅋㅡㅁ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅣㅁㅏㄴㅋㅡㅁ", "", emptySet(), setOf("eusi", "euo")),
-        suffixInflection("ㅇㅡㄹㅣㅁㅏㄴㅋㅡㅁ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅣㅇㅗ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㅣㅇㅗ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅣㅇㅗ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㅣㅇㅗ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅣㅇㅗ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅣㅇㅗ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㅣㅇㅗ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅣㅇㅗ", "", emptySet(), setOf("eusi", "euo")),
-        suffixInflection("ㅇㅡㄹㅣㅇㅗ", "", emptySet(), setOf("p")),
-        suffixInflection("ㅁㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅁㅏ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㅁㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅜㅁㅏ", "ㅂㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㅁㅏ", "ㅅㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅡㅁㅏ", "ㄷㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅁㅐ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅁㅐ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㅁㅐ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㅁㅐ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㅁㅐ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅁㅐ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㅁㅐ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅁㅐ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㅁㅐ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅁㅕ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅁㅕ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㅁㅕ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㅁㅕ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㅁㅕ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅁㅕ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅁㅕ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㅁㅕ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅁㅕㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅁㅕㄴ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㅁㅕㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㅁㅕㄴ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㅁㅕㄴ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅁㅕㄴ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㅁㅕㄴ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅁㅕㄴ", "", emptySet(), setOf("eusi", "euo", "jao")),
-        suffixInflection("ㅇㅡㅁㅕㄴ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅁㅕㄴㅅㅓ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅁㅕㄴㅅㅓ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㅁㅕㄴㅅㅓ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㅁㅕㄴㅅㅓ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㅁㅕㄴㅅㅓ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅁㅕㄴㅅㅓ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㅁㅕㄴㅅㅓ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅁㅕㄴㅅㅓ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㅁㅕㄴㅅㅓ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅁㅡㄹㅗ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅁㅡㄹㅗ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㅁㅡㄹㅗ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㅁㅡㄹㅗ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㅁㅡㄹㅗ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅁㅡㄹㅗ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㅁㅡㄹㅗ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅁㅡㄹㅗ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㅁㅡㄹㅗ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅅㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅏ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㅅㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㅅㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㅅㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅏ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㅅㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅏㅇㅗ", "ㄷㅏ", setOf("sao"), setOf("v", "adj")),
-        suffixInflection("ㅅㅏㅇㅗ", "", setOf("sao"), setOf("p", "f")),
-        suffixInflection("ㅅㅏㅇㅗㄴㅣㄲㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅏㅇㅗㄴㅣㄲㅏ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅅㅏㅇㅗㄹㅣㄲㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅏㅇㅗㄹㅣㄲㅏ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅅㅏㅇㅗㄹㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅏㅇㅗㄹㅣㄷㅏ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅅㅏㅇㅗㄹㅣㅇㅣㄲㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅏㅇㅗㄹㅣㅇㅣㄲㅏ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅅㅏㅇㅗㄹㅣㅇㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅏㅇㅗㄹㅣㅇㅣㄷㅏ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅅㅏㅇㅗㅇㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅏㅇㅗㅇㅣㄷㅏ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅅㅏㅇㅗㅂ", "ㄷㅏ", setOf("saob"), setOf("v", "adj")),
-        suffixInflection("ㅅㅏㅇㅗㅂ", "", setOf("saob"), setOf("p", "f")),
-        suffixInflection("ㅅㅏㅇㅗㅂㄴㅣㄲㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅏㅇㅗㅂㄴㅣㄲㅏ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅅㅏㅇㅗㅂㄴㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅏㅇㅗㅂㄴㅣㄷㅏ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅅㅏㅇㅗㅂㄷㅣㄲㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅏㅇㅗㅂㄷㅣㄲㅏ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅅㅏㅇㅗㅂㄷㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅏㅇㅗㅂㄷㅣㄷㅏ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅅㅏㅇㅘ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅏㅇㅘ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅅㅏㅇㅚㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅏㅇㅚㄷㅏ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅅㅏㅇㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅏㅇㅣㄷㅏ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㅅㅏㅇㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㅅㅏㅇㅣㄷㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㅅㅏㅇㅣㄷㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅏㅇㅣㄷㅏ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㅅㅏㅇㅣㄷㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅏㅂ", "ㄷㅏ", setOf("sab"), setOf("v", "adj")),
-        suffixInflection("ㅅㅏㅂ", "", setOf("sab"), setOf("p", "f")),
-        suffixInflection("ㅅㅔ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㅅㅔ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅜㅅㅔ", "ㅂㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㅅㅔ", "ㅅㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅅㅔ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅡㅅㅔ", "ㄷㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅅㅔㄴㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅅㅔㅇㅛ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅇㅡㅅㅔㅇㅛ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㅅㅔㅇㅛ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㅅㅔㅇㅛ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅔㅇㅛ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅅㅔㅇㅛ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅡㅅㅔㅇㅛ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅕㅇㅛ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅇㅡㅅㅕㅇㅛ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㅅㅕㅇㅛ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㅅㅕㅇㅛ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅕㅇㅛ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅅㅕㅇㅛ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅡㅅㅕㅇㅛ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅗ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅗ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅅㅗㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅗㄷㅏ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅅㅗㅅㅓ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㅅㅗㅅㅓ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㅅㅗㅅㅓ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㅅㅗㅅㅓ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅗㅅㅓ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅅㅗㅅㅓ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅡㅅㅗㅅㅓ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅗㅇㅣㄲㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅅㅗㅇㅣㄲㅏ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅅㅗㅇㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅗㅇㅣㄷㅏ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅅㅚㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅚㄷㅏ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅂㄴㅔ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅂㄴㅔ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅡㅂㄴㅔ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅡㅂㄴㅔ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅂㄴㅔ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅂㄴㅢㄴㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅂㄴㅢㄴㄷㅏ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅡㅂㄴㅢㄴㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅡㅂㄴㅢㄴㄷㅏ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅂㄴㅢㄴㄷㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅂㄴㅣㄲㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅂㄴㅣㄲㅏ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅡㅂㄴㅣㄲㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅡㅂㄴㅣㄲㅏ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅂㄴㅣㄲㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅂㄴㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅂㄴㅣㄷㅏ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅡㅂㄴㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅡㅂㄴㅣㄷㅏ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅂㄴㅣㄷㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅂㄷㅣㄲㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅂㄷㅣㄲㅏ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅡㅂㄷㅣㄲㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅡㅂㄷㅣㄲㅏ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅂㄷㅣㄲㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅂㄷㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅂㄷㅣㄷㅏ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅡㅂㄷㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅡㅂㄷㅣㄷㅏ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅂㄷㅣㄷㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅂㄷㅣㄴㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅂㄷㅣㄴㄷㅏ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅡㅂㄷㅣㄴㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅡㅂㄷㅣㄴㄷㅏ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅂㄷㅣㄴㄷㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅂㅈㅛ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅂㅈㅛ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅡㅂㅈㅛ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅡㅂㅈㅛ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅂㅈㅛ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅂㅈㅣㅇㅛ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅂㅈㅣㅇㅛ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅡㅂㅈㅣㅇㅛ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅡㅂㅈㅣㅇㅛ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅂㅈㅣㅇㅛ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅅㅣ", "ㄷㅏ", setOf("eusi"), setOf("v", "adj", "ida")),
-        suffixInflection("ㅇㅡㅅㅣ", "ㄷㅏ", setOf("eusi"), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㅅㅣ", "ㅂㄷㅏ", setOf("eusi"), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㅅㅣ", "ㅅㄷㅏ", setOf("eusi"), setOf("v", "adj")),
-        suffixInflection("ㅅㅣ", "ㅎㄷㅏ", setOf("eusi"), setOf("adj")),
-        suffixInflection("ㅅㅣ", "ㄹㄷㅏ", setOf("eusi"), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅡㅅㅣ", "ㄷㄷㅏ", setOf("eusi"), setOf("v", "adj")),
-        suffixInflection("ㅅㅣ", "", setOf("eusi"), setOf("saob", "euob", "jaob")),
-        suffixInflection("ㅅㅣㅇㅏㅂ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅅㅣㅇㅏㅂ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㅅㅣㅇㅏㅂ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅜㅅㅣㅇㅏㅂ", "ㅂㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㅅㅣㅇㅏㅂ", "ㅅㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅡㅅㅣㅇㅏㅂ", "ㄷㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅅㅣㅇㅓㅇㅛ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅇㅡㅅㅣㅇㅓㅇㅛ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㅅㅣㅇㅓㅇㅛ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㅅㅣㅇㅓㅇㅛ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅣㅇㅓㅇㅛ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅅㅣㅇㅓㅇㅛ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅡㅅㅣㅇㅓㅇㅛ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅣㅂㅅㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅅㅣㅂㅅㅏ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㅅㅣㅂㅅㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅜㅅㅣㅂㅅㅏ", "ㅂㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㅅㅣㅂㅅㅏ", "ㅅㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅡㅅㅣㅂㅅㅏ", "ㄷㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅅㅣㅂㅅㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅅㅣㅂㅅㅣㄷㅏ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㅅㅣㅂㅅㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅜㅅㅣㅂㅅㅣㄷㅏ", "ㅂㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㅅㅣㅂㅅㅣㄷㅏ", "ㅅㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅡㅅㅣㅂㅅㅣㄷㅏ", "ㄷㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅅㅣㅂㅅㅣㅇㅗ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅅㅣㅂㅅㅣㅇㅗ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㅅㅣㅂㅅㅣㅇㅗ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅜㅅㅣㅂㅅㅣㅇㅗ", "ㅂㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㅅㅣㅂㅅㅣㅇㅗ", "ㅅㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅡㅅㅣㅂㅅㅣㅇㅗ", "ㄷㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅓ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅕ", "ㅣㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅕ", "ㅇㅣㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅎㅐ", "ㅎㅏㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅎㅏㅇㅕ", "ㅎㅏㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅘ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅝ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅓ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅐ", "ㅣㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅐ", "ㅏㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅐ", "ㅓㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅖ", "ㅕㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅒ", "ㅑㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅓ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅏ", "ㄹㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅓ", "ㄹㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅡㄹㅓ", "ㄹㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅏ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅏ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅓ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅏㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅏㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅓㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅕㄷㅏ", "ㅣㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅕㄷㅏ", "ㅇㅣㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅎㅐㄷㅏ", "ㅎㅏㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅎㅏㅇㅕㄷㅏ", "ㅎㅏㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅘㄷㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅝㄷㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅏㄷㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅓㄷㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅐㄷㅏ", "ㅣㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅐㄷㅏ", "ㅏㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅐㄷㅏ", "ㅓㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅖㄷㅏ", "ㅕㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅒㄷㅏ", "ㅑㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅏㄷㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅓㄷㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅏㄷㅏ", "ㄹㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅓㄷㅏ", "ㄹㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅡㄹㅓㄷㅏ", "ㄹㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅏㄷㅏ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓㄷㅏ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅏㄷㅏ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓㄷㅏ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅓㄷㅏ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅏㄷㅏㄱㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓㄷㅏㄱㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅏㄷㅏㄱㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅓㄷㅏㄱㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄷㅏㄱㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅏㄷㅏㄱㅏ", "ㅏㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓㄷㅏㄱㅏ", "ㅓㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅕㄷㅏㄱㅏ", "ㅣㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅕㄷㅏㄱㅏ", "ㅇㅣㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅎㅐㄷㅏㄱㅏ", "ㅎㅏㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅎㅏㅇㅕㄷㅏㄱㅏ", "ㅎㅏㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅘㄷㅏㄱㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅝㄷㅏㄱㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅏㄷㅏㄱㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅓㄷㅏㄱㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅐㄷㅏㄱㅏ", "ㅣㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅐㄷㅏㄱㅏ", "ㅏㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅐㄷㅏㄱㅏ", "ㅓㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅖㄷㅏㄱㅏ", "ㅕㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅒㄷㅏㄱㅏ", "ㅑㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅏㄷㅏㄱㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅓㄷㅏㄱㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅏㄷㅏㄱㅏ", "ㄹㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅓㄷㅏㄱㅏ", "ㄹㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅡㄹㅓㄷㅏㄱㅏ", "ㄹㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅏㄷㅏㄱㅏ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓㄷㅏㄱㅏ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅏㄷㅏㄱㅏ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓㄷㅏㄱㅏ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅓㄷㅏㄱㅏ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅏㄷㅗ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓㄷㅗ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅏㄷㅗ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅓㄷㅗ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅏㄷㅗ", "ㅏㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓㄷㅗ", "ㅓㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄷㅗ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅕㄷㅗ", "ㅣㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅕㄷㅗ", "ㅇㅣㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅎㅐㄷㅗ", "ㅎㅏㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅎㅏㅇㅕㄷㅗ", "ㅎㅏㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅘㄷㅗ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅝㄷㅗ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅏㄷㅗ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅓㄷㅗ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅐㄷㅗ", "ㅣㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅐㄷㅗ", "ㅏㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅐㄷㅗ", "ㅓㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅖㄷㅗ", "ㅕㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅒㄷㅗ", "ㅑㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅏㄷㅗ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅓㄷㅗ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅏㄷㅗ", "ㄹㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅓㄷㅗ", "ㄹㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅡㄹㅓㄷㅗ", "ㄹㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅏㄷㅗ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓㄷㅗ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅏㄷㅗ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓㄷㅗ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅓㄷㅗ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅏㄹㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓㄹㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅏㄹㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅓㄹㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅏㄹㅏ", "ㅏㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓㄹㅏ", "ㅓㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅕㄹㅏ", "ㅣㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅕㄹㅏ", "ㅇㅣㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅎㅐㄹㅏ", "ㅎㅏㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅎㅏㅇㅕㄹㅏ", "ㅎㅏㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅘㄹㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅝㄹㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅏㄹㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅓㄹㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅐㄹㅏ", "ㅣㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅐㄹㅏ", "ㅏㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅐㄹㅏ", "ㅓㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅖㄹㅏ", "ㅕㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅒㄹㅏ", "ㅑㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅏㄹㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅓㄹㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅏㄹㅏ", "ㄹㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅓㄹㅏ", "ㄹㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅡㄹㅓㄹㅏ", "ㄹㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅏㄹㅏ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓㄹㅏ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅏㄹㅏ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓㄹㅏ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅓㄹㅏ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅏㅅㅓ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓㅅㅓ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅏㅅㅓ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅓㅅㅓ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅏㅅㅓ", "ㅏㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓㅅㅓ", "ㅓㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅓ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅕㅅㅓ", "ㅣㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅕㅅㅓ", "ㅇㅣㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅎㅐㅅㅓ", "ㅎㅏㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅎㅏㅇㅕㅅㅓ", "ㅎㅏㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅘㅅㅓ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅝㅅㅓ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅏㅅㅓ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅓㅅㅓ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅐㅅㅓ", "ㅣㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅐㅅㅓ", "ㅏㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅐㅅㅓ", "ㅓㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅖㅅㅓ", "ㅕㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅒㅅㅓ", "ㅑㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅏㅅㅓ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅓㅅㅓ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅏㅅㅓ", "ㄹㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅓㅅㅓ", "ㄹㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅡㄹㅓㅅㅓ", "ㄹㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅏㅅㅓ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓㅅㅓ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅏㅅㅓ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓㅅㅓ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅓㅅㅓ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅏㅇㅑ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓㅇㅑ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅏㅇㅑ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅓㅇㅑ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅏㅇㅑ", "ㅏㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓㅇㅑ", "ㅓㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅑ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅕㅇㅑ", "ㅣㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅕㅇㅑ", "ㅇㅣㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅎㅐㅇㅑ", "ㅎㅏㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅎㅏㅇㅕㅇㅑ", "ㅎㅏㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅘㅇㅑ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅝㅇㅑ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅏㅇㅑ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅓㅇㅑ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅐㅇㅑ", "ㅣㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅐㅇㅑ", "ㅏㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅐㅇㅑ", "ㅓㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅖㅇㅑ", "ㅕㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅒㅇㅑ", "ㅑㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅏㅇㅑ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅓㅇㅑ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅏㅇㅑ", "ㄹㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅓㅇㅑ", "ㄹㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅡㄹㅓㅇㅑ", "ㄹㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅏㅇㅑ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓㅇㅑ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅏㅇㅑ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓㅇㅑ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅓㅇㅑ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅏㅇㅑㄱㅔㅆ", "ㄷㅏ", setOf("f"), setOf("v", "adj")),
-        suffixInflection("ㅓㅇㅑㄱㅔㅆ", "ㄷㅏ", setOf("f"), setOf("v", "adj")),
-        suffixInflection("ㅇㅏㅇㅑㄱㅔㅆ", "ㄷㅏ", setOf("f"), setOf("v", "adj")),
-        suffixInflection("ㅇㅓㅇㅑㄱㅔㅆ", "ㄷㅏ", setOf("f"), setOf("v", "adj", "ida")),
-        suffixInflection("ㅏㅇㅑㄱㅔㅆ", "ㅏㄷㅏ", setOf("f"), setOf("v", "adj")),
-        suffixInflection("ㅓㅇㅑㄱㅔㅆ", "ㅓㄷㅏ", setOf("f"), setOf("v", "adj")),
-        suffixInflection("ㅇㅑㄱㅔㅆ", "ㄷㅏ", setOf("f"), setOf("v", "adj")),
-        suffixInflection("ㅕㅇㅑㄱㅔㅆ", "ㅣㄷㅏ", setOf("f"), setOf("v", "adj")),
-        suffixInflection("ㅇㅕㅇㅑㄱㅔㅆ", "ㅇㅣㄷㅏ", setOf("f"), setOf("v", "adj", "ida")),
-        suffixInflection("ㅎㅐㅇㅑㄱㅔㅆ", "ㅎㅏㄷㅏ", setOf("f"), setOf("v", "adj")),
-        suffixInflection("ㅎㅏㅇㅕㅇㅑㄱㅔㅆ", "ㅎㅏㄷㅏ", setOf("f"), setOf("v", "adj")),
-        suffixInflection("ㅇㅘㅇㅑㄱㅔㅆ", "ㅂㄷㅏ", setOf("f"), setOf("v", "adj")),
-        suffixInflection("ㅇㅝㅇㅑㄱㅔㅆ", "ㅂㄷㅏ", setOf("f"), setOf("v", "adj")),
-        suffixInflection("ㅇㅏㅇㅑㄱㅔㅆ", "ㅅㄷㅏ", setOf("f"), setOf("v", "adj")),
-        suffixInflection("ㅇㅓㅇㅑㄱㅔㅆ", "ㅅㄷㅏ", setOf("f"), setOf("v", "adj")),
-        suffixInflection("ㅐㅇㅑㄱㅔㅆ", "ㅣㄷㅏ", setOf("f"), setOf("v", "adj")),
-        suffixInflection("ㅐㅇㅑㄱㅔㅆ", "ㅏㅎㄷㅏ", setOf("f"), setOf("adj")),
-        suffixInflection("ㅐㅇㅑㄱㅔㅆ", "ㅓㅎㄷㅏ", setOf("f"), setOf("adj")),
-        suffixInflection("ㅖㅇㅑㄱㅔㅆ", "ㅕㅎㄷㅏ", setOf("f"), setOf("adj")),
-        suffixInflection("ㅒㅇㅑㄱㅔㅆ", "ㅑㅎㄷㅏ", setOf("f"), setOf("adj")),
-        suffixInflection("ㄹㅇㅏㅇㅑㄱㅔㅆ", "ㄷㄷㅏ", setOf("f"), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅓㅇㅑㄱㅔㅆ", "ㄷㄷㅏ", setOf("f"), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅏㅇㅑㄱㅔㅆ", "ㄹㅡㄷㅏ", setOf("f"), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅓㅇㅑㄱㅔㅆ", "ㄹㅡㄷㅏ", setOf("f"), setOf("v", "adj")),
-        suffixInflection("ㄹㅡㄹㅓㅇㅑㄱㅔㅆ", "ㄹㅡㄷㅏ", setOf("f"), setOf("v", "adj")),
-        suffixInflection("ㅏㅇㅑㄱㅔㅆ", "ㅡㄷㅏ", setOf("f"), setOf("v", "adj")),
-        suffixInflection("ㅓㅇㅑㄱㅔㅆ", "ㅡㄷㅏ", setOf("f"), setOf("v", "adj")),
-        suffixInflection("ㅏㅇㅑㄱㅔㅆ", "ㅡㄷㅏ", setOf("f"), setOf("v", "adj")),
-        suffixInflection("ㅓㅇㅑㄱㅔㅆ", "ㅡㄷㅏ", setOf("f"), setOf("v", "adj")),
-        suffixInflection("ㅏㅇㅑㅁㅏㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓㅇㅑㅁㅏㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅏㅇㅑㅁㅏㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅓㅇㅑㅁㅏㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅏㅇㅑㅁㅏㄴ", "ㅏㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓㅇㅑㅁㅏㄴ", "ㅓㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅑㅁㅏㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅕㅇㅑㅁㅏㄴ", "ㅣㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅕㅇㅑㅁㅏㄴ", "ㅇㅣㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅎㅐㅇㅑㅁㅏㄴ", "ㅎㅏㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅎㅏㅇㅕㅇㅑㅁㅏㄴ", "ㅎㅏㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅘㅇㅑㅁㅏㄴ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅝㅇㅑㅁㅏㄴ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅏㅇㅑㅁㅏㄴ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅓㅇㅑㅁㅏㄴ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅐㅇㅑㅁㅏㄴ", "ㅣㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅐㅇㅑㅁㅏㄴ", "ㅏㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅐㅇㅑㅁㅏㄴ", "ㅓㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅖㅇㅑㅁㅏㄴ", "ㅕㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅒㅇㅑㅁㅏㄴ", "ㅑㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅏㅇㅑㅁㅏㄴ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅓㅇㅑㅁㅏㄴ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅏㅇㅑㅁㅏㄴ", "ㄹㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅓㅇㅑㅁㅏㄴ", "ㄹㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅡㄹㅓㅇㅑㅁㅏㄴ", "ㄹㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅏㅇㅑㅁㅏㄴ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓㅇㅑㅁㅏㄴ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅏㅇㅑㅁㅏㄴ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓㅇㅑㅁㅏㄴ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅓㅇㅑㅁㅏㄴ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅏㅇㅑㅈㅣ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓㅇㅑㅈㅣ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅏㅇㅑㅈㅣ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅓㅇㅑㅈㅣ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅏㅇㅑㅈㅣ", "ㅏㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓㅇㅑㅈㅣ", "ㅓㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅑㅈㅣ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-    )
+    // Rule row format: type|inflected|deinflected|conditionsIn|conditionsOut|minLen|ends|notEnds
+    // Upstream `bee-san/hoshidicts` base rules (3007 rules, deduplicated and Jamo-normalized),
+    // split to stay comfortably under JVM's 65KB UTF-8 constant limit.
+    private const val BASE_RULES_PART_1 = """
+# 어간
+s|ㅃ|ㅃㄷㅏ||v,adj
+s|ㅈ|ㅈㄷㅏ||v,adj
+s|ㅉ|ㅉㄷㅏ||v,adj
+s|ㄸ|ㄸㄷㅏ||v,adj
+s|ㄲ|ㄲㄷㅏ||v,adj
+s|ㅆ|ㅆㄷㅏ||v,adj
+s|ㅇ|ㅇㄷㅏ||v,adj
+s|ㅎ|ㅎㄷㅏ||v,adj
+s|ㅋ|ㅋㄷㅏ||v,adj
+s|ㅊ|ㅊㄷㅏ||v,adj
+s|ㅍ|ㅍㄷㅏ||v,adj
+s|ㅛ|ㅛㄷㅏ||v,adj
+s|ㅕ|ㅕㄷㅏ||v,adj
+s|ㅑ|ㅑㄷㅏ||v,adj
+s|ㅐ|ㅐㄷㅏ||v,adj
+s|ㅒ|ㅒㄷㅏ||v,adj
+s|ㅔ|ㅔㄷㅏ||v,adj
+s|ㅓ|ㅓㄷㅏ||v,adj
+s|ㅏ|ㅏㄷㅏ||v,adj
+s|ㅠ|ㅠㄷㅏ||v,adj
+s|ㅡ|ㅡㄷㅏ||v,adj
+# -거나
+s|ㄱㅓㄴㅏ|||p,f,euob,eusi
+s|ㄱㅓㄴㅏ|ㄷㅏ||v,adj,ida,-었,-시|2
+# -거늘
+s|ㄱㅓㄴㅡㄹ|||p,f,euob,eusi
+# -거니
+s|ㄱㅓㄴㅣ|ㄷㅏ||v,adj,ida
+s|ㄱㅓㄴㅣ|||p,f,euob,eusi
+# -거니와
+s|ㄱㅓㄴㅣㅇㅗㅏ|ㄷㅏ||v,adj,ida
+s|ㄱㅓㄴㅣㅇㅗㅏ|||p,f,eusi
+# -거던
+s|ㄱㅓㄷㅓㄴ|||p,f,eusi
+# -거드면
+s|ㄱㅓㄷㅡㅁㅕㄴ|||p,f,eusi
+# -거든
+s|ㄱㅓㄷㅡㄴ|||p,f,eusi
+s|ㄱㅓㄷㅡㄴ|ㄷㅏ||v,adj,ida,-겠,-었,-시|2
+s|ㄱㅓㄷㅡㄴㅇㅛ|ㄷㅏ||v,adj,ida,-겠,-었,-시|2
+# -거들랑
+s|ㄱㅓㄷㅡㄹㄹㅏㅇ|||p,f,eusi
+# -건
+s|ㄱㅓㄴ|||p,f,euob,eusi
+# -건대
+s|ㄱㅓㄴㄷㅐ|||p,eusi,jaob
+# -건만
+s|ㄱㅓㄴㅁㅏㄴ|||p,f,eusi
+# -걸랑
+s|ㄱㅓㄹㄹㅏㅇ|||p,f,eusi
+# -것다
+s|ㄱㅓㅅㄷㅏ|||p,eusi
+# -것마는
+s|ㄱㅓㅅㅁㅏㄴㅡㄴ|||p,f,eusi
+# -게
+s|ㄱㅔ|||p,eusi
+s|ㄱㅔ|ㄷㅏ||v,adj,ida,-시|2
+# -게끔
+s|ㄱㅔㄲㅡㅁ|ㄷㅏ||v,adj
+s|ㄱㅔㄲㅡㅁ|||eusi
+# -게나
+s|ㄱㅔㄴㅏ|||eusi
+# -게시리
+s|ㄱㅔㅅㅣㄹㅣ|||eusi
+# -겠
+s|ㄱㅔㅆ|ㄷㅏ|f|v,adj,ida
+s|ㄱㅔㅆ||f|p,eusi
+s|ㄱㅔㅆㄷㅏ|ㄷㅏ|-겠|v,adj,-었,-시|2
+s|ㄱㅔㅆ|ㄷㅏ|f|v,adj,-었,-시|2
+# -고는 하다
+s|ㄱㅗㄴㅡㄴ ㅎㅏㄷㅏ|ㄷㅏ|v|v
+s|ㄱㅗㄴㅡㄴ ㅎㅏㄷㅏ||v|eusi
+# -곤 하다
+s|ㄱㅗㄴ ㅎㅏㄷㅏ|ㄷㅏ|v|v
+s|ㄱㅗㄴ ㅎㅏㄷㅏ||v|eusi
+# -고는
+s|ㄱㅗㄴㅡㄴ|||eusi
+# -곤
+s|ㄱㅗㄴ|ㄷㅏ||v,adj
+s|ㄱㅗㄴ|||eusi
+# -고도
+s|ㄱㅗㄷㅗ|ㄷㅏ||v,adj,ida
+s|ㄱㅗㄷㅗ|||eusi
+# -고말고
+s|ㄱㅗㅁㅏㄹㄱㅗ|ㄷㅏ||v,adj,ida
+s|ㄱㅗㅁㅏㄹㄱㅗ|||p,eusi
+# -고서
+s|ㄱㅗㅅㅓ|||eusi
+s|ㅇㅏㄴㅣㄱㅗㅅㅓ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄱㅗㅅㅓ|ㄷㅏ||v,-시|2
+# -고야
+s|ㄱㅗㅇㅑ|||eusi
+# -고자
+s|ㄱㅗㅈㅏ|ㄷㅏ||v
+s|ㄱㅗㅈㅏ|||eusi
+s|ㅇㅣㅆㄱㅗㅈㅏ|ㅇㅣㅆㄷㅏ||
+s|ㅇㅓㅂㅅㄱㅗㅈㅏ|ㅇㅓㅂㅅㄷㅏ||
+# -고저
+s|ㄱㅗㅈㅓ|||eusi
+s|ㅇㅣㅆㄱㅗㅈㅓ|ㅇㅣㅆㄷㅏ||
+s|ㅇㅓㅂㅅㄱㅗㅈㅓ|ㅇㅓㅂㅅㄷㅏ||
+# -관데
+s|ㄱㅗㅏㄴㄷㅔ|||p,eusi
+# -구나
+s|ㄱㅜㄴㅏ|||p,f,eusi
+s|ㄱㅜㄴㅏ|ㄷㅏ||v,adj,ida,-겠,-었,-시|2
+# -구려
+s|ㄱㅜㄹㅕ|||p,f,eusi
+# -구료
+s|ㄱㅜㄹㅛ|||p,f,eusi
+# -구만
+s|ㄱㅜㅁㅏㄴ|||p,f,eusi
+# -구먼
+s|ㄱㅜㅁㅓㄴ|ㄷㅏ||v,adj,ida
+s|ㄱㅜㅁㅓㄴ|||p,f,eusi
+# -구면
+s|ㄱㅜㅁㅕㄴ|||p,f,eusi
+# -군
+s|ㄱㅜㄴ|||p,f,eusi
+s|ㄱㅜㄴ|ㄷㅏ||v,adj,ida,-겠,-었,-시|2
+s|ㄱㅜㄴㅇㅛ|ㄷㅏ||v,adj,ida,-겠,-었,-시|2
+# -기
+s|ㄱㅣ|||p,f,eusi
+s|ㄱㅣ|ㄷㅏ||v,adj,ida,-었,-시|2
+# -기로니
+s|ㄱㅣㄹㅗㄴㅣ|ㄷㅏ||v,adj,ida
+# -기로서
+s|ㄱㅣㄹㅗㅅㅓ|ㄷㅏ||v,adj,ida
+s|ㄱㅣㄹㅗㅅㅓ|||p
+# -기로서니
+s|ㄱㅣㄹㅗㅅㅓㄴㅣ|ㄷㅏ||v,adj,ida
+s|ㄱㅣㄹㅗㅅㅓㄴㅣ|||p
+# -기로선들
+s|ㄱㅣㄹㅗㅅㅓㄴㄷㅡㄹ|ㄷㅏ||v,adj,ida
+s|ㄱㅣㄹㅗㅅㅓㄴㄷㅡㄹ|||p
+# -기에
+s|ㄱㅣㅇㅔ|||p,f,eusi
+s|ㄱㅣㅇㅔ|ㄷㅏ||v,adj,ida,-었,-시|2
+s|ㄱㅣㄹㄹㅐ|ㄷㅏ||v,adj,ida,-었,-시|2
+# -길래
+s|ㄱㅣㄹㄹㅐ|||p,eusi
+# -(으)ㄹ
+s|ㄹ|||eusi
+s|ㅇㅡㄹ|||p
+s|ㄹ|ㄷㅏ||v,adj,ida,-었,-시||{vowel}
+s|ㅇㅡㄹ|ㄷㅏ||v,adj,ida,-었,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㄹ|ㄹㄷㅏ||v,adj,ida,-었,-시||{vowel}
+s|ㅇㅜㄹ|ㅂㄷㅏ||v,adj,ida,-었,-시|1
+s|ㄹㅇㅡㄹ|ㄷㄷㅏ||v,adj,ida,-었,-시
+s|ㅇㅡㄹ|ㅅㄷㅏ||v,adj,ida,-었,-시||{vowel}
+s|ㄹ|ㅎㄷㅏ||adj,ida,-었,-시||[ㅏㅓㅑㅕ]
+# -(으)ㄹ거나
+s|ㄹㄱㅓㄴㅏ|ㄷㅏ||v,adj,ida
+s|ㄹㄱㅓㄴㅏ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄹㄱㅓㄴㅏ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㄱㅓㄴㅏ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㄱㅓㄴㅏ|ㅅㄷㅏ||v,adj
+s|ㄹㄱㅓㄴㅏ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㄱㅓㄴㅏ|ㄷㄷㅏ||v,adj
+s|ㄹㄱㅓㄴㅏ|||eusi
+s|ㅇㅡㄹㄱㅓㄴㅏ|||p,f
+# -(으)ㄹ걸
+s|ㄹㄱㅓㄹ|||eusi
+s|ㅇㅡㄹㄱㅓㄹ|||p
+s|ㄹㄱㅓㄹ|ㄷㅏ||v,adj,ida,-었,-시||{vowel}
+s|ㅇㅡㄹㄱㅓㄹ|ㄷㅏ||v,adj,ida,-었,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㄹㄱㅓㄹ|ㄹㄷㅏ||v,adj,ida,-었,-시||{vowel}
+s|ㅇㅜㄹㄱㅓㄹ|ㅂㄷㅏ||v,adj,ida,-었,-시|1
+s|ㄹㅇㅡㄹㄱㅓㄹ|ㄷㄷㅏ||v,adj,ida,-었,-시
+s|ㅇㅡㄹㄱㅓㄹ|ㅅㄷㅏ||v,adj,ida,-었,-시||{vowel}
+s|ㄹㄱㅓㄹ|ㅎㄷㅏ||adj,ida,-었,-시||[ㅏㅓㅑㅕ]
+s|ㄹㄱㅓㄹㅇㅛ|ㄷㅏ||v,adj,ida,-었,-시||{vowel}
+s|ㅇㅡㄹㄱㅓㄹㅇㅛ|ㄷㅏ||v,adj,ida,-었,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㄹㄱㅓㄹㅇㅛ|ㄹㄷㅏ||v,adj,ida,-었,-시||{vowel}
+s|ㅇㅜㄹㄱㅓㄹㅇㅛ|ㅂㄷㅏ||v,adj,ida,-었,-시|1
+s|ㄹㅇㅡㄹㄱㅓㄹㅇㅛ|ㄷㄷㅏ||v,adj,ida,-었,-시
+s|ㅇㅡㄹㄱㅓㄹㅇㅛ|ㅅㄷㅏ||v,adj,ida,-었,-시||{vowel}
+s|ㄹㄱㅓㄹㅇㅛ|ㅎㄷㅏ||adj,ida,-었,-시||[ㅏㅓㅑㅕ]
+# -(으)ㄹ 거야
+s|ㄹ ㄱㅓㅇㅑ|ㄷㅏ||v,adj,ida
+s|ㄹ ㄱㅓㅇㅑ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄹ ㄱㅓㅇㅑ|ㄷㅏ||v,adj
+s|ㅇㅜㄹ ㄱㅓㅇㅑ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹ ㄱㅓㅇㅑ|ㅅㄷㅏ||v,adj
+s|ㄹ ㄱㅓㅇㅑ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹ ㄱㅓㅇㅑ|ㄷㄷㅏ||v,adj
+# -(으)ㄹ 거예요
+s|ㄹ ㄱㅓㅇㅖㅇㅛ|ㄷㅏ||v,adj,ida
+s|ㅇㅡㄹ ㄱㅓㅇㅖㅇㅛ|ㄷㅏ||v,adj
+s|ㅇㅜㄹ ㄱㅓㅇㅖㅇㅛ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹ ㄱㅓㅇㅖㅇㅛ|ㅅㄷㅏ||v,adj
+s|ㄹ ㄱㅓㅇㅖㅇㅛ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹ ㄱㅓㅇㅖㅇㅛ|ㄷㄷㅏ||v,adj
+# -(으)ㄹ 것이다
+s|ㄹ ㄱㅓㅅㅇㅣㄷㅏ|ㄷㅏ||v,adj,ida
+s|ㄹ ㄱㅓㅅㅇㅣㄷㅏ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄹ ㄱㅓㅅㅇㅣㄷㅏ|ㄷㅏ||v,adj
+s|ㅇㅜㄹ ㄱㅓㅅㅇㅣㄷㅏ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹ ㄱㅓㅅㅇㅣㄷㅏ|ㅅㄷㅏ||v,adj
+s|ㄹ ㄱㅓㅅㅇㅣㄷㅏ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹ ㄱㅓㅅㅇㅣㄷㅏ|ㄷㄷㅏ||v,adj
+# -(으)ㄹ 것입니다
+s|ㄹ ㄱㅓㅅㅇㅣㅂㄴㅣㄷㅏ|ㄷㅏ||v,adj,ida
+s|ㄹ ㄱㅓㅅㅇㅣㅂㄴㅣㄷㅏ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄹ ㄱㅓㅅㅇㅣㅂㄴㅣㄷㅏ|ㄷㅏ||v,adj
+s|ㅇㅜㄹ ㄱㅓㅅㅇㅣㅂㄴㅣㄷㅏ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹ ㄱㅓㅅㅇㅣㅂㄴㅣㄷㅏ|ㅅㄷㅏ||v,adj
+s|ㄹ ㄱㅓㅅㅇㅣㅂㄴㅣㄷㅏ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹ ㄱㅓㅅㅇㅣㅂㄴㅣㄷㅏ|ㄷㄷㅏ||v,adj
+# -(으)ㄹ 거다
+s|ㄹ ㄱㅓㄷㅏ|ㄷㅏ||v,adj,ida
+s|ㄹ ㄱㅓㄷㅏ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄹ ㄱㅓㄷㅏ|ㄷㅏ||v,adj
+s|ㅇㅜㄹ ㄱㅓㄷㅏ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹ ㄱㅓㄷㅏ|ㅅㄷㅏ||v,adj
+s|ㄹ ㄱㅓㄷㅏ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹ ㄱㅓㄷㅏ|ㄷㄷㅏ||v,adj
+# -(으)ㄹ 겁니다
+s|ㄹ ㄱㅓㅂㄴㅣㄷㅏ|ㄷㅏ||v,adj,ida
+s|ㄹ ㄱㅓㅂㄴㅣㄷㅏ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄹ ㄱㅓㅂㄴㅣㄷㅏ|ㄷㅏ||v,adj
+s|ㅇㅜㄹ ㄱㅓㅂㄴㅣㄷㅏ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹ ㄱㅓㅂㄴㅣㄷㅏ|ㅅㄷㅏ||v,adj
+s|ㄹ ㄱㅓㅂㄴㅣㄷㅏ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹ ㄱㅓㅂㄴㅣㄷㅏ|ㄷㄷㅏ||v,adj
+# -(으)ㄹ께
+s|ㄹㄲㅔ|ㄷㅏ||v,adj,ida
+s|ㄹㄲㅔ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄹㄲㅔ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㄲㅔ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㄲㅔ|ㅅㄷㅏ||v,adj
+s|ㄹㄲㅔ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㄲㅔ|ㄷㄷㅏ||v,adj
+# -(으)나
+s|ㅇㅡㄴㅏ|ㄷㅏ||v,adj
+s|ㅇㅜㄴㅏ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄴㅏ|ㅅㄷㅏ||v,adj
+s|ㄹㅇㅡㄴㅏ|ㄷㄷㅏ||v,adj
+s|ㅇㅡㄴㅏ|||p,f
+s|ㄴㅏ|||p,f,eusi,sao
+# -나니
+s|ㄴㅏㄴㅣ|||p,f,eusi,sab,euob
+# -(으)나마
+s|ㅇㅡㄴㅏㅁㅏ|ㄷㅏ||v,adj
+s|ㅇㅜㄴㅏㅁㅏ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄴㅏㅁㅏ|ㅅㄷㅏ||v,adj
+s|ㄴㅏㅁㅏ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄴㅏㅁㅏ|ㄷㄷㅏ||v,adj
+s|ㄴㅏㅁㅏ|||eusi
+s|ㅇㅡㄴㅏㅁㅏ|||p,f
+# -나이까
+s|ㄴㅏㅇㅣㄲㅏ|||p,f,eusi,saob,euob
+# -나이다
+s|ㄴㅏㅇㅣㄷㅏ|||p,f,eusi,saob,jaob,euob
+# -남
+s|ㄴㅏㅁ|||p,f,eusi
+# -(으)냐
+s|ㄴㅑ|||p,f,eusi
+s|ㅇㅡㄴㅑ|||p,f,eusi
+s|ㄴㅑ|ㄷㅏ||v,adj,ida,-겠,-었,-시|2
+s|ㄴㅑ|ㄹㄷㅏ||v,adj,ida,-겠,-었,-시||{vowel}
+s|ㅇㅡㄴㅑ|ㄷㅏ||v,adj,ida,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㅇㅜㄴㅑ|ㅂㄷㅏ||v,adj,ida,-시|1
+s|ㄹㅇㅡㄴㅑ|ㄷㄷㅏ||v,adj,ida,-시
+s|ㅇㅡㄴㅑ|ㅅㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㄴㅑ|ㅎㄷㅏ||adj,ida,-시||[ㅏㅓㅑㅕ]
+# -(으)냐고
+s|ㄴㅑㄱㅗ|||p,f,eusi
+s|ㅇㅡㄴㅑㄱㅗ|||p,f,eusi
+s|ㄴㅑㄱㅗ|ㄷㅏ||v,adj,ida,-겠,-었,-시|2
+s|ㄴㅑㄱㅗ|ㄹㄷㅏ||v,adj,ida,-겠,-었,-시||{vowel}
+s|ㄴㅑㄱㅗㅇㅛ|ㄷㅏ||v,adj,ida,-겠,-었,-시|2
+s|ㄴㅑㄱㅗㅇㅛ|ㄹㄷㅏ||v,adj,ida,-겠,-었,-시||{vowel}
+s|ㄴㅡㄴㅑㄱㅗ|ㄷㅏ||v,-겠,-었,-시|2
+s|ㄴㅡㄴㅑㄱㅗ|ㄹㄷㅏ||v,-겠,-었,-시||{vowel}
+s|ㅇㅣㅆㄴㅡㄴㅑㄱㅗ|ㅇㅣㅆㄷㅏ||v,adj,-겠,-었,-시
+s|ㅇㅓㅂㅅㄴㅡㄴㅑㄱㅗ|ㅇㅓㅂㅅㄷㅏ||v,adj,-겠,-었,-시
+s|ㄴㅒ|ㄷㅏ||v,adj,ida,-겠,-었,-시|2
+s|ㄴㅒ|ㄹㄷㅏ||v,adj,ida,-겠,-었,-시||{vowel}
+s|ㄴㅒㅇㅛ|ㄷㅏ||v,adj,ida,-겠,-었,-시|2
+s|ㄴㅒㅇㅛ|ㄹㄷㅏ||v,adj,ida,-겠,-었,-시||{vowel}
+s|ㅇㅡㄴㅑㄱㅗ|ㄷㅏ||v,adj,ida,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㅇㅜㄴㅑㄱㅗ|ㅂㄷㅏ||v,adj,ida,-시|1
+s|ㄹㅇㅡㄴㅑㄱㅗ|ㄷㄷㅏ||v,adj,ida,-시
+s|ㅇㅡㄴㅑㄱㅗ|ㅅㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㄴㅑㄱㅗ|ㅎㄷㅏ||adj,ida,-시||[ㅏㅓㅑㅕ]
+# -네
+s|ㄴㅔ|||p,f,eusi
+s|ㄴㅔ|ㄷㅏ||v,adj,ida,-겠,-었,-시|2
+s|ㄴㅔ|ㄹㄷㅏ||v,adj,ida,-겠,-었,-시||{vowel}
+s|ㄴㅔㅇㅛ|ㄷㅏ||v,adj,ida,-겠,-었,-시|2
+s|ㄴㅔㅇㅛ|ㄹㄷㅏ||v,adj,ida,-겠,-었,-시||{vowel}
+s|ㄴㅔ|ㅎㄷㅏ||adj||[ㅏㅓㅑㅕ]
+s|ㄴㅔㅇㅛ|ㅎㄷㅏ||adj||[ㅏㅓㅑㅕ]
+# -노니
+s|ㄴㅗㄴㅣ|||p,f,eusi,sab,euob
+# -노라
+s|ㄴㅗㄹㅏ|ㄷㅏ||v
+s|ㄴㅗㄹㅏ|||p,f
+# -노라고
+s|ㄴㅗㄹㅏㄱㅗ|ㄷㅏ||v
+# -노라니
+s|ㄴㅗㄹㅏㄴㅣ|ㄷㅏ||v,adj
+# -노라니까
+s|ㄴㅗㄹㅏㄴㅣㄲㅏ|ㄷㅏ||v,adj
+# -노라면
+s|ㄴㅗㄹㅏㅁㅕㄴ|||eusi
+s|ㅇㅣㅆㄴㅗㄹㅏㅁㅕㄴ|ㅇㅣㅆㄷㅏ||
+s|ㅇㅓㅂㅅㄴㅗㄹㅏㅁㅕㄴ|ㅇㅓㅂㅅㄷㅏ||
+# -(으)뇨
+s|ㅇㅡㄴㅛ|ㄷㅏ||v,adj
+s|ㅇㅜㄴㅛ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄴㅛ|ㅅㄷㅏ||v,adj
+s|ㄴㅛ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄴㅛ|ㄷㄷㅏ||v,adj
+s|ㄴㅛ|||eusi
+# -누
+s|ㄴㅜ|ㄷㅏ||v,adj
+s|ㄴㅜ|||p,f
+# -누나
+s|ㄴㅜㄴㅏ|||eusi
+# -누만
+s|ㄴㅜㅁㅏㄴ|||eusi
+# -누먼
+s|ㄴㅜㅁㅓㄴ|||eusi
+# -느냐
+s|ㄴㅡㄴㅑ|||p,f,eusi
+s|ㄴㅡㄴㅑ|ㄷㅏ||v,-겠,-었,-시|2
+s|ㄴㅡㄴㅑ|ㄹㄷㅏ||v,-겠,-었,-시||{vowel}
+s|ㅇㅣㅆㄴㅡㄴㅑ|ㅇㅣㅆㄷㅏ||v,adj,-겠,-었,-시
+s|ㅇㅓㅂㅅㄴㅡㄴㅑ|ㅇㅓㅂㅅㄷㅏ||v,adj,-겠,-었,-시
+# -느냐고
+s|ㄴㅡㄴㅑㄱㅗ|ㄷㅏ||v,adj
+s|ㄴㅡㄴㅑㄱㅗ|||p,f,eusi
+# -느뇨
+s|ㄴㅡㄴㅛ|||p,f,eusi
+# -느니
+s|ㄴㅡㄴㅣ|ㄷㅏ||v,adj
+s|ㄴㅡㄴㅣ|||p,f,eusi
+# -느니만
+s|ㄴㅡㄴㅣㅁㅏㄴ ㅁㅗㅅㅎㅏㄷㅏ|ㄷㅏ|v|v,adj
+# -느라
+s|ㄴㅡㄹㅏ|||eusi
+# -느라고
+s|ㄴㅡㄹㅏㄱㅗ|||eusi
+s|ㄴㅡㄹㅏㄱㅗ|ㄷㅏ||v,-시|2
+s|ㄴㅡㄹㅏㄱㅗ|ㄹㄷㅏ||v,-시||{vowel}
+s|ㄴㅡㄹㅏ|ㄷㅏ||v,-시|2
+s|ㄴㅡㄹㅏ|ㄹㄷㅏ||v,-시||{vowel}
+# -는
+s|ㄴㅡㄴ|||eusi,f
+s|ㅇㅓㅂㅅㄴㅡㄴ|ㅇㅓㅂㅅㄷㅏ||adj
+s|ㄴㅡㄴ|ㄷㅏ||v,-시|2
+s|ㄴㅡㄴ|ㄹㄷㅏ||v,-시||{vowel}
+s|ㅇㅣㅆㄴㅡㄴ|ㅇㅣㅆㄷㅏ||v,adj,-시
+s|ㅇㅓㅂㅅㄴㅡㄴ|ㅇㅓㅂㅅㄷㅏ||v,adj,-시
+# -(으)ㄴ
+s|ㄴ|||eusi,f
+s|ㄴ|ㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㅇㅡㄴ|ㄷㅏ||v,adj,ida,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㄴ|ㄹㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㅇㅜㄴ|ㅂㄷㅏ||v,adj,ida,-시|1
+s|ㄹㅇㅡㄴ|ㄷㄷㅏ||v,adj,ida,-시
+s|ㅇㅡㄴ|ㅅㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㄴ|ㅎㄷㅏ||adj,ida,-시||[ㅏㅓㅑㅕ]
+# -(으/느)ㄴ가
+s|ㄴㄱㅏ|ㄷㅏ||adj,ida
+s|ㄴㅡㄴㄱㅏ|ㄷㅏ||v
+s|ㅇㅡㄴㄱㅏ|ㄷㅏ||adj
+s|ㅇㅡㄴㄱㅏ|ㄹㄷㅏ||adj
+s|ㅇㅜㄴㄱㅏ|ㅂㄷㅏ||adj
+s|ㅇㅡㄴㄱㅏ|ㅅㄷㅏ||adj
+s|ㄴㄱㅏ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄴㄱㅏ|ㄷㄷㅏ||adj
+s|ㄴㄱㅏ|||eusi
+s|ㄴㅡㄴㄱㅏ|||p,f,eusi
+s|ㅇㅓㅂㅅㄴㅡㄴㄱㅏ|ㅇㅓㅂㅅㄷㅏ||
+# -(으/느)ㄴ감
+s|ㄴㄱㅏㅁ|ㄷㅏ||adj,ida
+s|ㄴㄱㅏㅁ|ㄹㄷㅏ||adj
+s|ㅇㅡㄴㄱㅏㅁ|ㄷㅏ||adj
+s|ㅇㅡㄴㄱㅏㅁ|ㄹㄷㅏ||adj
+s|ㅇㅜㄴㄱㅏㅁ|ㅂㄷㅏ||adj
+s|ㅇㅡㄴㄱㅏㅁ|ㅅㄷㅏ||adj
+s|ㄴㄱㅏㅁ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄴㄱㅏㅁ|ㄷㄷㅏ||adj
+s|ㄴㄱㅏㅁ|||eusi
+s|ㄴㅡㄴㄱㅏㅁ|||p,f,eusi
+s|ㅇㅓㅂㅅㄴㅡㄴㄱㅏㅁ|ㅇㅓㅂㅅㄷㅏ||
+# -(으/느)ㄴ걸
+s|ㅇㅡㄴㄱㅓㄹ|ㄹㄷㅏ||v,adj
+s|ㄴㄱㅓㄹ|||eusi
+s|ㄴㅡㄴㄱㅓㄹ|||p,f,eusi
+s|ㅇㅓㅂㅅㄴㅡㄴㄱㅓㄹ|ㅇㅓㅂㅅㄷㅏ||
+s|ㄴㅡㄴㄱㅓㄹ|ㄷㅏ||v,-겠,-었,-시|2
+s|ㄴㅡㄴㄱㅓㄹ|ㄹㄷㅏ||v,-겠,-었,-시||{vowel}
+s|ㅇㅣㅆㄴㅡㄴㄱㅓㄹ|ㅇㅣㅆㄷㅏ||v,adj,-겠,-었,-시
+s|ㅇㅓㅂㅅㄴㅡㄴㄱㅓㄹ|ㅇㅓㅂㅅㄷㅏ||v,adj,-겠,-었,-시
+s|ㄴㅡㄴㄱㅓㄹㅇㅛ|ㄷㅏ||v,-겠,-었,-시|2
+s|ㄴㅡㄴㄱㅓㄹㅇㅛ|ㄹㄷㅏ||v,-겠,-었,-시||{vowel}
+s|ㅇㅣㅆㄴㅡㄴㄱㅓㄹㅇㅛ|ㅇㅣㅆㄷㅏ||v,adj,-겠,-었,-시
+s|ㅇㅓㅂㅅㄴㅡㄴㄱㅓㄹㅇㅛ|ㅇㅓㅂㅅㄷㅏ||v,adj,-겠,-었,-시
+s|ㄴㄱㅓㄹ|ㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㅇㅡㄴㄱㅓㄹ|ㄷㅏ||v,adj,ida,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㄴㄱㅓㄹ|ㄹㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㅇㅜㄴㄱㅓㄹ|ㅂㄷㅏ||v,adj,ida,-시|1
+s|ㄹㅇㅡㄴㄱㅓㄹ|ㄷㄷㅏ||v,adj,ida,-시
+s|ㅇㅡㄴㄱㅓㄹ|ㅅㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㄴㄱㅓㄹ|ㅎㄷㅏ||adj,ida,-시||[ㅏㅓㅑㅕ]
+s|ㄴㄱㅓㄹㅇㅛ|ㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㅇㅡㄴㄱㅓㄹㅇㅛ|ㄷㅏ||v,adj,ida,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㄴㄱㅓㄹㅇㅛ|ㄹㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㅇㅜㄴㄱㅓㄹㅇㅛ|ㅂㄷㅏ||v,adj,ida,-시|1
+s|ㄹㅇㅡㄴㄱㅓㄹㅇㅛ|ㄷㄷㅏ||v,adj,ida,-시
+s|ㅇㅡㄴㄱㅓㄹㅇㅛ|ㅅㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㄴㄱㅓㄹㅇㅛ|ㅎㄷㅏ||adj,ida,-시||[ㅏㅓㅑㅕ]
+# -(으/느)ㄴ고
+s|ㅇㅡㄴㄱㅗ|ㄷㅏ||adj
+s|ㅇㅡㄴㄱㅗ|ㄹㄷㅏ||adj
+s|ㅇㅜㄴㄱㅗ|ㅂㄷㅏ||adj
+s|ㅇㅡㄴㄱㅗ|ㅅㄷㅏ||adj
+s|ㄴㄱㅗ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄴㄱㅗ|ㄷㄷㅏ||adj
+s|ㄴㄱㅗ|||eusi
+s|ㄴㅡㄴㄱㅗ|||p,f,eusi
+s|ㅇㅓㅂㅅㄴㅡㄴㄱㅗ|ㅇㅓㅂㅅㄷㅏ||
+# -는구나
+s|ㄴㅡㄴㄱㅜㄴㅏ|||eusi
+s|ㄴㅡㄴㄱㅜㄴㅏ|ㄷㅏ||v,-시|2
+s|ㄴㅡㄴㄱㅜㄴㅏ|ㄹㄷㅏ||v,-시||{vowel}
+# -는구려
+s|ㄴㅡㄴㄱㅜㄹㅕ|||eusi
+# -는구료
+s|ㄴㅡㄴㄱㅜㄹㅛ|||eusi
+# -는구만
+s|ㄴㅡㄴㄱㅜㅁㅏㄴ|||eusi
+# -는구먼
+s|ㄴㅡㄴㄱㅜㅁㅓㄴ|||eusi
+# -는구면
+s|ㄴㅡㄴㄱㅜㅁㅕㄴ|||eusi
+# -는군
+s|ㄴㅡㄴㄱㅜㄴ|||eusi
+s|ㄴㅡㄴㄱㅜㄴ|ㄷㅏ||v,-시|2
+s|ㄴㅡㄴㄱㅜㄴ|ㄹㄷㅏ||v,-시||{vowel}
+s|ㄴㅡㄴㄱㅜㄴㅇㅛ|ㄷㅏ||v,-시|2
+s|ㄴㅡㄴㄱㅜㄴㅇㅛ|ㄹㄷㅏ||v,-시||{vowel}
+# -는궈니
+s|ㄴㅡㄴㄱㅜㅓㄴㅣ|||p,f,eusi
+s|ㅇㅣㅆㄴㅡㄴㄱㅜㅓㄴㅣ|ㅇㅣㅆㄷㅏ||
+s|ㅇㅓㅂㅅㄴㅡㄴㄱㅜㅓㄴㅣ|ㅇㅓㅂㅅㄷㅏ||
+# -는과니
+s|ㄴㅡㄴㄱㅗㅏㄴㅣ|||p,f,eusi
+s|ㅇㅣㅆㄴㅡㄴㄱㅗㅏㄴㅣ|ㅇㅣㅆㄷㅏ||
+s|ㅇㅓㅂㅅㄴㅡㄴㄱㅗㅏㄴㅣ|ㅇㅓㅂㅅㄷㅏ||
+# -(느)ㄴ다
+s|ㄴㄷㅏ|ㄷㅏ||v
+s|ㄴㅡㄴㄷㅏ|ㄷㅏ||v
+s|ㄴㄷㅏ|ㄹㄷㅏ||v
+s|ㄴㄷㅏ|||eusi
+s|ㄴㄷㅏ|ㄷㅏ|-다|v,-시
+s|ㄴㄷㅏ|ㄹㄷㅏ|-다|v,-시
+s|ㄴㅡㄴㄷㅏ|ㄷㅏ|-다|v,-시||{consonant}
+# -((느)ㄴ)다고
+s|ㄴㄷㅏㄱㅗ|ㄷㅏ||v
+s|ㄴㅡㄴㄷㅏㄱㅗ|ㄷㅏ||v
+s|ㄴㄷㅏㄱㅗ|ㄹㄷㅏ||v
+s|ㄴㄷㅏㄱㅗ|||eusi
+s|ㄷㅏㄱㅗ|||p,f,eusi
+s|ㄷㅏㄱㅗ|ㄷㅏ||v,adj,ida,-겠,-었,-시,-다|2
+s|ㄷㅏㄱㅗㅇㅛ|ㄷㅏ||v,adj,ida,-겠,-었,-시,-다|2
+s|ㄷㅏㄴㅡㄴ|ㄷㅏ||v,adj,ida,-겠,-었,-시,-다|2
+s|ㄷㅏㅁㅕㄴ|ㄷㅏ||v,adj,ida,-겠,-었,-시,-다|2
+s|ㄷㅐ|ㄷㅏ||v,adj,ida,-겠,-었,-시,-다|2
+s|ㄷㅐㅇㅛ|ㄷㅏ||v,adj,ida,-겠,-었,-시,-다|2
+s|ㄷㅏㄴㄷㅏ|ㄷㅏ||v,adj,ida,-겠,-었,-시,-다|2
+s|ㄷㅏㅁㅕ|ㄷㅏ||v,adj,ida,-겠,-었,-시,-다|2
+s|ㄷㅏㅁㅕㄴㅅㅓ|ㄷㅏ||v,adj,ida,-겠,-었,-시,-다|2
+s|ㄷㅏㅁㅕㄴㅅㅓㅇㅛ|ㄷㅏ||v,adj,ida,-겠,-었,-시,-다|2
+s|ㄷㅏㄴㅣ|ㄷㅏ||v,adj,ida,-겠,-었,-시,-다|2
+# -((느)ㄴ)다나
+s|ㄴㅡㄴㄷㅏㄴㅏ|ㄷㅏ||v
+s|ㄴㄷㅏㄴㅏ|ㄹㄷㅏ||v
+s|ㄴㄷㅏㄴㅏ|||eusi
+s|ㄷㅏㄴㅏ|ㄷㅏ||adj
+s|ㄷㅏㄴㅏ|||p,f,eusi
+# -((느)ㄴ)다네
+s|ㄴㅡㄴㄷㅏㄴㅔ|ㄷㅏ||v
+s|ㄴㄷㅏㄴㅔ|ㄹㄷㅏ||v
+s|ㄴㄷㅏㄴㅔ|||eusi
+s|ㄷㅏㄴㅔ|ㄷㅏ||adj
+s|ㄷㅏㄴㅔ|||p,f,eusi
+# -((느)ㄴ)다느니
+s|ㄴㅡㄴㄷㅏㄴㅡㄴㅣ|ㄷㅏ||v
+s|ㄴㄷㅏㄴㅡㄴㅣ|ㄹㄷㅏ||v
+s|ㄴㄷㅏㄴㅡㄴㅣ|||eusi
+s|ㄷㅏㄴㅡㄴㅣ|ㄷㅏ||adj
+s|ㄷㅏㄴㅡㄴㅣ|||p,f,eusi
+# -((느)ㄴ)다니
+s|ㄴㄷㅏㄴㅣ|ㄷㅏ||v
+s|ㄴㅡㄴㄷㅏㄴㅣ|ㄷㅏ||v
+s|ㄴㄷㅏㄴㅣ|ㄹㄷㅏ||v
+s|ㄴㄷㅏㄴㅣ|||eusi
+s|ㄷㅏㄴㅣ|||p,f,eusi
+# -((느)ㄴ)다니까
+s|ㄴㅡㄴㄷㅏㄴㅣㄲㅏ|ㄷㅏ||v
+s|ㄴㄷㅏㄴㅣㄲㅏ|||eusi
+s|ㄷㅏㄴㅣㄲㅏ|ㄷㅏ||adj
+s|ㄷㅏㄴㅣㄲㅏ|||p,f,eusi
+# -((느)ㄴ)다더라
+s|ㄴㄷㅏㄷㅓㄹㅏ|ㄷㅏ||v
+s|ㄴㅡㄴㄷㅏㄷㅓㄹㅏ|ㄷㅏ||v
+s|ㄴㄷㅏㄷㅓㄹㅏ|||eusi
+s|ㄷㅏㄷㅓㄹㅏ|ㄷㅏ||adj
+s|ㄷㅏㄷㅓㄹㅏ|||p,f,eusi
+# -((느)ㄴ)다마는
+s|ㄴㅡㄴㄷㅏㅁㅏㄴㅡㄴ|ㄷㅏ||v
+s|ㄴㄷㅏㅁㅏㄴㅡㄴ|ㄹㄷㅏ||v
+s|ㄴㄷㅏㅁㅏㄴㅡㄴ|||eusi
+s|ㄷㅏㅁㅏㄴㅡㄴ|ㄷㅏ||adj
+s|ㄷㅏㅁㅏㄴㅡㄴ|||p,f,eusi
+# -((느)ㄴ)다만
+s|ㄴㅡㄴㄷㅏㅁㅏㄴ|ㄷㅏ||v
+s|ㄴㄷㅏㅁㅏㄴ|ㄹㄷㅏ||v
+s|ㄴㄷㅏㅁㅏㄴ|||eusi
+s|ㄷㅏㅁㅏㄴ|ㄷㅏ||adj
+s|ㄷㅏㅁㅏㄴ|||p,f,eusi
+# -((느)ㄴ)다며
+s|ㄴㄷㅏㅁㅕ|ㄷㅏ||v
+s|ㄴㅡㄴㄷㅏㅁㅕ|ㄷㅏ||v
+s|ㄴㄷㅏㅁㅕ|ㄹㄷㅏ||v
+s|ㄴㄷㅏㅁㅕ|||eusi
+s|ㄷㅏㅁㅕ|||p,f,eusi
+# -((느)ㄴ)다면
+s|ㄴㄷㅏㅁㅕㄴ|ㄷㅏ||v
+s|ㄴㅡㄴㄷㅏㅁㅕㄴ|ㄷㅏ||v
+s|ㄴㄷㅏㅁㅕㄴ|ㄹㄷㅏ||v
+s|ㄴㄷㅏㅁㅕㄴ|||eusi
+s|ㄷㅏㅁㅕㄴ|||p,f,eusi
+# -((느)ㄴ)다면서
+s|ㄴㄷㅏㅁㅕㄴㅅㅓ|ㄷㅏ||v
+s|ㄴㅡㄴㄷㅏㅁㅕㄴㅅㅓ|ㄷㅏ||v
+s|ㄴㄷㅏㅁㅕㄴㅅㅓ|ㄹㄷㅏ||v
+s|ㄴㄷㅏㅁㅕㄴㅅㅓ|||eusi
+s|ㄷㅏㅁㅕㄴㅅㅓ|||p,f,eusi
+# -((느)ㄴ)다손
+s|ㄴㅡㄴㄷㅏㅅㅗㄴ|ㄷㅏ||v
+s|ㄴㄷㅏㅅㅗㄴ|ㄹㄷㅏ||v
+s|ㄴㄷㅏㅅㅗㄴ|||eusi
+s|ㄷㅏㅁㅕㄴㅅㅗㄴ|ㄷㅏ||adj
+s|ㄷㅏㅁㅕㄴㅅㅗㄴ|||p,f,eusi
+# -((느)ㄴ)다오
+s|ㄴㅡㄴㄷㅏㅇㅗ|ㄷㅏ||v
+s|ㄴㄷㅏㅇㅗ|ㄹㄷㅏ||v
+s|ㄴㄷㅏㅇㅗ|||eusi
+s|ㄷㅏㅇㅗ|||p,f,eusi
+# -((느)ㄴ)다지
+s|ㄴㅡㄴㄷㅏㅈㅣ|ㄷㅏ||v
+s|ㄴㄷㅏㅈㅣ|ㄹㄷㅏ||v
+s|ㄴㄷㅏㅈㅣ|||eusi
+s|ㄷㅏㅈㅣ|ㄷㅏ||adj
+s|ㄷㅏㅈㅣ|||p,f,eusi
+# -((느)ㄴ)단다
+s|ㄴㄷㅏㄴㄷㅏ|ㄷㅏ||v
+s|ㄴㅡㄴㄷㅏㄴㄷㅏ|ㄷㅏ||v
+s|ㄴㄷㅏㄴㄷㅏ|ㄹㄷㅏ||v
+s|ㄴㄷㅏㄴㄷㅏ|||eusi
+s|ㄷㅏㄴㄷㅏ|||p,f,eusi
+# -((느)ㄴ)담
+s|ㄴㅡㄴㄷㅏㅁ|ㄷㅏ||v
+s|ㄴㄷㅏㅁ|ㄹㄷㅏ||v
+s|ㄴㄷㅏㅁ|||eusi
+s|ㄷㅏㅁ|ㄷㅏ||adj
+s|ㄷㅏㅁ|||p,f,eusi
+# -((느)ㄴ)답니까
+s|ㄴㅡㄴㄷㅏㅂㄴㅣㄲㅏ|ㄷㅏ||v
+s|ㄴㄷㅏㅂㄴㅣㄲㅏ|||eusi
+s|ㄷㅏㅂㄴㅣㄲㅏ|||p,f,eusi
+# -((느)ㄴ)답니다
+s|ㄴㄷㅏㅂㄴㅣㄷㅏ|ㄷㅏ||v
+s|ㄴㅡㄴㄷㅏㅂㄴㅣㄷㅏ|ㄷㅏ||v
+s|ㄴㄷㅏㅂㄴㅣㄷㅏ|||eusi
+s|ㄷㅏㅂㄴㅣㄷㅏ|||p,f,eusi
+# -((느)ㄴ)답시고
+s|ㄴㄷㅏㅂㅅㅣㄱㅗ|ㄷㅏ||v
+s|ㄴㄷㅏㅂㅅㅣㄱㅗ|ㄹㄷㅏ||v
+s|ㄴㅡㄴㄷㅏㅂㅅㅣㄱㅗ|||eusi
+s|ㄷㅏㅂㅅㅣㄱㅗ|||p,f,eusi
+# -((느)ㄴ)대
+s|ㄴㄷㅐ|ㄷㅏ||v
+s|ㄴㅡㄴㄷㅐ|ㄷㅏ||v
+s|ㄴㄷㅐ|ㄹㄷㅏ||v
+s|ㄴㄷㅐ|||eusi
+s|ㄷㅐ|||p,f,eusi
+# -((느)ㄴ)대요
+s|ㄴㄷㅐㅇㅛ|ㄷㅏ||v,ida
+s|ㄴㅡㄴㄷㅐㅇㅛ|ㄷㅏ||v
+s|ㄴㄷㅐㅇㅛ|ㄹㄷㅏ||v
+s|ㄴㄷㅐㅇㅛ|||eusi
+s|ㄷㅐㅇㅛ|||p,f,eusi
+s|ㅇㅣㅆㄴㅡㄴㄷㅐㅇㅛ|ㅇㅣㅆㄷㅏ||
+s|ㅇㅓㅂㅅㄴㅡㄴㄷㅐㅇㅛ|ㅇㅓㅂㅅㄷㅏ||
+# -((느)ㄴ)댄다
+s|ㄴㅡㄴㄷㅐㄴㄷㅏ|ㄷㅏ||v
+s|ㄴㄷㅐㄴㄷㅏ|ㄹㄷㅏ||v
+s|ㄴㄷㅐㄴㄷㅏ|||eusi
+s|ㄷㅐㄴㄷㅏ|||p,f,eusi
+# -(으/느)ㄴ데
+s|ㄴㄷㅔ|||eusi,sao
+s|ㄴㅡㄴㄷㅔ|||p,f,eusi
+s|ㅇㅣㅆㄴㅡㄴㄷㅔ|ㅇㅣㅆㄷㅏ||
+s|ㅇㅓㅂㅅㄴㅡㄴㄷㅔ|ㅇㅓㅂㅅㄷㅏ||
+s|ㄴㅡㄴㄷㅔ|ㄷㅏ||v,-겠,-었,-시|2
+s|ㄴㅡㄴㄷㅔ|ㄹㄷㅏ||v,-겠,-었,-시||{vowel}
+s|ㅇㅣㅆㄴㅡㄴㄷㅔ|ㅇㅣㅆㄷㅏ||v,adj,-겠,-었,-시
+s|ㅇㅓㅂㅅㄴㅡㄴㄷㅔ|ㅇㅓㅂㅅㄷㅏ||v,adj,-겠,-었,-시
+s|ㄴㅡㄴㄷㅔㅇㅛ|ㄷㅏ||v,-겠,-었,-시|2
+s|ㄴㅡㄴㄷㅔㅇㅛ|ㄹㄷㅏ||v,-겠,-었,-시||{vowel}
+s|ㅇㅣㅆㄴㅡㄴㄷㅔㅇㅛ|ㅇㅣㅆㄷㅏ||v,adj,-겠,-었,-시
+s|ㅇㅓㅂㅅㄴㅡㄴㄷㅔㅇㅛ|ㅇㅓㅂㅅㄷㅏ||v,adj,-겠,-었,-시
+s|ㄴㄷㅔ|ㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㅇㅡㄴㄷㅔ|ㄷㅏ||v,adj,ida,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㄴㄷㅔ|ㄹㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㅇㅜㄴㄷㅔ|ㅂㄷㅏ||v,adj,ida,-시|1
+s|ㄹㅇㅡㄴㄷㅔ|ㄷㄷㅏ||v,adj,ida,-시
+s|ㅇㅡㄴㄷㅔ|ㅅㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㄴㄷㅔ|ㅎㄷㅏ||adj,ida,-시||[ㅏㅓㅑㅕ]
+s|ㄴㄷㅔㅇㅛ|ㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㅇㅡㄴㄷㅔㅇㅛ|ㄷㅏ||v,adj,ida,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㄴㄷㅔㅇㅛ|ㄹㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㅇㅜㄴㄷㅔㅇㅛ|ㅂㄷㅏ||v,adj,ida,-시|1
+s|ㄹㅇㅡㄴㄷㅔㅇㅛ|ㄷㄷㅏ||v,adj,ida,-시
+s|ㅇㅡㄴㄷㅔㅇㅛ|ㅅㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㄴㄷㅔㅇㅛ|ㅎㄷㅏ||adj,ida,-시||[ㅏㅓㅑㅕ]
+# -(으/느)ㄴ뎁쇼
+s|ㄴㄷㅔㅂㅅㅛ|ㄷㅏ||adj,ida
+s|ㄴㄷㅔㅂㅅㅛ|ㄹㄷㅏ||v
+s|ㅇㅡㄴㄷㅔㅂㅅㅛ|ㄷㅏ||adj
+s|ㅇㅜㄴㄷㅔㅂㅅㅛ|ㅂㄷㅏ||adj
+s|ㅇㅡㄴㄷㅔㅂㅅㅛ|ㅅㄷㅏ||adj
+s|ㄴㄷㅔㅂㅅㅛ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄴㄷㅔㅂㅅㅛ|ㄷㄷㅏ||adj
+s|ㄴㄷㅔㅂㅅㅛ|||eusi
+s|ㄴㅡㄴㄷㅔㅂㅅㅛ|||p,f,eusi
+s|ㅇㅣㅆㄴㅡㄴㄷㅔㅂㅅㅛ|||
+s|ㅇㅓㅂㅅㄴㅡㄴㄷㅔㅂㅅㅛ|||
+# -는도다
+s|ㄴㅡㄴㄷㅗㄷㅏ|ㄷㅏ||v
+# -(으/느)ㄴ바
+s|ㄴㅂㅏ|ㄹㄷㅏ||v,adj
+s|ㅇㅜㄴㅂㅏ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄴㅂㅏ|ㅅㄷㅏ||v,adj
+s|ㄴㅂㅏ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄴㅂㅏ|ㄷㄷㅏ||v,adj
+s|ㄴㅂㅏ|||eusi
+s|ㄴㅡㄴㅂㅏ|||p,f,eusi
+s|ㅇㅡㄴㅂㅏ|||eusi
+s|ㅇㅣㅆㄴㅡㄴㅂㅏ|ㅇㅣㅆㄷㅏ||
+s|ㅇㅓㅂㅅㄴㅡㄴㅂㅏ|ㅇㅓㅂㅅㄷㅏ||
+# -(으/느)ㄴ지
+s|ㄴㅈㅣ|||eusi
+s|ㄴㅡㄴㅈㅣ|||p,f,eusi
+s|ㅇㅣㅆㄴㅡㄴㅈㅣ|ㅇㅣㅆㄷㅏ||
+s|ㅇㅓㅂㅅㄴㅡㄴㅈㅣ|ㅇㅓㅂㅅㄷㅏ||
+s|ㄴㅡㄴㅈㅣ|ㄷㅏ||v,-겠,-었,-시|2
+s|ㄴㅡㄴㅈㅣ|ㄹㄷㅏ||v,-겠,-었,-시||{vowel}
+s|ㅇㅣㅆㄴㅡㄴㅈㅣ|ㅇㅣㅆㄷㅏ||v,adj,-겠,-었,-시
+s|ㅇㅓㅂㅅㄴㅡㄴㅈㅣ|ㅇㅓㅂㅅㄷㅏ||v,adj,-겠,-었,-시
+s|ㄴㅈㅣ|ㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㅇㅡㄴㅈㅣ|ㄷㅏ||v,adj,ida,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㄴㅈㅣ|ㄹㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㅇㅜㄴㅈㅣ|ㅂㄷㅏ||v,adj,ida,-시|1
+s|ㄹㅇㅡㄴㅈㅣ|ㄷㄷㅏ||v,adj,ida,-시
+s|ㅇㅡㄴㅈㅣ|ㅅㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㄴㅈㅣ|ㅎㄷㅏ||adj,ida,-시||[ㅏㅓㅑㅕ]
+# -(으/느)ㄴ지고
+s|ㅇㅡㄴㅈㅣㄱㅗ|ㄷㅏ||v,adj
+s|ㅇㅜㄴㅈㅣㄱㅗ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄴㅈㅣㄱㅗ|ㅅㄷㅏ||v,adj
+s|ㄴㅈㅣㄱㅗ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄴㅈㅣㄱㅗ|ㄷㄷㅏ||v,adj
+s|ㄴㅈㅣㄱㅗ|||eusi
+s|ㄴㅡㄴㅈㅣㄱㅗ|||p,f,eusi
+s|ㅇㅣㅆㄴㅡㄴㅈㅣㄱㅗ|ㅇㅣㅆㄷㅏ||
+s|ㅇㅓㅂㅅㄴㅡㄴㅈㅣㄱㅗ|ㅇㅓㅂㅅㄷㅏ||
+# -(으/느)ㄴ지라
+s|ㅇㅡㄴㅈㅣㄹㅏ|ㄷㅏ||v,adj
+s|ㅇㅜㄴㅈㅣㄹㅏ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄴㅈㅣㄹㅏ|ㅅㄷㅏ||v,adj
+s|ㄴㅈㅣㄹㅏ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄴㅈㅣㄹㅏ|ㄷㄷㅏ||v,adj
+s|ㄴㅈㅣㄹㅏ|||eusi
+s|ㄴㅡㄴㅈㅣㄹㅏ|||p,f,eusi
+s|ㅇㅣㅆㄴㅡㄴㅈㅣㄹㅏ|ㅇㅣㅆㄷㅏ||
+s|ㅇㅓㅂㅅㄴㅡㄴㅈㅣㄹㅏ|ㅇㅓㅂㅅㄷㅏ||
+# -(으)니
+s|ㅇㅡㄴㅣ|||p,f,eusi,euo,sao,jao
+s|ㄴㅣ|ㄷㅏ||v,adj,ida,-겠,-었,-시|2
+s|ㄴㅣ|ㄹㄷㅏ||v,adj,ida,-겠,-었,-시||{vowel}
+s|ㅇㅡㄴㅣ|ㄷㅏ||v,adj,ida,-겠,-었,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㅇㅜㄴㅣ|ㅂㄷㅏ||v,adj,ida,-겠,-었,-시|1
+s|ㄹㅇㅡㄴㅣ|ㄷㄷㅏ||v,adj,ida,-겠,-었,-시
+s|ㅇㅡㄴㅣ|ㅅㄷㅏ||v,adj,ida,-겠,-었,-시||{vowel}
+s|ㄴㅣ|ㅎㄷㅏ||adj,ida,-겠,-었,-시||[ㅏㅓㅑㅕ]
+# -(으)니까
+s|ㄴㅣㄲㅏ|||eusi
+s|ㅇㅡㄴㅣㄲㅏ|||p,f
+s|ㄴㅣㄲㅏ|ㄷㅏ||v,adj,ida,-겠,-었,-시||{vowel}
+s|ㅇㅡㄴㅣㄲㅏ|ㄷㅏ||v,adj,ida,-겠,-었,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㄴㅣㄲㅏ|ㄹㄷㅏ||v,adj,ida,-겠,-었,-시||{vowel}
+s|ㅇㅜㄴㅣㄲㅏ|ㅂㄷㅏ||v,adj,ida,-겠,-었,-시|1
+s|ㄹㅇㅡㄴㅣㄲㅏ|ㄷㄷㅏ||v,adj,ida,-겠,-었,-시
+s|ㅇㅡㄴㅣㄲㅏ|ㅅㄷㅏ||v,adj,ida,-겠,-었,-시||{vowel}
+s|ㄴㅣㄲㅏ|ㅎㄷㅏ||adj,ida,-겠,-었,-시||[ㅏㅓㅑㅕ]
+# -(으)니까느루
+s|ㅇㅡㄴㅣㄲㅏㄴㅡㄹㅜ|ㄷㅏ||v,adj
+s|ㅇㅜㄴㅣㄲㅏㄴㅡㄹㅜ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄴㅣㄲㅏㄴㅡㄹㅜ|ㅅㄷㅏ||v,adj
+s|ㄴㅣㄲㅏㄴㅡㄹㅜ|ㅎㄷㅏ||adj
+s|ㄴㅣㄲㅏㄴㅡㄹㅜ|ㄹㄷㅏ||v,adj
+s|ㄹㅇㅡㄴㅣㄲㅏㄴㅡㄹㅜ|ㄷㄷㅏ||v,adj
+s|ㄴㅣㄲㅏㄴㅡㄹㅜ|||eusi
+s|ㅇㅡㄴㅣㄲㅏㄴㅡㄹㅜ|||p,f
+# -(으)니까는
+s|ㅇㅡㄴㅣㄲㅏㄴㅡㄴ|ㄷㅏ||v,adj
+s|ㅇㅜㄴㅣㄲㅏㄴㅡㄴ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄴㅣㄲㅏㄴㅡㄴ|ㅅㄷㅏ||v,adj
+s|ㄴㅣㄲㅏㄴㅡㄴ|ㅎㄷㅏ||adj
+s|ㄴㅣㄲㅏㄴㅡㄴ|ㄹㄷㅏ||v,adj
+s|ㄹㅇㅡㄴㅣㄲㅏㄴㅡㄴ|ㄷㄷㅏ||v,adj
+s|ㄴㅣㄲㅏㄴㅡㄴ|||eusi
+s|ㅇㅡㄴㅣㄲㅏㄴㅡㄴ|||p,f
+# -(으)니깐
+s|ㄴㅣㄲㅏㄴ|ㄷㅏ||v,adj,ida
+s|ㅇㅡㄴㅣㄲㅏㄴ|ㄷㅏ||v,adj
+s|ㅇㅜㄴㅣㄲㅏㄴ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄴㅣㄲㅏㄴ|ㅅㄷㅏ||v,adj
+s|ㄴㅣㄲㅏㄴ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄴㅣㄲㅏㄴ|ㄷㄷㅏ||v,adj
+s|ㄴㅣㄲㅏㄴ|||eusi
+s|ㅇㅡㄴㅣㄲㅏㄴ|||p,f
+# -(으/느)니라
+s|ㄴㅣㄹㅏ|ㄷㅏ||adj,ida
+s|ㄴㅣㄹㅏ|ㄹㄷㅏ||adj
+s|ㄴㅡㄴㅣㄹㅏ|ㄷㅏ||v,adj
+s|ㅇㅡㄴㅣㄹㅏ|ㄷㅏ||adj
+s|ㅇㅜㄴㅣㄹㅏ|ㅂㄷㅏ||adj
+s|ㅇㅡㄴㅣㄹㅏ|ㅅㄷㅏ||adj
+s|ㄴㅣㄹㅏ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄴㅣㄹㅏ|ㄷㄷㅏ||adj
+s|ㄴㅣㄹㅏ|||eusi
+s|ㅇㅡㄴㅣㄹㅏ|||p,f,eusi
+# -(으/느)니만치
+s|ㄴㅣㅁㅏㄴㅊㅣ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄴㅣㅁㅏㄴㅊㅣ|ㄷㅏ||v,adj
+s|ㅇㅜㄴㅣㅁㅏㄴㅊㅣ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄴㅣㅁㅏㄴㅊㅣ|ㅅㄷㅏ||v,adj
+s|ㄴㅣㅁㅏㄴㅊㅣ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄴㅣㅁㅏㄴㅊㅣ|ㄷㄷㅏ||v,adj
+s|ㄴㅣㅁㅏㄴㅊㅣ|||eusi
+s|ㄴㅡㄴㅣㅁㅏㄴㅊㅣ|||eusi
+s|ㅇㅡㄴㅣㅁㅏㄴㅊㅣ|||p,f
+# -(으/느)니만큼
+s|ㄴㅣㅁㅏㄴㅋㅡㅁ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄴㅣㅁㅏㄴㅋㅡㅁ|ㄷㅏ||v,adj
+s|ㅇㅜㄴㅣㅁㅏㄴㅋㅡㅁ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄴㅣㅁㅏㄴㅋㅡㅁ|ㅅㄷㅏ||v,adj
+s|ㄴㅣㅁㅏㄴㅋㅡㅁ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄴㅣㅁㅏㄴㅋㅡㅁ|ㄷㄷㅏ||v,adj
+s|ㄴㅣㅁㅏㄴㅋㅡㅁ|||eusi
+s|ㄴㅡㄴㅣㅁㅏㄴㅋㅡㅁ|||eusi
+s|ㅇㅡㄴㅣㅁㅏㄴㅋㅡㅁ|||p,f
+# -다가
+s|ㄷㅏㄱㅏ|||p,eusi
+s|ㄷㅏㄱㅏ|ㄷㅏ||v,adj,ida,-었,-시|2
+# -다가는
+s|ㄷㅏㄱㅏㄴㅡㄴ|ㄷㅏ||v,adj,ida
+s|ㄷㅏㄱㅏㄴㅡㄴ|||p,f,eusi
+# -다간
+s|ㄷㅏㄱㅏㄴ|ㄷㅏ||v,adj
+s|ㄷㅏㄱㅏㄴ|||p,f,eusi
+# -다마다
+s|ㄷㅏㅁㅏㄷㅏ|||p,eusi
+# -다시피
+s|ㄷㅏㅅㅣㅍㅣ|ㄷㅏ||v,adj
+s|ㄷㅏㅅㅣㅍㅣ|||p,f
+s|ㅇㅣㅆㄷㅏㅅㅣㅍㅣ|ㅇㅣㅆㄷㅏ||
+s|ㅇㅓㅂㅅㄷㅏㅅㅣㅍㅣ|ㅇㅓㅂㅅㄷㅏ||
+# -단
+s|ㄷㅏㄴ|||p,f,eusi
+# -더
+s|ㄷㅓ|ㄷㅏ|do|v,adj,ida
+s|ㄷㅓ||do|p,f,eusi
+# -더구나
+s|ㄷㅓㄱㅜㄴㅏ|ㄷㅏ||v,adj,ida
+s|ㄷㅓㄱㅜㄴㅏ|||p,f,eusi
+# -더구려
+s|ㄷㅓㄱㅜㄹㅕ|||p,f,eusi
+# -더구료
+s|ㄷㅓㄱㅜㄹㅛ|||p,f,eusi
+# -더구만
+s|ㄷㅓㄱㅜㅁㅏㄴ|||p,f,eusi
+# -더구먼
+s|ㄷㅓㄱㅜㅁㅓㄴ|||p,f,eusi
+# -더구면
+s|ㄷㅓㄱㅜㅁㅕㄴ|||p,f,eusi
+# -더군
+s|ㄷㅓㄱㅜㄴ|ㄷㅏ||v,adj,ida
+s|ㄷㅓㄱㅜㄴ|||p,f,eusi
+# -더냐
+s|ㄷㅓㄴㅑ|||p,f,eusi
+# -더뇨
+s|ㄷㅓㄴㅛ|||p,f,eusi
+# -더니
+s|ㄷㅓㄴㅣ|||p,f,eusi,euob,euo,sab
+s|ㄷㅓㄴㅣ|ㄷㅏ||v,adj,ida,-었,-시|2
+# -더니라
+s|ㄷㅓㄴㅣㄹㅏ|||p,f,eusi
+# -더니마는
+s|ㄷㅓㄴㅣㅁㅏㄴㅡㄴ|||p,f,eusi
+# -더니만
+s|ㄷㅓㄴㅣㅁㅏㄴ|ㄷㅏ||v,adj,ida
+s|ㄷㅓㄴㅣㅁㅏㄴ|||p,f,eusi
+# -더니이까
+s|ㄷㅓㄴㅣㅇㅣㄲㅏ|||p,f,eusi
+# -더니이다
+s|ㄷㅓㄴㅣㅇㅣㄷㅏ|||p,f,eusi
+# -더라도
+s|ㄷㅓㄹㅏㄷㅗ|ㄷㅏ||v,adj,ida
+s|ㄷㅓㄹㅏㄷㅗ|||p,f,eusi
+# -더이까
+s|ㄷㅓㅇㅣㄲㅏ|||p,f,eusi
+# -더이다
+s|ㄷㅓㅇㅣㄷㅏ|||p,f,eusi
+# -던
+s|ㄷㅓㄴ|||p,f,eusi
+s|ㄷㅓㄴ|ㄷㅏ||v,adj,ida,-었,-시|2
+# -던가
+s|ㄷㅓㄴㄱㅏ|ㄷㅏ||v,adj,ida
+s|ㄷㅓㄴㄱㅏ|||p,f,eusi
+# -던감
+s|ㄷㅓㄴㄱㅏㅁ|||p,f,eusi
+# -던걸
+s|ㄷㅓㄴㄱㅓㄹ|ㄷㅏ||v,adj,ida
+s|ㄷㅓㄴㄱㅓㄹ|||p,f,eusi
+# -던고
+s|ㄷㅓㄴㄱㅗ|||p,f,eusi
+# -던데
+s|ㄷㅓㄴㄷㅔ|||p,f,eusi
+s|ㄷㅓㄴㄷㅔ|ㄷㅏ||v,adj,ida,-겠,-었,-시|2
+s|ㄷㅓㄴㄷㅔㅇㅛ|ㄷㅏ||v,adj,ida,-겠,-었,-시|2
+# -던들
+s|ㄷㅓㄴㄷㅡㄹ|||p
+# -던지
+s|ㄷㅓㄴㅈㅣ|ㄷㅏ||v,adj,ida
+s|ㄷㅓㄴㅈㅣ|||p,f,eusi
+# -데요
+s|ㄷㅔㅇㅛ|ㄷㅏ||v,adj,ida
+s|ㄷㅔㅇㅛ|||p,f,eusi
+# -도다
+s|ㄷㅗㄷㅏ|||p,f,eusi
+# -도록
+s|ㄷㅗㄹㅗㄱ|||eusi
+s|ㄷㅗㄹㅗㄱ|ㄷㅏ||v,adj,ida,-시|2
+# -(으)되
+s|ㄷㅗㅣ|||eusi
+s|ㅇㅡㄷㅗㅣ|||p,f
+s|ㄷㅗㅣ|ㄷㅏ||v,adj,ida,-었,-시||[\u314F-\u3163ㄹ]
+s|ㅇㅡㄷㅗㅣ|ㄷㅏ||v,adj,ida,-었,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㅇㅜㄷㅗㅣ|ㅂㄷㅏ||v,adj,ida,-었,-시|1
+s|ㄹㅇㅡㄷㅗㅣ|ㄷㄷㅏ||v,adj,ida,-었,-시
+s|ㅇㅡㄷㅗㅣ|ㅅㄷㅏ||v,adj,ida,-었,-시||{vowel}
+s|ㄷㅗㅣ|ㅎㄷㅏ||adj,ida,-었,-시||[ㅏㅓㅑㅕ]
+# -드구나
+s|ㄷㅡㄱㅜㄴㅏ|||p,f,eusi
+# -드구료
+s|ㄷㅡㄱㅜㄹㅛ|||p,f,eusi
+# -드구면
+s|ㄷㅡㄱㅜㅁㅕㄴ|||p,f,eusi
+# -드군
+s|ㄷㅡㄱㅜㄴ|||p,f,eusi
+# -드냐
+s|ㄷㅡㄴㅑ|||p,f,eusi
+# -드니
+s|ㄷㅡㄴㅣ|||p,f,eusi
+# -드니라
+s|ㄷㅡㄴㅣㄹㅏ|||p,f,eusi
+# -드라
+s|ㄷㅡㄹㅏ|||p,f,eusi
+# -드라도
+s|ㄷㅡㄹㅏㄷㅗ|||p,f,eusi
+# -드라면
+s|ㄷㅡㄹㅏㅁㅕㄴ|||p
+# -드래도
+s|ㄷㅡㄹㅐㄷㅗ|||p,f,eusi
+# -든
+s|ㄷㅡㄴ|||p,eusi
+# -든가
+s|ㄷㅡㄴㄱㅏ|||p,eusi
+# -든걸
+s|ㄷㅡㄴㄱㅓㄹ|||p,f,eusi
+# -든고
+s|ㄷㅡㄴㄱㅗ|||p,f,eusi
+# -든데
+s|ㄷㅡㄴㄷㅔ|||p,f,eusi
+# -든들
+s|ㄷㅡㄴㄷㅡㄹ|||p
+# -든지
+s|ㄷㅡㄴㅈㅣ|||p,eusi
+s|ㄷㅡㄴㅈㅣ|ㄷㅏ||v,adj,ida,-었,-시|2
+s|ㄷㅡㄴㄱㅏ|ㄷㅏ||v,adj,ida,-었,-시|2
+s|ㄷㅡㄴ|ㄷㅏ||v,adj,ida,-었,-시|2
+# -듯
+s|ㄷㅡㅅ|ㄷㅏ||v,adj,ida
+s|ㄷㅡㅅ|||p,f,eusi
+# -듯이
+s|ㄷㅡㅅㅇㅣ|ㄷㅏ||v,adj,ida
+s|ㄷㅡㅅㅇㅣ|||p,f,eusi
+# -디
+s|ㄷㅣ|||p,f,eusi
+# -(으)라
+s|ㅇㅏㄴㅣㄹㅏ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄹㅏ|||eusi,do
+s|ㄹㅏ|ㄷㅏ||v,-시||{vowel}
+s|ㅇㅡㄹㅏ|ㄷㅏ||v,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㅇㅜㄹㅏ|ㅂㄷㅏ||v,-시|1
+s|ㄹㅇㅡㄹㅏ|ㄷㄷㅏ||v,-시
+s|ㅇㅡㄹㅏ|ㅅㄷㅏ||v,-시||{vowel}
+# -(으)라고
+s|ㅇㅏㄴㅣㄹㅏㄱㅗ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄹㅏㄱㅗ|||eusi,do
+s|ㄹㅏㄱㅗ|ㄷㅏ||v,adj,ida,-시||[\u314F-\u3163ㄹ]
+s|ㅇㅡㄹㅏㄱㅗ|ㄷㅏ||v,adj,ida,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㅇㅜㄹㅏㄱㅗ|ㅂㄷㅏ||v,adj,ida,-시|1
+s|ㄹㅇㅡㄹㅏㄱㅗ|ㄷㄷㅏ||v,adj,ida,-시
+s|ㅇㅡㄹㅏㄱㅗ|ㅅㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㄹㅏㄱㅗ|ㅎㄷㅏ||adj,ida,-시||[ㅏㅓㅑㅕ]
+s|ㄹㅏㄱㅗㅇㅛ|ㄷㅏ||v,adj,ida,-시||[\u314F-\u3163ㄹ]
+s|ㅇㅡㄹㅏㄱㅗㅇㅛ|ㄷㅏ||v,adj,ida,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㅇㅜㄹㅏㄱㅗㅇㅛ|ㅂㄷㅏ||v,adj,ida,-시|1
+s|ㄹㅇㅡㄹㅏㄱㅗㅇㅛ|ㄷㄷㅏ||v,adj,ida,-시
+s|ㅇㅡㄹㅏㄱㅗㅇㅛ|ㅅㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㄹㅏㄱㅗㅇㅛ|ㅎㄷㅏ||adj,ida,-시||[ㅏㅓㅑㅕ]
+s|ㄹㅐ|ㄷㅏ||v,adj,ida,-시||[\u314F-\u3163ㄹ]
+s|ㅇㅡㄹㅐ|ㄷㅏ||v,adj,ida,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㅇㅜㄹㅐ|ㅂㄷㅏ||v,adj,ida,-시|1
+s|ㄹㅇㅡㄹㅐ|ㄷㄷㅏ||v,adj,ida,-시
+s|ㅇㅡㄹㅐ|ㅅㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㄹㅐ|ㅎㄷㅏ||adj,ida,-시||[ㅏㅓㅑㅕ]
+s|ㄹㅐㅇㅛ|ㄷㅏ||v,adj,ida,-시||[\u314F-\u3163ㄹ]
+s|ㅇㅡㄹㅐㅇㅛ|ㄷㅏ||v,adj,ida,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㅇㅜㄹㅐㅇㅛ|ㅂㄷㅏ||v,adj,ida,-시|1
+s|ㄹㅇㅡㄹㅐㅇㅛ|ㄷㄷㅏ||v,adj,ida,-시
+s|ㅇㅡㄹㅐㅇㅛ|ㅅㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㄹㅐㅇㅛ|ㅎㄷㅏ||adj,ida,-시||[ㅏㅓㅑㅕ]
+s|ㄹㅏㄴㅡㄴ|ㄷㅏ||v,adj,ida,-시||[\u314F-\u3163ㄹ]
+s|ㅇㅡㄹㅏㄴㅡㄴ|ㄷㅏ||v,adj,ida,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㅇㅜㄹㅏㄴㅡㄴ|ㅂㄷㅏ||v,adj,ida,-시|1
+s|ㄹㅇㅡㄹㅏㄴㅡㄴ|ㄷㄷㅏ||v,adj,ida,-시
+s|ㅇㅡㄹㅏㄴㅡㄴ|ㅅㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㄹㅏㄴㅡㄴ|ㅎㄷㅏ||adj,ida,-시||[ㅏㅓㅑㅕ]
+# -(으)라구
+s|ㄹㅏㄱㅜ|ㄹㄷㅏ||v
+s|ㅇㅡㄹㅏㄱㅜ|ㄷㅏ||v
+s|ㅇㅜㄹㅏㄱㅜ|ㅂㄷㅏ||v
+s|ㅇㅡㄹㅏㄱㅜ|ㅅㄷㅏ||v
+s|ㄹㅇㅡㄹㅏㄱㅜ|ㄷㄷㅏ||v
+s|ㅇㅏㄴㅣㄹㅏㄱㅜ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄹㅏㄱㅜ|||eusi,do
+# -(으)라나
+s|ㅇㅡㄹㅏㄴㅏ|ㄷㅏ||v
+s|ㅇㅜㄹㅏㄴㅏ|ㅂㄷㅏ||v
+s|ㅇㅡㄹㅏㄴㅏ|ㅅㄷㅏ||v
+s|ㄹㅇㅡㄹㅏㄴㅏ|ㄷㄷㅏ||v
+s|ㅇㅏㄴㅣㄹㅏㄴㅏ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄹㅏㄴㅏ|||eusi,do
+# -(으)라네
+s|ㄹㅏㄴㅔ|ㄹㄷㅏ||v
+s|ㅇㅜㄹㅏㄴㅔ|ㅂㄷㅏ||v
+s|ㅇㅡㄹㅏㄴㅔ|ㅅㄷㅏ||v
+s|ㄹㅇㅡㄹㅏㄴㅔ|ㄷㄷㅏ||v
+s|ㅇㅏㄴㅣㄹㅏㄴㅔ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄹㅏㄴㅔ|||eusi,do
+# -(으)라느니
+s|ㄹㅏㄴㅡㄴㅣ|ㄹㄷㅏ||v
+s|ㅇㅡㄹㅏㄴㅡㄴㅣ|ㄷㅏ||v
+s|ㅇㅜㄹㅏㄴㅡㄴㅣ|ㅂㄷㅏ||v
+s|ㅇㅡㄹㅏㄴㅡㄴㅣ|ㅅㄷㅏ||v
+s|ㄹㅇㅡㄹㅏㄴㅡㄴㅣ|ㄷㄷㅏ||v
+s|ㅇㅏㄴㅣㄹㅏㄴㅡㄴㅣ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄹㅏㄴㅡㄴㅣ|||eusi,do
+# -(으)라니
+s|ㅇㅡㄹㅏㄴㅣ|ㄷㅏ||v
+s|ㅇㅜㄹㅏㄴㅣ|ㅂㄷㅏ||v
+s|ㅇㅡㄹㅏㄴㅣ|ㅅㄷㅏ||v
+s|ㄹㅇㅡㄹㅏㄴㅣ|ㄷㄷㅏ||v
+s|ㅇㅏㄴㅣㄹㅏㄴㅣ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄹㅏㄴㅣ|||eusi,do
+# -(으)라니까
+s|ㅇㅡㄹㅏㄴㅣㄲㅏ|ㄷㅏ||v
+s|ㅇㅜㄹㅏㄴㅣㄲㅏ|ㅂㄷㅏ||v
+s|ㅇㅡㄹㅏㄴㅣㄲㅏ|ㅅㄷㅏ||v
+s|ㄹㅇㅡㄹㅏㄴㅣㄲㅏ|ㄷㄷㅏ||v
+s|ㅇㅏㄴㅣㄹㅏㄴㅣㄲㅏ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄹㅏㄴㅣㄲㅏ|||eusi,do
+# -라도
+s|ㅇㅏㄴㅣㄹㅏㄷㅗ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄹㅏㄷㅗ|ㄷㅏ||ida
+# -(으)라며
+s|ㄹㅏㅁㅕ|ㄹㄷㅏ||v
+s|ㅇㅡㄹㅏㅁㅕ|ㄷㅏ||v
+s|ㅇㅜㄹㅏㅁㅕ|ㅂㄷㅏ||v
+s|ㅇㅡㄹㅏㅁㅕ|ㅅㄷㅏ||v
+s|ㄹㅇㅡㄹㅏㅁㅕ|ㄷㄷㅏ||v
+s|ㅇㅏㄴㅣㄹㅏㅁㅕ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄹㅏㅁㅕ|||eusi,do
+# -(으)라면
+s|ㅇㅡㄹㅏㅁㅕㄴ|ㄷㅏ||v
+s|ㅇㅜㄹㅏㅁㅕㄴ|ㅂㄷㅏ||v
+s|ㅇㅡㄹㅏㅁㅕㄴ|ㅅㄷㅏ||v
+s|ㄹㅇㅡㄹㅏㅁㅕㄴ|ㄷㄷㅏ||v
+s|ㅇㅏㄴㅣㄹㅏㅁㅕㄴ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄹㅏㅁㅕㄴ|||eusi,do
+# -(으)라면서
+s|ㄹㅏㅁㅕㄴㅅㅓ|ㄹㄷㅏ||v
+s|ㅇㅡㄹㅏㅁㅕㄴㅅㅓ|ㄷㅏ||v
+s|ㅇㅜㄹㅏㅁㅕㄴㅅㅓ|ㅂㄷㅏ||v
+s|ㅇㅡㄹㅏㅁㅕㄴㅅㅓ|ㅅㄷㅏ||v
+s|ㄹㅇㅡㄹㅏㅁㅕㄴㅅㅓ|ㄷㄷㅏ||v
+s|ㅇㅏㄴㅣㄹㅏㅁㅕㄴㅅㅓ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄹㅏㅁㅕㄴㅅㅓ|||eusi,do
+# -라서
+s|ㅇㅏㄴㅣㄹㅏㅅㅓ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄹㅏㅅㅓ|||eusi
+s|ㄹㅏㅅㅓ|ㄷㅏ||adj,particle,ida||[ㅣ]
+# -(으)라손
+s|ㄹㅏㅅㅗㄴ|ㄹㄷㅏ||v
+s|ㅇㅡㄹㅏㅅㅗㄴ|ㄷㅏ||v
+s|ㅇㅜㄹㅏㅅㅗㄴ|ㅂㄷㅏ||v
+s|ㅇㅡㄹㅏㅅㅗㄴ|ㅅㄷㅏ||v
+s|ㄹㅇㅡㄹㅏㅅㅗㄴ|ㄷㄷㅏ||v
+s|ㅇㅏㄴㅣㄹㅏㅅㅗㄴ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄹㅏㅅㅗㄴ|||eusi,do
+# -라야
+s|ㅇㅏㄴㅣㄹㅏㅇㅑ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄹㅏㅇㅑ|ㄷㅏ||ida
+s|ㄹㅏㅇㅑ|||eusi
+# -라야만
+s|ㅇㅏㄴㅣㄹㅏㅇㅑㅁㅏㄴ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄹㅏㅇㅑㅁㅏㄴ|ㄷㅏ||ida
+s|ㄹㅏㅇㅑㅁㅏㄴ|||eusi
+# -(으)라오
+s|ㄹㅏㅇㅗ|ㄹㄷㅏ||v
+s|ㅇㅡㄹㅏㅇㅗ|ㄷㅏ||v
+s|ㅇㅜㄹㅏㅇㅗ|ㅂㄷㅏ||v
+s|ㅇㅡㄹㅏㅇㅗ|ㅅㄷㅏ||v
+s|ㄹㅇㅡㄹㅏㅇㅗ|ㄷㄷㅏ||v
+s|ㅇㅏㄴㅣㄹㅏㅇㅗ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄹㅏㅇㅗ|||eusi,do
+# -(으)라지
+s|ㄹㅏㅈㅣ|ㄹㄷㅏ||v
+s|ㅇㅡㄹㅏㅈㅣ|ㄷㅏ||v
+s|ㅇㅜㄹㅏㅈㅣ|ㅂㄷㅏ||v
+s|ㅇㅡㄹㅏㅈㅣ|ㅅㄷㅏ||v
+s|ㄹㅇㅡㄹㅏㅈㅣ|ㄷㄷㅏ||v
+s|ㅇㅏㄴㅣㄹㅏㅈㅣ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄹㅏㅈㅣ|||eusi,do
+# -(으)락
+s|ㅇㅡㄹㅏㄱ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㅏㄱ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㅏㄱ|ㅅㄷㅏ||v,adj
+s|ㄹㅏㄱ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㅏㄱ|ㄷㄷㅏ||v,adj
+# -(으)란
+s|ㅇㅡㄹㅏㄴ|ㄷㅏ||v
+s|ㅇㅜㄹㅏㄴ|ㅂㄷㅏ||v
+s|ㅇㅡㄹㅏㄴ|ㅅㄷㅏ||v
+s|ㄹㅇㅡㄹㅏㄴ|ㄷㄷㅏ||v
+s|ㅇㅏㄴㅣㄹㅏㄴ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄹㅏㄴ|||eusi,do
+# -(으)란다
+s|ㄹㅏㄴㄷㅏ|ㄹㄷㅏ||v
+s|ㅇㅡㄹㅏㄴㄷㅏ|ㄷㅏ||v
+s|ㅇㅜㄹㅏㄴㄷㅏ|ㅂㄷㅏ||v
+s|ㅇㅡㄹㅏㄴㄷㅏ|ㅅㄷㅏ||v
+s|ㄹㅇㅡㄹㅏㄴㄷㅏ|ㄷㄷㅏ||v
+s|ㅇㅏㄴㅣㄹㅏㄴㄷㅏ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄹㅏㄴㄷㅏ|||eusi,do
+# -(으)람
+s|ㅇㅡㄹㅏㅁ|ㄷㅏ||v
+s|ㅇㅜㄹㅏㅁ|ㅂㄷㅏ||v
+s|ㅇㅡㄹㅏㅁ|ㅅㄷㅏ||v
+s|ㅇㅏㄴㅣㄹㅏㅁ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄹㅏㅁ|||eusi,do
+# -(으)랍니까
+s|ㄹㅏㅂㄴㅣㄲㅏ|ㄹㄷㅏ||v
+s|ㅇㅡㄹㅏㅂㄴㅣㄲㅏ|ㄷㅏ||v
+s|ㅇㅜㄹㅏㅂㄴㅣㄲㅏ|ㅂㄷㅏ||v
+s|ㅇㅡㄹㅏㅂㄴㅣㄲㅏ|ㅅㄷㅏ||v
+s|ㄹㅇㅡㄹㅏㅂㄴㅣㄲㅏ|ㄷㄷㅏ||v
+s|ㅇㅏㄴㅣㄹㅏㅂㄴㅣㄲㅏ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄹㅏㅂㄴㅣㄲㅏ|||eusi,do
+# -(으)랍니다
+s|ㄹㅏㅂㄴㅣㄷㅏ|ㄹㄷㅏ||v
+s|ㅇㅡㄹㅏㅂㄴㅣㄷㅏ|ㄷㅏ||v
+s|ㅇㅜㄹㅏㅂㄴㅣㄷㅏ|ㅂㄷㅏ||v
+s|ㅇㅡㄹㅏㅂㄴㅣㄷㅏ|ㅅㄷㅏ||v
+s|ㄹㅇㅡㄹㅏㅂㄴㅣㄷㅏ|ㄷㄷㅏ||v
+s|ㅇㅏㄴㅣㄹㅏㅂㄴㅣㄷㅏ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄹㅏㅂㄴㅣㄷㅏ|||eusi
+# -랍시고
+s|ㅇㅏㄴㅣㄹㅏㅂㅅㅣㄱㅗ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄹㅏㅂㅅㅣㄱㅗ|ㄷㅏ||ida
+s|ㄹㅏㅂㅅㅣㄱㅗ|||eusi
+# -(으)래
+s|ㅇㅏㄴㅣㄹㅐ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄹㅐ|||eusi
+# -(으)래요
+s|ㅇㅏㄴㅣㄹㅐㅇㅛ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄹㅐㅇㅛ|||eusi
+# -(으)랴
+s|ㄹㅑ|ㄹㄷㅏ||v
+s|ㅇㅜㄹㅑ|ㅂㄷㅏ||v
+s|ㅇㅡㄹㅑ|ㅅㄷㅏ||v
+s|ㄹㅇㅡㄹㅑ|ㄷㄷㅏ||v
+s|ㄹㅑ|||eusi
+# -(으)러
+s|ㄹㅓ|ㄷㅏ||v,ida
+s|ㄹㅓ|||eusi
+s|ㄹㅓ|ㄷㅏ||v,-시||[\u314F-\u3163ㄹ]
+s|ㅇㅡㄹㅓ|ㄷㅏ||v,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㅇㅜㄹㅓ|ㅂㄷㅏ||v,-시|1
+s|ㄹㅇㅡㄹㅓ|ㄷㄷㅏ||v,-시
+s|ㅇㅡㄹㅓ|ㅅㄷㅏ||v,-시||{vowel}
+# -러니
+s|ㅇㅏㄴㅣㄹㅓㄴㅣ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄹㅓㄴㅣ|ㄷㅏ||ida
+s|ㄹㅓㄴㅣ|||eusi
+# -러니라
+s|ㅇㅏㄴㅣㄹㅓㄴㅣㄹㅏ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄹㅓㄴㅣㄹㅏ|ㄷㅏ||ida
+s|ㄹㅓㄴㅣㄹㅏ|||eusi
+# -러니이까
+s|ㅇㅏㄴㅣㄹㅓㄴㅣㅇㅣㄲㅏ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄹㅓㄴㅣㅇㅣㄲㅏ|ㄷㅏ||ida
+s|ㄹㅓㄴㅣㅇㅣㄲㅏ|||eusi
+# -러니이다
+s|ㅇㅏㄴㅣㄹㅓㄴㅣㅇㅣㄷㅏ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄹㅓㄴㅣㅇㅣㄷㅏ|ㄷㅏ||ida
+s|ㄹㅓㄴㅣㅇㅣㄷㅏ|||eusi
+# -러라
+s|ㅇㅏㄴㅣㄹㅓㄹㅏ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄹㅓㄹㅏ|ㄷㅏ||ida
+s|ㄹㅓㄹㅏ|||eusi
+# -러이까
+s|ㅇㅏㄴㅣㄹㅓㅇㅣㄲㅏ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄹㅓㅇㅣㄲㅏ|ㄷㅏ||ida
+s|ㄹㅓㅇㅣㄲㅏ|||eusi
+# -러이다
+s|ㅇㅏㄴㅣㄹㅓㅇㅣㄷㅏ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄹㅓㅇㅣㄷㅏ|ㄷㅏ||ida
+s|ㄹㅓㅇㅣㄷㅏ|||eusi
+# -런가
+s|ㅇㅏㄴㅣㄹㅓㄴㄱㅏ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄹㅓㄴㄱㅏ|ㄷㅏ||ida
+s|ㄹㅓㄴㄱㅏ|||eusi
+# -런들
+s|ㅇㅏㄴㅣㄹㅓㄴㄷㅡㄹ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄹㅓㄴㄷㅡㄹ|ㄷㅏ||ida
+s|ㄹㅓㄴㄷㅡㄹ|||eusi
+# -(으)려
+s|ㅇㅡㄹㅕ|ㄷㅏ||v
+s|ㅇㅜㄹㅕ|ㅂㄷㅏ||v
+s|ㅇㅡㄹㅕ|ㅅㄷㅏ||v
+s|ㄹㅇㅡㄹㅕ|ㄷㄷㅏ||v
+s|ㄹㅕ|||eusi
+s|ㅇㅡㄹㅕ|||p
+# -(으)려거든
+s|ㄹㅕㄱㅓㄷㅡㄴ|ㄹㄷㅏ||v
+s|ㅇㅡㄹㅕㄱㅓㄷㅡㄴ|ㄷㅏ||v
+s|ㅇㅜㄹㅕㄱㅓㄷㅡㄴ|ㅂㄷㅏ||v
+s|ㅇㅡㄹㅕㄱㅓㄷㅡㄴ|ㅅㄷㅏ||v
+s|ㄹㅇㅡㄹㅕㄱㅓㄷㅡㄴ|ㄷㄷㅏ||v
+s|ㄹㅕㄱㅓㄷㅡㄴ|||eusi
+s|ㅇㅡㄹㅕㄱㅓㄷㅡㄴ|||p
+# -(으)려고
+s|ㄹㅕㄱㅗ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㅕㄱㅗ|ㅂㄷㅏ||v,adj
+s|ㄹㅇㅡㄹㅕㄱㅗ|ㄷㄷㅏ||v,adj
+s|ㄹㅕㄱㅗ|||eusi
+s|ㅇㅡㄹㅕㄱㅗ|||p
+s|ㄹㅕㄱㅗ|ㄷㅏ||v,-시||[\u314F-\u3163ㄹ]
+s|ㅇㅡㄹㅕㄱㅗ|ㄷㅏ||v,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㅇㅜㄹㅕㄱㅗ|ㅂㄷㅏ||v,-시|1
+s|ㄹㅇㅡㄹㅕㄱㅗ|ㄷㄷㅏ||v,-시
+s|ㅇㅡㄹㅕㄱㅗ|ㅅㄷㅏ||v,-시||{vowel}
+s|ㄹㅕㅁㅕㄴ|ㄷㅏ||v,-시||[\u314F-\u3163ㄹ]
+s|ㅇㅡㄹㅕㅁㅕㄴ|ㄷㅏ||v,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㅇㅜㄹㅕㅁㅕㄴ|ㅂㄷㅏ||v,-시|1
+s|ㄹㅇㅡㄹㅕㅁㅕㄴ|ㄷㄷㅏ||v,-시
+s|ㅇㅡㄹㅕㅁㅕㄴ|ㅅㄷㅏ||v,-시||{vowel}
+# -(으)려나
+s|ㄹㅕㄴㅏ|ㄷㅏ||v,adj,ida
+s|ㄹㅕㄴㅏ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄹㅕㄴㅏ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㅕㄴㅏ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㅕㄴㅏ|ㅅㄷㅏ||v,adj
+s|ㄹㅕㄴㅏ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㅕㄴㅏ|ㄷㄷㅏ||v,adj
+s|ㄹㅕㄴㅏ|||eusi
+s|ㅇㅡㄹㅕㄴㅏ|||p
+# -(으)려니
+s|ㄹㅕㄴㅣ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄹㅕㄴㅣ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㅕㄴㅣ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㅕㄴㅣ|ㅅㄷㅏ||v,adj
+s|ㄹㅕㄴㅣ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㅕㄴㅣ|ㄷㄷㅏ||v,adj
+s|ㄹㅕㄴㅣ|||eusi
+s|ㅇㅡㄹㅕㄴㅣ|||p
+# -(으)려니와
+s|ㄹㅕㄴㅣㅇㅗㅏ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄹㅕㄴㅣㅇㅗㅏ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㅕㄴㅣㅇㅗㅏ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㅕㄴㅣㅇㅗㅏ|ㅅㄷㅏ||v,adj
+s|ㄹㅕㄴㅣㅇㅗㅏ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㅕㄴㅣㅇㅗㅏ|ㄷㄷㅏ||v,adj
+s|ㄹㅕㄴㅣㅇㅗㅏ|||eusi
+s|ㅇㅡㄹㅕㄴㅣㅇㅗㅏ|||p
+# -(으)려든
+s|ㄹㅕㄷㅡㄴ|ㄹㄷㅏ||v
+s|ㅇㅡㄹㅕㄷㅡㄴ|ㄷㅏ||v
+s|ㅇㅜㄹㅕㄷㅡㄴ|ㅂㄷㅏ||v
+s|ㅇㅡㄹㅕㄷㅡㄴ|ㅅㄷㅏ||v
+s|ㄹㅇㅡㄹㅕㄷㅡㄴ|ㄷㄷㅏ||v
+s|ㄹㅕㄷㅡㄴ|||eusi
+s|ㅇㅡㄹㅕㄷㅡㄴ|||p
+# -(으)려마
+s|ㄹㅕㅁㅏ|ㄹㄷㅏ||v
+s|ㅇㅡㄹㅕㅁㅏ|ㄷㅏ||v
+s|ㅇㅜㄹㅕㅁㅏ|ㅂㄷㅏ||v
+s|ㅇㅡㄹㅕㅁㅏ|ㅅㄷㅏ||v
+s|ㄹㅇㅡㄹㅕㅁㅏ|ㄷㄷㅏ||v
+s|ㄹㅕㅁㅏ|||eusi
+s|ㅇㅡㄹㅕㅁㅏ|||p
+# -(으)려면
+s|ㄹㅕㅁㅕㄴ|ㄷㅏ||v,adj,ida
+s|ㄹㅕㅁㅕㄴ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄹㅕㅁㅕㄴ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㅕㅁㅕㄴ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㅕㅁㅕㄴ|ㅅㄷㅏ||v,adj
+s|ㄹㅕㅁㅕㄴ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㅕㅁㅕㄴ|ㄷㄷㅏ||v,adj
+s|ㄹㅕㅁㅕㄴ|||eusi
+s|ㅇㅡㄹㅕㅁㅕㄴ|||p
+# -(으)려무나
+s|ㄹㅕㅁㅜㄴㅏ|ㄹㄷㅏ||v
+s|ㅇㅡㄹㅕㅁㅜㄴㅏ|ㄷㅏ||v
+s|ㅇㅜㄹㅕㅁㅜㄴㅏ|ㅂㄷㅏ||v
+s|ㅇㅡㄹㅕㅁㅜㄴㅏ|ㅅㄷㅏ||v
+s|ㄹㅇㅡㄹㅕㅁㅜㄴㅏ|ㄷㄷㅏ||v
+s|ㄹㅕㅁㅜㄴㅏ|||eusi
+s|ㅇㅡㄹㅕㅁㅜㄴㅏ|||p
+# -(으)련
+s|ㅇㅡㄹㅕㄴ|ㄷㅏ||v
+s|ㅇㅜㄹㅕㄴ|ㅂㄷㅏ||v
+s|ㅇㅡㄹㅕㄴ|ㅅㄷㅏ||v
+s|ㄹㅇㅡㄹㅕㄴ|ㄷㄷㅏ||v
+s|ㄹㅕㄴ|||eusi
+s|ㅇㅡㄹㅕㄴ|||p
+# -(으)련마는
+s|ㄹㅕㄴㅁㅏㄴㅡㄴ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄹㅕㄴㅁㅏㄴㅡㄴ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㅕㄴㅁㅏㄴㅡㄴ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㅕㄴㅁㅏㄴㅡㄴ|ㅅㄷㅏ||v,adj
+s|ㄹㅕㄴㅁㅏㄴㅡㄴ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㅕㄴㅁㅏㄴㅡㄴ|ㄷㄷㅏ||v,adj
+s|ㄹㅕㄴㅁㅏㄴㅡㄴ|||eusi
+s|ㅇㅡㄹㅕㄴㅁㅏㄴㅡㄴ|||p
+# -(으)련만
+s|ㄹㅕㄴㅁㅏㄴ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄹㅕㄴㅁㅏㄴ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㅕㄴㅁㅏㄴ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㅕㄴㅁㅏㄴ|ㅅㄷㅏ||v,adj
+s|ㄹㅕㄴㅁㅏㄴ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㅕㄴㅁㅏㄴ|ㄷㄷㅏ||v,adj
+s|ㄹㅕㄴㅁㅏㄴ|||eusi
+s|ㅇㅡㄹㅕㄴㅁㅏㄴ|||p
+# -(으)렴
+s|ㄹㅕㅁ|ㄹㄷㅏ||v
+s|ㅇㅡㄹㅕㅁ|ㄷㅏ||v
+s|ㅇㅜㄹㅕㅁ|ㅂㄷㅏ||v
+s|ㅇㅡㄹㅕㅁ|ㅅㄷㅏ||v
+s|ㄹㅇㅡㄹㅕㅁ|ㄷㄷㅏ||v
+s|ㄹㅕㅁ|||eusi
+s|ㅇㅡㄹㅕㅁ|||p
+# -(으)렵니까
+s|ㄹㅕㅂㄴㅣㄲㅏ|ㄹㄷㅏ||v
+s|ㅇㅡㄹㅕㅂㄴㅣㄲㅏ|ㄷㅏ||v
+s|ㅇㅜㄹㅕㅂㄴㅣㄲㅏ|ㅂㄷㅏ||v
+s|ㅇㅡㄹㅕㅂㄴㅣㄲㅏ|ㅅㄷㅏ||v
+s|ㄹㅇㅡㄹㅕㅂㄴㅣㄲㅏ|ㄷㄷㅏ||v
+s|ㄹㅕㅂㄴㅣㄲㅏ|||eusi
+s|ㅇㅡㄹㅕㅂㄴㅣㄲㅏ|||p
+# -(으)렵니다
+s|ㄹㅕㅂㄴㅣㄷㅏ|ㄹㄷㅏ||v
+s|ㅇㅡㄹㅕㅂㄴㅣㄷㅏ|ㄷㅏ||v
+s|ㅇㅜㄹㅕㅂㄴㅣㄷㅏ|ㅂㄷㅏ||v
+s|ㅇㅡㄹㅕㅂㄴㅣㄷㅏ|ㅅㄷㅏ||v
+s|ㄹㅇㅡㄹㅕㅂㄴㅣㄷㅏ|ㄷㄷㅏ||v
+s|ㄹㅕㅂㄴㅣㄷㅏ|||eusi
+s|ㅇㅡㄹㅕㅂㄴㅣㄷㅏ|||p
+# -(으)렷다
+s|ㄹㅕㅅㄷㅏ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄹㅕㅅㄷㅏ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㅕㅅㄷㅏ|ㅂㄷㅏ||v,adj
+"""
 
-    private fun koreanRulesPart3(): List<Rule> = listOf(
-        suffixInflection("ㅕㅇㅑㅈㅣ", "ㅣㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅕㅇㅑㅈㅣ", "ㅇㅣㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅎㅐㅇㅑㅈㅣ", "ㅎㅏㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅎㅏㅇㅕㅇㅑㅈㅣ", "ㅎㅏㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅘㅇㅑㅈㅣ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅝㅇㅑㅈㅣ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅏㅇㅑㅈㅣ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅓㅇㅑㅈㅣ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅐㅇㅑㅈㅣ", "ㅣㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅐㅇㅑㅈㅣ", "ㅏㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅐㅇㅑㅈㅣ", "ㅓㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅖㅇㅑㅈㅣ", "ㅕㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅒㅇㅑㅈㅣ", "ㅑㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅏㅇㅑㅈㅣ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅓㅇㅑㅈㅣ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅏㅇㅑㅈㅣ", "ㄹㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅓㅇㅑㅈㅣ", "ㄹㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅡㄹㅓㅇㅑㅈㅣ", "ㄹㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅏㅇㅑㅈㅣ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓㅇㅑㅈㅣ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅏㅇㅑㅈㅣ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓㅇㅑㅈㅣ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅓㅇㅑㅈㅣ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅏㅇㅛ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓㅇㅛ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅏㅇㅛ", "ㅏㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓㅇㅛ", "ㅓㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅏㅇㅛ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅓㅇㅛ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅇㅛ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅕㅇㅛ", "ㅣㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅕㅇㅛ", "ㅇㅣㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅇㅖㅇㅛ", "ㅇㅣㄷㅏ", emptySet(), setOf("adj", "ida")),
-        suffixInflection("ㅎㅐㅇㅛ", "ㅎㅏㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅎㅏㅇㅕㅇㅛ", "ㅎㅏㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅘㅇㅛ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅝㅇㅛ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅏㅇㅛ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅓㅇㅛ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅐㅇㅛ", "ㅣㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅐㅇㅛ", "ㅏㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅐㅇㅛ", "ㅓㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅖㅇㅛ", "ㅕㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅒㅇㅛ", "ㅑㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅏㅇㅛ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅓㅇㅛ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅏㅇㅛ", "ㄹㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅓㅇㅛ", "ㄹㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅡㄹㅓㅇㅛ", "ㄹㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅏㅇㅛ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓㅇㅛ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅏㅇㅛ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓㅇㅛ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅔㅇㅛ", "ㄷㅏ", emptySet(), setOf("adj", "ida")),
-        suffixInflection("ㅇㅓㅇㅛ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅏㅈㅣㅇㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓㅈㅣㅇㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅏㅈㅣㅇㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅓㅈㅣㅇㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅏㅈㅣㅇㅣㄷㅏ", "ㅏㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓㅈㅣㅇㅣㄷㅏ", "ㅓㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅕㅈㅣㅇㅣㄷㅏ", "ㅣㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅕㅈㅣㅇㅣㄷㅏ", "ㅇㅣㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅎㅐㅈㅣㅇㅣㄷㅏ", "ㅎㅏㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅎㅏㅇㅕㅈㅣㅇㅣㄷㅏ", "ㅎㅏㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅘㅈㅣㅇㅣㄷㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅝㅈㅣㅇㅣㄷㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅏㅈㅣㅇㅣㄷㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅓㅈㅣㅇㅣㄷㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅐㅈㅣㅇㅣㄷㅏ", "ㅣㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅐㅈㅣㅇㅣㄷㅏ", "ㅏㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅐㅈㅣㅇㅣㄷㅏ", "ㅓㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅖㅈㅣㅇㅣㄷㅏ", "ㅕㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅒㅈㅣㅇㅣㄷㅏ", "ㅑㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅏㅈㅣㅇㅣㄷㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅓㅈㅣㅇㅣㄷㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅏㅈㅣㅇㅣㄷㅏ", "ㄹㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅓㅈㅣㅇㅣㄷㅏ", "ㄹㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅡㄹㅓㅈㅣㅇㅣㄷㅏ", "ㄹㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅏㅈㅣㅇㅣㄷㅏ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓㅈㅣㅇㅣㄷㅏ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅏㅈㅣㅇㅣㄷㅏ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓㅈㅣㅇㅣㄷㅏ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅓㅈㅣㅇㅣㄷㅏ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅏㅈㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓㅈㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅏㅈㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅓㅈㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅏㅈㅣㄷㅏ", "ㅏㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓㅈㅣㄷㅏ", "ㅓㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅕㅈㅣㄷㅏ", "ㅣㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅕㅈㅣㄷㅏ", "ㅇㅣㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅎㅐㅈㅣㄷㅏ", "ㅎㅏㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅎㅏㅇㅕㅈㅣㄷㅏ", "ㅎㅏㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅘㅈㅣㄷㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅝㅈㅣㄷㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅏㅈㅣㄷㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅓㅈㅣㄷㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅐㅈㅣㄷㅏ", "ㅣㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅐㅈㅣㄷㅏ", "ㅏㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅐㅈㅣㄷㅏ", "ㅓㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅖㅈㅣㄷㅏ", "ㅕㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅒㅈㅣㄷㅏ", "ㅑㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅏㅈㅣㄷㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅓㅈㅣㄷㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅏㅈㅣㄷㅏ", "ㄹㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅓㅈㅣㄷㅏ", "ㄹㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅡㄹㅓㅈㅣㄷㅏ", "ㄹㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅏㅈㅣㄷㅏ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓㅈㅣㄷㅏ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅏㅈㅣㄷㅏ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓㅈㅣㄷㅏ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅓㅈㅣㄷㅏ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅆ", "ㄷㅏ", setOf("p"), setOf("v", "adj")),
-        suffixInflection("ㅏㅆ", "ㄷㅏ", setOf("p"), setOf("v", "adj")),
-        suffixInflection("ㅇㅏㅆ", "ㄷㅏ", setOf("p"), setOf("v", "adj")),
-        suffixInflection("ㅏㅆ", "ㅏㄷㅏ", setOf("p"), setOf("v", "adj")),
-        suffixInflection("ㅓㅆ", "ㄷㅏ", setOf("p"), setOf("v", "adj")),
-        suffixInflection("ㅇㅓㅆ", "ㄷㅏ", setOf("p"), setOf("v", "adj", "ida")),
-        suffixInflection("ㅓㅆ", "ㅓㄷㅏ", setOf("p"), setOf("v", "adj")),
-        suffixInflection("ㅕㅆ", "ㅣㄷㅏ", setOf("p"), setOf("v", "adj")),
-        suffixInflection("ㅇㅕㅆ", "ㅇㅣㄷㅏ", setOf("p"), setOf("v", "adj", "ida")),
-        suffixInflection("ㅎㅐㅆ", "ㅎㅏㄷㅏ", setOf("p"), setOf("v", "adj")),
-        suffixInflection("ㅎㅏㅇㅕㅆ", "ㅎㅏㄷㅏ", setOf("p"), setOf("v", "adj")),
-        suffixInflection("ㅘㅆ", "ㅗㄷㅏ", setOf("p"), setOf("v", "adj")),
-        suffixInflection("ㅝㅆ", "ㅜㄷㅏ", setOf("p"), setOf("v", "adj")),
-        suffixInflection("ㅙㅆ", "ㅚㄷㅏ", setOf("p"), setOf("v", "adj")),
-        suffixInflection("ㅇㅘㅆ", "ㅂㄷㅏ", setOf("p"), setOf("v", "adj")),
-        suffixInflection("ㅇㅝㅆ", "ㅂㄷㅏ", setOf("p"), setOf("v", "adj")),
-        suffixInflection("ㅇㅏㅆ", "ㅅㄷㅏ", setOf("p"), setOf("v", "adj")),
-        suffixInflection("ㅇㅓㅆ", "ㅅㄷㅏ", setOf("p"), setOf("v", "adj")),
-        suffixInflection("ㅐㅆ", "ㅣㄷㅏ", setOf("p"), setOf("v", "adj")),
-        suffixInflection("ㅐㅆ", "ㅏㅎㄷㅏ", setOf("p"), setOf("adj")),
-        suffixInflection("ㅐㅆ", "ㅓㅎㄷㅏ", setOf("p"), setOf("adj")),
-        suffixInflection("ㅖㅆ", "ㅕㅎㄷㅏ", setOf("p"), setOf("adj")),
-        suffixInflection("ㅒㅆ", "ㅑㅎㄷㅏ", setOf("p"), setOf("adj")),
-        suffixInflection("ㄹㅇㅏㅆ", "ㄷㄷㅏ", setOf("p"), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅓㅆ", "ㄷㄷㅏ", setOf("p"), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅏㅆ", "ㄹㅡㄷㅏ", setOf("p"), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅓㅆ", "ㄹㅡㄷㅏ", setOf("p"), setOf("v", "adj")),
-        suffixInflection("ㄹㅡㄹㅓㅆ", "ㄹㅡㄷㅏ", setOf("p"), setOf("v", "adj")),
-        suffixInflection("ㅏㅆ", "ㅡㄷㅏ", setOf("p"), setOf("v", "adj")),
-        suffixInflection("ㅓㅆ", "ㅡㄷㅏ", setOf("p"), setOf("v", "adj")),
-        suffixInflection("ㅏㅆ", "ㅡㄷㅏ", setOf("p"), setOf("v", "adj")),
-        suffixInflection("ㅓㅆ", "ㅡㄷㅏ", setOf("p"), setOf("v", "adj")),
-        suffixInflection("ㅅㅕㅆ", "ㅅㅣ", setOf("p"), setOf("eusi")),
-        suffixInflection("ㅅㅣㅇㅓㅆ", "ㅅㅣ", setOf("p"), setOf("eusi")),
-        suffixInflection("ㅏㅆㅇㅓㅆ", "ㄷㅏ", setOf("p"), setOf("v", "adj")),
-        suffixInflection("ㅆㅇㅓㅆ", "ㄷㅏ", setOf("p"), setOf("v", "adj")),
-        suffixInflection("ㅇㅏㅆㅇㅓㅆ", "ㄷㅏ", setOf("p"), setOf("v", "adj")),
-        suffixInflection("ㅏㅆㅇㅓㅆ", "ㅏㄷㅏ", setOf("p"), setOf("v", "adj")),
-        suffixInflection("ㅓㅆㅇㅓㅆ", "ㄷㅏ", setOf("p"), setOf("v", "adj")),
-        suffixInflection("ㅇㅓㅆㅇㅓㅆ", "ㄷㅏ", setOf("p"), setOf("v", "adj", "ida")),
-        suffixInflection("ㅓㅆㅇㅓㅆ", "ㅓㄷㅏ", setOf("p"), setOf("v", "adj")),
-        suffixInflection("ㅕㅆㅇㅓㅆ", "ㅣㄷㅏ", setOf("p"), setOf("v", "adj")),
-        suffixInflection("ㅇㅕㅆㅇㅓㅆ", "ㅇㅣㄷㅏ", setOf("p"), setOf("v", "adj", "ida")),
-        suffixInflection("ㅎㅐㅆㅇㅓㅆ", "ㅎㅏㄷㅏ", setOf("p"), setOf("v", "adj")),
-        suffixInflection("ㅎㅏㅇㅕㅆㅇㅓㅆ", "ㅎㅏㄷㅏ", setOf("p"), setOf("v", "adj")),
-        suffixInflection("ㅇㅘㅆㅇㅓㅆ", "ㅂㄷㅏ", setOf("p"), setOf("v", "adj")),
-        suffixInflection("ㅇㅝㅆㅇㅓㅆ", "ㅂㄷㅏ", setOf("p"), setOf("v", "adj")),
-        suffixInflection("ㅇㅏㅆㅇㅓㅆ", "ㅅㄷㅏ", setOf("p"), setOf("v", "adj")),
-        suffixInflection("ㅇㅓㅆㅇㅓㅆ", "ㅅㄷㅏ", setOf("p"), setOf("v", "adj")),
-        suffixInflection("ㅐㅆㅇㅓㅆ", "ㅣㄷㅏ", setOf("p"), setOf("v", "adj")),
-        suffixInflection("ㅐㅆㅇㅓㅆ", "ㅏㅎㄷㅏ", setOf("p"), setOf("adj")),
-        suffixInflection("ㅐㅆㅇㅓㅆ", "ㅓㅎㄷㅏ", setOf("p"), setOf("adj")),
-        suffixInflection("ㅖㅆㅇㅓㅆ", "ㅕㅎㄷㅏ", setOf("p"), setOf("adj")),
-        suffixInflection("ㅒㅆㅇㅓㅆ", "ㅑㅎㄷㅏ", setOf("p"), setOf("adj")),
-        suffixInflection("ㄹㅇㅏㅆㅇㅓㅆ", "ㄷㄷㅏ", setOf("p"), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅓㅆㅇㅓㅆ", "ㄷㄷㅏ", setOf("p"), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅏㅆㅇㅓㅆ", "ㄹㅡㄷㅏ", setOf("p"), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅓㅆㅇㅓㅆ", "ㄹㅡㄷㅏ", setOf("p"), setOf("v", "adj")),
-        suffixInflection("ㄹㅡㄹㅓㅆㅇㅓㅆ", "ㄹㅡㄷㅏ", setOf("p"), setOf("v", "adj")),
-        suffixInflection("ㅏㅆㅇㅓㅆ", "ㅡㄷㅏ", setOf("p"), setOf("v", "adj")),
-        suffixInflection("ㅓㅆㅇㅓㅆ", "ㅡㄷㅏ", setOf("p"), setOf("v", "adj")),
-        suffixInflection("ㅏㅆㅇㅓㅆ", "ㅡㄷㅏ", setOf("p"), setOf("v", "adj")),
-        suffixInflection("ㅓㅆㅇㅓㅆ", "ㅡㄷㅏ", setOf("p"), setOf("v", "adj")),
-        suffixInflection("ㅏㅆㅈㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅆㅈㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅏㅆㅈㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅏㅆㅈㅏ", "ㅏㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓㅆㅈㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅓㅆㅈㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅓㅆㅈㅏ", "ㅓㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅕㅆㅈㅏ", "ㅣㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅕㅆㅈㅏ", "ㅇㅣㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅎㅐㅆㅈㅏ", "ㅎㅏㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅎㅏㅇㅕㅆㅈㅏ", "ㅎㅏㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅘㅆㅈㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅝㅆㅈㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅏㅆㅈㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅓㅆㅈㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅐㅆㅈㅏ", "ㅣㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅐㅆㅈㅏ", "ㅏㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅐㅆㅈㅏ", "ㅓㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅖㅆㅈㅏ", "ㅕㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅒㅆㅈㅏ", "ㅑㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅏㅆㅈㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅓㅆㅈㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅏㅆㅈㅏ", "ㄹㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅓㅆㅈㅏ", "ㄹㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅡㄹㅓㅈㅏ", "ㄹㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅏㅆㅈㅏ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓㅆㅈㅏ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅏㅆㅈㅏ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅓㅆㅈㅏ", "ㅡㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅅㅕㅆㅈㅏ", "ㅅㅣ", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅏㄴㅣㅇㅑ", "ㅇㅏㄴㅣㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅇㅣㅇㅑ", "ㅇㅣㄷㅏ", emptySet(), setOf("ida")),
-        suffixInflection("ㅇㅓㄴㅁㅏㄴㅡㄴ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㅇㅓㄴㅁㅏㄴㅡㄴ", "이다", emptySet(), setOf("ida")),
-        suffixInflection("ㅇㅓㄴㅁㅏㄴㅡㄴ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅓㄴㅁㅏㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅇㅓㄴㅁㅏㄴ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㅇㅓㄴㅈㅓㅇ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㅇㅓㄴㅈㅓㅇ", "이다", emptySet(), setOf("ida")),
-        suffixInflection("ㅇㅓㄴㅈㅓㅇ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅔㄹㅏ", "", emptySet(), setOf("p")),
-        suffixInflection("ㅇㅗ", "ㄷㅏ", setOf("euo"), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㅇㅗ", "ㄷㅏ", setOf("euo"), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㅇㅗ", "ㅂㄷㅏ", setOf("euo"), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㅇㅗ", "ㅅㄷㅏ", setOf("euo"), setOf("v", "adj")),
-        suffixInflection("ㅇㅗ", "ㅎㄷㅏ", setOf("euo"), setOf("adj")),
-        suffixInflection("ㅇㅗ", "ㄹㄷㅏ", setOf("euo"), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅡㅇㅗ", "ㄷㄷㅏ", setOf("euo"), setOf("v", "adj")),
-        suffixInflection("ㅇㅗ", "", setOf("euo"), setOf("eusi")),
-        suffixInflection("ㅇㅡㅇㅗ", "", setOf("euo"), setOf("p", "f")),
-        suffixInflection("ㅇㅗㄴㅣㄲㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㅇㅗㄴㅣㄲㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㅇㅗㄴㅣㄲㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㅇㅗㄴㅣㄲㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅗㄴㅣㄲㅏ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅇㅗㄴㅣㄲㅏ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅡㅇㅗㄴㅣㄲㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅗㄴㅣㄲㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㅇㅗㄴㅣㄲㅏ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅇㅗㄹㅣㅇㅣㄲㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㅇㅗㄹㅣㅇㅣㄲㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㅇㅗㄹㅣㅇㅣㄲㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㅇㅗㄹㅣㅇㅣㄲㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅗㄹㅣㅇㅣㄲㅏ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅇㅗㄹㅣㅇㅣㄲㅏ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅡㅇㅗㄹㅣㅇㅣㄲㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅗㄹㅣㅇㅣㄲㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅗㄹㅣㅇㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㅇㅗㄹㅣㅇㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㅇㅗㄹㅣㅇㅣㄷㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㅇㅗㄹㅣㅇㅣㄷㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅗㄹㅣㅇㅣㄷㅏ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅇㅗㄹㅣㅇㅣㄷㅏ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅡㅇㅗㄹㅣㅇㅣㄷㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅗㄹㅣㅇㅣㄷㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅗㅇㅣㄲㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅇㅗㅇㅣㄲㅏ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅗㅇㅣㄲㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅗㅇㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㅇㅗㅇㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㅇㅗㅇㅣㄷㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㅇㅗㅇㅣㄷㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅗㅇㅣㄷㅏ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅇㅗㅇㅣㄷㅏ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅡㅇㅗㅇㅣㄷㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅗㅇㅣㄷㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㅇㅗㅇㅣㄷㅏ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅇㅏㄴㅣㅇㅗㄹㅅㅡㅂㄴㅣㄷㅏ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㅇㅣㅇㅗㄹㅅㅡㅂㄴㅣㄷㅏ", "이다", emptySet(), setOf("ida")),
-        suffixInflection("ㅇㅏㄴㅣㅇㅗㄹㅅㅣㄷㅏ", "아니다", emptySet(), setOf("adj")),
-        suffixInflection("ㅇㅣㅇㅗㄹㅅㅣㄷㅏ", "이다", emptySet(), setOf("ida")),
-        suffixInflection("ㅇㅗㅂ", "ㄷㅏ", setOf("euob"), setOf("v", "adj", "ida")),
-        suffixInflection("ㅇㅡㅇㅗㅂ", "ㄷㅏ", setOf("euob"), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㅇㅗㅂ", "ㅂㄷㅏ", setOf("euob"), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㅇㅗㅂ", "ㅅㄷㅏ", setOf("euob"), setOf("v", "adj")),
-        suffixInflection("ㅇㅗㅂ", "ㅎㄷㅏ", setOf("euob"), setOf("adj")),
-        suffixInflection("ㅇㅗㅂ", "ㄹㄷㅏ", setOf("euob"), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅡㅇㅗㅂ", "ㄷㄷㅏ", setOf("euob"), setOf("v", "adj")),
-        suffixInflection("ㅇㅗㅂ", "", setOf("euob"), setOf("eusi")),
-        suffixInflection("ㅇㅡㅇㅗㅂ", "", setOf("euob"), setOf("p", "f")),
-        suffixInflection("ㅇㅗㅂㄴㅣㄲㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅇㅡㅇㅗㅂㄴㅣㄲㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㅇㅗㅂㄴㅣㄲㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㅇㅗㅂㄴㅣㄲㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅗㅂㄴㅣㄲㅏ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅇㅗㅂㄴㅣㄲㅏ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅡㅇㅗㅂㄴㅣㄲㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅗㅂㄴㅣㄲㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㅇㅗㅂㄴㅣㄲㅏ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅇㅗㅂㄴㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅇㅡㅇㅗㅂㄴㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㅇㅗㅂㄴㅣㄷㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㅇㅗㅂㄴㅣㄷㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅗㅂㄴㅣㄷㅏ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅇㅗㅂㄴㅣㄷㅏ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅡㅇㅗㅂㄴㅣㄷㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅗㅂㄴㅣㄷㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㅇㅗㅂㄴㅣㄷㅏ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅇㅗㅂㄷㅣㄲㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅇㅡㅇㅗㅂㄷㅣㄲㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㅇㅗㅂㄷㅣㄲㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㅇㅗㅂㄷㅣㄲㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅗㅂㄷㅣㄲㅏ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅇㅗㅂㄷㅣㄲㅏ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅡㅇㅗㅂㄷㅣㄲㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅗㅂㄷㅣㄲㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㅇㅗㅂㄷㅣㄲㅏ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅇㅗㅂㄷㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅇㅡㅇㅗㅂㄷㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㅇㅗㅂㄷㅣㄷㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㅇㅗㅂㄷㅣㄷㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅗㅂㄷㅣㄷㅏ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅇㅗㅂㄷㅣㄷㅏ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅡㅇㅗㅂㄷㅣㄷㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅗㅂㄷㅣㄷㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㅇㅗㅂㄷㅣㄷㅏ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅇㅗㅂㅅㅗㅅㅓ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅇㅡㅇㅗㅂㅅㅗㅅㅓ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㅇㅗㅂㅅㅗㅅㅓ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㅇㅗㅂㅅㅗㅅㅓ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅗㅂㅅㅗㅅㅓ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅇㅗㅂㅅㅗㅅㅓ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅡㅇㅗㅂㅅㅗㅅㅓ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅗㅂㅅㅗㅅㅓ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㅇㅗㅂㅅㅗㅅㅓ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅇㅘ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅇㅡㅇㅘ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㅇㅘ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㅇㅘ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅘ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅇㅘ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅡㅇㅘ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅘ", "", emptySet(), setOf("eusi", "euo", "jao")),
-        suffixInflection("ㅇㅡㅇㅘ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅇㅚㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅇㅡㅇㅚㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㅇㅚㄷㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㅇㅚㄷㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅚㄷㅏ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅇㅚㄷㅏ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅡㅇㅚㄷㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅚㄷㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㅇㅚㄷㅏ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅇㅏㄴㅣㅇㅛ", "아니다", emptySet(), setOf("ida")),
-        suffixInflection("ㅇㅛ", "ㄷㅏ", emptySet(), setOf("ida")),
-        suffixInflection("ㅇㅜ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅇㅡㅇㅜ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㅇㅜ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㅇㅜ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅇㅜ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅡㅇㅜ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㅇㅜ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅇㅣ", "ㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅇㅣ", "ㄹㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅇㅡㅇㅣ", "ㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅇㅢ", "ㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄴㄷㅡㄹ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅇㅡㄴㄷㅡㄹ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄴㄷㅡㄹ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄴㄷㅡㄹ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㄷㅡㄹ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄴㄷㅡㄹ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅡㄴㄷㅡㄹ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㄷㅡㄹ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄴㅈㅡㄱ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅇㅡㄴㅈㅡㄱ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄴㅈㅡㄱ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄴㅈㅡㄱ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㅈㅡㄱ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄴㅈㅡㄱ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅡㄴㅈㅡㄱ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㅈㅡㄱ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄴㅈㅡㄱ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄴㅈㅡㄱㅅㅡㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅇㅡㄴㅈㅡㄱㅅㅡㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄴㅈㅡㄱㅅㅡㄴ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄴㅈㅡㄱㅅㅡㄴ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㅈㅡㄱㅅㅡㄴ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄴㅈㅡㄱㅅㅡㄴ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅡㄴㅈㅡㄱㅅㅡㄴ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄴㅈㅡㄱㅅㅡㄴ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄴㅈㅡㄱㅅㅡㄴ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㄲㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㄲㅏ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㄲㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㄲㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㄲㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄲㅏ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㄲㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄲㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㄲㅏ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㄲㅏㅂㅅㅛ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㄲㅏㅂㅅㅛ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㄲㅏㅂㅅㅛ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㄲㅏㅂㅅㅛ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㄲㅏㅂㅅㅛ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄲㅏㅂㅅㅛ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㄲㅏㅂㅅㅛ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄲㅏㅂㅅㅛ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㄲㅏㅂㅅㅛ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㄲㅗ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㄲㅗ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㄲㅗ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㄲㅗ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㄲㅗ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄲㅗ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㄲㅗ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄲㅗ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㄲㅗ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㄴㅡㄴㅈㅣ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㄴㅡㄴㅈㅣ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㄴㅡㄴㅈㅣ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㄴㅡㄴㅈㅣ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㄴㅡㄴㅈㅣ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄴㅡㄴㅈㅣ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㄴㅡㄴㅈㅣ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄴㅡㄴㅈㅣ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㄴㅡㄴㅈㅣ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㄷㅔㄹㅏㄴㅣ", "ㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㄷㅔㄹㅏㄴㅣ", "ㄹㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅇㅡㄹㄷㅔㄹㅏㄴㅣ", "ㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅇㅜㄹㄷㅔㄹㅏㄴㅣ", "ㅂㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅇㅡㄹㄷㅔㄹㅏㄴㅣ", "ㅅㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㄷㅔㄹㅏㄴㅣ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㄷㅔㄹㅏㄴㅣ", "ㄷㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㄷㅔㄹㅏㄴㅣ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄹㄹㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㄹㅏ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㄹㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㄹㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㄹㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅏ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㄹㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㄹㅏ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㄹㅏㄱㅗ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㄹㅏㄱㅗ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㄹㅏㄱㅗ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㄹㅏㄱㅗ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㄹㅏㄱㅗ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅏㄱㅗ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㄹㅏㄱㅗ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅏㄱㅗ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㄹㅏㄱㅗ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㄹㅏㅊㅣㅁㅕㄴ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㄹㅏㅊㅣㅁㅕㄴ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㄹㅏㅊㅣㅁㅕㄴ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅜㄹㄹㅏㅊㅣㅁㅕㄴ", "ㅂㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㄹㅏㅊㅣㅁㅕㄴ", "ㅅㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅡㄹㄹㅏㅊㅣㅁㅕㄴ", "ㄷㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㄹㅏㅊㅣㅁㅕㄴ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄹㄹㅏㄱ ㅁㅏㄹㄹㅏㄱ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㄹㅏㄱ ㅁㅏㄹㄹㅏㄱ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㄹㅏㄱ ㅁㅏㄹㄹㅏㄱ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅜㄹㄹㅏㄱ ㅁㅏㄹㄹㅏㄱ", "ㅂㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㄹㅏㄱ ㅁㅏㄹㄹㅏㄱ", "ㅅㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅡㄹㄹㅏㄱ ㅁㅏㄹㄹㅏㄱ", "ㄷㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㄹㅏㄱ ㅁㅏㄹㄹㅏㄱ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㄹㅏㄱ ㅁㅏㄹㄹㅏㄱ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㄹㅐ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㄹㅐ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㄹㅐ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅜㄹㄹㅐ", "ㅂㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㄹㅐ", "ㅅㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅡㄹㄹㅐ", "ㄷㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㄹㅐ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄹㄹㅓㄴㅣ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㄹㅓㄴㅣ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㄹㅓㄴㅣ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㄹㅓㄴㅣ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㄹㅓㄴㅣ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅓㄴㅣ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㄹㅓㄴㅣ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅓㄴㅣ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㄹㅓㄴㅣ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㄹㅓㄹㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㄹㅓㄹㅏ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㄹㅓㄹㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㄹㅓㄹㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㄹㅓㄹㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅓㄹㅏ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㄹㅓㄹㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅓㄹㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㄹㅓㄹㅏ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㄹㅓㄴㄱㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㄹㅓㄴㄱㅏ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㄹㅓㄴㄱㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㄹㅓㄴㄱㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㄹㅓㄴㄱㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅓㄴㄱㅏ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㄹㅓㄴㄱㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅓㄴㄱㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㄹㅓㄴㄱㅏ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㄹㅓㄴㄱㅗ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㄹㅓㄴㄱㅗ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㄹㅓㄴㄱㅗ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㄹㅓㄴㄱㅗ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㄹㅓㄴㄱㅗ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅓㄴㄱㅗ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㄹㅓㄴㄱㅗ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅓㄴㄱㅗ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㄹㅓㄴㄱㅗ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㄹㅓㄴㅈㅣ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㄹㅓㄴㅈㅣ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㄹㅓㄴㅈㅣ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㄹㅓㄴㅈㅣ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㄹㅓㄴㅈㅣ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅓㄴㅈㅣ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㄹㅓㄴㅈㅣ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅓㄴㅈㅣ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㄹㅓㄴㅈㅣ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㄹㅔ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㄹㅔ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㄹㅔ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㄹㅔ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㄹㅔ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅔ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㄹㅔ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅔ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㄹㅔ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㄹㅔㄹㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㄹㅔㄹㅏ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㄹㅔㄹㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㄹㅔㄹㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㄹㅔㄹㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅔㄹㅏ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㄹㅔㄹㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㄹㅔㄹㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㄹㅔㄹㅏ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㄹㅕㄱㅗ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㄹㅕㄱㅗ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㄹㅕㄱㅗ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅜㄹㄹㅕㄱㅗ", "ㅂㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㄹㅕㄱㅗ", "ㅅㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅡㄹㄹㅕㄱㅗ", "ㄷㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㄹㅕㄱㅗ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄹㅁㅏㅇㅈㅓㅇ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㅁㅏㅇㅈㅓㅇ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅁㅏㅇㅈㅓㅇ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㅁㅏㅇㅈㅓㅇ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅁㅏㅇㅈㅓㅇ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅁㅏㅇㅈㅓㅇ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㅁㅏㅇㅈㅓㅇ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅁㅏㅇㅈㅓㅇ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㅁㅏㅇㅈㅓㅇ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅂㅏㄲㅇㅔ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㅂㅏㄲㅇㅔ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅂㅏㄲㅇㅔ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㅂㅏㄲㅇㅔ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅂㅏㄲㅇㅔ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅂㅏㄲㅇㅔ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㅂㅏㄲㅇㅔ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅂㅏㄲㅇㅔ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㅂㅏㄲㅇㅔ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅃㅜㄴㄷㅓㄹㅓ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㅃㅜㄴㄷㅓㄹㅓ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅃㅜㄴㄷㅓㄹㅓ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㅃㅜㄴㄷㅓㄹㅓ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅃㅜㄴㄷㅓㄹㅓ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅃㅜㄴㄷㅓㄹㅓ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㅃㅜㄴㄷㅓㄹㅓ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅃㅜㄴㄷㅓㄹㅓ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㅃㅜㄴㄷㅓㄹㅓ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅅㅏ", "ㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅅㅏ", "ㄹㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅇㅡㄹㅅㅏ", "ㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅇㅜㄹㅅㅏ", "ㅂㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅇㅡㄹㅅㅏ", "ㅅㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅅㅏ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㅅㅏ", "ㄷㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅅㅐ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㅅㅐ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅅㅐ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㅅㅐ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅅㅐ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅅㅐ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㅅㅐ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅅㅐ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㅅㅐ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅅㅔ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㅅㅔ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅅㅔ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㅅㅔ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅅㅔ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅅㅔ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㅅㅔ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅅㅔ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㅅㅔ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅅㅔㄹㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㅅㅔㄹㅏ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅅㅔㄹㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㅅㅔㄹㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅅㅔㄹㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅅㅔㄹㅏ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㅅㅔㄹㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅅㅔㄹㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㅅㅔㄹㅏ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅅㅔㅁㅏㄹㅇㅣㅈㅣ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㅅㅔㅁㅏㄹㅇㅣㅈㅣ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅅㅔㅁㅏㄹㅇㅣㅈㅣ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㅅㅔㅁㅏㄹㅇㅣㅈㅣ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅅㅔㅁㅏㄹㅇㅣㅈㅣ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅅㅔㅁㅏㄹㅇㅣㅈㅣ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㅅㅔㅁㅏㄹㅇㅣㅈㅣ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅅㅔㅁㅏㄹㅇㅣㅈㅣ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㅅㅔㅁㅏㄹㅇㅣㅈㅣ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅅㅗㄴㅑ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㅅㅗㄴㅑ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅅㅗㄴㅑ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㅅㅗㄴㅑ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅅㅗㄴㅑ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅅㅗㄴㅑ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㅅㅗㄴㅑ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅅㅗㄴㅑ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㅅㅗㄴㅑ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅅㅗㄴㄱㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㅅㅗㄴㄱㅏ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅅㅗㄴㄱㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㅅㅗㄴㄱㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅅㅗㄴㄱㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅅㅗㄴㄱㅏ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㅅㅗㄴㄱㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅅㅗㄴㄱㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㅅㅗㄴㄱㅏ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅅㅜㄹㅗㄱ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㅅㅜㄹㅗㄱ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅅㅜㄹㅗㄱ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㅅㅜㄹㅗㄱ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅅㅜㄹㅗㄱ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅅㅜㄹㅗㄱ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㅅㅜㄹㅗㄱ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅅㅜㄹㅗㄱ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㅅㅜㄹㅗㄱ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅅㅣ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㅅㅣ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅅㅣ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㅅㅣ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅅㅣ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅅㅣ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㅅㅣ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅅㅣ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㅅㅣ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅅㅣㄱㅗ", "ㄷㅏ", emptySet(), setOf("adj", "ida")),
-        suffixInflection("ㄹㅅㅣㄱㅗ", "ㄹㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅇㅡㄹㅅㅣㄱㅗ", "ㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅇㅜㄹㅅㅣㄱㅗ", "ㅂㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㅇㅡㄹㅅㅣㄱㅗ", "ㅅㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅅㅣㄱㅗ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㅅㅣㄱㅗ", "ㄷㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅅㅣㄱㅗ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㅅㅣㄱㅗ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅆㅏㄹㅗㄱ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㅆㅏㄹㅗㄱ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅆㅏㄹㅗㄱ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㅆㅏㄹㅗㄱ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅆㅏㄹㅗㄱ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅆㅏㄹㅗㄱ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㅆㅏㄹㅗㄱ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅆㅏㄹㅗㄱ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㅆㅏㄹㅗㄱ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅆㅗㄴㅑ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㅆㅗㄴㅑ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅆㅗㄴㅑ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㅆㅗㄴㅑ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅆㅗㄴㅑ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅆㅗㄴㅑ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㅆㅗㄴㅑ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅆㅗㄴㅑ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㅆㅗㄴㅑ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅆㅗㄴㄱㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㅆㅗㄴㄱㅏ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅆㅗㄴㄱㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㅆㅗㄴㄱㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅆㅗㄴㄱㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅆㅗㄴㄱㅏ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㅆㅗㄴㄱㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅆㅗㄴㄱㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㅆㅗㄴㄱㅏ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅇㅣㅁㅏㄴㅋㅡㅁ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㅇㅣㅁㅏㄴㅋㅡㅁ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅇㅣㅁㅏㄴㅋㅡㅁ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㅇㅣㅁㅏㄴㅋㅡㅁ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅇㅣㅁㅏㄴㅋㅡㅁ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅣㅁㅏㄴㅋㅡㅁ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㅇㅣㅁㅏㄴㅋㅡㅁ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅇㅣㅁㅏㄴㅋㅡㅁ", "", emptySet(), setOf("eusi", "euo")),
-        suffixInflection("ㅇㅡㄹㅇㅣㅁㅏㄴㅋㅡㅁ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅈㅏㄱㅅㅣㅁㅕㄴ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅈㅏㄱㅅㅣㅁㅕㄴ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅈㅏㄱㅅㅣㅁㅕㄴ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅜㄹㅈㅏㄱㅅㅣㅁㅕㄴ", "ㅂㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅈㅏㄱㅅㅣㅁㅕㄴ", "ㅅㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅡㄹㅈㅏㄱㅅㅣㅁㅕㄴ", "ㄷㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅈㅏㄱㅅㅣㅁㅕㄴ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄹㅈㅣ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㅈㅣ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅈㅣ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㅈㅣ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅈㅣ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅈㅣ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㅈㅣ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅈㅣ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㅈㅣ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅈㅣㄴㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㅈㅣㄴㅏ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅈㅣㄴㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㅈㅣㄴㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅈㅣㄴㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅈㅣㄴㅏ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㅈㅣㄴㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅈㅣㄴㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㅈㅣㄴㅏ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅈㅣㄴㅣ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㅈㅣㄴㅣ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅈㅣㄴㅣ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㅈㅣㄴㅣ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅈㅣㄴㅣ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅈㅣㄴㅣ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㅈㅣㄴㅣ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅈㅣㄴㅣ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㅈㅣㄴㅣ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅈㅣㄴㅣㄹㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㅈㅣㄴㅣㄹㅏ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅈㅣㄴㅣㄹㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㅈㅣㄴㅣㄹㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅈㅣㄴㅣㄹㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅈㅣㄴㅣㄹㅏ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㅈㅣㄴㅣㄹㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅈㅣㄴㅣㄹㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㅈㅣㄴㅣㄹㅏ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅈㅣㄹㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㅈㅣㄹㅏ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅈㅣㄹㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㅈㅣㄹㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅈㅣㄹㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅈㅣㄹㅏ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㅈㅣㄹㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅈㅣㄹㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㅈㅣㄹㅏ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅈㅣㄹㅏㄷㅗ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㅈㅣㄹㅏㄷㅗ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅈㅣㄹㅏㄷㅗ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㅈㅣㄹㅏㄷㅗ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅈㅣㄹㅏㄷㅗ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅈㅣㄹㅏㄷㅗ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㅈㅣㄹㅏㄷㅗ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅈㅣㄹㅏㄷㅗ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㅈㅣㄹㅏㄷㅗ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅈㅣㄹㅗㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㅈㅣㄹㅗㄷㅏ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅈㅣㄹㅗㄷㅏ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㅈㅣㄹㅗㄷㅏ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅈㅣㄹㅗㄷㅏ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅈㅣㄹㅗㄷㅏ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㅈㅣㄹㅗㄷㅏ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅈㅣㄹㅗㄷㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㅈㅣㄹㅗㄷㅏ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅈㅣㅁㅕ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㅈㅣㅁㅕ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅈㅣㅁㅕ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㅈㅣㅁㅕ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅈㅣㅁㅕ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅈㅣㅁㅕ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㅈㅣㅁㅕ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅈㅣㅁㅕ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㅈㅣㅁㅕ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅈㅣㅇㅓㄷㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅈㅣㅇㅓㄷㅏ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅈㅣㅇㅓㄷㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅜㄹㅈㅣㅇㅓㄷㅏ", "ㅂㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㄹㅈㅣㅇㅓㄷㅏ", "ㅅㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅡㄹㅈㅣㅇㅓㄷㅏ", "ㄷㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅈㅣㅇㅓㄷㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㄹㅈㅣㅇㅓㄴㅈㅓㅇ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㅈㅣㅇㅓㄴㅈㅓㅇ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅈㅣㅇㅓㄴㅈㅓㅇ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㅈㅣㅇㅓㄴㅈㅓㅇ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅈㅣㅇㅓㄴㅈㅓㅇ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅈㅣㅇㅓㄴㅈㅓㅇ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㅈㅣㅇㅓㄴㅈㅓㅇ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅈㅣㅇㅓㄴㅈㅓㅇ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㅈㅣㅇㅓㄴㅈㅓㅇ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅈㅣㄴㄷㅐ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㅈㅣㄴㄷㅐ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅈㅣㄴㄷㅐ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㅈㅣㄴㄷㅐ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅈㅣㄴㄷㅐ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅈㅣㄴㄷㅐ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㅈㅣㄴㄷㅐ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅈㅣㄴㄷㅐ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㅈㅣㄴㄷㅐ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅈㅣㄴㄷㅐㄴㅡㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㅈㅣㄴㄷㅐㄴㅡㄴ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅈㅣㄴㄷㅐㄴㅡㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㅈㅣㄴㄷㅐㄴㅡㄴ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅈㅣㄴㄷㅐㄴㅡㄴ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅈㅣㄴㄷㅐㄴㅡㄴ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㅈㅣㄴㄷㅐㄴㅡㄴ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅈㅣㄴㄷㅐㄴㅡㄴ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㅈㅣㄴㄷㅐㄴㅡㄴ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅈㅣㄴㄷㅐㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㅈㅣㄴㄷㅐㄴ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅈㅣㄴㄷㅐㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㅈㅣㄴㄷㅐㄴ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅈㅣㄴㄷㅐㄴ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅈㅣㄴㄷㅐㄴ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㅈㅣㄴㄷㅐㄴ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅈㅣㄴㄷㅐㄴ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㅈㅣㄴㄷㅐㄴ", "", emptySet(), setOf("p")),
-        suffixInflection("ㄹㅈㅣㄴㅈㅓ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㅈㅣㄴㅈㅓ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅈㅣㄴㅈㅓ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㄹㅈㅣㄴㅈㅓ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㄹㅈㅣㄴㅈㅓ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅈㅣㄴㅈㅓ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㄹㅈㅣㄴㅈㅓ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㄹㅈㅣㄴㅈㅓ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㄹㅈㅣㄴㅈㅓ", "", emptySet(), setOf("p")),
-        suffixInflection("ㅁ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㅁ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㅁ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㅁ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㅁ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅁ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㅁ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅁ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㅁ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅁㅅㅔ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅁㅅㅔ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㅁㅅㅔ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅜㅁㅅㅔ", "ㅂㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㅁㅅㅔ", "ㅅㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅡㅁㅅㅔ", "ㄷㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅁㄷㅗ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㅁㄷㅗ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㅁㄷㅗ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㅁㄷㅗ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㅁㄷㅗ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅁㄷㅗ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㅁㄷㅗ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅁㄷㅗ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㅁㄷㅗ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅁㅇㅔㄹㅑ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㄹㅁㅇㅔㄹㅑ", "ㄹㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㅁㅇㅔㄹㅑ", "ㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅜㅁㅇㅔㄹㅑ", "ㅂㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅇㅡㅁㅇㅔㄹㅑ", "ㅅㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅁㅇㅔㄹㅑ", "ㅎㄷㅏ", emptySet(), setOf("adj")),
-        suffixInflection("ㄹㅇㅡㅁㅇㅔㄹㅑ", "ㄷㄷㅏ", emptySet(), setOf("v", "adj")),
-        suffixInflection("ㅁㅇㅔㄹㅑ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅇㅡㅁㅇㅔㄹㅑ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅂㅅㅛ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅂㅅㅛ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㅂㅅㅛ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅜㅂㅅㅛ", "ㅂㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㅂㅅㅛ", "ㅅㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅡㅂㅅㅛ", "ㄷㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅂㅅㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅂㅅㅣㄷㅏ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㅂㅅㅣㄷㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅜㅂㅅㅣㄷㅏ", "ㅂㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㅂㅅㅣㄷㅏ", "ㅅㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅡㅂㅅㅣㄷㅏ", "ㄷㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅂㅅㅣㅇㅗ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅂㅅㅣㅇㅗ", "ㄹㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㅂㅅㅣㅇㅗ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅜㅂㅅㅣㅇㅗ", "ㅂㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅇㅡㅂㅅㅣㅇㅗ", "ㅅㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㄹㅇㅡㅂㅅㅣㅇㅗ", "ㄷㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅈㅏ", "ㄷㅏ", emptySet(), setOf("v", "ida")),
-        suffixInflection("ㅈㅏㄱㅗ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅈㅏㄱㅜ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅈㅏㄲㅜㄴㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅈㅏㄴㅡㄴㅣ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅈㅏㄴㅣㄲㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅈㅏㅁㅏㅈㅏ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅈㅏㅁㅏㅈㅏ", "", emptySet(), setOf("eusi")),
-        suffixInflection("ㅈㅏㅁㅕ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅈㅏㅁㅕㄴ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅈㅏㅁㅕㄴㅅㅓ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅈㅏㅅㅗㄴ", "ㄷㅏ", emptySet(), setOf("v")),
-        suffixInflection("ㅈㅏㅇㅗ", "ㄷㅏ", setOf("jao"), setOf("v")),
-        suffixInflection("ㅈㅏㅇㅗㅂ", "ㄷㅏ", setOf("jaob"), setOf("v")),
-        suffixInflection("ㅈㅏㅂ", "ㄷㅏ", setOf("jab"), setOf("v")),
-        suffixInflection("ㅈㅛ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅈㅛ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㅈㅣ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅈㅣ", "", emptySet(), setOf("p", "f", "eusi")),
-        suffixInflection("ㅈㅣㅁㅏㄴㅡㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅈㅣㅁㅏㄴㅡㄴ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅈㅣㅁㅏㄴ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅈㅣㅁㅏㄴ", "", emptySet(), setOf("p", "f", "euo", "euob")),
-        suffixInflection("ㅈㅣㅁㅏㄴㅅㅓㄷㅗ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅈㅣㅁㅏㄴㅅㅓㄷㅗ", "", emptySet(), setOf("p", "f")),
-        suffixInflection("ㅈㅣㅇㅛ", "ㄷㅏ", emptySet(), setOf("v", "adj", "ida")),
-        suffixInflection("ㅈㅣㅇㅛ", "", emptySet(), setOf("p", "f", "eusi"))
-    )
+    private const val BASE_RULES_PART_2 = """
+s|ㅇㅡㄹㅕㅅㄷㅏ|ㅅㄷㅏ||v,adj
+s|ㄹㅕㅅㄷㅏ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㅕㅅㄷㅏ|ㄷㄷㅏ||v,adj
+s|ㄹㅕㅅㄷㅏ|||eusi
+s|ㅇㅡㄹㅕㅅㄷㅏ|||p
+# -로고
+s|ㅇㅏㄴㅣㄹㅗㄱㅗ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄹㅗㄱㅗ|ㄷㅏ||ida
+s|ㄹㅗㄱㅗ|||eusi
+# -로고나
+s|ㅇㅏㄴㅣㄹㅗㄱㅗㄴㅏ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄹㅗㄱㅗㄴㅏ|ㄷㅏ||ida
+s|ㄹㅗㄱㅗㄴㅏ|||eusi
+# -로구나
+s|ㅇㅏㄴㅣㄹㅗㄱㅜㄴㅏ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄹㅗㄱㅜㄴㅏ|ㄷㅏ||ida
+s|ㄹㅗㄱㅜㄴㅏ|||eusi
+# -로구려
+s|ㅇㅏㄴㅣㄹㅗㄱㅜㄹㅕ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄹㅗㄱㅜㄹㅕ|ㄷㅏ||ida
+s|ㄹㅗㄱㅜㄹㅕ|||eusi
+# -로구료
+s|ㅇㅏㄴㅣㄹㅗㄱㅜㄹㅛ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄹㅗㄱㅜㄹㅛ|ㄷㅏ||ida
+s|ㄹㅗㄱㅜㄹㅛ|||eusi
+# -로구만
+s|ㅇㅏㄴㅣㄹㅗㄱㅜㅁㅏㄴ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄹㅗㄱㅜㅁㅏㄴ|ㄷㅏ||ida
+s|ㄹㅗㄱㅜㅁㅏㄴ|||eusi
+# -로구먼
+s|ㅇㅏㄴㅣㄹㅗㄱㅜㅁㅓㄴ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄹㅗㄱㅜㅁㅓㄴ|ㄷㅏ||ida
+s|ㄹㅗㄱㅜㅁㅓㄴ|||eusi
+# -로구면
+s|ㅇㅏㄴㅣㄹㅗㄱㅜㅁㅕㄴ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄹㅗㄱㅜㅁㅕㄴ|ㄷㅏ||ida
+s|ㄹㅗㄱㅜㅁㅕㄴ|||eusi
+# -로군
+s|ㅇㅏㄴㅣㄹㅗㄱㅜㄴ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄹㅗㄱㅜㄴ|ㄷㅏ||ida
+s|ㄹㅗㄱㅜㄴ|||eusi
+# -로다
+s|ㅇㅏㄴㅣㄹㅗㄷㅏ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄹㅗㄷㅏ|ㄷㅏ||ida
+s|ㄹㅗㄷㅏ|||eusi
+# -로되
+s|ㅇㅏㄴㅣㄹㅗㄷㅗㅣ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄹㅗㄷㅗㅣ|ㄷㅏ||ida
+s|ㄹㅗㄷㅗㅣ|||eusi
+# -로라
+s|ㅇㅏㄴㅣㄹㅗㄹㅏ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄹㅗㄹㅏ|ㄷㅏ||ida
+# -로서니
+s|ㅇㅏㄴㅣㄹㅗㅅㅓㄴㅣ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄹㅗㅅㅓㄴㅣ|ㄷㅏ||ida
+# -로세
+s|ㅇㅏㄴㅣㄹㅗㅅㅔ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㄹㅗㅅㅔ|ㄷㅏ||ida
+s|ㄹㅗㅅㅔ|||eusi
+# -(으)리
+s|ㅇㅡㄹㅣ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㅣ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㅣ|ㅅㄷㅏ||v,adj
+s|ㄹㅣ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㅣ|ㄷㄷㅏ||v,adj
+s|ㄹㅣ|||eusi,euo
+s|ㅇㅡㄹㅣ|||p
+# -(으)리까
+s|ㅇㅜㄹㅣㄲㅏ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㅣㄲㅏ|ㅅㄷㅏ||v,adj
+s|ㄹㅣㄲㅏ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㅣㄲㅏ|ㄷㄷㅏ||v,adj
+s|ㄹㅣㄲㅏ|||eusi,euo
+s|ㅇㅡㄹㅣㄲㅏ|||p
+# -(으)리니
+s|ㅇㅡㄹㅣㄴㅣ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㅣㄴㅣ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㅣㄴㅣ|ㅅㄷㅏ||v,adj
+s|ㄹㅇㅡㄹㅣㄴㅣ|ㄷㄷㅏ||v,adj
+s|ㄹㅣㄴㅣ|||eusi,euo
+s|ㅇㅡㄹㅣㄴㅣ|||p
+# -(으)리니라
+s|ㄹㅣㄴㅣㄹㅏ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄹㅣㄴㅣㄹㅏ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㅣㄴㅣㄹㅏ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㅣㄴㅣㄹㅏ|ㅅㄷㅏ||v,adj
+s|ㄹㅣㄴㅣㄹㅏ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㅣㄴㅣㄹㅏ|ㄷㄷㅏ||v,adj
+s|ㄹㅣㄴㅣㄹㅏ|||eusi,euo
+s|ㅇㅡㄹㅣㄴㅣㄹㅏ|||p
+# -(으)리다
+s|ㅇㅡㄹㅣㄷㅏ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㅣㄷㅏ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㅣㄷㅏ|ㅅㄷㅏ||v,adj
+s|ㄹㅣㄷㅏ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㅣㄷㅏ|ㄷㄷㅏ||v,adj
+s|ㄹㅣㄷㅏ|||eusi,euo
+s|ㅇㅡㄹㅣㄷㅏ|||p
+# -(으)리라
+s|ㅇㅡㄹㅣㄹㅏ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㅣㄹㅏ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㅣㄹㅏ|ㅅㄷㅏ||v,adj
+s|ㄹㅣㄹㅏ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㅣㄹㅏ|ㄷㄷㅏ||v,adj
+s|ㄹㅣㄹㅏ|||eusi
+s|ㅇㅡㄹㅣㄹㅏ|||p
+# -(으)리로다
+s|ㄹㅣㄹㅗㄷㅏ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄹㅣㄹㅗㄷㅏ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㅣㄹㅗㄷㅏ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㅣㄹㅗㄷㅏ|ㅅㄷㅏ||v,adj
+s|ㄹㅣㄹㅗㄷㅏ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㅣㄹㅗㄷㅏ|ㄷㄷㅏ||v,adj
+s|ㄹㅣㄹㅗㄷㅏ|||eusi,euo
+s|ㅇㅡㄹㅣㄹㅗㄷㅏ|||p
+# -(으)리만치
+s|ㄹㅣㅁㅏㄴㅊㅣ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄹㅣㅁㅏㄴㅊㅣ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㅣㅁㅏㄴㅊㅣ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㅣㅁㅏㄴㅊㅣ|ㅅㄷㅏ||v,adj
+s|ㄹㅣㅁㅏㄴㅊㅣ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㅣㅁㅏㄴㅊㅣ|ㄷㄷㅏ||v,adj
+s|ㄹㅣㅁㅏㄴㅊㅣ|||eusi,euo
+s|ㅇㅡㄹㅣㅁㅏㄴㅊㅣ|||p
+# -(으)리만큼
+s|ㄹㅣㅁㅏㄴㅋㅡㅁ|ㄷㅏ||v,adj,ida
+s|ㄹㅣㅁㅏㄴㅋㅡㅁ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄹㅣㅁㅏㄴㅋㅡㅁ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㅣㅁㅏㄴㅋㅡㅁ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㅣㅁㅏㄴㅋㅡㅁ|ㅅㄷㅏ||v,adj
+s|ㄹㅣㅁㅏㄴㅋㅡㅁ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㅣㅁㅏㄴㅋㅡㅁ|ㄷㄷㅏ||v,adj
+s|ㄹㅣㅁㅏㄴㅋㅡㅁ|||eusi,euo
+s|ㅇㅡㄹㅣㅁㅏㄴㅋㅡㅁ|||p
+# -(으)리오
+s|ㄹㅣㅇㅗ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄹㅣㅇㅗ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㅣㅇㅗ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㅣㅇㅗ|ㅅㄷㅏ||v,adj
+s|ㄹㅣㅇㅗ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㅣㅇㅗ|ㄷㄷㅏ||v,adj
+s|ㄹㅣㅇㅗ|||eusi,euo
+s|ㅇㅡㄹㅣㅇㅗ|||p
+# -(으)마
+s|ㅇㅡㅁㅏ|ㄷㅏ||v
+s|ㅇㅜㅁㅏ|ㅂㄷㅏ||v
+s|ㅇㅡㅁㅏ|ㅅㄷㅏ||v
+s|ㄹㅇㅡㅁㅏ|ㄷㄷㅏ||v
+# -(으)매
+s|ㅇㅜㅁㅐ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㅁㅐ|ㅅㄷㅏ||v,adj
+s|ㅁㅐ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㅁㅐ|ㄷㄷㅏ||v,adj
+s|ㅁㅐ|||eusi
+s|ㅇㅡㅁㅐ|||p,f
+# -(으)며
+s|ㅁㅕ|ㄹㄷㅏ||v,adj
+s|ㅁㅕ|||eusi
+s|ㅇㅡㅁㅕ|||p,f
+s|ㅁㅕ|ㄷㅏ||v,adj,ida,-었,-시||[\u314F-\u3163ㄹ]
+s|ㅇㅡㅁㅕ|ㄷㅏ||v,adj,ida,-었,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㅇㅜㅁㅕ|ㅂㄷㅏ||v,adj,ida,-었,-시|1
+s|ㄹㅇㅡㅁㅕ|ㄷㄷㅏ||v,adj,ida,-었,-시
+s|ㅇㅡㅁㅕ|ㅅㄷㅏ||v,adj,ida,-었,-시||{vowel}
+s|ㅁㅕ|ㅎㄷㅏ||adj,ida,-었,-시||[ㅏㅓㅑㅕ]
+# -(으)면
+s|ㅇㅡㅁㅕㄴ|||p,f
+s|ㅁㅕㄴ|ㄷㅏ||v,adj,ida,-었,-시||[\u314F-\u3163ㄹ]
+s|ㅇㅡㅁㅕㄴ|ㄷㅏ||v,adj,ida,-었,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㅇㅜㅁㅕㄴ|ㅂㄷㅏ||v,adj,ida,-었,-시|1
+s|ㄹㅇㅡㅁㅕㄴ|ㄷㄷㅏ||v,adj,ida,-었,-시
+s|ㅇㅡㅁㅕㄴ|ㅅㄷㅏ||v,adj,ida,-었,-시||{vowel}
+s|ㅁㅕㄴ|ㅎㄷㅏ||adj,ida,-었,-시||[ㅏㅓㅑㅕ]
+# -(으)면서
+s|ㅁㅕㄴㅅㅓ|ㄹㄷㅏ||v,adj
+s|ㅁㅕㄴㅅㅓ|||eusi
+s|ㅇㅡㅁㅕㄴㅅㅓ|||p,f
+s|ㅁㅕㄴㅅㅓ|ㄷㅏ||v,adj,ida,-시||[\u314F-\u3163ㄹ]
+s|ㅇㅡㅁㅕㄴㅅㅓ|ㄷㅏ||v,adj,ida,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㅇㅜㅁㅕㄴㅅㅓ|ㅂㄷㅏ||v,adj,ida,-시|1
+s|ㄹㅇㅡㅁㅕㄴㅅㅓ|ㄷㄷㅏ||v,adj,ida,-시
+s|ㅇㅡㅁㅕㄴㅅㅓ|ㅅㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㅁㅕㄴㅅㅓ|ㅎㄷㅏ||adj,ida,-시||[ㅏㅓㅑㅕ]
+# -(으)므로
+s|ㅁㅡㄹㅗ|ㄹㄷㅏ||v,adj
+s|ㅁㅡㄹㅗ|||eusi
+s|ㅇㅡㅁㅡㄹㅗ|||p,f
+s|ㅁㅡㄹㅗ|ㄷㅏ||v,adj,ida,-었,-시||[\u314F-\u3163ㄹ]
+s|ㅇㅡㅁㅡㄹㅗ|ㄷㅏ||v,adj,ida,-었,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㅇㅜㅁㅡㄹㅗ|ㅂㄷㅏ||v,adj,ida,-었,-시|1
+s|ㄹㅇㅡㅁㅡㄹㅗ|ㄷㄷㅏ||v,adj,ida,-었,-시
+s|ㅇㅡㅁㅡㄹㅗ|ㅅㄷㅏ||v,adj,ida,-었,-시||{vowel}
+s|ㅁㅡㄹㅗ|ㅎㄷㅏ||adj,ida,-었,-시||[ㅏㅓㅑㅕ]
+# -(으)사
+s|ㅇㅡㅅㅏ|ㄷㅏ||v,adj
+s|ㅇㅜㅅㅏ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㅅㅏ|ㅅㄷㅏ||v,adj
+s|ㅅㅏ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㅅㅏ|ㄷㄷㅏ||v,adj
+# -사오
+s|ㅅㅏㅇㅗ|ㄷㅏ|sao|v,adj
+s|ㅅㅏㅇㅗ||sao|p,f
+# -사오니까
+s|ㅅㅏㅇㅗㄴㅣㄲㅏ|ㄷㅏ||v,adj
+s|ㅅㅏㅇㅗㄴㅣㄲㅏ|||p,f
+# -사오리까
+s|ㅅㅏㅇㅗㄹㅣㄲㅏ|ㄷㅏ||v,adj
+s|ㅅㅏㅇㅗㄹㅣㄲㅏ|||p,f
+# -사오리다
+s|ㅅㅏㅇㅗㄹㅣㄷㅏ|ㄷㅏ||v,adj
+s|ㅅㅏㅇㅗㄹㅣㄷㅏ|||p,f
+# -사오리이까
+s|ㅅㅏㅇㅗㄹㅣㅇㅣㄲㅏ|ㄷㅏ||v,adj
+s|ㅅㅏㅇㅗㄹㅣㅇㅣㄲㅏ|||p,f
+# -사오리이다
+s|ㅅㅏㅇㅗㄹㅣㅇㅣㄷㅏ|ㄷㅏ||v,adj
+s|ㅅㅏㅇㅗㄹㅣㅇㅣㄷㅏ|||p,f
+# -사오이다
+s|ㅅㅏㅇㅗㅇㅣㄷㅏ|ㄷㅏ||v,adj
+s|ㅅㅏㅇㅗㅇㅣㄷㅏ|||p,f
+# -사옵
+s|ㅅㅏㅇㅗㅂ|ㄷㅏ|saob|v,adj
+s|ㅅㅏㅇㅗㅂ||saob|p,f
+# -사옵니까
+s|ㅅㅏㅇㅗㅂㄴㅣㄲㅏ|ㄷㅏ||v,adj
+s|ㅅㅏㅇㅗㅂㄴㅣㄲㅏ|||p,f
+# -사옵니다
+s|ㅅㅏㅇㅗㅂㄴㅣㄷㅏ|||p,f
+# -사옵디까
+s|ㅅㅏㅇㅗㅂㄷㅣㄲㅏ|ㄷㅏ||v,adj
+s|ㅅㅏㅇㅗㅂㄷㅣㄲㅏ|||p,f
+# -사옵디다
+s|ㅅㅏㅇㅗㅂㄷㅣㄷㅏ|ㄷㅏ||v,adj
+s|ㅅㅏㅇㅗㅂㄷㅣㄷㅏ|||p,f
+# -사와
+s|ㅅㅏㅇㅗㅏ|||p,f
+# -사외다
+s|ㅅㅏㅇㅗㅣㄷㅏ|ㄷㅏ||v,adj
+s|ㅅㅏㅇㅗㅣㄷㅏ|||p,f
+# -(으)사이다
+s|ㅇㅡㅅㅏㅇㅣㄷㅏ|ㄷㅏ||v,adj
+s|ㅇㅜㅅㅏㅇㅣㄷㅏ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㅅㅏㅇㅣㄷㅏ|ㅅㄷㅏ||v,adj
+s|ㅅㅏㅇㅣㄷㅏ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㅅㅏㅇㅣㄷㅏ|ㄷㄷㅏ||v,adj
+# -삽
+s|ㅅㅏㅂ|ㄷㅏ|sab|v,adj
+s|ㅅㅏㅂ||sab|p,f
+# -(으)세
+s|ㅇㅡㅅㅔ|ㄷㅏ||v
+s|ㅇㅜㅅㅔ|ㅂㄷㅏ||v
+s|ㅇㅡㅅㅔ|ㅅㄷㅏ||v
+s|ㄹㅇㅡㅅㅔ|ㄷㄷㅏ||v
+# -(으)세요
+s|ㅅㅔㅇㅛ|ㄷㅏ||v,adj,ida
+s|ㅇㅜㅅㅔㅇㅛ|ㅂㄷㅏ||v,adj
+s|ㅅㅔㅇㅛ|ㄹㄷㅏ||v,adj
+s|ㄹㅇㅡㅅㅔㅇㅛ|ㄷㄷㅏ||v,adj
+s|ㅅㅔㅇㅛ|ㅅㅣㄷㅏ||-시|1
+s|ㄱㅖㅅㅔㅇㅛ|ㄱㅖㅅㅣㄷㅏ||v,adj,ida
+s|ㅁㅜㅅㅔㅇㅛ|ㅁㅜㅅㅣㄷㅏ||v,adj,ida|2
+s|ㄷㅡㅅㅔㅇㅛ|ㄷㅡㅅㅣㄷㅏ||v,adj,ida
+s|ㅈㅏㅂㅅㅜㅅㅔㅇㅛ|ㅈㅏㅂㅅㅜㅅㅣㄷㅏ||v,adj,ida
+# -(으)셔요
+s|ㅇㅜㅅㅕㅇㅛ|ㅂㄷㅏ||v,adj
+s|ㄹㅇㅡㅅㅕㅇㅛ|ㄷㄷㅏ||v,adj
+# -소
+s|ㅅㅗ|||p,f
+# -소다
+s|ㅅㅗㄷㅏ|||p,f
+# -(으)소서
+s|ㅇㅡㅅㅗㅅㅓ|ㄷㅏ||v,adj
+s|ㅇㅜㅅㅗㅅㅓ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㅅㅗㅅㅓ|ㅅㄷㅏ||v,adj
+s|ㅅㅗㅅㅓ|ㅎㄷㅏ||adj
+s|ㅅㅗㅅㅓ|ㄹㄷㅏ||v,adj
+s|ㄹㅇㅡㅅㅗㅅㅓ|ㄷㄷㅏ||v,adj
+# -소이까
+s|ㅅㅗㅇㅣㄲㅏ|ㄷㅏ||v,adj,ida
+s|ㅅㅗㅇㅣㄲㅏ|||p,f
+# -소이다
+s|ㅅㅗㅇㅣㄷㅏ|||p,f
+# -쇠다
+s|ㅅㅗㅣㄷㅏ|ㄷㅏ||v,adj
+s|ㅅㅗㅣㄷㅏ|||p,f
+# -(스)ㅂ네
+s|ㅅㅡㅂㄴㅔ|ㄷㅏ||v,adj
+s|ㅅㅡㅂㄴㅔ|||p,f
+s|ㅂㄴㅔ|||eusi
+# -(스)ㅂ늰다
+s|ㅂㄴㅡㅣㄴㄷㅏ|ㄹㄷㅏ||v,adj
+s|ㅅㅡㅂㄴㅡㅣㄴㄷㅏ|ㄷㅏ||v,adj
+s|ㅅㅡㅂㄴㅡㅣㄴㄷㅏ|||p,f
+s|ㅂㄴㅡㅣㄴㄷㅏ|||eusi
+# -(스)ㅂ니까
+s|ㅅㅡㅂㄴㅣㄲㅏ|||p,f
+s|ㅂㄴㅣㄲㅏ|||eusi
+s|ㅅㅡㅂㄴㅣㄲㅏ|ㄷㅏ||v,adj,ida,-겠,-었,-시||{consonant}
+s|ㅂㄴㅣㄲㅏ|ㄷㅏ||v,adj,ida,-겠,-었,-시||{vowel}
+s|ㅂㄴㅣㄲㅏ|ㄹㄷㅏ||v,adj,ida,-겠,-었,-시||{vowel}
+# -(스)ㅂ니다
+s|ㅅㅡㅂㄴㅣㄷㅏ|||p,f
+s|ㅂㄴㅣㄷㅏ|||eusi
+s|ㅅㅡㅂㄴㅣㄷㅏ|ㄷㅏ||v,adj,ida,-겠,-었,-시||{consonant}
+s|ㅂㄴㅣㄷㅏ|ㄷㅏ||v,adj,ida,-겠,-었,-시||{vowel}
+s|ㅂㄴㅣㄷㅏ|ㄹㄷㅏ||v,adj,ida,-겠,-었,-시||{vowel}
+# -(스)ㅂ디까
+s|ㅂㄷㅣㄲㅏ|ㄹㄷㅏ||v,adj
+s|ㅅㅡㅂㄷㅣㄲㅏ|ㄷㅏ||v,adj
+s|ㅅㅡㅂㄷㅣㄲㅏ|||p,f
+s|ㅂㄷㅣㄲㅏ|||eusi
+# -(스)ㅂ디다
+s|ㅂㄷㅣㄷㅏ|ㄹㄷㅏ||v,adj
+s|ㅅㅡㅂㄷㅣㄷㅏ|ㄷㅏ||v,adj
+s|ㅅㅡㅂㄷㅣㄷㅏ|||p,f
+s|ㅂㄷㅣㄷㅏ|||eusi
+# -(스)ㅂ딘다
+s|ㅂㄷㅣㄴㄷㅏ|ㄹㄷㅏ||v,adj
+s|ㅅㅡㅂㄷㅣㄴㄷㅏ|ㄷㅏ||v,adj
+s|ㅅㅡㅂㄷㅣㄴㄷㅏ|||p,f
+s|ㅂㄷㅣㄴㄷㅏ|||eusi
+# -(스)ㅂ죠
+s|ㅂㅈㅛ|ㄹㄷㅏ||v,adj
+s|ㅅㅡㅂㅈㅛ|ㄷㅏ||v,adj
+s|ㅅㅡㅂㅈㅛ|||p,f
+s|ㅂㅈㅛ|||eusi
+# -(스)ㅂ지요
+s|ㅂㅈㅣㅇㅛ|ㄹㄷㅏ||v,adj
+s|ㅅㅡㅂㅈㅣㅇㅛ|ㄷㅏ||v,adj
+s|ㅅㅡㅂㅈㅣㅇㅛ|||p,f
+s|ㅂㅈㅣㅇㅛ|||eusi
+# -(으)시압
+s|ㅅㅣㅇㅏㅂ|ㄷㅏ||v
+s|ㅅㅣㅇㅏㅂ|ㄹㄷㅏ||v
+s|ㅇㅡㅅㅣㅇㅏㅂ|ㄷㅏ||v
+s|ㅇㅜㅅㅣㅇㅏㅂ|ㅂㄷㅏ||v
+s|ㅇㅡㅅㅣㅇㅏㅂ|ㅅㄷㅏ||v
+s|ㄹㅇㅡㅅㅣㅇㅏㅂ|ㄷㄷㅏ||v
+# -(으)시어요
+s|ㅅㅣㅇㅓㅇㅛ|ㄷㅏ||v,adj,ida
+s|ㅇㅡㅅㅣㅇㅓㅇㅛ|ㄷㅏ||v,adj
+s|ㅇㅜㅅㅣㅇㅓㅇㅛ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㅅㅣㅇㅓㅇㅛ|ㅅㄷㅏ||v,adj
+s|ㅅㅣㅇㅓㅇㅛ|ㅎㄷㅏ||adj
+s|ㅅㅣㅇㅓㅇㅛ|ㄹㄷㅏ||v,adj
+s|ㄹㅇㅡㅅㅣㅇㅓㅇㅛ|ㄷㄷㅏ||v,adj
+# -(으)십사
+s|ㅅㅣㅂㅅㅏ|ㄷㅏ||v
+s|ㅅㅣㅂㅅㅏ|ㄹㄷㅏ||v
+s|ㅇㅡㅅㅣㅂㅅㅏ|ㄷㅏ||v
+s|ㅇㅜㅅㅣㅂㅅㅏ|ㅂㄷㅏ||v
+s|ㅇㅡㅅㅣㅂㅅㅏ|ㅅㄷㅏ||v
+s|ㄹㅇㅡㅅㅣㅂㅅㅏ|ㄷㄷㅏ||v
+# -(으)십시다
+s|ㅅㅣㅂㅅㅣㄷㅏ|ㄷㅏ||v
+s|ㅅㅣㅂㅅㅣㄷㅏ|ㄹㄷㅏ||v
+s|ㅇㅡㅅㅣㅂㅅㅣㄷㅏ|ㄷㅏ||v
+s|ㅇㅜㅅㅣㅂㅅㅣㄷㅏ|ㅂㄷㅏ||v
+s|ㅇㅡㅅㅣㅂㅅㅣㄷㅏ|ㅅㄷㅏ||v
+s|ㄹㅇㅡㅅㅣㅂㅅㅣㄷㅏ|ㄷㄷㅏ||v
+# -(으)십시오
+s|ㅅㅣㅂㅅㅣㅇㅗ|ㄷㅏ||v
+s|ㅅㅣㅂㅅㅣㅇㅗ|ㄹㄷㅏ||v
+s|ㅇㅜㅅㅣㅂㅅㅣㅇㅗ|ㅂㄷㅏ||v
+s|ㄹㅇㅡㅅㅣㅂㅅㅣㅇㅗ|ㄷㄷㅏ||v
+s|ㅅㅣㅂㅅㅣㅇㅗ|ㅅㅣㄷㅏ||-시
+s|ㄱㅖㅅㅣㅂㅅㅣㅇㅗ|ㄱㅖㅅㅣㄷㅏ||v,adj,ida
+s|ㅁㅜㅅㅣㅂㅅㅣㅇㅗ|ㅁㅜㅅㅣㄷㅏ||v,adj,ida
+s|ㄷㅡㅅㅣㅂㅅㅣㅇㅗ|ㄷㅡㅅㅣㄷㅏ||v,adj,ida
+s|ㅈㅏㅂㅅㅜㅅㅣㅂㅅㅣㅇㅗ|ㅈㅏㅂㅅㅜㅅㅣㄷㅏ||v,adj,ida
+# -아/어
+s|ㅇㅕ|ㅇㅣㄷㅏ||v,adj,ida
+s|ㅇㅓ|||p,f
+s|ㅇㅓ|ㄷㅏ||v,adj,ida,-겠,-었,-시|2||[ㅏㅓㅕㅡ]
+s|ㅇㅏ|ㄷㅏ||v,adj,ida,-겠,-었,-시|2||[ㅏㅓㅕㅡ]
+s|ㅏ|ㄷㅏ||v,adj,ida,-겠,-었,-시||[ㅗ]
+s|ㅓ|ㄷㅏ||v,adj,ida,-겠,-었,-시||[ㅜ]
+s|ㅕ|ㅣㄷㅏ||v,adj,ida,-겠,-었,-시
+s|ㅐ|ㅣㄷㅏ||v,adj,ida,-겠,-었,-시||[ㅗ]
+s|ㅓ|ㅡㄷㅏ||v,adj,ida,-겠,-었,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㅏ|ㅡㄷㅏ||v,adj,ida,-겠,-었,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㄸㅏㄹㅏ|ㄸㅏㄹㅡㄷㅏ||v,adj,ida,-겠,-었,-시
+s|ㅊㅣㄹㅓ|ㅊㅣㄹㅡㄷㅏ||v,adj,ida,-겠,-었,-시
+s|ㄷㅡㄹㄹㅓ|ㄷㅡㄹㄹㅡㄷㅏ||v,adj,ida,-겠,-었,-시
+s|ㅇㅜㄹㅓㄹㅓ|ㅇㅜㄹㅓㄹㅡㄷㅏ||v,adj,ida,-겠,-었,-시
+s|ㄷㅏㄷㅏㄹㅏ|ㄷㅏㄷㅏㄹㅡㄷㅏ||v,adj,ida,-겠,-었,-시
+s|ㄹㄹㅏ|ㄹㅡㄷㅏ||v,adj,ida,-겠,-었,-시||[ㅏㅗㅑ]
+s|ㄹㄹㅓ|ㄹㅡㄷㅏ||v,adj,ida,-겠,-었,-시||[ㅓㅕㅜㅠㅡㅣㅐㅔㅒㅖ]
+s|ㄹㅡㄹㅓ|ㄹㅡㄷㅏ||v,adj,ida,-겠,-었,-시||{vowel}
+s|ㅇㅜㅓ|ㅂㄷㅏ||v,adj,ida,-겠,-었,-시|1
+s|ㅇㅗㅏ|ㅂㄷㅏ||v,adj,ida,-겠,-었,-시|1
+s|ㄹㅇㅓ|ㄷㄷㅏ||v,adj,ida,-겠,-었,-시
+s|ㄹㅇㅏ|ㄷㄷㅏ||v,adj,ida,-겠,-었,-시
+s|ㅇㅓ|ㅅㄷㅏ||v,adj,ida,-겠,-었,-시||{vowel}
+s|ㅇㅏ|ㅅㄷㅏ||v,adj,ida,-겠,-었,-시||{vowel}
+s|ㅐ|ㅓㅎㄷㅏ||adj,ida,-겠,-었,-시||{consonant}
+s|ㅐ|ㅏㅎㄷㅏ||adj,ida,-겠,-었,-시||{consonant}
+s|ㅒ|ㅑㅎㄷㅏ||adj,ida,-겠,-었,-시
+s|ㅖ|ㅕㅎㄷㅏ||adj,ida,-겠,-었,-시
+s|ㅔ|ㅓㅎㄷㅏ||adj,ida,-겠,-었,-시||{consonant}
+s|ㄱㅡㄹㅐ|ㄱㅡㄹㅓㄷㅏ||v,adj,ida,-겠,-었,-시
+s|ㅇㅣㄹㅐ|ㅇㅣㄹㅓㄷㅏ||v,adj,ida,-겠,-었,-시
+s|ㅈㅓㄹㅐ|ㅈㅓㄹㅓㄷㅏ||v,adj,ida,-겠,-었,-시
+s|ㅇㅓㅉㅐ|ㅇㅓㅉㅓㄷㅏ||v,adj,ida,-겠,-었,-시
+s|ㅎㅐ|ㅎㅏㄷㅏ||v,adj,ida,-겠,-었,-시
+s|ㅎㅏㅇㅕ|ㅎㅏㄷㅏ||v,adj,ida,-겠,-었,-시
+s|ㄴㅗㅏ|ㄴㅗㅎㄷㅏ||v,adj,ida,-겠,-었,-시
+s|ㅍㅓ|ㅍㅜㄷㅏ||v,adj,ida,-겠,-었,-시
+w|ㅁㅏ|ㅁㅏㄹㄷㅏ||v
+# -아/어다
+s|ㅇㅓㄷㅏ|ㄷㅏ||v,adj,ida
+s|ㅇㅕㄷㅏ|ㅇㅣㄷㅏ||v,adj,ida
+s|ㅎㅏㅇㅕㄷㅏ|ㅎㅏㄷㅏ||v,adj
+s|ㅇㅜㅓㄷㅏ|ㅂㄷㅏ||v,adj
+s|ㅐㄷㅏ|ㅏㅎㄷㅏ||adj
+s|ㅐㄷㅏ|ㅓㅎㄷㅏ||adj
+s|ㅖㄷㅏ|ㅕㅎㄷㅏ||adj
+s|ㅒㄷㅏ|ㅑㅎㄷㅏ||adj
+s|ㄹㅇㅏㄷㅏ|ㄷㄷㅏ||v,adj
+s|ㄹㅇㅓㄷㅏ|ㄷㄷㅏ||v,adj
+s|ㄹㄹㅏㄷㅏ|ㄹㅡㄷㅏ||v,adj
+s|ㄹㄹㅓㄷㅏ|ㄹㅡㄷㅏ||v,adj
+s|ㄹㅡㄹㅓㄷㅏ|ㄹㅡㄷㅏ||v,adj
+s|ㅇㅓㄷㅏ|||p,f
+# -아/어다가
+s|ㅏㄷㅏㄱㅏ|ㅏㄷㅏ||v,adj
+s|ㅓㄷㅏㄱㅏ|ㅓㄷㅏ||v,adj
+s|ㅇㅕㄷㅏㄱㅏ|ㅇㅣㄷㅏ||v,adj,ida
+s|ㅇㅓㄷㅏㄱㅏ|||p,f
+s|ㅇㅓㄷㅏㄱㅏ|ㄷㅏ||v,adj,ida,-었,-시|2||[ㅏㅓㅕㅡ]
+s|ㅇㅏㄷㅏㄱㅏ|ㄷㅏ||v,adj,ida,-었,-시|2||[ㅏㅓㅕㅡ]
+s|ㄷㅏㄱㅏ|ㄷㅏ||v,adj,ida,-었,-시||[ㅏㅓㅕㅐㅔ]
+s|ㅏㄷㅏㄱㅏ|ㄷㅏ||v,adj,ida,-었,-시||[ㅗ]
+s|ㅓㄷㅏㄱㅏ|ㄷㅏ||v,adj,ida,-었,-시||[ㅜ]
+s|ㅕㄷㅏㄱㅏ|ㅣㄷㅏ||v,adj,ida,-었,-시
+s|ㅐㄷㅏㄱㅏ|ㅣㄷㅏ||v,adj,ida,-었,-시||[ㅗ]
+s|ㅓㄷㅏㄱㅏ|ㅡㄷㅏ||v,adj,ida,-었,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㅏㄷㅏㄱㅏ|ㅡㄷㅏ||v,adj,ida,-었,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㄸㅏㄹㅏㄷㅏㄱㅏ|ㄸㅏㄹㅡㄷㅏ||v,adj,ida,-었,-시
+s|ㅊㅣㄹㅓㄷㅏㄱㅏ|ㅊㅣㄹㅡㄷㅏ||v,adj,ida,-었,-시
+s|ㄷㅡㄹㄹㅓㄷㅏㄱㅏ|ㄷㅡㄹㄹㅡㄷㅏ||v,adj,ida,-었,-시
+s|ㅇㅜㄹㅓㄹㅓㄷㅏㄱㅏ|ㅇㅜㄹㅓㄹㅡㄷㅏ||v,adj,ida,-었,-시
+s|ㄷㅏㄷㅏㄹㅏㄷㅏㄱㅏ|ㄷㅏㄷㅏㄹㅡㄷㅏ||v,adj,ida,-었,-시
+s|ㄹㄹㅏㄷㅏㄱㅏ|ㄹㅡㄷㅏ||v,adj,ida,-었,-시||[ㅏㅗㅑ]
+s|ㄹㄹㅓㄷㅏㄱㅏ|ㄹㅡㄷㅏ||v,adj,ida,-었,-시||[ㅓㅕㅜㅠㅡㅣㅐㅔㅒㅖ]
+s|ㄹㅡㄹㅓㄷㅏㄱㅏ|ㄹㅡㄷㅏ||v,adj,ida,-었,-시||{vowel}
+s|ㅇㅜㅓㄷㅏㄱㅏ|ㅂㄷㅏ||v,adj,ida,-었,-시|1
+s|ㅇㅗㅏㄷㅏㄱㅏ|ㅂㄷㅏ||v,adj,ida,-었,-시|1
+s|ㄹㅇㅓㄷㅏㄱㅏ|ㄷㄷㅏ||v,adj,ida,-었,-시
+s|ㄹㅇㅏㄷㅏㄱㅏ|ㄷㄷㅏ||v,adj,ida,-었,-시
+s|ㅇㅓㄷㅏㄱㅏ|ㅅㄷㅏ||v,adj,ida,-었,-시||{vowel}
+s|ㅇㅏㄷㅏㄱㅏ|ㅅㄷㅏ||v,adj,ida,-었,-시||{vowel}
+s|ㅐㄷㅏㄱㅏ|ㅓㅎㄷㅏ||adj,ida,-었,-시||{consonant}
+s|ㅐㄷㅏㄱㅏ|ㅏㅎㄷㅏ||adj,ida,-었,-시||{consonant}
+s|ㅒㄷㅏㄱㅏ|ㅑㅎㄷㅏ||adj,ida,-었,-시
+s|ㅖㄷㅏㄱㅏ|ㅕㅎㄷㅏ||adj,ida,-었,-시
+s|ㅔㄷㅏㄱㅏ|ㅓㅎㄷㅏ||adj,ida,-었,-시||{consonant}
+s|ㄱㅡㄹㅐㄷㅏㄱㅏ|ㄱㅡㄹㅓㄷㅏ||v,adj,ida,-었,-시
+s|ㅇㅣㄹㅐㄷㅏㄱㅏ|ㅇㅣㄹㅓㄷㅏ||v,adj,ida,-었,-시
+s|ㅈㅓㄹㅐㄷㅏㄱㅏ|ㅈㅓㄹㅓㄷㅏ||v,adj,ida,-었,-시
+s|ㅇㅓㅉㅐㄷㅏㄱㅏ|ㅇㅓㅉㅓㄷㅏ||v,adj,ida,-었,-시
+s|ㅎㅐㄷㅏㄱㅏ|ㅎㅏㄷㅏ||v,adj,ida,-었,-시
+s|ㅎㅏㅇㅕㄷㅏㄱㅏ|ㅎㅏㄷㅏ||v,adj,ida,-었,-시
+s|ㄴㅗㅏㄷㅏㄱㅏ|ㄴㅗㅎㄷㅏ||v,adj,ida,-었,-시
+s|ㅍㅓㄷㅏㄱㅏ|ㅍㅜㄷㅏ||v,adj,ida,-었,-시
+# -아/어도
+s|ㅏㄷㅗ|ㅏㄷㅏ||v,adj
+s|ㅓㄷㅗ|ㅓㄷㅏ||v,adj
+s|ㅇㅕㄷㅗ|ㅇㅣㄷㅏ||v,adj,ida
+s|ㅇㅓㄷㅗ|||p,f
+s|ㅇㅓㄷㅗ|ㄷㅏ||v,adj,ida,-었,-시|2||[ㅏㅓㅕㅡ]
+s|ㅇㅏㄷㅗ|ㄷㅏ||v,adj,ida,-었,-시|2||[ㅏㅓㅕㅡ]
+s|ㄷㅗ|ㄷㅏ||v,adj,ida,-었,-시||[ㅏㅓㅕㅐㅔ]
+s|ㅏㄷㅗ|ㄷㅏ||v,adj,ida,-었,-시||[ㅗ]
+s|ㅓㄷㅗ|ㄷㅏ||v,adj,ida,-었,-시||[ㅜ]
+s|ㅕㄷㅗ|ㅣㄷㅏ||v,adj,ida,-었,-시
+s|ㅐㄷㅗ|ㅣㄷㅏ||v,adj,ida,-었,-시||[ㅗ]
+s|ㅓㄷㅗ|ㅡㄷㅏ||v,adj,ida,-었,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㅏㄷㅗ|ㅡㄷㅏ||v,adj,ida,-었,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㄸㅏㄹㅏㄷㅗ|ㄸㅏㄹㅡㄷㅏ||v,adj,ida,-었,-시
+s|ㅊㅣㄹㅓㄷㅗ|ㅊㅣㄹㅡㄷㅏ||v,adj,ida,-었,-시
+s|ㄷㅡㄹㄹㅓㄷㅗ|ㄷㅡㄹㄹㅡㄷㅏ||v,adj,ida,-었,-시
+s|ㅇㅜㄹㅓㄹㅓㄷㅗ|ㅇㅜㄹㅓㄹㅡㄷㅏ||v,adj,ida,-었,-시
+s|ㄷㅏㄷㅏㄹㅏㄷㅗ|ㄷㅏㄷㅏㄹㅡㄷㅏ||v,adj,ida,-었,-시
+s|ㄹㄹㅏㄷㅗ|ㄹㅡㄷㅏ||v,adj,ida,-었,-시||[ㅏㅗㅑ]
+s|ㄹㄹㅓㄷㅗ|ㄹㅡㄷㅏ||v,adj,ida,-었,-시||[ㅓㅕㅜㅠㅡㅣㅐㅔㅒㅖ]
+s|ㄹㅡㄹㅓㄷㅗ|ㄹㅡㄷㅏ||v,adj,ida,-었,-시||{vowel}
+s|ㅇㅜㅓㄷㅗ|ㅂㄷㅏ||v,adj,ida,-었,-시|1
+s|ㅇㅗㅏㄷㅗ|ㅂㄷㅏ||v,adj,ida,-었,-시|1
+s|ㄹㅇㅓㄷㅗ|ㄷㄷㅏ||v,adj,ida,-었,-시
+s|ㄹㅇㅏㄷㅗ|ㄷㄷㅏ||v,adj,ida,-었,-시
+s|ㅇㅓㄷㅗ|ㅅㄷㅏ||v,adj,ida,-었,-시||{vowel}
+s|ㅇㅏㄷㅗ|ㅅㄷㅏ||v,adj,ida,-었,-시||{vowel}
+s|ㅐㄷㅗ|ㅓㅎㄷㅏ||adj,ida,-었,-시||{consonant}
+s|ㅐㄷㅗ|ㅏㅎㄷㅏ||adj,ida,-었,-시||{consonant}
+s|ㅒㄷㅗ|ㅑㅎㄷㅏ||adj,ida,-었,-시
+s|ㅖㄷㅗ|ㅕㅎㄷㅏ||adj,ida,-었,-시
+s|ㅔㄷㅗ|ㅓㅎㄷㅏ||adj,ida,-었,-시||{consonant}
+s|ㄱㅡㄹㅐㄷㅗ|ㄱㅡㄹㅓㄷㅏ||v,adj,ida,-었,-시
+s|ㅇㅣㄹㅐㄷㅗ|ㅇㅣㄹㅓㄷㅏ||v,adj,ida,-었,-시
+s|ㅈㅓㄹㅐㄷㅗ|ㅈㅓㄹㅓㄷㅏ||v,adj,ida,-었,-시
+s|ㅇㅓㅉㅐㄷㅗ|ㅇㅓㅉㅓㄷㅏ||v,adj,ida,-었,-시
+s|ㅎㅐㄷㅗ|ㅎㅏㄷㅏ||v,adj,ida,-었,-시
+s|ㅎㅏㅇㅕㄷㅗ|ㅎㅏㄷㅏ||v,adj,ida,-었,-시
+s|ㄴㅗㅏㄷㅗ|ㄴㅗㅎㄷㅏ||v,adj,ida,-었,-시
+s|ㅍㅓㄷㅗ|ㅍㅜㄷㅏ||v,adj,ida,-었,-시
+# -아/어라
+s|ㅏㄹㅏ|ㅏㄷㅏ||v,adj
+s|ㅓㄹㅏ|ㅓㄷㅏ||v,adj
+s|ㅇㅕㄹㅏ|ㅇㅣㄷㅏ||v,adj,ida
+s|ㅇㅓㄹㅏ|||p,f
+s|ㅇㅓㄹㅏ|ㄷㅏ||v,adj,ida|2||[ㅏㅓㅕㅡ]
+s|ㅇㅏㄹㅏ|ㄷㅏ||v,adj,ida|2||[ㅏㅓㅕㅡ]
+s|ㄹㅏ|ㄷㅏ||v,adj,ida||[ㅏㅓㅕㅐㅔ]
+s|ㅏㄹㅏ|ㄷㅏ||v,adj,ida||[ㅗ]
+s|ㅓㄹㅏ|ㄷㅏ||v,adj,ida||[ㅜ]
+s|ㅕㄹㅏ|ㅣㄷㅏ||v,adj,ida
+s|ㅐㄹㅏ|ㅣㄷㅏ||v,adj,ida||[ㅗ]
+s|ㅓㄹㅏ|ㅡㄷㅏ||v,adj,ida||[\u3131-\u3138\u313A-\u314E]
+s|ㅏㄹㅏ|ㅡㄷㅏ||v,adj,ida||[\u3131-\u3138\u313A-\u314E]
+s|ㄸㅏㄹㅏㄹㅏ|ㄸㅏㄹㅡㄷㅏ||v,adj,ida
+s|ㅊㅣㄹㅓㄹㅏ|ㅊㅣㄹㅡㄷㅏ||v,adj,ida
+s|ㄷㅡㄹㄹㅓㄹㅏ|ㄷㅡㄹㄹㅡㄷㅏ||v,adj,ida
+s|ㅇㅜㄹㅓㄹㅓㄹㅏ|ㅇㅜㄹㅓㄹㅡㄷㅏ||v,adj,ida
+s|ㄷㅏㄷㅏㄹㅏㄹㅏ|ㄷㅏㄷㅏㄹㅡㄷㅏ||v,adj,ida
+s|ㄹㄹㅏㄹㅏ|ㄹㅡㄷㅏ||v,adj,ida||[ㅏㅗㅑ]
+s|ㄹㄹㅓㄹㅏ|ㄹㅡㄷㅏ||v,adj,ida||[ㅓㅕㅜㅠㅡㅣㅐㅔㅒㅖ]
+s|ㄹㅡㄹㅓㄹㅏ|ㄹㅡㄷㅏ||v,adj,ida||{vowel}
+s|ㅇㅜㅓㄹㅏ|ㅂㄷㅏ||v,adj,ida|1
+s|ㅇㅗㅏㄹㅏ|ㅂㄷㅏ||v,adj,ida|1
+s|ㄹㅇㅓㄹㅏ|ㄷㄷㅏ||v,adj,ida
+s|ㄹㅇㅏㄹㅏ|ㄷㄷㅏ||v,adj,ida
+s|ㅇㅓㄹㅏ|ㅅㄷㅏ||v,adj,ida||{vowel}
+s|ㅇㅏㄹㅏ|ㅅㄷㅏ||v,adj,ida||{vowel}
+s|ㅐㄹㅏ|ㅓㅎㄷㅏ||adj,ida||{consonant}
+s|ㅐㄹㅏ|ㅏㅎㄷㅏ||adj,ida||{consonant}
+s|ㅒㄹㅏ|ㅑㅎㄷㅏ||adj,ida
+s|ㅖㄹㅏ|ㅕㅎㄷㅏ||adj,ida
+s|ㅔㄹㅏ|ㅓㅎㄷㅏ||adj,ida||{consonant}
+s|ㄱㅡㄹㅐㄹㅏ|ㄱㅡㄹㅓㄷㅏ||v,adj,ida
+s|ㅇㅣㄹㅐㄹㅏ|ㅇㅣㄹㅓㄷㅏ||v,adj,ida
+s|ㅈㅓㄹㅐㄹㅏ|ㅈㅓㄹㅓㄷㅏ||v,adj,ida
+s|ㅇㅓㅉㅐㄹㅏ|ㅇㅓㅉㅓㄷㅏ||v,adj,ida
+s|ㅎㅐㄹㅏ|ㅎㅏㄷㅏ||v,adj,ida
+s|ㅎㅏㅇㅕㄹㅏ|ㅎㅏㄷㅏ||v,adj,ida
+s|ㄴㅗㅏㄹㅏ|ㄴㅗㅎㄷㅏ||v,adj,ida
+s|ㅍㅓㄹㅏ|ㅍㅜㄷㅏ||v,adj,ida
+w|ㅁㅏㄹㅏ|ㅁㅏㄹㄷㅏ||v
+# -아/어서
+s|ㅏㅅㅓ|ㅏㄷㅏ||v,adj
+s|ㅓㅅㅓ|ㅓㄷㅏ||v,adj
+s|ㅇㅕㅅㅓ|ㅇㅣㄷㅏ||v,adj,ida
+s|ㅇㅓㅅㅓ|||p,f
+s|ㅇㅓㅅㅓ|ㄷㅏ||v,adj,ida,-시|2||[ㅏㅓㅕㅡ]
+s|ㅇㅏㅅㅓ|ㄷㅏ||v,adj,ida,-시|2||[ㅏㅓㅕㅡ]
+s|ㅅㅓ|ㄷㅏ||v,adj,ida,-시||[ㅏㅓㅕㅐㅔ]
+s|ㅏㅅㅓ|ㄷㅏ||v,adj,ida,-시||[ㅗ]
+s|ㅓㅅㅓ|ㄷㅏ||v,adj,ida,-시||[ㅜ]
+s|ㅕㅅㅓ|ㅣㄷㅏ||v,adj,ida,-시
+s|ㅐㅅㅓ|ㅣㄷㅏ||v,adj,ida,-시||[ㅗ]
+s|ㅓㅅㅓ|ㅡㄷㅏ||v,adj,ida,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㅏㅅㅓ|ㅡㄷㅏ||v,adj,ida,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㄸㅏㄹㅏㅅㅓ|ㄸㅏㄹㅡㄷㅏ||v,adj,ida,-시
+s|ㅊㅣㄹㅓㅅㅓ|ㅊㅣㄹㅡㄷㅏ||v,adj,ida,-시
+s|ㄷㅡㄹㄹㅓㅅㅓ|ㄷㅡㄹㄹㅡㄷㅏ||v,adj,ida,-시
+s|ㅇㅜㄹㅓㄹㅓㅅㅓ|ㅇㅜㄹㅓㄹㅡㄷㅏ||v,adj,ida,-시
+s|ㄷㅏㄷㅏㄹㅏㅅㅓ|ㄷㅏㄷㅏㄹㅡㄷㅏ||v,adj,ida,-시
+s|ㄹㄹㅏㅅㅓ|ㄹㅡㄷㅏ||v,adj,ida,-시||[ㅏㅗㅑ]
+s|ㄹㄹㅓㅅㅓ|ㄹㅡㄷㅏ||v,adj,ida,-시||[ㅓㅕㅜㅠㅡㅣㅐㅔㅒㅖ]
+s|ㄹㅡㄹㅓㅅㅓ|ㄹㅡㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㅇㅜㅓㅅㅓ|ㅂㄷㅏ||v,adj,ida,-시|1
+s|ㅇㅗㅏㅅㅓ|ㅂㄷㅏ||v,adj,ida,-시|1
+s|ㄹㅇㅓㅅㅓ|ㄷㄷㅏ||v,adj,ida,-시
+s|ㄹㅇㅏㅅㅓ|ㄷㄷㅏ||v,adj,ida,-시
+s|ㅇㅓㅅㅓ|ㅅㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㅇㅏㅅㅓ|ㅅㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㅐㅅㅓ|ㅓㅎㄷㅏ||adj,ida,-시||{consonant}
+s|ㅐㅅㅓ|ㅏㅎㄷㅏ||adj,ida,-시||{consonant}
+s|ㅒㅅㅓ|ㅑㅎㄷㅏ||adj,ida,-시
+s|ㅖㅅㅓ|ㅕㅎㄷㅏ||adj,ida,-시
+s|ㅔㅅㅓ|ㅓㅎㄷㅏ||adj,ida,-시||{consonant}
+s|ㄱㅡㄹㅐㅅㅓ|ㄱㅡㄹㅓㄷㅏ||v,adj,ida,-시
+s|ㅇㅣㄹㅐㅅㅓ|ㅇㅣㄹㅓㄷㅏ||v,adj,ida,-시
+s|ㅈㅓㄹㅐㅅㅓ|ㅈㅓㄹㅓㄷㅏ||v,adj,ida,-시
+s|ㅇㅓㅉㅐㅅㅓ|ㅇㅓㅉㅓㄷㅏ||v,adj,ida,-시
+s|ㅎㅐㅅㅓ|ㅎㅏㄷㅏ||v,adj,ida,-시
+s|ㅎㅏㅇㅕㅅㅓ|ㅎㅏㄷㅏ||v,adj,ida,-시
+s|ㄴㅗㅏㅅㅓ|ㄴㅗㅎㄷㅏ||v,adj,ida,-시
+s|ㅍㅓㅅㅓ|ㅍㅜㄷㅏ||v,adj,ida,-시
+# -아/어야
+s|ㅏㅇㅑ|ㅏㄷㅏ||v,adj
+s|ㅓㅇㅑ|ㅓㄷㅏ||v,adj
+s|ㅇㅕㅇㅑ|ㅇㅣㄷㅏ||v,adj,ida
+s|ㅇㅓㅇㅑ|||p,f
+s|ㅇㅓㅇㅑ|ㄷㅏ||v,adj,ida,-었,-시|2||[ㅏㅓㅕㅡ]
+s|ㅇㅏㅇㅑ|ㄷㅏ||v,adj,ida,-었,-시|2||[ㅏㅓㅕㅡ]
+s|ㅇㅑ|ㄷㅏ||v,adj,ida,-었,-시||[ㅏㅓㅕㅐㅔ]
+s|ㅏㅇㅑ|ㄷㅏ||v,adj,ida,-었,-시||[ㅗ]
+s|ㅓㅇㅑ|ㄷㅏ||v,adj,ida,-었,-시||[ㅜ]
+s|ㅕㅇㅑ|ㅣㄷㅏ||v,adj,ida,-었,-시
+s|ㅐㅇㅑ|ㅣㄷㅏ||v,adj,ida,-었,-시||[ㅗ]
+s|ㅓㅇㅑ|ㅡㄷㅏ||v,adj,ida,-었,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㅏㅇㅑ|ㅡㄷㅏ||v,adj,ida,-었,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㄸㅏㄹㅏㅇㅑ|ㄸㅏㄹㅡㄷㅏ||v,adj,ida,-었,-시
+s|ㅊㅣㄹㅓㅇㅑ|ㅊㅣㄹㅡㄷㅏ||v,adj,ida,-었,-시
+s|ㄷㅡㄹㄹㅓㅇㅑ|ㄷㅡㄹㄹㅡㄷㅏ||v,adj,ida,-었,-시
+s|ㅇㅜㄹㅓㄹㅓㅇㅑ|ㅇㅜㄹㅓㄹㅡㄷㅏ||v,adj,ida,-었,-시
+s|ㄷㅏㄷㅏㄹㅏㅇㅑ|ㄷㅏㄷㅏㄹㅡㄷㅏ||v,adj,ida,-었,-시
+s|ㄹㄹㅏㅇㅑ|ㄹㅡㄷㅏ||v,adj,ida,-었,-시||[ㅏㅗㅑ]
+s|ㄹㄹㅓㅇㅑ|ㄹㅡㄷㅏ||v,adj,ida,-었,-시||[ㅓㅕㅜㅠㅡㅣㅐㅔㅒㅖ]
+s|ㄹㅡㄹㅓㅇㅑ|ㄹㅡㄷㅏ||v,adj,ida,-었,-시||{vowel}
+s|ㅇㅜㅓㅇㅑ|ㅂㄷㅏ||v,adj,ida,-었,-시|1
+s|ㅇㅗㅏㅇㅑ|ㅂㄷㅏ||v,adj,ida,-었,-시|1
+s|ㄹㅇㅓㅇㅑ|ㄷㄷㅏ||v,adj,ida,-었,-시
+s|ㄹㅇㅏㅇㅑ|ㄷㄷㅏ||v,adj,ida,-었,-시
+s|ㅇㅓㅇㅑ|ㅅㄷㅏ||v,adj,ida,-었,-시||{vowel}
+s|ㅇㅏㅇㅑ|ㅅㄷㅏ||v,adj,ida,-었,-시||{vowel}
+s|ㅐㅇㅑ|ㅓㅎㄷㅏ||adj,ida,-었,-시||{consonant}
+s|ㅐㅇㅑ|ㅏㅎㄷㅏ||adj,ida,-었,-시||{consonant}
+s|ㅒㅇㅑ|ㅑㅎㄷㅏ||adj,ida,-었,-시
+s|ㅖㅇㅑ|ㅕㅎㄷㅏ||adj,ida,-었,-시
+s|ㅔㅇㅑ|ㅓㅎㄷㅏ||adj,ida,-었,-시||{consonant}
+s|ㄱㅡㄹㅐㅇㅑ|ㄱㅡㄹㅓㄷㅏ||v,adj,ida,-었,-시
+s|ㅇㅣㄹㅐㅇㅑ|ㅇㅣㄹㅓㄷㅏ||v,adj,ida,-었,-시
+s|ㅈㅓㄹㅐㅇㅑ|ㅈㅓㄹㅓㄷㅏ||v,adj,ida,-었,-시
+s|ㅇㅓㅉㅐㅇㅑ|ㅇㅓㅉㅓㄷㅏ||v,adj,ida,-었,-시
+s|ㅎㅐㅇㅑ|ㅎㅏㄷㅏ||v,adj,ida,-었,-시
+s|ㅎㅏㅇㅕㅇㅑ|ㅎㅏㄷㅏ||v,adj,ida,-었,-시
+s|ㄴㅗㅏㅇㅑ|ㄴㅗㅎㄷㅏ||v,adj,ida,-었,-시
+s|ㅍㅓㅇㅑ|ㅍㅜㄷㅏ||v,adj,ida,-었,-시
+s|ㅇㅓㅇㅑㅈㅣ|ㄷㅏ||v,adj,ida,-었,-시|2||[ㅏㅓㅕㅡ]
+s|ㅇㅏㅇㅑㅈㅣ|ㄷㅏ||v,adj,ida,-었,-시|2||[ㅏㅓㅕㅡ]
+s|ㅇㅑㅈㅣ|ㄷㅏ||v,adj,ida,-었,-시||[ㅏㅓㅕㅐㅔ]
+s|ㅏㅇㅑㅈㅣ|ㄷㅏ||v,adj,ida,-었,-시||[ㅗ]
+s|ㅓㅇㅑㅈㅣ|ㄷㅏ||v,adj,ida,-었,-시||[ㅜ]
+s|ㅕㅇㅑㅈㅣ|ㅣㄷㅏ||v,adj,ida,-었,-시
+s|ㅐㅇㅑㅈㅣ|ㅣㄷㅏ||v,adj,ida,-었,-시||[ㅗ]
+s|ㅓㅇㅑㅈㅣ|ㅡㄷㅏ||v,adj,ida,-었,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㅏㅇㅑㅈㅣ|ㅡㄷㅏ||v,adj,ida,-었,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㄸㅏㄹㅏㅇㅑㅈㅣ|ㄸㅏㄹㅡㄷㅏ||v,adj,ida,-었,-시
+s|ㅊㅣㄹㅓㅇㅑㅈㅣ|ㅊㅣㄹㅡㄷㅏ||v,adj,ida,-었,-시
+s|ㄷㅡㄹㄹㅓㅇㅑㅈㅣ|ㄷㅡㄹㄹㅡㄷㅏ||v,adj,ida,-었,-시
+s|ㅇㅜㄹㅓㄹㅓㅇㅑㅈㅣ|ㅇㅜㄹㅓㄹㅡㄷㅏ||v,adj,ida,-었,-시
+s|ㄷㅏㄷㅏㄹㅏㅇㅑㅈㅣ|ㄷㅏㄷㅏㄹㅡㄷㅏ||v,adj,ida,-었,-시
+s|ㄹㄹㅏㅇㅑㅈㅣ|ㄹㅡㄷㅏ||v,adj,ida,-었,-시||[ㅏㅗㅑ]
+s|ㄹㄹㅓㅇㅑㅈㅣ|ㄹㅡㄷㅏ||v,adj,ida,-었,-시||[ㅓㅕㅜㅠㅡㅣㅐㅔㅒㅖ]
+s|ㄹㅡㄹㅓㅇㅑㅈㅣ|ㄹㅡㄷㅏ||v,adj,ida,-었,-시||{vowel}
+s|ㅇㅜㅓㅇㅑㅈㅣ|ㅂㄷㅏ||v,adj,ida,-었,-시|1
+s|ㅇㅗㅏㅇㅑㅈㅣ|ㅂㄷㅏ||v,adj,ida,-었,-시|1
+s|ㄹㅇㅓㅇㅑㅈㅣ|ㄷㄷㅏ||v,adj,ida,-었,-시
+s|ㄹㅇㅏㅇㅑㅈㅣ|ㄷㄷㅏ||v,adj,ida,-었,-시
+s|ㅇㅓㅇㅑㅈㅣ|ㅅㄷㅏ||v,adj,ida,-었,-시||{vowel}
+s|ㅇㅏㅇㅑㅈㅣ|ㅅㄷㅏ||v,adj,ida,-었,-시||{vowel}
+s|ㅐㅇㅑㅈㅣ|ㅓㅎㄷㅏ||adj,ida,-었,-시||{consonant}
+s|ㅐㅇㅑㅈㅣ|ㅏㅎㄷㅏ||adj,ida,-었,-시||{consonant}
+s|ㅒㅇㅑㅈㅣ|ㅑㅎㄷㅏ||adj,ida,-었,-시
+s|ㅖㅇㅑㅈㅣ|ㅕㅎㄷㅏ||adj,ida,-었,-시
+s|ㅔㅇㅑㅈㅣ|ㅓㅎㄷㅏ||adj,ida,-었,-시||{consonant}
+s|ㄱㅡㄹㅐㅇㅑㅈㅣ|ㄱㅡㄹㅓㄷㅏ||v,adj,ida,-었,-시
+s|ㅇㅣㄹㅐㅇㅑㅈㅣ|ㅇㅣㄹㅓㄷㅏ||v,adj,ida,-었,-시
+s|ㅈㅓㄹㅐㅇㅑㅈㅣ|ㅈㅓㄹㅓㄷㅏ||v,adj,ida,-었,-시
+s|ㅇㅓㅉㅐㅇㅑㅈㅣ|ㅇㅓㅉㅓㄷㅏ||v,adj,ida,-었,-시
+s|ㅎㅐㅇㅑㅈㅣ|ㅎㅏㄷㅏ||v,adj,ida,-었,-시
+s|ㅎㅏㅇㅕㅇㅑㅈㅣ|ㅎㅏㄷㅏ||v,adj,ida,-었,-시
+s|ㄴㅗㅏㅇㅑㅈㅣ|ㄴㅗㅎㄷㅏ||v,adj,ida,-었,-시
+s|ㅍㅓㅇㅑㅈㅣ|ㅍㅜㄷㅏ||v,adj,ida,-었,-시
+s|ㅇㅓㅇㅑㅈㅣㅇㅛ|ㄷㅏ||v,adj,ida,-었,-시|2||[ㅏㅓㅕㅡ]
+s|ㅇㅏㅇㅑㅈㅣㅇㅛ|ㄷㅏ||v,adj,ida,-었,-시|2||[ㅏㅓㅕㅡ]
+s|ㅇㅑㅈㅣㅇㅛ|ㄷㅏ||v,adj,ida,-었,-시||[ㅏㅓㅕㅐㅔ]
+s|ㅏㅇㅑㅈㅣㅇㅛ|ㄷㅏ||v,adj,ida,-었,-시||[ㅗ]
+s|ㅓㅇㅑㅈㅣㅇㅛ|ㄷㅏ||v,adj,ida,-었,-시||[ㅜ]
+s|ㅕㅇㅑㅈㅣㅇㅛ|ㅣㄷㅏ||v,adj,ida,-었,-시
+s|ㅐㅇㅑㅈㅣㅇㅛ|ㅣㄷㅏ||v,adj,ida,-었,-시||[ㅗ]
+s|ㅓㅇㅑㅈㅣㅇㅛ|ㅡㄷㅏ||v,adj,ida,-었,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㅏㅇㅑㅈㅣㅇㅛ|ㅡㄷㅏ||v,adj,ida,-었,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㄸㅏㄹㅏㅇㅑㅈㅣㅇㅛ|ㄸㅏㄹㅡㄷㅏ||v,adj,ida,-었,-시
+s|ㅊㅣㄹㅓㅇㅑㅈㅣㅇㅛ|ㅊㅣㄹㅡㄷㅏ||v,adj,ida,-었,-시
+s|ㄷㅡㄹㄹㅓㅇㅑㅈㅣㅇㅛ|ㄷㅡㄹㄹㅡㄷㅏ||v,adj,ida,-었,-시
+s|ㅇㅜㄹㅓㄹㅓㅇㅑㅈㅣㅇㅛ|ㅇㅜㄹㅓㄹㅡㄷㅏ||v,adj,ida,-었,-시
+s|ㄷㅏㄷㅏㄹㅏㅇㅑㅈㅣㅇㅛ|ㄷㅏㄷㅏㄹㅡㄷㅏ||v,adj,ida,-었,-시
+s|ㄹㄹㅏㅇㅑㅈㅣㅇㅛ|ㄹㅡㄷㅏ||v,adj,ida,-었,-시||[ㅏㅗㅑ]
+s|ㄹㄹㅓㅇㅑㅈㅣㅇㅛ|ㄹㅡㄷㅏ||v,adj,ida,-었,-시||[ㅓㅕㅜㅠㅡㅣㅐㅔㅒㅖ]
+s|ㄹㅡㄹㅓㅇㅑㅈㅣㅇㅛ|ㄹㅡㄷㅏ||v,adj,ida,-었,-시||{vowel}
+s|ㅇㅜㅓㅇㅑㅈㅣㅇㅛ|ㅂㄷㅏ||v,adj,ida,-었,-시|1
+s|ㅇㅗㅏㅇㅑㅈㅣㅇㅛ|ㅂㄷㅏ||v,adj,ida,-었,-시|1
+s|ㄹㅇㅓㅇㅑㅈㅣㅇㅛ|ㄷㄷㅏ||v,adj,ida,-었,-시
+s|ㄹㅇㅏㅇㅑㅈㅣㅇㅛ|ㄷㄷㅏ||v,adj,ida,-었,-시
+s|ㅇㅓㅇㅑㅈㅣㅇㅛ|ㅅㄷㅏ||v,adj,ida,-었,-시||{vowel}
+s|ㅇㅏㅇㅑㅈㅣㅇㅛ|ㅅㄷㅏ||v,adj,ida,-었,-시||{vowel}
+s|ㅐㅇㅑㅈㅣㅇㅛ|ㅓㅎㄷㅏ||adj,ida,-었,-시||{consonant}
+s|ㅐㅇㅑㅈㅣㅇㅛ|ㅏㅎㄷㅏ||adj,ida,-었,-시||{consonant}
+s|ㅒㅇㅑㅈㅣㅇㅛ|ㅑㅎㄷㅏ||adj,ida,-었,-시
+s|ㅖㅇㅑㅈㅣㅇㅛ|ㅕㅎㄷㅏ||adj,ida,-었,-시
+s|ㅔㅇㅑㅈㅣㅇㅛ|ㅓㅎㄷㅏ||adj,ida,-었,-시||{consonant}
+s|ㄱㅡㄹㅐㅇㅑㅈㅣㅇㅛ|ㄱㅡㄹㅓㄷㅏ||v,adj,ida,-었,-시
+s|ㅇㅣㄹㅐㅇㅑㅈㅣㅇㅛ|ㅇㅣㄹㅓㄷㅏ||v,adj,ida,-었,-시
+s|ㅈㅓㄹㅐㅇㅑㅈㅣㅇㅛ|ㅈㅓㄹㅓㄷㅏ||v,adj,ida,-었,-시
+s|ㅇㅓㅉㅐㅇㅑㅈㅣㅇㅛ|ㅇㅓㅉㅓㄷㅏ||v,adj,ida,-었,-시
+s|ㅎㅐㅇㅑㅈㅣㅇㅛ|ㅎㅏㄷㅏ||v,adj,ida,-었,-시
+s|ㅎㅏㅇㅕㅇㅑㅈㅣㅇㅛ|ㅎㅏㄷㅏ||v,adj,ida,-었,-시
+s|ㄴㅗㅏㅇㅑㅈㅣㅇㅛ|ㄴㅗㅎㄷㅏ||v,adj,ida,-었,-시
+s|ㅍㅓㅇㅑㅈㅣㅇㅛ|ㅍㅜㄷㅏ||v,adj,ida,-었,-시
+s|ㅇㅓㅇㅑㅈㅛ|ㄷㅏ||v,adj,ida,-었,-시|2||[ㅏㅓㅕㅡ]
+s|ㅇㅏㅇㅑㅈㅛ|ㄷㅏ||v,adj,ida,-었,-시|2||[ㅏㅓㅕㅡ]
+s|ㅇㅑㅈㅛ|ㄷㅏ||v,adj,ida,-었,-시||[ㅏㅓㅕㅐㅔ]
+s|ㅏㅇㅑㅈㅛ|ㄷㅏ||v,adj,ida,-었,-시||[ㅗ]
+s|ㅓㅇㅑㅈㅛ|ㄷㅏ||v,adj,ida,-었,-시||[ㅜ]
+s|ㅕㅇㅑㅈㅛ|ㅣㄷㅏ||v,adj,ida,-었,-시
+s|ㅐㅇㅑㅈㅛ|ㅣㄷㅏ||v,adj,ida,-었,-시||[ㅗ]
+s|ㅓㅇㅑㅈㅛ|ㅡㄷㅏ||v,adj,ida,-었,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㅏㅇㅑㅈㅛ|ㅡㄷㅏ||v,adj,ida,-었,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㄸㅏㄹㅏㅇㅑㅈㅛ|ㄸㅏㄹㅡㄷㅏ||v,adj,ida,-었,-시
+s|ㅊㅣㄹㅓㅇㅑㅈㅛ|ㅊㅣㄹㅡㄷㅏ||v,adj,ida,-었,-시
+s|ㄷㅡㄹㄹㅓㅇㅑㅈㅛ|ㄷㅡㄹㄹㅡㄷㅏ||v,adj,ida,-었,-시
+s|ㅇㅜㄹㅓㄹㅓㅇㅑㅈㅛ|ㅇㅜㄹㅓㄹㅡㄷㅏ||v,adj,ida,-었,-시
+s|ㄷㅏㄷㅏㄹㅏㅇㅑㅈㅛ|ㄷㅏㄷㅏㄹㅡㄷㅏ||v,adj,ida,-었,-시
+s|ㄹㄹㅏㅇㅑㅈㅛ|ㄹㅡㄷㅏ||v,adj,ida,-었,-시||[ㅏㅗㅑ]
+s|ㄹㄹㅓㅇㅑㅈㅛ|ㄹㅡㄷㅏ||v,adj,ida,-었,-시||[ㅓㅕㅜㅠㅡㅣㅐㅔㅒㅖ]
+s|ㄹㅡㄹㅓㅇㅑㅈㅛ|ㄹㅡㄷㅏ||v,adj,ida,-었,-시||{vowel}
+s|ㅇㅜㅓㅇㅑㅈㅛ|ㅂㄷㅏ||v,adj,ida,-었,-시|1
+s|ㅇㅗㅏㅇㅑㅈㅛ|ㅂㄷㅏ||v,adj,ida,-었,-시|1
+s|ㄹㅇㅓㅇㅑㅈㅛ|ㄷㄷㅏ||v,adj,ida,-었,-시
+s|ㄹㅇㅏㅇㅑㅈㅛ|ㄷㄷㅏ||v,adj,ida,-었,-시
+s|ㅇㅓㅇㅑㅈㅛ|ㅅㄷㅏ||v,adj,ida,-었,-시||{vowel}
+s|ㅇㅏㅇㅑㅈㅛ|ㅅㄷㅏ||v,adj,ida,-었,-시||{vowel}
+s|ㅐㅇㅑㅈㅛ|ㅓㅎㄷㅏ||adj,ida,-었,-시||{consonant}
+s|ㅐㅇㅑㅈㅛ|ㅏㅎㄷㅏ||adj,ida,-었,-시||{consonant}
+s|ㅒㅇㅑㅈㅛ|ㅑㅎㄷㅏ||adj,ida,-었,-시
+s|ㅖㅇㅑㅈㅛ|ㅕㅎㄷㅏ||adj,ida,-었,-시
+s|ㅔㅇㅑㅈㅛ|ㅓㅎㄷㅏ||adj,ida,-었,-시||{consonant}
+s|ㄱㅡㄹㅐㅇㅑㅈㅛ|ㄱㅡㄹㅓㄷㅏ||v,adj,ida,-었,-시
+s|ㅇㅣㄹㅐㅇㅑㅈㅛ|ㅇㅣㄹㅓㄷㅏ||v,adj,ida,-었,-시
+s|ㅈㅓㄹㅐㅇㅑㅈㅛ|ㅈㅓㄹㅓㄷㅏ||v,adj,ida,-었,-시
+s|ㅇㅓㅉㅐㅇㅑㅈㅛ|ㅇㅓㅉㅓㄷㅏ||v,adj,ida,-었,-시
+s|ㅎㅐㅇㅑㅈㅛ|ㅎㅏㄷㅏ||v,adj,ida,-었,-시
+s|ㅎㅏㅇㅕㅇㅑㅈㅛ|ㅎㅏㄷㅏ||v,adj,ida,-었,-시
+s|ㄴㅗㅏㅇㅑㅈㅛ|ㄴㅗㅎㄷㅏ||v,adj,ida,-었,-시
+s|ㅍㅓㅇㅑㅈㅛ|ㅍㅜㄷㅏ||v,adj,ida,-었,-시
+# -아/어야겠
+s|ㅏㅇㅑㄱㅔㅆ|ㅏㄷㅏ|f|v,adj
+s|ㅓㅇㅑㄱㅔㅆ|ㅓㄷㅏ|f|v,adj
+s|ㅇㅕㅇㅑㄱㅔㅆ|ㅇㅣㄷㅏ|f|v,adj,ida
+s|ㅇㅓㅇㅑㄱㅔㅆㄷㅏ|ㄷㅏ|-겠|v,adj,ida,-시|2||[ㅏㅓㅕㅡ]
+s|ㅇㅏㅇㅑㄱㅔㅆㄷㅏ|ㄷㅏ|-겠|v,adj,ida,-시|2||[ㅏㅓㅕㅡ]
+s|ㅇㅑㄱㅔㅆㄷㅏ|ㄷㅏ|-겠|v,adj,ida,-시||[ㅏㅓㅕㅐㅔ]
+s|ㅏㅇㅑㄱㅔㅆㄷㅏ|ㄷㅏ|-겠|v,adj,ida,-시||[ㅗ]
+s|ㅓㅇㅑㄱㅔㅆㄷㅏ|ㄷㅏ|-겠|v,adj,ida,-시||[ㅜ]
+s|ㅕㅇㅑㄱㅔㅆㄷㅏ|ㅣㄷㅏ|-겠|v,adj,ida,-시
+s|ㅐㅇㅑㄱㅔㅆㄷㅏ|ㅣㄷㅏ|-겠|v,adj,ida,-시||[ㅗ]
+s|ㅓㅇㅑㄱㅔㅆㄷㅏ|ㅡㄷㅏ|-겠|v,adj,ida,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㅏㅇㅑㄱㅔㅆㄷㅏ|ㅡㄷㅏ|-겠|v,adj,ida,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㄸㅏㄹㅏㅇㅑㄱㅔㅆㄷㅏ|ㄸㅏㄹㅡㄷㅏ|-겠|v,adj,ida,-시
+s|ㅊㅣㄹㅓㅇㅑㄱㅔㅆㄷㅏ|ㅊㅣㄹㅡㄷㅏ|-겠|v,adj,ida,-시
+s|ㄷㅡㄹㄹㅓㅇㅑㄱㅔㅆㄷㅏ|ㄷㅡㄹㄹㅡㄷㅏ|-겠|v,adj,ida,-시
+s|ㅇㅜㄹㅓㄹㅓㅇㅑㄱㅔㅆㄷㅏ|ㅇㅜㄹㅓㄹㅡㄷㅏ|-겠|v,adj,ida,-시
+s|ㄷㅏㄷㅏㄹㅏㅇㅑㄱㅔㅆㄷㅏ|ㄷㅏㄷㅏㄹㅡㄷㅏ|-겠|v,adj,ida,-시
+s|ㄹㄹㅏㅇㅑㄱㅔㅆㄷㅏ|ㄹㅡㄷㅏ|-겠|v,adj,ida,-시||[ㅏㅗㅑ]
+s|ㄹㄹㅓㅇㅑㄱㅔㅆㄷㅏ|ㄹㅡㄷㅏ|-겠|v,adj,ida,-시||[ㅓㅕㅜㅠㅡㅣㅐㅔㅒㅖ]
+s|ㄹㅡㄹㅓㅇㅑㄱㅔㅆㄷㅏ|ㄹㅡㄷㅏ|-겠|v,adj,ida,-시||{vowel}
+s|ㅇㅜㅓㅇㅑㄱㅔㅆㄷㅏ|ㅂㄷㅏ|-겠|v,adj,ida,-시|1
+s|ㅇㅗㅏㅇㅑㄱㅔㅆㄷㅏ|ㅂㄷㅏ|-겠|v,adj,ida,-시|1
+s|ㄹㅇㅓㅇㅑㄱㅔㅆㄷㅏ|ㄷㄷㅏ|-겠|v,adj,ida,-시
+s|ㄹㅇㅏㅇㅑㄱㅔㅆㄷㅏ|ㄷㄷㅏ|-겠|v,adj,ida,-시
+s|ㅇㅓㅇㅑㄱㅔㅆㄷㅏ|ㅅㄷㅏ|-겠|v,adj,ida,-시||{vowel}
+s|ㅇㅏㅇㅑㄱㅔㅆㄷㅏ|ㅅㄷㅏ|-겠|v,adj,ida,-시||{vowel}
+s|ㅐㅇㅑㄱㅔㅆㄷㅏ|ㅓㅎㄷㅏ|-겠|adj,ida,-시||{consonant}
+s|ㅐㅇㅑㄱㅔㅆㄷㅏ|ㅏㅎㄷㅏ|-겠|adj,ida,-시||{consonant}
+s|ㅒㅇㅑㄱㅔㅆㄷㅏ|ㅑㅎㄷㅏ|-겠|adj,ida,-시
+s|ㅖㅇㅑㄱㅔㅆㄷㅏ|ㅕㅎㄷㅏ|-겠|adj,ida,-시
+s|ㅔㅇㅑㄱㅔㅆㄷㅏ|ㅓㅎㄷㅏ|-겠|adj,ida,-시||{consonant}
+s|ㄱㅡㄹㅐㅇㅑㄱㅔㅆㄷㅏ|ㄱㅡㄹㅓㄷㅏ|-겠|v,adj,ida,-시
+s|ㅇㅣㄹㅐㅇㅑㄱㅔㅆㄷㅏ|ㅇㅣㄹㅓㄷㅏ|-겠|v,adj,ida,-시
+s|ㅈㅓㄹㅐㅇㅑㄱㅔㅆㄷㅏ|ㅈㅓㄹㅓㄷㅏ|-겠|v,adj,ida,-시
+s|ㅇㅓㅉㅐㅇㅑㄱㅔㅆㄷㅏ|ㅇㅓㅉㅓㄷㅏ|-겠|v,adj,ida,-시
+s|ㅎㅐㅇㅑㄱㅔㅆㄷㅏ|ㅎㅏㄷㅏ|-겠|v,adj,ida,-시
+s|ㅎㅏㅇㅕㅇㅑㄱㅔㅆㄷㅏ|ㅎㅏㄷㅏ|-겠|v,adj,ida,-시
+s|ㄴㅗㅏㅇㅑㄱㅔㅆㄷㅏ|ㄴㅗㅎㄷㅏ|-겠|v,adj,ida,-시
+s|ㅍㅓㅇㅑㄱㅔㅆㄷㅏ|ㅍㅜㄷㅏ|-겠|v,adj,ida,-시
+s|ㅇㅓㅇㅑㄱㅔㅆ|ㄷㅏ|f|v,adj,ida,-시|2||[ㅏㅓㅕㅡ]
+s|ㅇㅏㅇㅑㄱㅔㅆ|ㄷㅏ|f|v,adj,ida,-시|2||[ㅏㅓㅕㅡ]
+s|ㅇㅑㄱㅔㅆ|ㄷㅏ|f|v,adj,ida,-시||[ㅏㅓㅕㅐㅔ]
+s|ㅏㅇㅑㄱㅔㅆ|ㄷㅏ|f|v,adj,ida,-시||[ㅗ]
+s|ㅓㅇㅑㄱㅔㅆ|ㄷㅏ|f|v,adj,ida,-시||[ㅜ]
+s|ㅕㅇㅑㄱㅔㅆ|ㅣㄷㅏ|f|v,adj,ida,-시
+s|ㅐㅇㅑㄱㅔㅆ|ㅣㄷㅏ|f|v,adj,ida,-시||[ㅗ]
+s|ㅓㅇㅑㄱㅔㅆ|ㅡㄷㅏ|f|v,adj,ida,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㅏㅇㅑㄱㅔㅆ|ㅡㄷㅏ|f|v,adj,ida,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㄸㅏㄹㅏㅇㅑㄱㅔㅆ|ㄸㅏㄹㅡㄷㅏ|f|v,adj,ida,-시
+s|ㅊㅣㄹㅓㅇㅑㄱㅔㅆ|ㅊㅣㄹㅡㄷㅏ|f|v,adj,ida,-시
+s|ㄷㅡㄹㄹㅓㅇㅑㄱㅔㅆ|ㄷㅡㄹㄹㅡㄷㅏ|f|v,adj,ida,-시
+s|ㅇㅜㄹㅓㄹㅓㅇㅑㄱㅔㅆ|ㅇㅜㄹㅓㄹㅡㄷㅏ|f|v,adj,ida,-시
+s|ㄷㅏㄷㅏㄹㅏㅇㅑㄱㅔㅆ|ㄷㅏㄷㅏㄹㅡㄷㅏ|f|v,adj,ida,-시
+s|ㄹㄹㅏㅇㅑㄱㅔㅆ|ㄹㅡㄷㅏ|f|v,adj,ida,-시||[ㅏㅗㅑ]
+s|ㄹㄹㅓㅇㅑㄱㅔㅆ|ㄹㅡㄷㅏ|f|v,adj,ida,-시||[ㅓㅕㅜㅠㅡㅣㅐㅔㅒㅖ]
+s|ㄹㅡㄹㅓㅇㅑㄱㅔㅆ|ㄹㅡㄷㅏ|f|v,adj,ida,-시||{vowel}
+s|ㅇㅜㅓㅇㅑㄱㅔㅆ|ㅂㄷㅏ|f|v,adj,ida,-시|1
+s|ㅇㅗㅏㅇㅑㄱㅔㅆ|ㅂㄷㅏ|f|v,adj,ida,-시|1
+s|ㄹㅇㅓㅇㅑㄱㅔㅆ|ㄷㄷㅏ|f|v,adj,ida,-시
+s|ㄹㅇㅏㅇㅑㄱㅔㅆ|ㄷㄷㅏ|f|v,adj,ida,-시
+s|ㅇㅓㅇㅑㄱㅔㅆ|ㅅㄷㅏ|f|v,adj,ida,-시||{vowel}
+s|ㅇㅏㅇㅑㄱㅔㅆ|ㅅㄷㅏ|f|v,adj,ida,-시||{vowel}
+s|ㅐㅇㅑㄱㅔㅆ|ㅓㅎㄷㅏ|f|adj,ida,-시||{consonant}
+s|ㅐㅇㅑㄱㅔㅆ|ㅏㅎㄷㅏ|f|adj,ida,-시||{consonant}
+s|ㅒㅇㅑㄱㅔㅆ|ㅑㅎㄷㅏ|f|adj,ida,-시
+s|ㅖㅇㅑㄱㅔㅆ|ㅕㅎㄷㅏ|f|adj,ida,-시
+s|ㅔㅇㅑㄱㅔㅆ|ㅓㅎㄷㅏ|f|adj,ida,-시||{consonant}
+s|ㄱㅡㄹㅐㅇㅑㄱㅔㅆ|ㄱㅡㄹㅓㄷㅏ|f|v,adj,ida,-시
+s|ㅇㅣㄹㅐㅇㅑㄱㅔㅆ|ㅇㅣㄹㅓㄷㅏ|f|v,adj,ida,-시
+s|ㅈㅓㄹㅐㅇㅑㄱㅔㅆ|ㅈㅓㄹㅓㄷㅏ|f|v,adj,ida,-시
+s|ㅇㅓㅉㅐㅇㅑㄱㅔㅆ|ㅇㅓㅉㅓㄷㅏ|f|v,adj,ida,-시
+s|ㅎㅐㅇㅑㄱㅔㅆ|ㅎㅏㄷㅏ|f|v,adj,ida,-시
+s|ㅎㅏㅇㅕㅇㅑㄱㅔㅆ|ㅎㅏㄷㅏ|f|v,adj,ida,-시
+s|ㄴㅗㅏㅇㅑㄱㅔㅆ|ㄴㅗㅎㄷㅏ|f|v,adj,ida,-시
+s|ㅍㅓㅇㅑㄱㅔㅆ|ㅍㅜㄷㅏ|f|v,adj,ida,-시
+# -아/어야만
+s|ㅏㅇㅑㅁㅏㄴ|ㅏㄷㅏ||v,adj
+s|ㅓㅇㅑㅁㅏㄴ|ㅓㄷㅏ||v,adj
+s|ㅇㅕㅇㅑㅁㅏㄴ|ㅇㅣㄷㅏ||v,adj,ida
+s|ㅇㅓㅇㅑㅁㅏㄴ|||p,f
+s|ㅇㅓㅇㅑㅁㅏㄴ|ㄷㅏ||v,adj,ida,-었,-시|2||[ㅏㅓㅕㅡ]
+s|ㅇㅏㅇㅑㅁㅏㄴ|ㄷㅏ||v,adj,ida,-었,-시|2||[ㅏㅓㅕㅡ]
+s|ㅇㅑㅁㅏㄴ|ㄷㅏ||v,adj,ida,-었,-시||[ㅏㅓㅕㅐㅔ]
+s|ㅏㅇㅑㅁㅏㄴ|ㄷㅏ||v,adj,ida,-었,-시||[ㅗ]
+s|ㅓㅇㅑㅁㅏㄴ|ㄷㅏ||v,adj,ida,-었,-시||[ㅜ]
+s|ㅕㅇㅑㅁㅏㄴ|ㅣㄷㅏ||v,adj,ida,-었,-시
+s|ㅐㅇㅑㅁㅏㄴ|ㅣㄷㅏ||v,adj,ida,-었,-시||[ㅗ]
+s|ㅓㅇㅑㅁㅏㄴ|ㅡㄷㅏ||v,adj,ida,-었,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㅏㅇㅑㅁㅏㄴ|ㅡㄷㅏ||v,adj,ida,-었,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㄸㅏㄹㅏㅇㅑㅁㅏㄴ|ㄸㅏㄹㅡㄷㅏ||v,adj,ida,-었,-시
+s|ㅊㅣㄹㅓㅇㅑㅁㅏㄴ|ㅊㅣㄹㅡㄷㅏ||v,adj,ida,-었,-시
+s|ㄷㅡㄹㄹㅓㅇㅑㅁㅏㄴ|ㄷㅡㄹㄹㅡㄷㅏ||v,adj,ida,-었,-시
+s|ㅇㅜㄹㅓㄹㅓㅇㅑㅁㅏㄴ|ㅇㅜㄹㅓㄹㅡㄷㅏ||v,adj,ida,-었,-시
+s|ㄷㅏㄷㅏㄹㅏㅇㅑㅁㅏㄴ|ㄷㅏㄷㅏㄹㅡㄷㅏ||v,adj,ida,-었,-시
+s|ㄹㄹㅏㅇㅑㅁㅏㄴ|ㄹㅡㄷㅏ||v,adj,ida,-었,-시||[ㅏㅗㅑ]
+s|ㄹㄹㅓㅇㅑㅁㅏㄴ|ㄹㅡㄷㅏ||v,adj,ida,-었,-시||[ㅓㅕㅜㅠㅡㅣㅐㅔㅒㅖ]
+s|ㄹㅡㄹㅓㅇㅑㅁㅏㄴ|ㄹㅡㄷㅏ||v,adj,ida,-었,-시||{vowel}
+s|ㅇㅜㅓㅇㅑㅁㅏㄴ|ㅂㄷㅏ||v,adj,ida,-었,-시|1
+s|ㅇㅗㅏㅇㅑㅁㅏㄴ|ㅂㄷㅏ||v,adj,ida,-었,-시|1
+s|ㄹㅇㅓㅇㅑㅁㅏㄴ|ㄷㄷㅏ||v,adj,ida,-었,-시
+s|ㄹㅇㅏㅇㅑㅁㅏㄴ|ㄷㄷㅏ||v,adj,ida,-었,-시
+s|ㅇㅓㅇㅑㅁㅏㄴ|ㅅㄷㅏ||v,adj,ida,-었,-시||{vowel}
+s|ㅇㅏㅇㅑㅁㅏㄴ|ㅅㄷㅏ||v,adj,ida,-었,-시||{vowel}
+s|ㅐㅇㅑㅁㅏㄴ|ㅓㅎㄷㅏ||adj,ida,-었,-시||{consonant}
+s|ㅐㅇㅑㅁㅏㄴ|ㅏㅎㄷㅏ||adj,ida,-었,-시||{consonant}
+s|ㅒㅇㅑㅁㅏㄴ|ㅑㅎㄷㅏ||adj,ida,-었,-시
+s|ㅖㅇㅑㅁㅏㄴ|ㅕㅎㄷㅏ||adj,ida,-었,-시
+s|ㅔㅇㅑㅁㅏㄴ|ㅓㅎㄷㅏ||adj,ida,-었,-시||{consonant}
+s|ㄱㅡㄹㅐㅇㅑㅁㅏㄴ|ㄱㅡㄹㅓㄷㅏ||v,adj,ida,-었,-시
+s|ㅇㅣㄹㅐㅇㅑㅁㅏㄴ|ㅇㅣㄹㅓㄷㅏ||v,adj,ida,-었,-시
+s|ㅈㅓㄹㅐㅇㅑㅁㅏㄴ|ㅈㅓㄹㅓㄷㅏ||v,adj,ida,-었,-시
+s|ㅇㅓㅉㅐㅇㅑㅁㅏㄴ|ㅇㅓㅉㅓㄷㅏ||v,adj,ida,-었,-시
+s|ㅎㅐㅇㅑㅁㅏㄴ|ㅎㅏㄷㅏ||v,adj,ida,-었,-시
+s|ㅎㅏㅇㅕㅇㅑㅁㅏㄴ|ㅎㅏㄷㅏ||v,adj,ida,-었,-시
+s|ㄴㅗㅏㅇㅑㅁㅏㄴ|ㄴㅗㅎㄷㅏ||v,adj,ida,-었,-시
+s|ㅍㅓㅇㅑㅁㅏㄴ|ㅍㅜㄷㅏ||v,adj,ida,-었,-시
+# -아/어야지
+s|ㅏㅇㅑㅈㅣ|ㅏㄷㅏ||v,adj
+s|ㅓㅇㅑㅈㅣ|ㅓㄷㅏ||v,adj
+s|ㅇㅕㅇㅑㅈㅣ|ㅇㅣㄷㅏ||v,adj,ida
+s|ㅇㅓㅇㅑㅈㅣ|||p,f
+# -아/어요
+s|ㅏㅇㅛ|ㅏㄷㅏ||v,adj
+s|ㅓㅇㅛ|ㅓㄷㅏ||v,adj
+s|ㅇㅕㅇㅛ|ㅇㅣㄷㅏ||v,adj,ida
+s|ㅇㅓㅇㅛ|||p,f
+s|ㅇㅓㅇㅛ|ㄷㅏ||v,adj,ida,-겠,-었,-시|2||[ㅏㅓㅕㅡ]
+s|ㅇㅏㅇㅛ|ㄷㅏ||v,adj,ida,-겠,-었,-시|2||[ㅏㅓㅕㅡ]
+s|ㅇㅛ|ㄷㅏ||v,adj,ida,-겠,-었,-시||[ㅏㅓㅕㅐㅔ]
+s|ㅏㅇㅛ|ㄷㅏ||v,adj,ida,-겠,-었,-시||[ㅗ]
+s|ㅓㅇㅛ|ㄷㅏ||v,adj,ida,-겠,-었,-시||[ㅜ]
+s|ㅕㅇㅛ|ㅣㄷㅏ||v,adj,ida,-겠,-었,-시
+s|ㅐㅇㅛ|ㅣㄷㅏ||v,adj,ida,-겠,-었,-시||[ㅗ]
+s|ㅓㅇㅛ|ㅡㄷㅏ||v,adj,ida,-겠,-었,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㅏㅇㅛ|ㅡㄷㅏ||v,adj,ida,-겠,-었,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㄸㅏㄹㅏㅇㅛ|ㄸㅏㄹㅡㄷㅏ||v,adj,ida,-겠,-었,-시
+s|ㅊㅣㄹㅓㅇㅛ|ㅊㅣㄹㅡㄷㅏ||v,adj,ida,-겠,-었,-시
+s|ㄷㅡㄹㄹㅓㅇㅛ|ㄷㅡㄹㄹㅡㄷㅏ||v,adj,ida,-겠,-었,-시
+s|ㅇㅜㄹㅓㄹㅓㅇㅛ|ㅇㅜㄹㅓㄹㅡㄷㅏ||v,adj,ida,-겠,-었,-시
+s|ㄷㅏㄷㅏㄹㅏㅇㅛ|ㄷㅏㄷㅏㄹㅡㄷㅏ||v,adj,ida,-겠,-었,-시
+s|ㄹㄹㅏㅇㅛ|ㄹㅡㄷㅏ||v,adj,ida,-겠,-었,-시||[ㅏㅗㅑ]
+s|ㄹㄹㅓㅇㅛ|ㄹㅡㄷㅏ||v,adj,ida,-겠,-었,-시||[ㅓㅕㅜㅠㅡㅣㅐㅔㅒㅖ]
+s|ㄹㅡㄹㅓㅇㅛ|ㄹㅡㄷㅏ||v,adj,ida,-겠,-었,-시||{vowel}
+s|ㅇㅜㅓㅇㅛ|ㅂㄷㅏ||v,adj,ida,-겠,-었,-시|1
+s|ㅇㅗㅏㅇㅛ|ㅂㄷㅏ||v,adj,ida,-겠,-었,-시|1
+s|ㄹㅇㅓㅇㅛ|ㄷㄷㅏ||v,adj,ida,-겠,-었,-시
+s|ㄹㅇㅏㅇㅛ|ㄷㄷㅏ||v,adj,ida,-겠,-었,-시
+s|ㅇㅓㅇㅛ|ㅅㄷㅏ||v,adj,ida,-겠,-었,-시||{vowel}
+s|ㅇㅏㅇㅛ|ㅅㄷㅏ||v,adj,ida,-겠,-었,-시||{vowel}
+s|ㅐㅇㅛ|ㅓㅎㄷㅏ||adj,ida,-겠,-었,-시||{consonant}
+s|ㅐㅇㅛ|ㅏㅎㄷㅏ||adj,ida,-겠,-었,-시||{consonant}
+s|ㅒㅇㅛ|ㅑㅎㄷㅏ||adj,ida,-겠,-었,-시
+s|ㅖㅇㅛ|ㅕㅎㄷㅏ||adj,ida,-겠,-었,-시
+s|ㅔㅇㅛ|ㅓㅎㄷㅏ||adj,ida,-겠,-었,-시||{consonant}
+s|ㄱㅡㄹㅐㅇㅛ|ㄱㅡㄹㅓㄷㅏ||v,adj,ida,-겠,-었,-시
+s|ㅇㅣㄹㅐㅇㅛ|ㅇㅣㄹㅓㄷㅏ||v,adj,ida,-겠,-었,-시
+s|ㅈㅓㄹㅐㅇㅛ|ㅈㅓㄹㅓㄷㅏ||v,adj,ida,-겠,-었,-시
+s|ㅇㅓㅉㅐㅇㅛ|ㅇㅓㅉㅓㄷㅏ||v,adj,ida,-겠,-었,-시
+s|ㅎㅐㅇㅛ|ㅎㅏㄷㅏ||v,adj,ida,-겠,-었,-시
+s|ㅎㅏㅇㅕㅇㅛ|ㅎㅏㄷㅏ||v,adj,ida,-겠,-었,-시
+s|ㄴㅗㅏㅇㅛ|ㄴㅗㅎㄷㅏ||v,adj,ida,-겠,-었,-시
+s|ㅍㅓㅇㅛ|ㅍㅜㄷㅏ||v,adj,ida,-겠,-었,-시
+w|ㅁㅏㅇㅛ|ㅁㅏㄹㄷㅏ||v
+# -아/어지이다
+s|ㅏㅈㅣㅇㅣㄷㅏ|ㄷㅏ||v,adj
+s|ㅓㅈㅣㅇㅣㄷㅏ|ㄷㅏ||v,adj
+s|ㅇㅏㅈㅣㅇㅣㄷㅏ|ㄷㅏ||v,adj
+s|ㅇㅓㅈㅣㅇㅣㄷㅏ|ㄷㅏ||v,adj,ida
+s|ㅏㅈㅣㅇㅣㄷㅏ|ㅏㄷㅏ||v,adj
+s|ㅓㅈㅣㅇㅣㄷㅏ|ㅓㄷㅏ||v,adj
+s|ㅕㅈㅣㅇㅣㄷㅏ|ㅣㄷㅏ||v,adj
+s|ㅇㅕㅈㅣㅇㅣㄷㅏ|ㅇㅣㄷㅏ||v,adj,ida
+s|ㅎㅐㅈㅣㅇㅣㄷㅏ|ㅎㅏㄷㅏ||v,adj
+s|ㅎㅏㅇㅕㅈㅣㅇㅣㄷㅏ|ㅎㅏㄷㅏ||v,adj
+s|ㅇㅗㅏㅈㅣㅇㅣㄷㅏ|ㅂㄷㅏ||v,adj
+s|ㅇㅜㅓㅈㅣㅇㅣㄷㅏ|ㅂㄷㅏ||v,adj
+s|ㅇㅏㅈㅣㅇㅣㄷㅏ|ㅅㄷㅏ||v,adj
+s|ㅐㅈㅣㅇㅣㄷㅏ|ㅣㄷㅏ||v,adj
+s|ㅐㅈㅣㅇㅣㄷㅏ|ㅏㅎㄷㅏ||adj
+s|ㅐㅈㅣㅇㅣㄷㅏ|ㅓㅎㄷㅏ||adj
+s|ㅖㅈㅣㅇㅣㄷㅏ|ㅕㅎㄷㅏ||adj
+s|ㅒㅈㅣㅇㅣㄷㅏ|ㅑㅎㄷㅏ||adj
+s|ㄹㅇㅏㅈㅣㅇㅣㄷㅏ|ㄷㄷㅏ||v,adj
+s|ㄹㅇㅓㅈㅣㅇㅣㄷㅏ|ㄷㄷㅏ||v,adj
+s|ㄹㄹㅏㅈㅣㅇㅣㄷㅏ|ㄹㅡㄷㅏ||v,adj
+s|ㄹㄹㅓㅈㅣㅇㅣㄷㅏ|ㄹㅡㄷㅏ||v,adj
+s|ㄹㅡㄹㅓㅈㅣㅇㅣㄷㅏ|ㄹㅡㄷㅏ||v,adj
+s|ㅏㅈㅣㅇㅣㄷㅏ|ㅡㄷㅏ||v,adj
+s|ㅓㅈㅣㅇㅣㄷㅏ|ㅡㄷㅏ||v,adj
+s|ㅇㅓㅈㅣㅇㅣㄷㅏ|||p,f
+# -아/어지다
+s|ㅏㅈㅣㄷㅏ|ㄷㅏ||v,adj
+s|ㅇㅏㅈㅣㄷㅏ|ㄷㅏ||v,adj
+s|ㅇㅓㅈㅣㄷㅏ|ㄷㅏ||v,adj
+s|ㅏㅈㅣㄷㅏ|ㅏㄷㅏ||v,adj
+s|ㅓㅈㅣㄷㅏ|ㅓㄷㅏ||v,adj
+s|ㅕㅈㅣㄷㅏ|ㅣㄷㅏ||v,adj
+s|ㅇㅕㅈㅣㄷㅏ|ㅇㅣㄷㅏ||v,adj
+s|ㅎㅐㅈㅣㄷㅏ|ㅎㅏㄷㅏ||v,adj
+s|ㅎㅏㅇㅕㅈㅣㄷㅏ|ㅎㅏㄷㅏ||v,adj
+s|ㅇㅗㅏㅈㅣㄷㅏ|ㅂㄷㅏ||v,adj
+s|ㅇㅜㅓㅈㅣㄷㅏ|ㅂㄷㅏ||v,adj
+s|ㅇㅏㅈㅣㄷㅏ|ㅅㄷㅏ||v,adj
+s|ㅇㅓㅈㅣㄷㅏ|ㅅㄷㅏ||v,adj
+s|ㅐㅈㅣㄷㅏ|ㅣㄷㅏ||v,adj
+s|ㅐㅈㅣㄷㅏ|ㅏㅎㄷㅏ||adj
+s|ㅐㅈㅣㄷㅏ|ㅓㅎㄷㅏ||adj
+s|ㅖㅈㅣㄷㅏ|ㅕㅎㄷㅏ||adj
+s|ㅒㅈㅣㄷㅏ|ㅑㅎㄷㅏ||adj
+"""
+
+    private const val BASE_RULES_PART_3 = """
+s|ㄹㅇㅏㅈㅣㄷㅏ|ㄷㄷㅏ||v,adj
+s|ㄹㅇㅓㅈㅣㄷㅏ|ㄷㄷㅏ||v,adj
+s|ㄹㄹㅏㅈㅣㄷㅏ|ㄹㅡㄷㅏ||v,adj
+s|ㄹㄹㅓㅈㅣㄷㅏ|ㄹㅡㄷㅏ||v,adj
+s|ㄹㅡㄹㅓㅈㅣㄷㅏ|ㄹㅡㄷㅏ||v,adj
+s|ㅏㅈㅣㄷㅏ|ㅡㄷㅏ||v,adj
+s|ㅓㅈㅣㄷㅏ|ㅡㄷㅏ||v,adj
+s|ㅇㅓㅈㅣㄷㅏ|||p,f
+s|ㅇㅓㅈㅣㄷㅏ|ㄷㅏ|v,adj,ida|adj|2||[ㅏㅓㅕㅡ]
+s|ㅇㅏㅈㅣㄷㅏ|ㄷㅏ|v,adj,ida|adj|2||[ㅏㅓㅕㅡ]
+s|ㅈㅣㄷㅏ|ㄷㅏ|v,adj,ida|adj||[ㅏㅓㅕㅐㅔ]
+s|ㅏㅈㅣㄷㅏ|ㄷㅏ|v,adj,ida|adj||[ㅗ]
+s|ㅓㅈㅣㄷㅏ|ㄷㅏ|v,adj,ida|adj||[ㅜ]
+s|ㅕㅈㅣㄷㅏ|ㅣㄷㅏ|v,adj,ida|adj
+s|ㅐㅈㅣㄷㅏ|ㅣㄷㅏ|v,adj,ida|adj||[ㅗ]
+s|ㅓㅈㅣㄷㅏ|ㅡㄷㅏ|v,adj,ida|adj||[\u3131-\u3138\u313A-\u314E]
+s|ㅏㅈㅣㄷㅏ|ㅡㄷㅏ|v,adj,ida|adj||[\u3131-\u3138\u313A-\u314E]
+s|ㄸㅏㄹㅏㅈㅣㄷㅏ|ㄸㅏㄹㅡㄷㅏ|v,adj,ida|adj
+s|ㅊㅣㄹㅓㅈㅣㄷㅏ|ㅊㅣㄹㅡㄷㅏ|v,adj,ida|adj
+s|ㄷㅡㄹㄹㅓㅈㅣㄷㅏ|ㄷㅡㄹㄹㅡㄷㅏ|v,adj,ida|adj
+s|ㅇㅜㄹㅓㄹㅓㅈㅣㄷㅏ|ㅇㅜㄹㅓㄹㅡㄷㅏ|v,adj,ida|adj
+s|ㄷㅏㄷㅏㄹㅏㅈㅣㄷㅏ|ㄷㅏㄷㅏㄹㅡㄷㅏ|v,adj,ida|adj
+s|ㄹㄹㅏㅈㅣㄷㅏ|ㄹㅡㄷㅏ|v,adj,ida|adj||[ㅏㅗㅑ]
+s|ㄹㄹㅓㅈㅣㄷㅏ|ㄹㅡㄷㅏ|v,adj,ida|adj||[ㅓㅕㅜㅠㅡㅣㅐㅔㅒㅖ]
+s|ㄹㅡㄹㅓㅈㅣㄷㅏ|ㄹㅡㄷㅏ|v,adj,ida|adj||{vowel}
+s|ㅇㅜㅓㅈㅣㄷㅏ|ㅂㄷㅏ|v,adj,ida|adj|1
+s|ㅇㅗㅏㅈㅣㄷㅏ|ㅂㄷㅏ|v,adj,ida|adj|1
+s|ㄹㅇㅓㅈㅣㄷㅏ|ㄷㄷㅏ|v,adj,ida|adj
+s|ㄹㅇㅏㅈㅣㄷㅏ|ㄷㄷㅏ|v,adj,ida|adj
+s|ㅇㅓㅈㅣㄷㅏ|ㅅㄷㅏ|v,adj,ida|adj||{vowel}
+s|ㅇㅏㅈㅣㄷㅏ|ㅅㄷㅏ|v,adj,ida|adj||{vowel}
+s|ㅐㅈㅣㄷㅏ|ㅓㅎㄷㅏ|v,adj,ida|adj||{consonant}
+s|ㅐㅈㅣㄷㅏ|ㅏㅎㄷㅏ|v,adj,ida|adj||{consonant}
+s|ㅒㅈㅣㄷㅏ|ㅑㅎㄷㅏ|v,adj,ida|adj
+s|ㅖㅈㅣㄷㅏ|ㅕㅎㄷㅏ|v,adj,ida|adj
+s|ㅔㅈㅣㄷㅏ|ㅓㅎㄷㅏ|v,adj,ida|adj||{consonant}
+s|ㄱㅡㄹㅐㅈㅣㄷㅏ|ㄱㅡㄹㅓㄷㅏ|v,adj,ida|adj
+s|ㅇㅣㄹㅐㅈㅣㄷㅏ|ㅇㅣㄹㅓㄷㅏ|v,adj,ida|adj
+s|ㅈㅓㄹㅐㅈㅣㄷㅏ|ㅈㅓㄹㅓㄷㅏ|v,adj,ida|adj
+s|ㅇㅓㅉㅐㅈㅣㄷㅏ|ㅇㅓㅉㅓㄷㅏ|v,adj,ida|adj
+s|ㅎㅐㅈㅣㄷㅏ|ㅎㅏㄷㅏ|v,adj,ida|adj
+s|ㅎㅏㅇㅕㅈㅣㄷㅏ|ㅎㅏㄷㅏ|v,adj,ida|adj
+s|ㄴㅗㅏㅈㅣㄷㅏ|ㄴㅗㅎㄷㅏ|v,adj,ida|adj
+s|ㅍㅓㅈㅣㄷㅏ|ㅍㅜㄷㅏ|v,adj,ida|adj
+# -았/었
+s|ㅏㅆ|ㅏㄷㅏ|p|v,adj
+s|ㅓㅆ|ㅓㄷㅏ|p|v,adj
+s|ㅇㅕㅆ|ㅇㅣㄷㅏ|p|v,adj,ida
+s|ㅅㅕㅆ|ㅅㅣ|p|eusi
+s|ㅅㅣㅇㅓㅆ|ㅅㅣ|p|eusi
+s|ㅇㅓㅆㄷㅏ|ㄷㅏ|-었|v,adj,ida,-시|2||[ㅏㅓㅕㅡ]
+s|ㅇㅏㅆㄷㅏ|ㄷㅏ|-었|v,adj,ida,-시|2||[ㅏㅓㅕㅡ]
+s|ㅆㄷㅏ|ㄷㅏ|-었|v,adj,ida,-시||[ㅏㅓㅕㅐㅔ]
+s|ㅏㅆㄷㅏ|ㄷㅏ|-었|v,adj,ida,-시||[ㅗ]
+s|ㅓㅆㄷㅏ|ㄷㅏ|-었|v,adj,ida,-시||[ㅜ]
+s|ㅕㅆㄷㅏ|ㅣㄷㅏ|-었|v,adj,ida,-시
+s|ㅐㅆㄷㅏ|ㅣㄷㅏ|-었|v,adj,ida,-시||[ㅗ]
+s|ㅓㅆㄷㅏ|ㅡㄷㅏ|-었|v,adj,ida,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㅏㅆㄷㅏ|ㅡㄷㅏ|-었|v,adj,ida,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㄸㅏㄹㅏㅆㄷㅏ|ㄸㅏㄹㅡㄷㅏ|-었|v,adj,ida,-시
+s|ㅊㅣㄹㅓㅆㄷㅏ|ㅊㅣㄹㅡㄷㅏ|-었|v,adj,ida,-시
+s|ㄷㅡㄹㄹㅓㅆㄷㅏ|ㄷㅡㄹㄹㅡㄷㅏ|-었|v,adj,ida,-시
+s|ㅇㅜㄹㅓㄹㅓㅆㄷㅏ|ㅇㅜㄹㅓㄹㅡㄷㅏ|-었|v,adj,ida,-시
+s|ㄷㅏㄷㅏㄹㅏㅆㄷㅏ|ㄷㅏㄷㅏㄹㅡㄷㅏ|-었|v,adj,ida,-시
+s|ㄹㄹㅏㅆㄷㅏ|ㄹㅡㄷㅏ|-었|v,adj,ida,-시||[ㅏㅗㅑ]
+s|ㄹㄹㅓㅆㄷㅏ|ㄹㅡㄷㅏ|-었|v,adj,ida,-시||[ㅓㅕㅜㅠㅡㅣㅐㅔㅒㅖ]
+s|ㄹㅡㄹㅓㅆㄷㅏ|ㄹㅡㄷㅏ|-었|v,adj,ida,-시||{vowel}
+s|ㅇㅜㅓㅆㄷㅏ|ㅂㄷㅏ|-었|v,adj,ida,-시|1
+s|ㅇㅗㅏㅆㄷㅏ|ㅂㄷㅏ|-었|v,adj,ida,-시|1
+s|ㄹㅇㅓㅆㄷㅏ|ㄷㄷㅏ|-었|v,adj,ida,-시
+s|ㄹㅇㅏㅆㄷㅏ|ㄷㄷㅏ|-었|v,adj,ida,-시
+s|ㅇㅓㅆㄷㅏ|ㅅㄷㅏ|-었|v,adj,ida,-시||{vowel}
+s|ㅇㅏㅆㄷㅏ|ㅅㄷㅏ|-었|v,adj,ida,-시||{vowel}
+s|ㅐㅆㄷㅏ|ㅓㅎㄷㅏ|-었|adj,ida,-시||{consonant}
+s|ㅐㅆㄷㅏ|ㅏㅎㄷㅏ|-었|adj,ida,-시||{consonant}
+s|ㅒㅆㄷㅏ|ㅑㅎㄷㅏ|-었|adj,ida,-시
+s|ㅖㅆㄷㅏ|ㅕㅎㄷㅏ|-었|adj,ida,-시
+s|ㅔㅆㄷㅏ|ㅓㅎㄷㅏ|-었|adj,ida,-시||{consonant}
+s|ㄱㅡㄹㅐㅆㄷㅏ|ㄱㅡㄹㅓㄷㅏ|-었|v,adj,ida,-시
+s|ㅇㅣㄹㅐㅆㄷㅏ|ㅇㅣㄹㅓㄷㅏ|-었|v,adj,ida,-시
+s|ㅈㅓㄹㅐㅆㄷㅏ|ㅈㅓㄹㅓㄷㅏ|-었|v,adj,ida,-시
+s|ㅇㅓㅉㅐㅆㄷㅏ|ㅇㅓㅉㅓㄷㅏ|-었|v,adj,ida,-시
+s|ㅎㅐㅆㄷㅏ|ㅎㅏㄷㅏ|-었|v,adj,ida,-시
+s|ㅎㅏㅇㅕㅆㄷㅏ|ㅎㅏㄷㅏ|-었|v,adj,ida,-시
+s|ㄴㅗㅏㅆㄷㅏ|ㄴㅗㅎㄷㅏ|-었|v,adj,ida,-시
+s|ㅍㅓㅆㄷㅏ|ㅍㅜㄷㅏ|-었|v,adj,ida,-시
+s|ㅇㅓㅆ|ㄷㅏ|p|v,adj,ida,-시|2||[ㅏㅓㅕㅡ]
+s|ㅇㅏㅆ|ㄷㅏ|p|v,adj,ida,-시|2||[ㅏㅓㅕㅡ]
+s|ㅆ|ㄷㅏ|p|v,adj,ida,-시||[ㅏㅓㅕㅐㅔ]
+s|ㅏㅆ|ㄷㅏ|p|v,adj,ida,-시||[ㅗ]
+s|ㅓㅆ|ㄷㅏ|p|v,adj,ida,-시||[ㅜ]
+s|ㅕㅆ|ㅣㄷㅏ|p|v,adj,ida,-시
+s|ㅐㅆ|ㅣㄷㅏ|p|v,adj,ida,-시||[ㅗ]
+s|ㅓㅆ|ㅡㄷㅏ|p|v,adj,ida,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㅏㅆ|ㅡㄷㅏ|p|v,adj,ida,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㄸㅏㄹㅏㅆ|ㄸㅏㄹㅡㄷㅏ|p|v,adj,ida,-시
+s|ㅊㅣㄹㅓㅆ|ㅊㅣㄹㅡㄷㅏ|p|v,adj,ida,-시
+s|ㄷㅡㄹㄹㅓㅆ|ㄷㅡㄹㄹㅡㄷㅏ|p|v,adj,ida,-시
+s|ㅇㅜㄹㅓㄹㅓㅆ|ㅇㅜㄹㅓㄹㅡㄷㅏ|p|v,adj,ida,-시
+s|ㄷㅏㄷㅏㄹㅏㅆ|ㄷㅏㄷㅏㄹㅡㄷㅏ|p|v,adj,ida,-시
+s|ㄹㄹㅏㅆ|ㄹㅡㄷㅏ|p|v,adj,ida,-시||[ㅏㅗㅑ]
+s|ㄹㄹㅓㅆ|ㄹㅡㄷㅏ|p|v,adj,ida,-시||[ㅓㅕㅜㅠㅡㅣㅐㅔㅒㅖ]
+s|ㄹㅡㄹㅓㅆ|ㄹㅡㄷㅏ|p|v,adj,ida,-시||{vowel}
+s|ㅇㅜㅓㅆ|ㅂㄷㅏ|p|v,adj,ida,-시|1
+s|ㅇㅗㅏㅆ|ㅂㄷㅏ|p|v,adj,ida,-시|1
+s|ㄹㅇㅓㅆ|ㄷㄷㅏ|p|v,adj,ida,-시
+s|ㄹㅇㅏㅆ|ㄷㄷㅏ|p|v,adj,ida,-시
+s|ㅇㅓㅆ|ㅅㄷㅏ|p|v,adj,ida,-시||{vowel}
+s|ㅇㅏㅆ|ㅅㄷㅏ|p|v,adj,ida,-시||{vowel}
+s|ㅐㅆ|ㅓㅎㄷㅏ|p|adj,ida,-시||{consonant}
+s|ㅐㅆ|ㅏㅎㄷㅏ|p|adj,ida,-시||{consonant}
+s|ㅒㅆ|ㅑㅎㄷㅏ|p|adj,ida,-시
+s|ㅖㅆ|ㅕㅎㄷㅏ|p|adj,ida,-시
+s|ㅔㅆ|ㅓㅎㄷㅏ|p|adj,ida,-시||{consonant}
+s|ㄱㅡㄹㅐㅆ|ㄱㅡㄹㅓㄷㅏ|p|v,adj,ida,-시
+s|ㅇㅣㄹㅐㅆ|ㅇㅣㄹㅓㄷㅏ|p|v,adj,ida,-시
+s|ㅈㅓㄹㅐㅆ|ㅈㅓㄹㅓㄷㅏ|p|v,adj,ida,-시
+s|ㅇㅓㅉㅐㅆ|ㅇㅓㅉㅓㄷㅏ|p|v,adj,ida,-시
+s|ㅎㅐㅆ|ㅎㅏㄷㅏ|p|v,adj,ida,-시
+s|ㅎㅏㅇㅕㅆ|ㅎㅏㄷㅏ|p|v,adj,ida,-시
+s|ㄴㅗㅏㅆ|ㄴㅗㅎㄷㅏ|p|v,adj,ida,-시
+s|ㅍㅓㅆ|ㅍㅜㄷㅏ|p|v,adj,ida,-시
+# -았/었었
+s|ㅏㅆㅇㅓㅆ|ㅏㄷㅏ|p|v,adj
+s|ㅓㅆㅇㅓㅆ|ㅓㄷㅏ|p|v,adj
+s|ㅇㅕㅆㅇㅓㅆ|ㅇㅣㄷㅏ|p|v,adj,ida
+s|ㅇㅓㅆㅇㅓㅆㄷㅏ|ㄷㅏ|-었|v,adj,ida,-시|2||[ㅏㅓㅕㅡ]
+s|ㅇㅏㅆㅇㅓㅆㄷㅏ|ㄷㅏ|-었|v,adj,ida,-시|2||[ㅏㅓㅕㅡ]
+s|ㅆㅇㅓㅆㄷㅏ|ㄷㅏ|-었|v,adj,ida,-시||[ㅏㅓㅕㅐㅔ]
+s|ㅏㅆㅇㅓㅆㄷㅏ|ㄷㅏ|-었|v,adj,ida,-시||[ㅗ]
+s|ㅓㅆㅇㅓㅆㄷㅏ|ㄷㅏ|-었|v,adj,ida,-시||[ㅜ]
+s|ㅕㅆㅇㅓㅆㄷㅏ|ㅣㄷㅏ|-었|v,adj,ida,-시
+s|ㅐㅆㅇㅓㅆㄷㅏ|ㅣㄷㅏ|-었|v,adj,ida,-시||[ㅗ]
+s|ㅓㅆㅇㅓㅆㄷㅏ|ㅡㄷㅏ|-었|v,adj,ida,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㅏㅆㅇㅓㅆㄷㅏ|ㅡㄷㅏ|-었|v,adj,ida,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㄸㅏㄹㅏㅆㅇㅓㅆㄷㅏ|ㄸㅏㄹㅡㄷㅏ|-었|v,adj,ida,-시
+s|ㅊㅣㄹㅓㅆㅇㅓㅆㄷㅏ|ㅊㅣㄹㅡㄷㅏ|-었|v,adj,ida,-시
+s|ㄷㅡㄹㄹㅓㅆㅇㅓㅆㄷㅏ|ㄷㅡㄹㄹㅡㄷㅏ|-었|v,adj,ida,-시
+s|ㅇㅜㄹㅓㄹㅓㅆㅇㅓㅆㄷㅏ|ㅇㅜㄹㅓㄹㅡㄷㅏ|-었|v,adj,ida,-시
+s|ㄷㅏㄷㅏㄹㅏㅆㅇㅓㅆㄷㅏ|ㄷㅏㄷㅏㄹㅡㄷㅏ|-었|v,adj,ida,-시
+s|ㄹㄹㅏㅆㅇㅓㅆㄷㅏ|ㄹㅡㄷㅏ|-었|v,adj,ida,-시||[ㅏㅗㅑ]
+s|ㄹㄹㅓㅆㅇㅓㅆㄷㅏ|ㄹㅡㄷㅏ|-었|v,adj,ida,-시||[ㅓㅕㅜㅠㅡㅣㅐㅔㅒㅖ]
+s|ㄹㅡㄹㅓㅆㅇㅓㅆㄷㅏ|ㄹㅡㄷㅏ|-었|v,adj,ida,-시||{vowel}
+s|ㅇㅜㅓㅆㅇㅓㅆㄷㅏ|ㅂㄷㅏ|-었|v,adj,ida,-시|1
+s|ㅇㅗㅏㅆㅇㅓㅆㄷㅏ|ㅂㄷㅏ|-었|v,adj,ida,-시|1
+s|ㄹㅇㅓㅆㅇㅓㅆㄷㅏ|ㄷㄷㅏ|-었|v,adj,ida,-시
+s|ㄹㅇㅏㅆㅇㅓㅆㄷㅏ|ㄷㄷㅏ|-었|v,adj,ida,-시
+s|ㅇㅓㅆㅇㅓㅆㄷㅏ|ㅅㄷㅏ|-었|v,adj,ida,-시||{vowel}
+s|ㅇㅏㅆㅇㅓㅆㄷㅏ|ㅅㄷㅏ|-었|v,adj,ida,-시||{vowel}
+s|ㅐㅆㅇㅓㅆㄷㅏ|ㅓㅎㄷㅏ|-었|adj,ida,-시||{consonant}
+s|ㅐㅆㅇㅓㅆㄷㅏ|ㅏㅎㄷㅏ|-었|adj,ida,-시||{consonant}
+s|ㅒㅆㅇㅓㅆㄷㅏ|ㅑㅎㄷㅏ|-었|adj,ida,-시
+s|ㅖㅆㅇㅓㅆㄷㅏ|ㅕㅎㄷㅏ|-었|adj,ida,-시
+s|ㅔㅆㅇㅓㅆㄷㅏ|ㅓㅎㄷㅏ|-었|adj,ida,-시||{consonant}
+s|ㄱㅡㄹㅐㅆㅇㅓㅆㄷㅏ|ㄱㅡㄹㅓㄷㅏ|-었|v,adj,ida,-시
+s|ㅇㅣㄹㅐㅆㅇㅓㅆㄷㅏ|ㅇㅣㄹㅓㄷㅏ|-었|v,adj,ida,-시
+s|ㅈㅓㄹㅐㅆㅇㅓㅆㄷㅏ|ㅈㅓㄹㅓㄷㅏ|-었|v,adj,ida,-시
+s|ㅇㅓㅉㅐㅆㅇㅓㅆㄷㅏ|ㅇㅓㅉㅓㄷㅏ|-었|v,adj,ida,-시
+s|ㅎㅐㅆㅇㅓㅆㄷㅏ|ㅎㅏㄷㅏ|-었|v,adj,ida,-시
+s|ㅎㅏㅇㅕㅆㅇㅓㅆㄷㅏ|ㅎㅏㄷㅏ|-었|v,adj,ida,-시
+s|ㄴㅗㅏㅆㅇㅓㅆㄷㅏ|ㄴㅗㅎㄷㅏ|-었|v,adj,ida,-시
+s|ㅍㅓㅆㅇㅓㅆㄷㅏ|ㅍㅜㄷㅏ|-었|v,adj,ida,-시
+s|ㅇㅓㅆㅇㅓㅆ|ㄷㅏ|p|v,adj,ida,-시|2||[ㅏㅓㅕㅡ]
+s|ㅇㅏㅆㅇㅓㅆ|ㄷㅏ|p|v,adj,ida,-시|2||[ㅏㅓㅕㅡ]
+s|ㅆㅇㅓㅆ|ㄷㅏ|p|v,adj,ida,-시||[ㅏㅓㅕㅐㅔ]
+s|ㅏㅆㅇㅓㅆ|ㄷㅏ|p|v,adj,ida,-시||[ㅗ]
+s|ㅓㅆㅇㅓㅆ|ㄷㅏ|p|v,adj,ida,-시||[ㅜ]
+s|ㅕㅆㅇㅓㅆ|ㅣㄷㅏ|p|v,adj,ida,-시
+s|ㅐㅆㅇㅓㅆ|ㅣㄷㅏ|p|v,adj,ida,-시||[ㅗ]
+s|ㅓㅆㅇㅓㅆ|ㅡㄷㅏ|p|v,adj,ida,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㅏㅆㅇㅓㅆ|ㅡㄷㅏ|p|v,adj,ida,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㄸㅏㄹㅏㅆㅇㅓㅆ|ㄸㅏㄹㅡㄷㅏ|p|v,adj,ida,-시
+s|ㅊㅣㄹㅓㅆㅇㅓㅆ|ㅊㅣㄹㅡㄷㅏ|p|v,adj,ida,-시
+s|ㄷㅡㄹㄹㅓㅆㅇㅓㅆ|ㄷㅡㄹㄹㅡㄷㅏ|p|v,adj,ida,-시
+s|ㅇㅜㄹㅓㄹㅓㅆㅇㅓㅆ|ㅇㅜㄹㅓㄹㅡㄷㅏ|p|v,adj,ida,-시
+s|ㄷㅏㄷㅏㄹㅏㅆㅇㅓㅆ|ㄷㅏㄷㅏㄹㅡㄷㅏ|p|v,adj,ida,-시
+s|ㄹㄹㅏㅆㅇㅓㅆ|ㄹㅡㄷㅏ|p|v,adj,ida,-시||[ㅏㅗㅑ]
+s|ㄹㄹㅓㅆㅇㅓㅆ|ㄹㅡㄷㅏ|p|v,adj,ida,-시||[ㅓㅕㅜㅠㅡㅣㅐㅔㅒㅖ]
+s|ㄹㅡㄹㅓㅆㅇㅓㅆ|ㄹㅡㄷㅏ|p|v,adj,ida,-시||{vowel}
+s|ㅇㅜㅓㅆㅇㅓㅆ|ㅂㄷㅏ|p|v,adj,ida,-시|1
+s|ㅇㅗㅏㅆㅇㅓㅆ|ㅂㄷㅏ|p|v,adj,ida,-시|1
+s|ㄹㅇㅓㅆㅇㅓㅆ|ㄷㄷㅏ|p|v,adj,ida,-시
+s|ㄹㅇㅏㅆㅇㅓㅆ|ㄷㄷㅏ|p|v,adj,ida,-시
+s|ㅇㅓㅆㅇㅓㅆ|ㅅㄷㅏ|p|v,adj,ida,-시||{vowel}
+s|ㅇㅏㅆㅇㅓㅆ|ㅅㄷㅏ|p|v,adj,ida,-시||{vowel}
+s|ㅐㅆㅇㅓㅆ|ㅓㅎㄷㅏ|p|adj,ida,-시||{consonant}
+s|ㅐㅆㅇㅓㅆ|ㅏㅎㄷㅏ|p|adj,ida,-시||{consonant}
+s|ㅒㅆㅇㅓㅆ|ㅑㅎㄷㅏ|p|adj,ida,-시
+s|ㅖㅆㅇㅓㅆ|ㅕㅎㄷㅏ|p|adj,ida,-시
+s|ㅔㅆㅇㅓㅆ|ㅓㅎㄷㅏ|p|adj,ida,-시||{consonant}
+s|ㄱㅡㄹㅐㅆㅇㅓㅆ|ㄱㅡㄹㅓㄷㅏ|p|v,adj,ida,-시
+s|ㅇㅣㄹㅐㅆㅇㅓㅆ|ㅇㅣㄹㅓㄷㅏ|p|v,adj,ida,-시
+s|ㅈㅓㄹㅐㅆㅇㅓㅆ|ㅈㅓㄹㅓㄷㅏ|p|v,adj,ida,-시
+s|ㅇㅓㅉㅐㅆㅇㅓㅆ|ㅇㅓㅉㅓㄷㅏ|p|v,adj,ida,-시
+s|ㅎㅐㅆㅇㅓㅆ|ㅎㅏㄷㅏ|p|v,adj,ida,-시
+s|ㅎㅏㅇㅕㅆㅇㅓㅆ|ㅎㅏㄷㅏ|p|v,adj,ida,-시
+s|ㄴㅗㅏㅆㅇㅓㅆ|ㄴㅗㅎㄷㅏ|p|v,adj,ida,-시
+s|ㅍㅓㅆㅇㅓㅆ|ㅍㅜㄷㅏ|p|v,adj,ida,-시
+# -았/었자
+s|ㅏㅆㅈㅏ|ㅏㄷㅏ||v,adj
+s|ㅓㅆㅈㅏ|ㅓㄷㅏ||v,adj
+s|ㅇㅕㅆㅈㅏ|ㅇㅣㄷㅏ||v,adj,ida
+s|ㄹㅡㄹㅓㅈㅏ|ㄹㅡㄷㅏ||v,adj
+s|ㅅㅕㅆㅈㅏ|ㅅㅣ||eusi
+s|ㅇㅓㅆㅈㅏ|ㄷㅏ||v,adj,ida,-시|2||[ㅏㅓㅕㅡ]
+s|ㅇㅏㅆㅈㅏ|ㄷㅏ||v,adj,ida,-시|2||[ㅏㅓㅕㅡ]
+s|ㅆㅈㅏ|ㄷㅏ||v,adj,ida,-시||[ㅏㅓㅕㅐㅔ]
+s|ㅏㅆㅈㅏ|ㄷㅏ||v,adj,ida,-시||[ㅗ]
+s|ㅓㅆㅈㅏ|ㄷㅏ||v,adj,ida,-시||[ㅜ]
+s|ㅕㅆㅈㅏ|ㅣㄷㅏ||v,adj,ida,-시
+s|ㅐㅆㅈㅏ|ㅣㄷㅏ||v,adj,ida,-시||[ㅗ]
+s|ㅓㅆㅈㅏ|ㅡㄷㅏ||v,adj,ida,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㅏㅆㅈㅏ|ㅡㄷㅏ||v,adj,ida,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㄸㅏㄹㅏㅆㅈㅏ|ㄸㅏㄹㅡㄷㅏ||v,adj,ida,-시
+s|ㅊㅣㄹㅓㅆㅈㅏ|ㅊㅣㄹㅡㄷㅏ||v,adj,ida,-시
+s|ㄷㅡㄹㄹㅓㅆㅈㅏ|ㄷㅡㄹㄹㅡㄷㅏ||v,adj,ida,-시
+s|ㅇㅜㄹㅓㄹㅓㅆㅈㅏ|ㅇㅜㄹㅓㄹㅡㄷㅏ||v,adj,ida,-시
+s|ㄷㅏㄷㅏㄹㅏㅆㅈㅏ|ㄷㅏㄷㅏㄹㅡㄷㅏ||v,adj,ida,-시
+s|ㄹㄹㅏㅆㅈㅏ|ㄹㅡㄷㅏ||v,adj,ida,-시||[ㅏㅗㅑ]
+s|ㄹㄹㅓㅆㅈㅏ|ㄹㅡㄷㅏ||v,adj,ida,-시||[ㅓㅕㅜㅠㅡㅣㅐㅔㅒㅖ]
+s|ㄹㅡㄹㅓㅆㅈㅏ|ㄹㅡㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㅇㅜㅓㅆㅈㅏ|ㅂㄷㅏ||v,adj,ida,-시|1
+s|ㅇㅗㅏㅆㅈㅏ|ㅂㄷㅏ||v,adj,ida,-시|1
+s|ㄹㅇㅓㅆㅈㅏ|ㄷㄷㅏ||v,adj,ida,-시
+s|ㄹㅇㅏㅆㅈㅏ|ㄷㄷㅏ||v,adj,ida,-시
+s|ㅇㅓㅆㅈㅏ|ㅅㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㅇㅏㅆㅈㅏ|ㅅㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㅐㅆㅈㅏ|ㅓㅎㄷㅏ||adj,ida,-시||{consonant}
+s|ㅐㅆㅈㅏ|ㅏㅎㄷㅏ||adj,ida,-시||{consonant}
+s|ㅒㅆㅈㅏ|ㅑㅎㄷㅏ||adj,ida,-시
+s|ㅖㅆㅈㅏ|ㅕㅎㄷㅏ||adj,ida,-시
+s|ㅔㅆㅈㅏ|ㅓㅎㄷㅏ||adj,ida,-시||{consonant}
+s|ㄱㅡㄹㅐㅆㅈㅏ|ㄱㅡㄹㅓㄷㅏ||v,adj,ida,-시
+s|ㅇㅣㄹㅐㅆㅈㅏ|ㅇㅣㄹㅓㄷㅏ||v,adj,ida,-시
+s|ㅈㅓㄹㅐㅆㅈㅏ|ㅈㅓㄹㅓㄷㅏ||v,adj,ida,-시
+s|ㅇㅓㅉㅐㅆㅈㅏ|ㅇㅓㅉㅓㄷㅏ||v,adj,ida,-시
+s|ㅎㅐㅆㅈㅏ|ㅎㅏㄷㅏ||v,adj,ida,-시
+s|ㅎㅏㅇㅕㅆㅈㅏ|ㅎㅏㄷㅏ||v,adj,ida,-시
+s|ㄴㅗㅏㅆㅈㅏ|ㄴㅗㅎㄷㅏ||v,adj,ida,-시
+s|ㅍㅓㅆㅈㅏ|ㅍㅜㄷㅏ||v,adj,ida,-시
+# -야
+s|ㅇㅏㄴㅣㅇㅑ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㅇㅣㅇㅑ|ㅇㅣㄷㅏ||ida
+s|ㅇㅑ|ㄷㅏ||adj,particle,ida||[ㅣ]
+s|ㅇㅑ|ㅇㅣㄷㅏ||adj,particle,ida
+# -언마는
+s|ㅇㅓㄴㅁㅏㄴㅡㄴ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㅇㅓㄴㅁㅏㄴㅡㄴ|ㅇㅣㄷㅏ||ida
+s|ㅇㅓㄴㅁㅏㄴㅡㄴ|||eusi
+# -언만
+s|ㅇㅓㄴㅁㅏㄴ|||p,f,eusi
+# -언정
+s|ㅇㅓㄴㅈㅓㅇ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㅇㅓㄴㅈㅓㅇ|ㅇㅣㄷㅏ||ida
+s|ㅇㅓㄴㅈㅓㅇ|||eusi
+# -에라
+s|ㅇㅔㄹㅏ|||p
+# -(으)오
+s|ㅇㅡㅇㅗ|ㄷㅏ|euo|v,adj
+s|ㅇㅜㅇㅗ|ㅂㄷㅏ|euo|v,adj
+s|ㅇㅡㅇㅗ|ㅅㄷㅏ|euo|v,adj
+s|ㅇㅗ|ㅎㄷㅏ|euo|adj
+s|ㄹㅇㅡㅇㅗ|ㄷㄷㅏ|euo|v,adj
+s|ㅇㅗ||euo|eusi
+s|ㅇㅡㅇㅗ||euo|p,f
+# -(으)오니까
+s|ㅇㅡㅇㅗㄴㅣㄲㅏ|ㄷㅏ||v,adj
+s|ㅇㅜㅇㅗㄴㅣㄲㅏ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㅇㅗㄴㅣㄲㅏ|ㅅㄷㅏ||v,adj
+s|ㅇㅗㄴㅣㄲㅏ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㅇㅗㄴㅣㄲㅏ|ㄷㄷㅏ||v,adj
+s|ㅇㅗㄴㅣㄲㅏ|||eusi
+s|ㅇㅡㅇㅗㄴㅣㄲㅏ|||p,f
+# -(으)오리이까
+s|ㅇㅡㅇㅗㄹㅣㅇㅣㄲㅏ|ㄷㅏ||v,adj
+s|ㅇㅜㅇㅗㄹㅣㅇㅣㄲㅏ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㅇㅗㄹㅣㅇㅣㄲㅏ|ㅅㄷㅏ||v,adj
+s|ㅇㅗㄹㅣㅇㅣㄲㅏ|ㅎㄷㅏ||adj
+s|ㅇㅗㄹㅣㅇㅣㄲㅏ|ㄹㄷㅏ||v,adj
+s|ㄹㅇㅡㅇㅗㄹㅣㅇㅣㄲㅏ|ㄷㄷㅏ||v,adj
+s|ㅇㅗㄹㅣㅇㅣㄲㅏ|||eusi
+# -(으)오리이다
+s|ㅇㅡㅇㅗㄹㅣㅇㅣㄷㅏ|ㄷㅏ||v,adj
+s|ㅇㅜㅇㅗㄹㅣㅇㅣㄷㅏ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㅇㅗㄹㅣㅇㅣㄷㅏ|ㅅㄷㅏ||v,adj
+s|ㅇㅗㄹㅣㅇㅣㄷㅏ|ㅎㄷㅏ||adj
+s|ㅇㅗㄹㅣㅇㅣㄷㅏ|ㄹㄷㅏ||v,adj
+s|ㄹㅇㅡㅇㅗㄹㅣㅇㅣㄷㅏ|ㄷㄷㅏ||v,adj
+s|ㅇㅗㄹㅣㅇㅣㄷㅏ|||eusi
+# -오이까
+s|ㅇㅗㅇㅣㄲㅏ|ㄹㄷㅏ||v,adj
+s|ㅇㅗㅇㅣㄲㅏ|||eusi
+# -(으)오이다
+s|ㅇㅡㅇㅗㅇㅣㄷㅏ|ㄷㅏ||v,adj
+s|ㅇㅜㅇㅗㅇㅣㄷㅏ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㅇㅗㅇㅣㄷㅏ|ㅅㄷㅏ||v,adj
+s|ㅇㅗㅇㅣㄷㅏ|ㅎㄷㅏ||adj
+s|ㅇㅗㅇㅣㄷㅏ|ㄹㄷㅏ||v,adj
+s|ㄹㅇㅡㅇㅗㅇㅣㄷㅏ|ㄷㄷㅏ||v,adj
+s|ㅇㅗㅇㅣㄷㅏ|||eusi
+s|ㅇㅡㅇㅗㅇㅣㄷㅏ|||p,f
+# -올습니다
+s|ㅇㅏㄴㅣㅇㅗㄹㅅㅡㅂㄴㅣㄷㅏ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㅇㅣㅇㅗㄹㅅㅡㅂㄴㅣㄷㅏ|ㅇㅣㄷㅏ||ida
+# -올시다
+s|ㅇㅏㄴㅣㅇㅗㄹㅅㅣㄷㅏ|ㅇㅏㄴㅣㄷㅏ||adj
+s|ㅇㅣㅇㅗㄹㅅㅣㄷㅏ|ㅇㅣㄷㅏ||ida
+# -(으)옵
+s|ㅇㅡㅇㅗㅂ|ㄷㅏ|euob|v,adj
+s|ㅇㅜㅇㅗㅂ|ㅂㄷㅏ|euob|v,adj
+s|ㅇㅡㅇㅗㅂ|ㅅㄷㅏ|euob|v,adj
+s|ㅇㅗㅂ|ㅎㄷㅏ|euob|adj
+s|ㄹㅇㅡㅇㅗㅂ|ㄷㄷㅏ|euob|v,adj
+s|ㅇㅗㅂ||euob|eusi
+s|ㅇㅡㅇㅗㅂ||euob|p,f
+# -(으)옵니까
+s|ㅇㅡㅇㅗㅂㄴㅣㄲㅏ|ㄷㅏ||v,adj
+s|ㅇㅜㅇㅗㅂㄴㅣㄲㅏ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㅇㅗㅂㄴㅣㄲㅏ|ㅅㄷㅏ||v,adj
+s|ㅇㅗㅂㄴㅣㄲㅏ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㅇㅗㅂㄴㅣㄲㅏ|ㄷㄷㅏ||v,adj
+s|ㅇㅗㅂㄴㅣㄲㅏ|||eusi
+s|ㅇㅡㅇㅗㅂㄴㅣㄲㅏ|||p,f
+# -(으)옵니다
+s|ㅇㅜㅇㅗㅂㄴㅣㄷㅏ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㅇㅗㅂㄴㅣㄷㅏ|ㅅㄷㅏ||v,adj
+s|ㅇㅗㅂㄴㅣㄷㅏ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㅇㅗㅂㄴㅣㄷㅏ|ㄷㄷㅏ||v,adj
+s|ㅇㅗㅂㄴㅣㄷㅏ|||eusi
+s|ㅇㅡㅇㅗㅂㄴㅣㄷㅏ|||p,f
+# -(으)옵디까
+s|ㅇㅡㅇㅗㅂㄷㅣㄲㅏ|ㄷㅏ||v,adj
+s|ㅇㅜㅇㅗㅂㄷㅣㄲㅏ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㅇㅗㅂㄷㅣㄲㅏ|ㅅㄷㅏ||v,adj
+s|ㅇㅗㅂㄷㅣㄲㅏ|ㅎㄷㅏ||adj
+s|ㅇㅗㅂㄷㅣㄲㅏ|ㄹㄷㅏ||v,adj
+s|ㄹㅇㅡㅇㅗㅂㄷㅣㄲㅏ|ㄷㄷㅏ||v,adj
+s|ㅇㅗㅂㄷㅣㄲㅏ|||eusi
+s|ㅇㅡㅇㅗㅂㄷㅣㄲㅏ|||p,f
+# -(으)옵디다
+s|ㅇㅡㅇㅗㅂㄷㅣㄷㅏ|ㄷㅏ||v,adj
+s|ㅇㅜㅇㅗㅂㄷㅣㄷㅏ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㅇㅗㅂㄷㅣㄷㅏ|ㅅㄷㅏ||v,adj
+s|ㅇㅗㅂㄷㅣㄷㅏ|ㅎㄷㅏ||adj
+s|ㅇㅗㅂㄷㅣㄷㅏ|ㄹㄷㅏ||v,adj
+s|ㄹㅇㅡㅇㅗㅂㄷㅣㄷㅏ|ㄷㄷㅏ||v,adj
+s|ㅇㅗㅂㄷㅣㄷㅏ|||eusi
+s|ㅇㅡㅇㅗㅂㄷㅣㄷㅏ|||p,f
+# -(으)옵소서
+s|ㅇㅜㅇㅗㅂㅅㅗㅅㅓ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㅇㅗㅂㅅㅗㅅㅓ|ㅅㄷㅏ||v,adj
+s|ㅇㅗㅂㅅㅗㅅㅓ|ㅎㄷㅏ||adj
+s|ㅇㅗㅂㅅㅗㅅㅓ|ㄹㄷㅏ||v,adj
+s|ㄹㅇㅡㅇㅗㅂㅅㅗㅅㅓ|ㄷㄷㅏ||v,adj
+s|ㅇㅗㅂㅅㅗㅅㅓ|||eusi
+s|ㅇㅡㅇㅗㅂㅅㅗㅅㅓ|||p,f
+# -(으)와
+s|ㅇㅡㅇㅗㅏ|ㄷㅏ||v,adj
+s|ㅇㅜㅇㅗㅏ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㅇㅗㅏ|ㅅㄷㅏ||v,adj
+s|ㅇㅗㅏ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㅇㅗㅏ|ㄷㄷㅏ||v,adj
+s|ㅇㅗㅏ|||eusi,euo,jao
+s|ㅇㅡㅇㅗㅏ|||p,f
+# -(으)외다
+s|ㅇㅡㅇㅗㅣㄷㅏ|ㄷㅏ||v,adj
+s|ㅇㅜㅇㅗㅣㄷㅏ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㅇㅗㅣㄷㅏ|ㅅㄷㅏ||v,adj
+s|ㅇㅗㅣㄷㅏ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㅇㅗㅣㄷㅏ|ㄷㄷㅏ||v,adj
+s|ㅇㅗㅣㄷㅏ|||eusi
+s|ㅇㅡㅇㅗㅣㄷㅏ|||p,f
+# -요
+s|ㅇㅏㄴㅣㅇㅛ|ㅇㅏㄴㅣㄷㅏ||ida
+# -(으)우
+s|ㅇㅡㅇㅜ|ㄷㅏ||v,adj
+s|ㅇㅜㅇㅜ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㅇㅜ|ㅅㄷㅏ||v,adj
+s|ㅇㅜ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㅇㅜ|ㄷㄷㅏ||v,adj
+s|ㅇㅜ|||eusi
+s|ㅇㅡㅇㅜ|||p,f
+# -(으)이
+s|ㅇㅡㅇㅣ|ㄷㅏ||adj
+# -(으)ㄴ들
+s|ㅇㅡㄴㄷㅡㄹ|ㄷㅏ||v,adj
+s|ㅇㅜㄴㄷㅡㄹ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄴㄷㅡㄹ|ㅅㄷㅏ||v,adj
+s|ㄴㄷㅡㄹ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄴㄷㅡㄹ|ㄷㄷㅏ||v,adj
+s|ㄴㄷㅡㄹ|||eusi
+# -(으)ㄴ즉
+s|ㅇㅡㄴㅈㅡㄱ|ㄷㅏ||v,adj
+s|ㅇㅜㄴㅈㅡㄱ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄴㅈㅡㄱ|ㅅㄷㅏ||v,adj
+s|ㄴㅈㅡㄱ|ㅎㄷㅏ||adj
+s|ㄴㅈㅡㄱ|ㄹㄷㅏ||v,adj
+s|ㄹㅇㅡㄴㅈㅡㄱ|ㄷㄷㅏ||v,adj
+s|ㄴㅈㅡㄱ|||eusi
+s|ㅇㅡㄴㅈㅡㄱ|||p
+# -(으)ㄴ즉슨
+s|ㅇㅡㄴㅈㅡㄱㅅㅡㄴ|ㄷㅏ||v,adj
+s|ㅇㅜㄴㅈㅡㄱㅅㅡㄴ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄴㅈㅡㄱㅅㅡㄴ|ㅅㄷㅏ||v,adj
+s|ㄴㅈㅡㄱㅅㅡㄴ|ㅎㄷㅏ||adj
+s|ㄴㅈㅡㄱㅅㅡㄴ|ㄹㄷㅏ||v,adj
+s|ㄹㅇㅡㄴㅈㅡㄱㅅㅡㄴ|ㄷㄷㅏ||v,adj
+s|ㄴㅈㅡㄱㅅㅡㄴ|||eusi
+s|ㅇㅡㄴㅈㅡㄱㅅㅡㄴ|||p
+# -(으)ㄹ까
+s|ㄹㄲㅏ|||eusi
+s|ㅇㅡㄹㄲㅏ|||p
+s|ㄹㄲㅏ|ㄷㅏ||v,adj,ida,-었,-시||{vowel}
+s|ㅇㅡㄹㄲㅏ|ㄷㅏ||v,adj,ida,-었,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㄹㄲㅏ|ㄹㄷㅏ||v,adj,ida,-었,-시||{vowel}
+s|ㅇㅜㄹㄲㅏ|ㅂㄷㅏ||v,adj,ida,-었,-시|1
+s|ㄹㅇㅡㄹㄲㅏ|ㄷㄷㅏ||v,adj,ida,-었,-시
+s|ㅇㅡㄹㄲㅏ|ㅅㄷㅏ||v,adj,ida,-었,-시||{vowel}
+s|ㄹㄲㅏ|ㅎㄷㅏ||adj,ida,-었,-시||[ㅏㅓㅑㅕ]
+s|ㄹㄲㅏㅇㅛ|ㄷㅏ||v,adj,ida,-었,-시||{vowel}
+s|ㅇㅡㄹㄲㅏㅇㅛ|ㄷㅏ||v,adj,ida,-었,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㄹㄲㅏㅇㅛ|ㄹㄷㅏ||v,adj,ida,-었,-시||{vowel}
+s|ㅇㅜㄹㄲㅏㅇㅛ|ㅂㄷㅏ||v,adj,ida,-었,-시|1
+s|ㄹㅇㅡㄹㄲㅏㅇㅛ|ㄷㄷㅏ||v,adj,ida,-었,-시
+s|ㅇㅡㄹㄲㅏㅇㅛ|ㅅㄷㅏ||v,adj,ida,-었,-시||{vowel}
+s|ㄹㄲㅏㅇㅛ|ㅎㄷㅏ||adj,ida,-었,-시||[ㅏㅓㅑㅕ]
+# -(으)ㄹ깝쇼
+s|ㄹㄲㅏㅂㅅㅛ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄹㄲㅏㅂㅅㅛ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㄲㅏㅂㅅㅛ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㄲㅏㅂㅅㅛ|ㅅㄷㅏ||v,adj
+s|ㄹㄲㅏㅂㅅㅛ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㄲㅏㅂㅅㅛ|ㄷㄷㅏ||v,adj
+s|ㄹㄲㅏㅂㅅㅛ|||eusi
+s|ㅇㅡㄹㄲㅏㅂㅅㅛ|||p
+# -(으)ㄹ꼬
+s|ㄹㄲㅗ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄹㄲㅗ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㄲㅗ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㄲㅗ|ㅅㄷㅏ||v,adj
+s|ㄹㄲㅗ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㄲㅗ|ㄷㄷㅏ||v,adj
+s|ㄹㄲㅗ|||eusi
+s|ㅇㅡㄹㄲㅗ|||p
+# -(으)ㄹ는지
+s|ㄹㄴㅡㄴㅈㅣ|ㄷㅏ||v,adj,ida
+s|ㄹㄴㅡㄴㅈㅣ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄹㄴㅡㄴㅈㅣ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㄴㅡㄴㅈㅣ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㄴㅡㄴㅈㅣ|ㅅㄷㅏ||v,adj
+s|ㄹㄴㅡㄴㅈㅣ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㄴㅡㄴㅈㅣ|ㄷㄷㅏ||v,adj
+s|ㄹㄴㅡㄴㅈㅣ|||eusi
+s|ㅇㅡㄹㄴㅡㄴㅈㅣ|||p
+# -(으)ㄹ데라니
+s|ㄹㄷㅔㄹㅏㄴㅣ|ㄷㅏ||adj
+s|ㄹㄷㅔㄹㅏㄴㅣ|ㄹㄷㅏ||adj
+s|ㅇㅡㄹㄷㅔㄹㅏㄴㅣ|ㄷㅏ||adj
+s|ㅇㅜㄹㄷㅔㄹㅏㄴㅣ|ㅂㄷㅏ||adj
+s|ㅇㅡㄹㄷㅔㄹㅏㄴㅣ|ㅅㄷㅏ||adj
+s|ㄹㄷㅔㄹㅏㄴㅣ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㄷㅔㄹㅏㄴㅣ|ㄷㄷㅏ||adj
+s|ㄹㄷㅔㄹㅏㄴㅣ|||eusi
+# -(으)ㄹ라
+s|ㅇㅡㄹㄹㅏ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㄹㅏ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㄹㅏ|ㅅㄷㅏ||v,adj
+s|ㄹㅇㅡㄹㄹㅏ|ㄷㄷㅏ||v,adj
+s|ㄹㄹㅏ|||eusi
+s|ㅇㅡㄹㄹㅏ|||p
+# -(으)ㄹ라고
+s|ㄹㄹㅏㄱㅗ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄹㄹㅏㄱㅗ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㄹㅏㄱㅗ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㄹㅏㄱㅗ|ㅅㄷㅏ||v,adj
+s|ㄹㄹㅏㄱㅗ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㄹㅏㄱㅗ|ㄷㄷㅏ||v,adj
+s|ㄹㄹㅏㄱㅗ|||eusi
+s|ㅇㅡㄹㄹㅏㄱㅗ|||p
+# -(으)ㄹ라치면
+s|ㄹㄹㅏㅊㅣㅁㅕㄴ|ㄹㄷㅏ||v
+s|ㅇㅡㄹㄹㅏㅊㅣㅁㅕㄴ|ㄷㅏ||v
+s|ㅇㅜㄹㄹㅏㅊㅣㅁㅕㄴ|ㅂㄷㅏ||v
+s|ㅇㅡㄹㄹㅏㅊㅣㅁㅕㄴ|ㅅㄷㅏ||v
+s|ㄹㅇㅡㄹㄹㅏㅊㅣㅁㅕㄴ|ㄷㄷㅏ||v
+s|ㄹㄹㅏㅊㅣㅁㅕㄴ|||eusi
+# -(으)ㄹ락
+s|ㄹㄹㅏㄱ ㅁㅏㄹㄹㅏㄱ|ㄹㄷㅏ||v
+s|ㅇㅡㄹㄹㅏㄱ ㅁㅏㄹㄹㅏㄱ|ㄷㅏ||v
+s|ㅇㅜㄹㄹㅏㄱ ㅁㅏㄹㄹㅏㄱ|ㅂㄷㅏ||v
+s|ㅇㅡㄹㄹㅏㄱ ㅁㅏㄹㄹㅏㄱ|ㅅㄷㅏ||v
+s|ㄹㅇㅡㄹㄹㅏㄱ ㅁㅏㄹㄹㅏㄱ|ㄷㄷㅏ||v
+s|ㄹㄹㅏㄱ ㅁㅏㄹㄹㅏㄱ|||eusi
+s|ㅇㅡㄹㄹㅏㄱ ㅁㅏㄹㄹㅏㄱ|||p
+# -(으)ㄹ래
+s|ㄹㄹㅐ|||eusi
+s|ㄹㄹㅐ|ㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㅇㅡㄹㄹㅐ|ㄷㅏ||v,adj,ida,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㄹㄹㅐ|ㄹㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㅇㅜㄹㄹㅐ|ㅂㄷㅏ||v,adj,ida,-시|1
+s|ㄹㅇㅡㄹㄹㅐ|ㄷㄷㅏ||v,adj,ida,-시
+s|ㅇㅡㄹㄹㅐ|ㅅㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㄹㄹㅐ|ㅎㄷㅏ||adj,ida,-시||[ㅏㅓㅑㅕ]
+s|ㄹㄹㅐㅇㅛ|ㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㅇㅡㄹㄹㅐㅇㅛ|ㄷㅏ||v,adj,ida,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㄹㄹㅐㅇㅛ|ㄹㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㅇㅜㄹㄹㅐㅇㅛ|ㅂㄷㅏ||v,adj,ida,-시|1
+s|ㄹㅇㅡㄹㄹㅐㅇㅛ|ㄷㄷㅏ||v,adj,ida,-시
+s|ㅇㅡㄹㄹㅐㅇㅛ|ㅅㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㄹㄹㅐㅇㅛ|ㅎㄷㅏ||adj,ida,-시||[ㅏㅓㅑㅕ]
+# -(으)ㄹ러니
+s|ㄹㄹㅓㄴㅣ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄹㄹㅓㄴㅣ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㄹㅓㄴㅣ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㄹㅓㄴㅣ|ㅅㄷㅏ||v,adj
+s|ㄹㄹㅓㄴㅣ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㄹㅓㄴㅣ|ㄷㄷㅏ||v,adj
+s|ㄹㄹㅓㄴㅣ|||eusi
+s|ㅇㅡㄹㄹㅓㄴㅣ|||p
+# -(으)ㄹ러라
+s|ㅇㅡㄹㄹㅓㄹㅏ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㄹㅓㄹㅏ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㄹㅓㄹㅏ|ㅅㄷㅏ||v,adj
+s|ㄹㄹㅓㄹㅏ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㄹㅓㄹㅏ|ㄷㄷㅏ||v,adj
+s|ㄹㄹㅓㄹㅏ|||eusi
+s|ㅇㅡㄹㄹㅓㄹㅏ|||p
+# -(으)ㄹ런가
+s|ㄹㄹㅓㄴㄱㅏ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄹㄹㅓㄴㄱㅏ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㄹㅓㄴㄱㅏ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㄹㅓㄴㄱㅏ|ㅅㄷㅏ||v,adj
+s|ㄹㄹㅓㄴㄱㅏ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㄹㅓㄴㄱㅏ|ㄷㄷㅏ||v,adj
+s|ㄹㄹㅓㄴㄱㅏ|||eusi
+s|ㅇㅡㄹㄹㅓㄴㄱㅏ|||p
+# -(으)ㄹ런고
+s|ㄹㄹㅓㄴㄱㅗ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄹㄹㅓㄴㄱㅗ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㄹㅓㄴㄱㅗ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㄹㅓㄴㄱㅗ|ㅅㄷㅏ||v,adj
+s|ㄹㄹㅓㄴㄱㅗ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㄹㅓㄴㄱㅗ|ㄷㄷㅏ||v,adj
+s|ㄹㄹㅓㄴㄱㅗ|||eusi
+s|ㅇㅡㄹㄹㅓㄴㄱㅗ|||p
+# -(으)ㄹ런지
+s|ㄹㄹㅓㄴㅈㅣ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄹㄹㅓㄴㅈㅣ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㄹㅓㄴㅈㅣ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㄹㅓㄴㅈㅣ|ㅅㄷㅏ||v,adj
+s|ㄹㄹㅓㄴㅈㅣ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㄹㅓㄴㅈㅣ|ㄷㄷㅏ||v,adj
+s|ㄹㄹㅓㄴㅈㅣ|||eusi
+s|ㅇㅡㄹㄹㅓㄴㅈㅣ|||p
+# -(으)ㄹ레
+s|ㅇㅡㄹㄹㅔ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㄹㅔ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㄹㅔ|ㅅㄷㅏ||v,adj
+s|ㄹㄹㅔ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㄹㅔ|ㄷㄷㅏ||v,adj
+s|ㄹㄹㅔ|||eusi
+s|ㅇㅡㄹㄹㅔ|||p
+# -(으)ㄹ레라
+s|ㅇㅡㄹㄹㅔㄹㅏ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㄹㅔㄹㅏ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㄹㅔㄹㅏ|ㅅㄷㅏ||v,adj
+s|ㄹㄹㅔㄹㅏ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㄹㅔㄹㅏ|ㄷㄷㅏ||v,adj
+s|ㄹㄹㅔㄹㅏ|||eusi
+s|ㅇㅡㄹㄹㅔㄹㅏ|||p
+# -(으)ㄹ려고
+s|ㄹㄹㅕㄱㅗ|ㄷㅏ||v
+s|ㄹㄹㅕㄱㅗ|ㄹㄷㅏ||v
+s|ㅇㅡㄹㄹㅕㄱㅗ|ㄷㅏ||v
+s|ㄹㅇㅡㄹㄹㅕㄱㅗ|ㄷㄷㅏ||v
+s|ㄹㄹㅕㄱㅗ|||eusi
+# -(으)ㄹ망정
+s|ㄹㅁㅏㅇㅈㅓㅇ|ㄹㄷㅏ||v,adj
+s|ㅇㅜㄹㅁㅏㅇㅈㅓㅇ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㅁㅏㅇㅈㅓㅇ|ㅅㄷㅏ||v,adj
+s|ㄹㅁㅏㅇㅈㅓㅇ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㅁㅏㅇㅈㅓㅇ|ㄷㄷㅏ||v,adj
+s|ㄹㅁㅏㅇㅈㅓㅇ|||eusi
+s|ㅇㅡㄹㅁㅏㅇㅈㅓㅇ|||p
+# -(으)ㄹ밖에
+s|ㄹㅂㅏㄲㅇㅔ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄹㅂㅏㄲㅇㅔ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㅂㅏㄲㅇㅔ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㅂㅏㄲㅇㅔ|ㅅㄷㅏ||v,adj
+s|ㄹㅂㅏㄲㅇㅔ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㅂㅏㄲㅇㅔ|ㄷㄷㅏ||v,adj
+s|ㄹㅂㅏㄲㅇㅔ|||eusi
+s|ㅇㅡㄹㅂㅏㄲㅇㅔ|||p
+# -(으)ㄹ뿐더러
+s|ㄹㅃㅜㄴㄷㅓㄹㅓ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄹㅃㅜㄴㄷㅓㄹㅓ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㅃㅜㄴㄷㅓㄹㅓ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㅃㅜㄴㄷㅓㄹㅓ|ㅅㄷㅏ||v,adj
+s|ㄹㅃㅜㄴㄷㅓㄹㅓ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㅃㅜㄴㄷㅓㄹㅓ|ㄷㄷㅏ||v,adj
+s|ㄹㅃㅜㄴㄷㅓㄹㅓ|||eusi
+s|ㅇㅡㄹㅃㅜㄴㄷㅓㄹㅓ|||p
+# -(으)ㄹ사
+s|ㄹㅅㅏ|ㄷㅏ||adj
+s|ㄹㅅㅏ|ㄹㄷㅏ||adj
+s|ㅇㅡㄹㅅㅏ|ㄷㅏ||adj
+s|ㅇㅜㄹㅅㅏ|ㅂㄷㅏ||adj
+s|ㅇㅡㄹㅅㅏ|ㅅㄷㅏ||adj
+s|ㄹㅅㅏ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㅅㅏ|ㄷㄷㅏ||adj
+# -(으)ㄹ새
+s|ㄹㅅㅐ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄹㅅㅐ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㅅㅐ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㅅㅐ|ㅅㄷㅏ||v,adj
+s|ㄹㅅㅐ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㅅㅐ|ㄷㄷㅏ||v,adj
+s|ㄹㅅㅐ|||eusi
+s|ㅇㅡㄹㅅㅐ|||p
+# -(으)ㄹ세
+s|ㄹㅅㅔ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄹㅅㅔ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㅅㅔ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㅅㅔ|ㅅㄷㅏ||v,adj
+s|ㄹㅅㅔ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㅅㅔ|ㄷㄷㅏ||v,adj
+s|ㄹㅅㅔ|||eusi
+s|ㅇㅡㄹㅅㅔ|||p
+# -(으)ㄹ세라
+s|ㄹㅅㅔㄹㅏ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄹㅅㅔㄹㅏ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㅅㅔㄹㅏ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㅅㅔㄹㅏ|ㅅㄷㅏ||v,adj
+s|ㄹㅅㅔㄹㅏ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㅅㅔㄹㅏ|ㄷㄷㅏ||v,adj
+s|ㄹㅅㅔㄹㅏ|||eusi
+s|ㅇㅡㄹㅅㅔㄹㅏ|||p
+# -(으)ㄹ세말이지
+s|ㄹㅅㅔㅁㅏㄹㅇㅣㅈㅣ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄹㅅㅔㅁㅏㄹㅇㅣㅈㅣ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㅅㅔㅁㅏㄹㅇㅣㅈㅣ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㅅㅔㅁㅏㄹㅇㅣㅈㅣ|ㅅㄷㅏ||v,adj
+s|ㄹㅅㅔㅁㅏㄹㅇㅣㅈㅣ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㅅㅔㅁㅏㄹㅇㅣㅈㅣ|ㄷㄷㅏ||v,adj
+s|ㄹㅅㅔㅁㅏㄹㅇㅣㅈㅣ|||eusi
+s|ㅇㅡㄹㅅㅔㅁㅏㄹㅇㅣㅈㅣ|||p
+# -(으)ㄹ소냐
+s|ㄹㅅㅗㄴㅑ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄹㅅㅗㄴㅑ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㅅㅗㄴㅑ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㅅㅗㄴㅑ|ㅅㄷㅏ||v,adj
+s|ㄹㅅㅗㄴㅑ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㅅㅗㄴㅑ|ㄷㄷㅏ||v,adj
+s|ㄹㅅㅗㄴㅑ|||eusi
+s|ㅇㅡㄹㅅㅗㄴㅑ|||p
+# -(으)ㄹ손가
+s|ㄹㅅㅗㄴㄱㅏ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄹㅅㅗㄴㄱㅏ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㅅㅗㄴㄱㅏ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㅅㅗㄴㄱㅏ|ㅅㄷㅏ||v,adj
+s|ㄹㅅㅗㄴㄱㅏ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㅅㅗㄴㄱㅏ|ㄷㄷㅏ||v,adj
+s|ㄹㅅㅗㄴㄱㅏ|||eusi
+s|ㅇㅡㄹㅅㅗㄴㄱㅏ|||p
+# -(으)ㄹ수록
+s|ㄹㅅㅜㄹㅗㄱ|||eusi
+s|ㅇㅡㄹㅅㅜㄹㅗㄱ|||p
+s|ㄹㅅㅜㄹㅗㄱ|ㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㅇㅡㄹㅅㅜㄹㅗㄱ|ㄷㅏ||v,adj,ida,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㄹㅅㅜㄹㅗㄱ|ㄹㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㅇㅜㄹㅅㅜㄹㅗㄱ|ㅂㄷㅏ||v,adj,ida,-시|1
+s|ㄹㅇㅡㄹㅅㅜㄹㅗㄱ|ㄷㄷㅏ||v,adj,ida,-시
+s|ㅇㅡㄹㅅㅜㄹㅗㄱ|ㅅㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㄹㅅㅜㄹㅗㄱ|ㅎㄷㅏ||adj,ida,-시||[ㅏㅓㅑㅕ]
+# -(으)ㄹ시
+s|ㄹㅅㅣ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄹㅅㅣ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㅅㅣ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㅅㅣ|ㅅㄷㅏ||v,adj
+s|ㄹㅅㅣ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㅅㅣ|ㄷㄷㅏ||v,adj
+s|ㄹㅅㅣ|||eusi
+s|ㅇㅡㄹㅅㅣ|||p
+# -(으)ㄹ시고
+s|ㄹㅅㅣㄱㅗ|ㄷㅏ||adj,ida
+s|ㄹㅅㅣㄱㅗ|ㄹㄷㅏ||adj
+s|ㅇㅡㄹㅅㅣㄱㅗ|ㄷㅏ||adj
+s|ㅇㅜㄹㅅㅣㄱㅗ|ㅂㄷㅏ||adj
+s|ㅇㅡㄹㅅㅣㄱㅗ|ㅅㄷㅏ||adj
+s|ㄹㅅㅣㄱㅗ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㅅㅣㄱㅗ|ㄷㄷㅏ||adj
+s|ㄹㅅㅣㄱㅗ|||eusi
+s|ㅇㅡㄹㅅㅣㄱㅗ|||p
+# -(으)ㄹ싸록
+s|ㄹㅆㅏㄹㅗㄱ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄹㅆㅏㄹㅗㄱ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㅆㅏㄹㅗㄱ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㅆㅏㄹㅗㄱ|ㅅㄷㅏ||v,adj
+s|ㄹㅆㅏㄹㅗㄱ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㅆㅏㄹㅗㄱ|ㄷㄷㅏ||v,adj
+s|ㄹㅆㅏㄹㅗㄱ|||eusi
+s|ㅇㅡㄹㅆㅏㄹㅗㄱ|||p
+# -(으)ㄹ쏘냐
+s|ㄹㅆㅗㄴㅑ|ㄹㄷㅏ||v,adj
+s|ㅇㅜㄹㅆㅗㄴㅑ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㅆㅗㄴㅑ|ㅅㄷㅏ||v,adj
+s|ㄹㅆㅗㄴㅑ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㅆㅗㄴㅑ|ㄷㄷㅏ||v,adj
+s|ㄹㅆㅗㄴㅑ|||eusi
+s|ㅇㅡㄹㅆㅗㄴㅑ|||p
+# -(으)ㄹ쏜가
+s|ㄹㅆㅗㄴㄱㅏ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄹㅆㅗㄴㄱㅏ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㅆㅗㄴㄱㅏ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㅆㅗㄴㄱㅏ|ㅅㄷㅏ||v,adj
+s|ㄹㅆㅗㄴㄱㅏ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㅆㅗㄴㄱㅏ|ㄷㄷㅏ||v,adj
+s|ㄹㅆㅗㄴㄱㅏ|||eusi
+s|ㅇㅡㄹㅆㅗㄴㄱㅏ|||p
+# -(으)ㄹ이만큼
+s|ㄹㅇㅣㅁㅏㄴㅋㅡㅁ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄹㅇㅣㅁㅏㄴㅋㅡㅁ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㅇㅣㅁㅏㄴㅋㅡㅁ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㅇㅣㅁㅏㄴㅋㅡㅁ|ㅅㄷㅏ||v,adj
+s|ㄹㅇㅣㅁㅏㄴㅋㅡㅁ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㅇㅣㅁㅏㄴㅋㅡㅁ|ㄷㄷㅏ||v,adj
+s|ㄹㅇㅣㅁㅏㄴㅋㅡㅁ|||eusi,euo
+s|ㅇㅡㄹㅇㅣㅁㅏㄴㅋㅡㅁ|||p
+# -(으)ㄹ작시면
+s|ㄹㅈㅏㄱㅅㅣㅁㅕㄴ|ㄹㄷㅏ||v
+s|ㅇㅡㄹㅈㅏㄱㅅㅣㅁㅕㄴ|ㄷㅏ||v
+s|ㅇㅜㄹㅈㅏㄱㅅㅣㅁㅕㄴ|ㅂㄷㅏ||v
+s|ㅇㅡㄹㅈㅏㄱㅅㅣㅁㅕㄴ|ㅅㄷㅏ||v
+s|ㄹㅇㅡㄹㅈㅏㄱㅅㅣㅁㅕㄴ|ㄷㄷㅏ||v
+s|ㄹㅈㅏㄱㅅㅣㅁㅕㄴ|||eusi
+# -(으)ㄹ지
+s|ㄹㅈㅣ|||eusi
+s|ㅇㅡㄹㅈㅣ|||p
+s|ㄹㅈㅣ|ㄷㅏ||v,adj,ida,-었,-시||{vowel}
+s|ㅇㅡㄹㅈㅣ|ㄷㅏ||v,adj,ida,-었,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㄹㅈㅣ|ㄹㄷㅏ||v,adj,ida,-었,-시||{vowel}
+s|ㅇㅜㄹㅈㅣ|ㅂㄷㅏ||v,adj,ida,-었,-시|1
+s|ㄹㅇㅡㄹㅈㅣ|ㄷㄷㅏ||v,adj,ida,-었,-시
+s|ㅇㅡㄹㅈㅣ|ㅅㄷㅏ||v,adj,ida,-었,-시||{vowel}
+s|ㄹㅈㅣ|ㅎㄷㅏ||adj,ida,-었,-시||[ㅏㅓㅑㅕ]
+# -(으)ㄹ지나
+s|ㄹㅈㅣㄴㅏ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄹㅈㅣㄴㅏ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㅈㅣㄴㅏ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㅈㅣㄴㅏ|ㅅㄷㅏ||v,adj
+s|ㄹㅈㅣㄴㅏ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㅈㅣㄴㅏ|ㄷㄷㅏ||v,adj
+s|ㄹㅈㅣㄴㅏ|||eusi
+s|ㅇㅡㄹㅈㅣㄴㅏ|||p
+# -(으)ㄹ지니
+s|ㄹㅈㅣㄴㅣ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄹㅈㅣㄴㅣ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㅈㅣㄴㅣ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㅈㅣㄴㅣ|ㅅㄷㅏ||v,adj
+s|ㄹㅈㅣㄴㅣ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㅈㅣㄴㅣ|ㄷㄷㅏ||v,adj
+s|ㄹㅈㅣㄴㅣ|||eusi
+s|ㅇㅡㄹㅈㅣㄴㅣ|||p
+# -(으)ㄹ지니라
+s|ㄹㅈㅣㄴㅣㄹㅏ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄹㅈㅣㄴㅣㄹㅏ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㅈㅣㄴㅣㄹㅏ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㅈㅣㄴㅣㄹㅏ|ㅅㄷㅏ||v,adj
+s|ㄹㅈㅣㄴㅣㄹㅏ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㅈㅣㄴㅣㄹㅏ|ㄷㄷㅏ||v,adj
+s|ㄹㅈㅣㄴㅣㄹㅏ|||eusi
+s|ㅇㅡㄹㅈㅣㄴㅣㄹㅏ|||p
+# -(으)ㄹ지라
+s|ㄹㅈㅣㄹㅏ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄹㅈㅣㄹㅏ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㅈㅣㄹㅏ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㅈㅣㄹㅏ|ㅅㄷㅏ||v,adj
+s|ㄹㅈㅣㄹㅏ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㅈㅣㄹㅏ|ㄷㄷㅏ||v,adj
+s|ㄹㅈㅣㄹㅏ|||eusi
+s|ㅇㅡㄹㅈㅣㄹㅏ|||p
+# -(으)ㄹ지라도
+s|ㄹㅈㅣㄹㅏㄷㅗ|ㄷㅏ||v,adj,ida
+s|ㅇㅡㄹㅈㅣㄹㅏㄷㅗ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㅈㅣㄹㅏㄷㅗ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㅈㅣㄹㅏㄷㅗ|ㅅㄷㅏ||v,adj
+s|ㄹㅈㅣㄹㅏㄷㅗ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㅈㅣㄹㅏㄷㅗ|ㄷㄷㅏ||v,adj
+s|ㄹㅈㅣㄹㅏㄷㅗ|||eusi
+s|ㅇㅡㄹㅈㅣㄹㅏㄷㅗ|||p
+# -(으)ㄹ지로다
+s|ㄹㅈㅣㄹㅗㄷㅏ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄹㅈㅣㄹㅗㄷㅏ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㅈㅣㄹㅗㄷㅏ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㅈㅣㄹㅗㄷㅏ|ㅅㄷㅏ||v,adj
+s|ㄹㅈㅣㄹㅗㄷㅏ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㅈㅣㄹㅗㄷㅏ|ㄷㄷㅏ||v,adj
+s|ㄹㅈㅣㄹㅗㄷㅏ|||eusi
+s|ㅇㅡㄹㅈㅣㄹㅗㄷㅏ|||p
+# -(으)ㄹ지며
+s|ㄹㅈㅣㅁㅕ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄹㅈㅣㅁㅕ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㅈㅣㅁㅕ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㅈㅣㅁㅕ|ㅅㄷㅏ||v,adj
+s|ㄹㅈㅣㅁㅕ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㅈㅣㅁㅕ|ㄷㄷㅏ||v,adj
+s|ㄹㅈㅣㅁㅕ|||eusi
+s|ㅇㅡㄹㅈㅣㅁㅕ|||p
+# -(으)ㄹ지어다
+s|ㄹㅈㅣㅇㅓㄷㅏ|ㄹㄷㅏ||v
+s|ㅇㅡㄹㅈㅣㅇㅓㄷㅏ|ㄷㅏ||v
+s|ㅇㅜㄹㅈㅣㅇㅓㄷㅏ|ㅂㄷㅏ||v
+s|ㅇㅡㄹㅈㅣㅇㅓㄷㅏ|ㅅㄷㅏ||v
+s|ㄹㅇㅡㄹㅈㅣㅇㅓㄷㅏ|ㄷㄷㅏ||v
+s|ㄹㅈㅣㅇㅓㄷㅏ|||eusi
+# -(으)ㄹ지언정
+s|ㄹㅈㅣㅇㅓㄴㅈㅓㅇ|ㄹㄷㅏ||v,adj
+s|ㅇㅜㄹㅈㅣㅇㅓㄴㅈㅓㅇ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㅈㅣㅇㅓㄴㅈㅓㅇ|ㅅㄷㅏ||v,adj
+s|ㄹㅈㅣㅇㅓㄴㅈㅓㅇ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㅈㅣㅇㅓㄴㅈㅓㅇ|ㄷㄷㅏ||v,adj
+s|ㄹㅈㅣㅇㅓㄴㅈㅓㅇ|||eusi
+s|ㅇㅡㄹㅈㅣㅇㅓㄴㅈㅓㅇ|||p
+# -(으)ㄹ진대
+s|ㄹㅈㅣㄴㄷㅐ|ㄹㄷㅏ||v,adj
+s|ㅇㅜㄹㅈㅣㄴㄷㅐ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㅈㅣㄴㄷㅐ|ㅅㄷㅏ||v,adj
+s|ㄹㅈㅣㄴㄷㅐ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㅈㅣㄴㄷㅐ|ㄷㄷㅏ||v,adj
+s|ㄹㅈㅣㄴㄷㅐ|||eusi
+s|ㅇㅡㄹㅈㅣㄴㄷㅐ|||p
+# -(으)ㄹ진대는
+s|ㄹㅈㅣㄴㄷㅐㄴㅡㄴ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄹㅈㅣㄴㄷㅐㄴㅡㄴ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㅈㅣㄴㄷㅐㄴㅡㄴ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㅈㅣㄴㄷㅐㄴㅡㄴ|ㅅㄷㅏ||v,adj
+s|ㄹㅈㅣㄴㄷㅐㄴㅡㄴ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㅈㅣㄴㄷㅐㄴㅡㄴ|ㄷㄷㅏ||v,adj
+s|ㄹㅈㅣㄴㄷㅐㄴㅡㄴ|||eusi
+s|ㅇㅡㄹㅈㅣㄴㄷㅐㄴㅡㄴ|||p
+# -(으)ㄹ진댄
+s|ㄹㅈㅣㄴㄷㅐㄴ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄹㅈㅣㄴㄷㅐㄴ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㅈㅣㄴㄷㅐㄴ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㅈㅣㄴㄷㅐㄴ|ㅅㄷㅏ||v,adj
+s|ㄹㅈㅣㄴㄷㅐㄴ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㅈㅣㄴㄷㅐㄴ|ㄷㄷㅏ||v,adj
+s|ㄹㅈㅣㄴㄷㅐㄴ|||eusi
+s|ㅇㅡㄹㅈㅣㄴㄷㅐㄴ|||p
+# -(으)ㄹ진저
+s|ㄹㅈㅣㄴㅈㅓ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㄹㅈㅣㄴㅈㅓ|ㄷㅏ||v,adj
+s|ㅇㅜㄹㅈㅣㄴㅈㅓ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㄹㅈㅣㄴㅈㅓ|ㅅㄷㅏ||v,adj
+s|ㄹㅈㅣㄴㅈㅓ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㄹㅈㅣㄴㅈㅓ|ㄷㄷㅏ||v,adj
+s|ㄹㅈㅣㄴㅈㅓ|||eusi
+s|ㅇㅡㄹㅈㅣㄴㅈㅓ|||p
+# -(으)ㅁ
+s|ㄹㅁ|ㄹㄷㅏ||v,adj
+s|ㅁ|||eusi
+s|ㅇㅡㅁ|||p,f
+s|ㅁ|ㄷㅏ||v,adj,ida,-었,-시||[\u314F-\u3163ㄹ]
+s|ㅇㅡㅁ|ㄷㅏ||v,adj,ida,-었,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㅇㅜㅁ|ㅂㄷㅏ||v,adj,ida,-었,-시|1
+s|ㄹㅇㅡㅁ|ㄷㄷㅏ||v,adj,ida,-었,-시
+s|ㅇㅡㅁ|ㅅㄷㅏ||v,adj,ida,-었,-시||{vowel}
+s|ㅁ|ㅎㄷㅏ||adj,ida,-었,-시||[ㅏㅓㅑㅕ]
+# -(으)ㅁ세
+s|ㅁㅅㅔ|ㄷㅏ||v
+s|ㄹㅁㅅㅔ|ㄹㄷㅏ||v
+s|ㅇㅡㅁㅅㅔ|ㄷㅏ||v
+s|ㅇㅜㅁㅅㅔ|ㅂㄷㅏ||v
+s|ㅇㅡㅁㅅㅔ|ㅅㄷㅏ||v
+s|ㄹㅇㅡㅁㅅㅔ|ㄷㄷㅏ||v
+# -(으)ㅁ도
+s|ㄹㅁㄷㅗ|ㄹㄷㅏ||v,adj
+s|ㅁㄷㅗ|ㅎㄷㅏ||adj
+s|ㅁㄷㅗ|||eusi
+s|ㅇㅡㅁㄷㅗ|||p,f
+# -(으)ㅁ에랴
+s|ㄹㅁㅇㅔㄹㅑ|ㄹㄷㅏ||v,adj
+s|ㅇㅡㅁㅇㅔㄹㅑ|ㄷㅏ||v,adj
+s|ㅇㅜㅁㅇㅔㄹㅑ|ㅂㄷㅏ||v,adj
+s|ㅇㅡㅁㅇㅔㄹㅑ|ㅅㄷㅏ||v,adj
+s|ㅁㅇㅔㄹㅑ|ㅎㄷㅏ||adj
+s|ㄹㅇㅡㅁㅇㅔㄹㅑ|ㄷㄷㅏ||v,adj
+s|ㅁㅇㅔㄹㅑ|||eusi
+s|ㅇㅡㅁㅇㅔㄹㅑ|||p,f
+# -(으)ㅂ쇼
+s|ㅂㅅㅛ|ㄷㅏ||v
+s|ㅂㅅㅛ|ㄹㄷㅏ||v
+s|ㅇㅡㅂㅅㅛ|ㄷㅏ||v
+s|ㅇㅜㅂㅅㅛ|ㅂㄷㅏ||v
+s|ㅇㅡㅂㅅㅛ|ㅅㄷㅏ||v
+s|ㄹㅇㅡㅂㅅㅛ|ㄷㄷㅏ||v
+# -자
+s|ㅈㅏ|ㄷㅏ||v,ida
+s|ㅈㅏ|ㄷㅏ||v,-시|2
+# -자구
+s|ㅈㅏㄱㅜ|ㄷㅏ||v
+# -자꾸나
+s|ㅈㅏㄲㅜㄴㅏ|ㄷㅏ||v
+# -자느니
+s|ㅈㅏㄴㅡㄴㅣ|ㄷㅏ||v
+# -자니까
+s|ㅈㅏㄴㅣㄲㅏ|ㄷㅏ||v
+# -자마자
+s|ㅈㅏㅁㅏㅈㅏ|||eusi
+s|ㅈㅏㅁㅏㅈㅏ|ㄷㅏ||v,-시|2
+# -자며
+s|ㅈㅏㅁㅕ|ㄷㅏ||v
+# -자면
+s|ㅈㅏㅁㅕㄴ|ㄷㅏ||v
+# -자면서
+s|ㅈㅏㅁㅕㄴㅅㅓ|ㄷㅏ||v
+# -자손
+s|ㅈㅏㅅㅗㄴ|ㄷㅏ||v
+# -자오
+s|ㅈㅏㅇㅗ|ㄷㅏ|jao|v
+# -자옵
+s|ㅈㅏㅇㅗㅂ|ㄷㅏ|jaob|v
+# -죠
+s|ㅈㅛ|||p,f,eusi
+s|ㅈㅛ|ㄷㅏ||v,adj,ida,-겠,-었,-시|2
+# -지
+s|ㅈㅣ|||p,f,eusi
+s|ㅈㅣ|ㄷㅏ||v,adj,ida,-겠,-었,-시|2
+s|ㅈㅣㅇㅛ|ㄷㅏ||v,adj,ida,-겠,-었,-시|2
+# -지마는
+s|ㅈㅣㅁㅏㄴㅡㄴ|ㄷㅏ||v,adj,ida
+s|ㅈㅣㅁㅏㄴㅡㄴ|||p,f
+# -지만서도
+s|ㅈㅣㅁㅏㄴㅅㅓㄷㅗ|ㄷㅏ||v,adj,ida
+s|ㅈㅣㅁㅏㄴㅅㅓㄷㅗ|||p,f
+# -지요
+s|ㅈㅣㅇㅛ|||p,f,eusi
+# -(으)ㅂ시오
+s|ㅂㅅㅣㅇㅗ|ㄷㅏ||v,-시||{vowel}
+s|ㅇㅡㅂㅅㅣㅇㅗ|ㄷㅏ||v,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㅂㅅㅣㅇㅗ|ㄹㄷㅏ||v,-시||{vowel}
+s|ㅇㅜㅂㅅㅣㅇㅗ|ㅂㄷㅏ||v,-시|1
+s|ㄹㅇㅡㅂㅅㅣㅇㅗ|ㄷㄷㅏ||v,-시
+s|ㅇㅡㅂㅅㅣㅇㅗ|ㅅㄷㅏ||v,-시||{vowel}
+# -(으)ㅂ시다
+s|ㅂㅅㅣㄷㅏ|ㄷㅏ||v,-시||{vowel}
+s|ㅇㅡㅂㅅㅣㄷㅏ|ㄷㅏ||v,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㅂㅅㅣㄷㅏ|ㄹㄷㅏ||v,-시||{vowel}
+s|ㅇㅜㅂㅅㅣㄷㅏ|ㅂㄷㅏ||v,-시|1
+s|ㄹㅇㅡㅂㅅㅣㄷㅏ|ㄷㄷㅏ||v,-시
+s|ㅇㅡㅂㅅㅣㄷㅏ|ㅅㄷㅏ||v,-시||{vowel}
+# -(으)시
+s|ㅅㅣㄷㅏ|ㄷㅏ|-시|v,adj,ida||{vowel}
+s|ㅇㅡㅅㅣㄷㅏ|ㄷㅏ|-시|v,adj,ida||[\u3131-\u3138\u313A-\u314E]
+s|ㅅㅣㄷㅏ|ㄹㄷㅏ|-시|v,adj,ida||{vowel}
+s|ㅇㅜㅅㅣㄷㅏ|ㅂㄷㅏ|-시|v,adj,ida|1
+s|ㄹㅇㅡㅅㅣㄷㅏ|ㄷㄷㅏ|-시|v,adj,ida
+s|ㅇㅡㅅㅣㄷㅏ|ㅅㄷㅏ|-시|v,adj,ida||{vowel}
+s|ㅅㅣㄷㅏ|ㅎㄷㅏ|-시|adj,ida||[ㅏㅓㅑㅕ]
+s|ㅅㅣ|ㄷㅏ|eusi|v,adj,ida||{vowel}
+s|ㅇㅡㅅㅣ|ㄷㅏ|eusi|v,adj,ida||[\u3131-\u3138\u313A-\u314E]
+s|ㅅㅣ|ㄹㄷㅏ|eusi|v,adj,ida||{vowel}
+s|ㅇㅜㅅㅣ|ㅂㄷㅏ|eusi|v,adj,ida|1
+s|ㄹㅇㅡㅅㅣ|ㄷㄷㅏ|eusi|v,adj,ida
+s|ㅇㅡㅅㅣ|ㅅㄷㅏ|eusi|v,adj,ida||{vowel}
+s|ㅅㅣ|ㅎㄷㅏ|eusi|adj,ida||[ㅏㅓㅑㅕ]
+# -거라
+s|ㄱㅓㄹㅏ|ㄷㅏ||v|2
+s|ㄴㅓㄹㅏ|ㄷㅏ||v|2
+# -나요
+s|ㄴㅏ|ㄷㅏ||v,adj,ida,-겠,-었,-시|2
+s|ㄴㅏ|ㄹㄷㅏ||v,adj,ida,-겠,-었,-시||{vowel}
+s|ㄴㅏㅇㅛ|ㄷㅏ||v,adj,ida,-겠,-었,-시|2
+s|ㄴㅏㅇㅛ|ㄹㄷㅏ||v,adj,ida,-겠,-었,-시||{vowel}
+# -잖아
+s|ㅈㅏㄴㅎㅇㅏ|ㄷㅏ||v,adj,ida,-겠,-었,-시|2
+s|ㅈㅏㄴㅎㅇㅏㅇㅛ|ㄷㅏ||v,adj,ida,-겠,-었,-시|2
+# -더라
+s|ㄷㅓㄹㅏ|ㄷㅏ||v,adj,ida,-겠,-었,-시|2
+s|ㄷㅓㄹㅏㄱㅗ|ㄷㅏ||v,adj,ida,-겠,-었,-시|2
+s|ㄷㅓㄹㅏㄱㅗㅇㅛ|ㄷㅏ||v,adj,ida,-겠,-었,-시|2
+s|ㄷㅓㄱㅜㄴㅇㅛ|ㄷㅏ||v,adj,ida,-겠,-었,-시|2
+# -(으)ㄹ게
+s|ㄹㄱㅔ|ㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㅇㅡㄹㄱㅔ|ㄷㅏ||v,adj,ida,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㄹㄱㅔ|ㄹㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㅇㅜㄹㄱㅔ|ㅂㄷㅏ||v,adj,ida,-시|1
+s|ㄹㅇㅡㄹㄱㅔ|ㄷㄷㅏ||v,adj,ida,-시
+s|ㅇㅡㄹㄱㅔ|ㅅㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㄹㄱㅔ|ㅎㄷㅏ||adj,ida,-시||[ㅏㅓㅑㅕ]
+s|ㄹㄱㅔㅇㅛ|ㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㅇㅡㄹㄱㅔㅇㅛ|ㄷㅏ||v,adj,ida,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㄹㄱㅔㅇㅛ|ㄹㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㅇㅜㄹㄱㅔㅇㅛ|ㅂㄷㅏ||v,adj,ida,-시|1
+s|ㄹㅇㅡㄹㄱㅔㅇㅛ|ㄷㄷㅏ||v,adj,ida,-시
+s|ㅇㅡㄹㄱㅔㅇㅛ|ㅅㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㄹㄱㅔㅇㅛ|ㅎㄷㅏ||adj,ida,-시||[ㅏㅓㅑㅕ]
+# -고요
+s|ㄱㅗㅇㅛ|ㄷㅏ||v,adj,ida,-겠,-었,-시|2
+# -니까요
+s|ㄴㅣㄲㅏㅇㅛ|ㄷㅏ||v,adj,ida,-겠,-었,-시||{vowel}
+s|ㅇㅡㄴㅣㄲㅏㅇㅛ|ㄷㅏ||v,adj,ida,-겠,-었,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㄴㅣㄲㅏㅇㅛ|ㄹㄷㅏ||v,adj,ida,-겠,-었,-시||{vowel}
+s|ㅇㅜㄴㅣㄲㅏㅇㅛ|ㅂㄷㅏ||v,adj,ida,-겠,-었,-시|1
+s|ㄹㅇㅡㄴㅣㄲㅏㅇㅛ|ㄷㄷㅏ||v,adj,ida,-겠,-었,-시
+s|ㅇㅡㄴㅣㄲㅏㅇㅛ|ㅅㄷㅏ||v,adj,ida,-겠,-었,-시||{vowel}
+s|ㄴㅣㄲㅏㅇㅛ|ㅎㄷㅏ||adj,ida,-겠,-었,-시||[ㅏㅓㅑㅕ]
+# -어서요
+s|ㅇㅓㅅㅓㅇㅛ|ㄷㅏ||v,adj,ida,-시|2||[ㅏㅓㅕㅡ]
+s|ㅇㅏㅅㅓㅇㅛ|ㄷㅏ||v,adj,ida,-시|2||[ㅏㅓㅕㅡ]
+s|ㅅㅓㅇㅛ|ㄷㅏ||v,adj,ida,-시||[ㅏㅓㅕㅐㅔ]
+s|ㅏㅅㅓㅇㅛ|ㄷㅏ||v,adj,ida,-시||[ㅗ]
+s|ㅓㅅㅓㅇㅛ|ㄷㅏ||v,adj,ida,-시||[ㅜ]
+s|ㅕㅅㅓㅇㅛ|ㅣㄷㅏ||v,adj,ida,-시
+s|ㅐㅅㅓㅇㅛ|ㅣㄷㅏ||v,adj,ida,-시||[ㅗ]
+s|ㅓㅅㅓㅇㅛ|ㅡㄷㅏ||v,adj,ida,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㅏㅅㅓㅇㅛ|ㅡㄷㅏ||v,adj,ida,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㄸㅏㄹㅏㅅㅓㅇㅛ|ㄸㅏㄹㅡㄷㅏ||v,adj,ida,-시
+s|ㅊㅣㄹㅓㅅㅓㅇㅛ|ㅊㅣㄹㅡㄷㅏ||v,adj,ida,-시
+s|ㄷㅡㄹㄹㅓㅅㅓㅇㅛ|ㄷㅡㄹㄹㅡㄷㅏ||v,adj,ida,-시
+s|ㅇㅜㄹㅓㄹㅓㅅㅓㅇㅛ|ㅇㅜㄹㅓㄹㅡㄷㅏ||v,adj,ida,-시
+s|ㄷㅏㄷㅏㄹㅏㅅㅓㅇㅛ|ㄷㅏㄷㅏㄹㅡㄷㅏ||v,adj,ida,-시
+s|ㄹㄹㅏㅅㅓㅇㅛ|ㄹㅡㄷㅏ||v,adj,ida,-시||[ㅏㅗㅑ]
+s|ㄹㄹㅓㅅㅓㅇㅛ|ㄹㅡㄷㅏ||v,adj,ida,-시||[ㅓㅕㅜㅠㅡㅣㅐㅔㅒㅖ]
+s|ㄹㅡㄹㅓㅅㅓㅇㅛ|ㄹㅡㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㅇㅜㅓㅅㅓㅇㅛ|ㅂㄷㅏ||v,adj,ida,-시|1
+s|ㅇㅗㅏㅅㅓㅇㅛ|ㅂㄷㅏ||v,adj,ida,-시|1
+s|ㄹㅇㅓㅅㅓㅇㅛ|ㄷㄷㅏ||v,adj,ida,-시
+s|ㄹㅇㅏㅅㅓㅇㅛ|ㄷㄷㅏ||v,adj,ida,-시
+s|ㅇㅓㅅㅓㅇㅛ|ㅅㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㅇㅏㅅㅓㅇㅛ|ㅅㄷㅏ||v,adj,ida,-시||{vowel}
+s|ㅐㅅㅓㅇㅛ|ㅓㅎㄷㅏ||adj,ida,-시||{consonant}
+s|ㅐㅅㅓㅇㅛ|ㅏㅎㄷㅏ||adj,ida,-시||{consonant}
+s|ㅒㅅㅓㅇㅛ|ㅑㅎㄷㅏ||adj,ida,-시
+s|ㅖㅅㅓㅇㅛ|ㅕㅎㄷㅏ||adj,ida,-시
+s|ㅔㅅㅓㅇㅛ|ㅓㅎㄷㅏ||adj,ida,-시||{consonant}
+s|ㄱㅡㄹㅐㅅㅓㅇㅛ|ㄱㅡㄹㅓㄷㅏ||v,adj,ida,-시
+s|ㅇㅣㄹㅐㅅㅓㅇㅛ|ㅇㅣㄹㅓㄷㅏ||v,adj,ida,-시
+s|ㅈㅓㄹㅐㅅㅓㅇㅛ|ㅈㅓㄹㅓㄷㅏ||v,adj,ida,-시
+s|ㅇㅓㅉㅐㅅㅓㅇㅛ|ㅇㅓㅉㅓㄷㅏ||v,adj,ida,-시
+s|ㅎㅐㅅㅓㅇㅛ|ㅎㅏㄷㅏ||v,adj,ida,-시
+s|ㅎㅏㅇㅕㅅㅓㅇㅛ|ㅎㅏㄷㅏ||v,adj,ida,-시
+s|ㄴㅗㅏㅅㅓㅇㅛ|ㄴㅗㅎㄷㅏ||v,adj,ida,-시
+s|ㅍㅓㅅㅓㅇㅛ|ㅍㅜㄷㅏ||v,adj,ida,-시
+# -고
+s|ㄱㅗ|ㄷㅏ||v,adj,ida,-겠,-었,-시|2
+# -지만
+s|ㅈㅣㅁㅏㄴ|ㄷㅏ||v,adj,ida,-겠,-었,-시|2
+# -(으)려 하다
+s|ㄹㅕ ㅎㅏㄷㅏ|ㄷㅏ|v|v,-시||[\u314F-\u3163ㄹ]
+s|ㅇㅡㄹㅕ ㅎㅏㄷㅏ|ㄷㅏ|v|v,-시||[\u3131-\u3138\u313A-\u314E]
+s|ㅇㅜㄹㅕ ㅎㅏㄷㅏ|ㅂㄷㅏ|v|v,-시|1
+s|ㄹㅇㅡㄹㅕ ㅎㅏㄷㅏ|ㄷㄷㅏ|v|v,-시
+s|ㅇㅡㄹㅕ ㅎㅏㄷㅏ|ㅅㄷㅏ|v|v,-시||{vowel}
+# -자고
+s|ㅈㅏㄱㅗ|ㄷㅏ||v,-시|2
+s|ㅈㅏㄱㅗㅇㅛ|ㄷㅏ||v,-시|2
+s|ㅈㅐ|ㄷㅏ||v,-시|2
+s|ㅈㅐㅇㅛ|ㄷㅏ||v,-시|2
+# -어하다
+s|ㅇㅓㅎㅏㄷㅏ|ㄷㅏ|v,adj,ida|adj|2||[ㅏㅓㅕㅡ]
+s|ㅇㅏㅎㅏㄷㅏ|ㄷㅏ|v,adj,ida|adj|2||[ㅏㅓㅕㅡ]
+s|ㅎㅏㄷㅏ|ㄷㅏ|v,adj,ida|adj||[ㅏㅓㅕㅐㅔ]
+s|ㅏㅎㅏㄷㅏ|ㄷㅏ|v,adj,ida|adj||[ㅗ]
+s|ㅓㅎㅏㄷㅏ|ㄷㅏ|v,adj,ida|adj||[ㅜ]
+s|ㅕㅎㅏㄷㅏ|ㅣㄷㅏ|v,adj,ida|adj
+s|ㅐㅎㅏㄷㅏ|ㅣㄷㅏ|v,adj,ida|adj||[ㅗ]
+s|ㅓㅎㅏㄷㅏ|ㅡㄷㅏ|v,adj,ida|adj||[\u3131-\u3138\u313A-\u314E]
+s|ㅏㅎㅏㄷㅏ|ㅡㄷㅏ|v,adj,ida|adj||[\u3131-\u3138\u313A-\u314E]
+s|ㄸㅏㄹㅏㅎㅏㄷㅏ|ㄸㅏㄹㅡㄷㅏ|v,adj,ida|adj
+s|ㅊㅣㄹㅓㅎㅏㄷㅏ|ㅊㅣㄹㅡㄷㅏ|v,adj,ida|adj
+"""
+
+    private const val BASE_RULES_PART_4 = """
+s|ㄷㅡㄹㄹㅓㅎㅏㄷㅏ|ㄷㅡㄹㄹㅡㄷㅏ|v,adj,ida|adj
+s|ㅇㅜㄹㅓㄹㅓㅎㅏㄷㅏ|ㅇㅜㄹㅓㄹㅡㄷㅏ|v,adj,ida|adj
+s|ㄷㅏㄷㅏㄹㅏㅎㅏㄷㅏ|ㄷㅏㄷㅏㄹㅡㄷㅏ|v,adj,ida|adj
+s|ㄹㄹㅏㅎㅏㄷㅏ|ㄹㅡㄷㅏ|v,adj,ida|adj||[ㅏㅗㅑ]
+s|ㄹㄹㅓㅎㅏㄷㅏ|ㄹㅡㄷㅏ|v,adj,ida|adj||[ㅓㅕㅜㅠㅡㅣㅐㅔㅒㅖ]
+s|ㄹㅡㄹㅓㅎㅏㄷㅏ|ㄹㅡㄷㅏ|v,adj,ida|adj||{vowel}
+s|ㅇㅜㅓㅎㅏㄷㅏ|ㅂㄷㅏ|v,adj,ida|adj|1
+s|ㅇㅗㅏㅎㅏㄷㅏ|ㅂㄷㅏ|v,adj,ida|adj|1
+s|ㄹㅇㅓㅎㅏㄷㅏ|ㄷㄷㅏ|v,adj,ida|adj
+s|ㄹㅇㅏㅎㅏㄷㅏ|ㄷㄷㅏ|v,adj,ida|adj
+s|ㅇㅓㅎㅏㄷㅏ|ㅅㄷㅏ|v,adj,ida|adj||{vowel}
+s|ㅇㅏㅎㅏㄷㅏ|ㅅㄷㅏ|v,adj,ida|adj||{vowel}
+s|ㅐㅎㅏㄷㅏ|ㅓㅎㄷㅏ|v,adj,ida|adj||{consonant}
+s|ㅐㅎㅏㄷㅏ|ㅏㅎㄷㅏ|v,adj,ida|adj||{consonant}
+s|ㅒㅎㅏㄷㅏ|ㅑㅎㄷㅏ|v,adj,ida|adj
+s|ㅖㅎㅏㄷㅏ|ㅕㅎㄷㅏ|v,adj,ida|adj
+s|ㅔㅎㅏㄷㅏ|ㅓㅎㄷㅏ|v,adj,ida|adj||{consonant}
+s|ㄱㅡㄹㅐㅎㅏㄷㅏ|ㄱㅡㄹㅓㄷㅏ|v,adj,ida|adj
+s|ㅇㅣㄹㅐㅎㅏㄷㅏ|ㅇㅣㄹㅓㄷㅏ|v,adj,ida|adj
+s|ㅈㅓㄹㅐㅎㅏㄷㅏ|ㅈㅓㄹㅓㄷㅏ|v,adj,ida|adj
+s|ㅇㅓㅉㅐㅎㅏㄷㅏ|ㅇㅓㅉㅓㄷㅏ|v,adj,ida|adj
+s|ㅎㅐㅎㅏㄷㅏ|ㅎㅏㄷㅏ|v,adj,ida|adj
+s|ㅎㅏㅇㅕㅎㅏㄷㅏ|ㅎㅏㄷㅏ|v,adj,ida|adj
+s|ㄴㅗㅏㅎㅏㄷㅏ|ㄴㅗㅎㄷㅏ|v,adj,ida|adj
+s|ㅍㅓㅎㅏㄷㅏ|ㅍㅜㄷㅏ|v,adj,ida|adj
+# -이에요
+s|ㅇㅔㅇㅛ|ㄷㅏ||adj,particle,ida||[ㅣ]
+s|ㅇㅖㅇㅛ|ㅇㅣㄷㅏ||adj,particle,ida
+# -이라
+s|ㄹㅏ|ㄷㅏ||adj,particle,ida||[ㅣ]
+s|ㄹㅏㅁㅕㄴ|ㄷㅏ||adj,particle,ida||[ㅣ]
+s|ㄹㅏㄴ|ㄷㅏ||adj,particle,ida||[ㅣ]
+# topic
+w|ㄴㅏㄴ|ㄴㅏ||n,pron
+w|ㄴㅓㄴ|ㄴㅓ||n,pron
+w|ㅈㅓㄴ|ㅈㅓ||n,pron
+w|ㅇㅜㄹㅣㄴ|ㅇㅜㄹㅣ||n,pron
+w|ㅈㅓㅎㅡㅣㄴ|ㅈㅓㅎㅡㅣ||n,pron
+w|ㄴㅓㅎㅡㅣㄴ|ㄴㅓㅎㅡㅣ||n,pron
+w|ㅇㅣㄱㅓㄴ|ㅇㅣㄱㅓㅅ||n,pron
+w|ㄱㅡㄱㅓㄴ|ㄱㅡㄱㅓㅅ||n,pron
+w|ㅈㅓㄱㅓㄴ|ㅈㅓㄱㅓㅅ||n,pron
+w|ㅇㅕㄱㅣㄴ|ㅇㅕㄱㅣ||n,pron
+w|ㄱㅓㄱㅣㄴ|ㄱㅓㄱㅣ||n,pron
+w|ㅈㅓㄱㅣㄴ|ㅈㅓㄱㅣ||n,pron
+w|ㅇㅒㄴ|ㅇㅒ||n,pron
+w|ㄱㅒㄴ|ㄱㅒ||n,pron
+w|ㅈㅒㄴ|ㅈㅒ||n,pron
+w|ㄱㅓㄴ|ㄱㅓㅅ||n,pron
+# object
+w|ㄴㅏㄹ|ㄴㅏ||n,pron
+w|ㄴㅓㄹ|ㄴㅓ||n,pron
+w|ㅈㅓㄹ|ㅈㅓ||n,pron
+w|ㅇㅜㄹㅣㄹ|ㅇㅜㄹㅣ||n,pron
+w|ㅇㅣㄱㅓㄹ|ㅇㅣㄱㅓㅅ||n,pron
+w|ㄱㅡㄱㅓㄹ|ㄱㅡㄱㅓㅅ||n,pron
+w|ㅈㅓㄱㅓㄹ|ㅈㅓㄱㅓㅅ||n,pron
+w|ㅁㅜㅓㄹ|ㅁㅜㅇㅓㅅ||n,pron
+w|ㅁㅜㅓㄹ|ㅁㅜㅓ||n,pron
+w|ㅇㅕㄱㅣㄹ|ㅇㅕㄱㅣ||n,pron
+w|ㄱㅓㄱㅣㄹ|ㄱㅓㄱㅣ||n,pron
+w|ㅈㅓㄱㅣㄹ|ㅈㅓㄱㅣ||n,pron
+w|ㅇㅒㄹ|ㅇㅒ||n,pron
+w|ㄱㅒㄹ|ㄱㅒ||n,pron
+w|ㅈㅒㄹ|ㅈㅒ||n,pron
+w|ㄱㅓㄹ|ㄱㅓㅅ||n,pron
+# subject
+w|ㄴㅐㄱㅏ|ㄴㅏ||n,pron
+w|ㄴㅔㄱㅏ|ㄴㅓ||n,pron
+w|ㄴㅣㄱㅏ|ㄴㅓ||n,pron
+w|ㅈㅔㄱㅏ|ㅈㅓ||n,pron
+w|ㄴㅜㄱㅏ|ㄴㅜㄱㅜ||n,pron
+w|ㅇㅣㄱㅔ|ㅇㅣㄱㅓㅅ||n,pron
+w|ㄱㅡㄱㅔ|ㄱㅡㄱㅓㅅ||n,pron
+w|ㅈㅓㄱㅔ|ㅈㅓㄱㅓㅅ||n,pron
+w|ㅁㅜㅓㄱㅏ|ㅁㅜㅇㅓㅅ||n,pron
+w|ㄱㅔ|ㄱㅓㅅ||n,pron
+# possessive
+w|ㄴㅐ|ㄴㅏ||n,pron
+w|ㄴㅔ|ㄴㅓ||n,pron
+w|ㅈㅔ|ㅈㅓ||n,pron
+# particle
+w|ㄴㅏㄴㅡㄴ|ㄴㅏ||n,pron
+w|ㄴㅏㄹㅡㄹ|ㄴㅏ||n,pron
+w|ㄴㅏㅇㅡㅣ|ㄴㅏ||n,pron
+w|ㄴㅏㄷㅗ|ㄴㅏ||n,pron
+w|ㄴㅏㅇㅔㄱㅔ|ㄴㅏ||n,pron
+w|ㄴㅏㅎㅏㄴㅌㅔ|ㄴㅏ||n,pron
+w|ㄴㅏㄹㅏㅇ|ㄴㅏ||n,pron
+w|ㄴㅏㅇㅗㅏ|ㄴㅏ||n,pron
+w|ㄴㅓㄴㅡㄴ|ㄴㅓ||n,pron
+w|ㄴㅓㄹㅡㄹ|ㄴㅓ||n,pron
+w|ㄴㅓㅇㅡㅣ|ㄴㅓ||n,pron
+w|ㄴㅓㅇㅔㄱㅔ|ㄴㅓ||n,pron
+w|ㄴㅓㅎㅏㄴㅌㅔ|ㄴㅓ||n,pron
+w|ㄴㅓㄹㅏㅇ|ㄴㅓ||n,pron
+w|ㅈㅓㄴㅡㄴ|ㅈㅓ||n,pron
+w|ㅈㅓㄹㅡㄹ|ㅈㅓ||n,pron
+w|ㅈㅓㄷㅗ|ㅈㅓ||n,pron
+w|ㅈㅓㅎㅏㄴㅌㅔ|ㅈㅓ||n,pron
+w|ㅇㅜㄹㅣㄴㅡㄴ|ㅇㅜㄹㅣ||n,pron
+w|ㅇㅜㄹㅣㄱㅏ|ㅇㅜㄹㅣ||n,pron
+w|ㅇㅜㄹㅣㄹㅡㄹ|ㅇㅜㄹㅣ||n,pron
+w|ㅇㅜㄹㅣㅇㅡㅣ|ㅇㅜㄹㅣ||n,pron
+w|ㅇㅜㄹㅣㅇㅔㄱㅔ|ㅇㅜㄹㅣ||n,pron
+w|ㅇㅜㄹㅣㅎㅏㄴㅌㅔ|ㅇㅜㄹㅣ||n,pron
+w|ㄱㅡㄴㅡㄴ|ㄱㅡ||n,pron
+w|ㄱㅡㄱㅏ|ㄱㅡ||n,pron
+w|ㄱㅡㄹㅡㄹ|ㄱㅡ||n,pron
+w|ㄱㅡㅇㅡㅣ|ㄱㅡ||n,pron
+w|ㄱㅡㅇㅔㄱㅔ|ㄱㅡ||n,pron
+w|ㄱㅡㅁㅏㄴ|ㄱㅡ||n,pron
+w|ㄱㅡㄴㅕㄴㅡㄴ|ㄱㅡㄴㅕ||n,pron
+w|ㄱㅡㄴㅕㄱㅏ|ㄱㅡㄴㅕ||n,pron
+w|ㄱㅡㄴㅕㄹㅡㄹ|ㄱㅡㄴㅕ||n,pron
+w|ㄱㅡㄴㅕㅇㅡㅣ|ㄱㅡㄴㅕ||n,pron
+w|ㄱㅡㄴㅕㅇㅔㄱㅔ|ㄱㅡㄴㅕ||n,pron
+w|ㄷㅏㅇㅅㅣㄴㅇㅡㄴ|ㄷㅏㅇㅅㅣㄴ||n,pron
+w|ㄷㅏㅇㅅㅣㄴㅇㅣ|ㄷㅏㅇㅅㅣㄴ||n,pron
+w|ㄷㅏㅇㅅㅣㄴㅇㅡㄹ|ㄷㅏㅇㅅㅣㄴ||n,pron
+w|ㄷㅏㅇㅅㅣㄴㅇㅡㅣ|ㄷㅏㅇㅅㅣㄴ||n,pron
+w|ㄷㅏㅇㅅㅣㄴㅇㅔㄱㅔ|ㄷㅏㅇㅅㅣㄴ||n,pron
+w|ㅇㅣㄱㅓㅅㅇㅡㄴ|ㅇㅣㄱㅓㅅ||n,pron
+w|ㅇㅣㄱㅓㅅㅇㅡㄹ|ㅇㅣㄱㅓㅅ||n,pron
+w|ㄱㅡㄱㅓㅅㅇㅡㄴ|ㄱㅡㄱㅓㅅ||n,pron
+w|ㄱㅡㄱㅓㅅㅇㅡㄹ|ㄱㅡㄱㅓㅅ||n,pron
+w|ㅁㅜㅇㅓㅅㅇㅣ|ㅁㅜㅇㅓㅅ||n,pron
+w|ㅁㅜㅇㅓㅅㅇㅡㄹ|ㅁㅜㅇㅓㅅ||n,pron
+w|ㄴㅜㄱㅜㄷㅗ|ㄴㅜㄱㅜ||n,pron
+"""
+
+    // Modern, spoken, quotative, copula, and auxiliary extensions (32 groups / 275 rules).
+    private const val EXTENDED_RULES = """
+# patch-doda
+s|ㄷㅗㄷㅏ|ㄷㅏ||v,adj,ida|2
+# patch-geoneul
+s|ㄱㅓㄴㅡㄹ|ㄷㅏ||v,adj,ida|2
+# patch-obsoseo
+s|ㅇㅗㅂㅅㅗㅅㅓ|ㄷㅏ||v|2|{vowel}
+s|ㅇㅡㅇㅗㅂㅅㅗㅅㅓ|ㄷㅏ||v|2|[\u3131-\u3138\u313A-\u314E]
+s|ㅅㅗㅅㅓ|ㄷㅏ||v|2
+s|ㅅㅗㅅㅓ|||eusi,euob|2
+# patch-obnida
+s|ㅇㅗㅂㄴㅣㄷㅏ|ㄷㅏ||v,adj|2|{vowel}
+s|ㅇㅡㅇㅗㅂㄴㅣㄷㅏ|ㄷㅏ||v,adj|2|[\u3131-\u3138\u313A-\u314E]
+s|ㅅㅏㅇㅗㅂㄴㅣㄷㅏ|ㄷㅏ||v,adj|2|[\u3131-\u3138\u313A-\u314E]
+s|ㅇㅗㅂㄴㅏㅇㅣㄷㅏ|ㄷㅏ||v,adj|2|{vowel}
+s|ㄴㅏㅇㅣㄷㅏ|ㄷㅏ||v,adj,ida|2
+s|ㅅㅗㅇㅣㄷㅏ|ㄷㅏ||v,adj,ida|2
+# patch-guryeo
+s|ㄱㅜㄹㅕ|ㄷㅏ||v,adj,ida|2
+# patch-nani-noni
+s|ㄴㅏㄴㅣ|ㄷㅏ||v|2
+s|ㄴㅏㄴㅣ|ㄹㄷㅏ||v|2|{vowel}
+s|ㄴㅗㄴㅣ|ㄷㅏ||v|2
+s|ㄴㅗㄴㅣ|ㄹㄷㅏ||v|2|{vowel}
+# patch-geondae
+s|ㄱㅓㄴㄷㅐ|ㄷㅏ||v|2
+# patch-eulssony
+s|ㄹㅆㅗㄴㅑ|ㄷㅏ||v,adj|2|{vowel}
+s|ㅇㅡㄹㅆㅗㄴㅑ|ㄷㅏ||v,adj|2|[\u3131-\u3138\u313A-\u314E]
+# patch-eulmangjeong
+s|ㄹㅁㅏㅇㅈㅓㅇ|ㄷㅏ||v,adj|2|{vowel}
+s|ㅇㅡㄹㅁㅏㅇㅈㅓㅇ|ㄷㅏ||v,adj|2|[\u3131-\u3138\u313A-\u314E]
+s|ㄹㅈㅣㅇㅓㄴㅈㅓㅇ|ㄷㅏ||v,adj|2|{vowel}
+s|ㅇㅡㄹㅈㅣㅇㅓㄴㅈㅓㅇ|ㄷㅏ||v,adj|2|[\u3131-\u3138\u313A-\u314E]
+# patch-euljindae
+s|ㄹㅈㅣㄴㄷㅐ|ㄷㅏ||v,adj|2|{vowel}
+s|ㅇㅡㄹㅈㅣㄴㄷㅐ|ㄷㅏ||v,adj|2|[\u3131-\u3138\u313A-\u314E]
+# patch-eurikka
+s|ㄹㅣㄲㅏ|ㄷㅏ||v,adj|2|{vowel}
+s|ㅇㅡㄹㅣㄲㅏ|ㄷㅏ||v,adj|2|[\u3131-\u3138\u313A-\u314E]
+s|ㄹㅑ|ㄷㅏ||v,adj|2|{vowel}
+s|ㅇㅡㄹㅑ|ㄷㅏ||v,adj|2|[\u3131-\u3138\u313A-\u314E]
+# patch-eumae
+s|ㅁㅐ|ㄷㅏ||v,adj|2|{vowel}
+s|ㅇㅡㅁㅐ|ㄷㅏ||v,adj|2|[\u3131-\u3138\u313A-\u314E]
+s|ㄹㅡㅁㅐ|ㄷㄷㅏ||v|2|{vowel}
+# patch-quotative-chaining
+s|ㄷㅐㄷㅏ|ㄷㅏ|v,adj|v,adj,ida|2
+s|ㄷㅐㄷㅏ||v,adj|p,f,eusi|2
+s|ㄹㅐㄷㅏ|ㄷㅏ|v|v|2|{vowel}
+s|ㅇㅡㄹㅐㄷㅏ|ㄷㅏ|v|v|2|[\u3131-\u3138\u313A-\u314E]
+s|ㅈㅐㄷㅏ|ㄷㅏ|v|v|2
+s|ㄴㅒㄷㅏ|ㄷㅏ|v,adj|v,adj,ida|2
+s|ㄴㅒㄷㅏ||v,adj|p,f,eusi|2
+s|ㄷㅓㄹㅐ|||p,f,eusi|2
+s|ㄷㅓㄹㅐㅇㅛ|||p,f,eusi|2
+s|ㄷㅓㄹㅐㄷㅏ||v,adj|p,f,eusi|2
+s|ㄹㅏㄴㅔ|ㄷㅏ||v|2|{vowel}
+s|ㅇㅡㄹㅏㄴㅔ|ㄷㅏ||v|2|[\u3131-\u3138\u313A-\u314E]
+s|ㅈㅏㄷㅓㄹㅏ|ㄷㅏ||v|2
+s|ㄷㅐㄷㅏ|ㄷㅏㄱㅗ|v,adj|chain|2
+s|ㄷㅐㅇㅑ|ㄷㅏㄱㅗ||chain|2
+s|ㄷㅏㄱㅓㄴㅏ|ㄷㅏㄱㅗ||chain|2
+s|ㄷㅏㄷㅡㄴㅈㅣ|ㄷㅏㄱㅗ||chain|2
+s|ㄷㅏㄷㅡㄴㄱㅏ|ㄷㅏㄱㅗ||chain|2
+s|ㄷㅏㄷㅓㄴㅣ|ㄷㅏㄱㅗ||chain|2
+s|ㄷㅏㄷㅓㄱㅜㄴㅇㅛ|ㄷㅏㄱㅗ||chain|2
+s|ㄷㅏㄷㅓㄱㅜㄴ|ㄷㅏㄱㅗ||chain|2
+s|ㄷㅏㄷㅓㄴㄷㅔ|ㄷㅏㄱㅗ||chain|2
+s|ㄷㅏㄷㅓㄴ|ㄷㅏㄱㅗ||chain|2
+s|ㄷㅏㅁㅐ|ㄷㅏㄱㅗ||chain|2
+s|ㄷㅏㄴㅣㅇㅛ|ㄷㅏㄱㅗ||chain|2
+s|ㄷㅏㄱㅣㅂㅗㄷㅏㄴㅡㄴ|ㄷㅏㄱㅗ||chain|2
+s|ㄷㅏㅂㅅㅣㄱㅗ|ㄷㅏㄱㅗ||chain|2
+s|ㅈㅏㄴㅣ|ㄷㅏ||v|2
+s|ㄴㅑㄴㅣ|ㄷㅏ||v,adj,ida|2
+s|ㄹㅏㄹㄲㅏ|ㄹㅏㄱㅗ||chain|2
+s|ㄹㅏㅂㄴㅣㄷㅏ|ㄹㅏㄱㅗ||chain|2
+s|ㄹㅏㅁㅕㄴㅅㅓ|ㄹㅏㄱㅗ||chain|2
+s|ㄹㅏㅁㅕㄴㅅㅓㅇㅛ|ㄹㅏㄱㅗ||chain|2
+s|ㄹㅏㄴㅣㄲㅏ|ㄹㅏㄱㅗ||chain|2
+s|ㄹㅏㄴㅛ|ㄹㅏㄱㅗ||chain|2
+s|ㄹㅏㄱㅣㅂㅗㄷㅏㄴㅡㄴ|ㄹㅏㄱㅗ||chain|2
+s|ㄹㅏㄷㅡㄴㅈㅣ|ㄹㅏㄱㅗ||chain|2
+s|ㄹㅏㄱㅓㄴㅏ|ㄹㅏㄱㅗ||chain|2
+# patch-unspaced-ji-motha
+s|ㅈㅣㅁㅗㅅㅎㅏㄷㅏ|ㄷㅏ|v,adj|v,adj,ida|2
+# patch-unspaced-ji-anh
+s|ㅈㅣㅇㅏㄴㅎㄷㅏ|ㄷㅏ|v,adj|v,adj,ida|2
+# patch-unspaced-ji-mal
+s|ㅈㅣㅁㅏㄹㄷㅏ|ㄷㅏ|v|v|2
+s|ㅈㅣㅁㅏ|ㄷㅏ||v|2
+s|ㅈㅣㅁㅏㅇㅛ|ㄷㅏ||v|2
+# patch-unspaced-aeo-aux
+s|ㅂㅗㄷㅏ||v|chain|2|[ㅏㅓㅐㅔㅕ]
+s|ㅂㅗㅇㅣㄷㅏ||v|chain|2|[ㅏㅓㅐㅔㅕ]
+s|ㅂㅓㄹㅣㄷㅏ||v|chain|2|[ㅏㅓㅐㅔㅕ]
+s|ㄴㅗㅎㄷㅏ||v|chain|2|[ㅏㅓㅐㅔㅕ]
+s|ㅈㅜㄷㅏ||v|chain|2|[ㅏㅓㅐㅔㅕ]
+s|ㄷㅡㄹㅣㄷㅏ||v|chain|2|[ㅏㅓㅐㅔㅕ]
+s|ㄷㅜㄷㅏ||v|chain|2|[ㅏㅓㅐㅔㅕ]
+s|ㄷㅐㄷㅏ||v|chain|2|[ㅏㅓㅐㅔㅕ]
+s|ㅊㅣㅇㅜㄷㅏ||v|chain|2|[ㅏㅓㅐㅔㅕ]
+s|ㄴㅐㄷㅏ||v|chain|2|[ㅏㅓㅐㅔㅕ]
+s|ㄴㅐㄹㅣㄷㅏ||v|chain|2|[ㅏㅓㅐㅔㅕ]
+s|ㅁㅓㄱㄷㅏ||v|chain|2|[ㅏㅓㅐㅔㅕ]
+s|ㄱㅏㄷㅏ||v|chain|2|[ㅏㅓㅐㅔㅕ]
+s|ㅇㅗㄷㅏ||v|chain|2|[ㅏㅓㅐㅔㅕ]
+s|ㅇㅣㅆㄷㅏ||v,adj|chain|2|[ㅏㅓㅐㅔㅕ]
+s|ㄷㅗㅣㄷㅏ||v|chain|3|[ㅑ]
+s|ㅎㅏㄷㅏ||v|chain|3|[ㅑ]
+# patch-unspaced-go-ge-aux
+s|ㄱㅗㅅㅣㅍㄷㅏ|ㄷㅏ|adj,v|v|2
+s|ㄱㅗㅇㅣㅆㄷㅏ|ㄷㅏ|v,adj|v|2
+s|ㄱㅗㄱㅖㅅㅣㄷㅏ|ㄷㅏ|v,adj|v|2
+s|ㄱㅗㄴㅏㄷㅏ|ㄷㅏ|v|v|2
+s|ㄱㅗㅁㅏㄹㄷㅏ|ㄷㅏ|v|v|2
+s|ㄱㅗㄴㅎㅏㄷㅏ|ㄷㅏ|v|v|2
+s|ㄱㅔㄷㅗㅣㄷㅏ|ㄷㅏ|v|v,adj|2
+s|ㄱㅔㅎㅏㄷㅏ|ㄷㅏ|v|v,adj|2
+s|ㄱㅗㅍㅡㄷㅏ|ㄷㅏ|adj,v|v|2
+s|ㄱㅣㄴㅎㅏㄷㅏ|ㄷㅏ|v|v,adj,ida|2
+s|ㄱㅣㄷㅗㅎㅏㄷㅏ|ㄷㅏ|v|v,adj,ida|2
+# patch-unspaced-adnominal-aux
+s|ㅌㅔㄷㅏ||v,adj,ida|chain|2|[ㄹ]
+s|ㅅㅜㅇㅣㅆㄷㅏ||v,adj|chain|2|[ㄹ]
+s|ㅅㅜㅇㅓㅂㅅㄷㅏ||v,adj|chain|2|[ㄹ]
+s|ㅅㅜㅂㅏㄲㅇㅔ|||chain|2|[ㄹ]
+s|ㅈㅜㄹㅇㅏㄹㄷㅏ||v|chain|2|[ㄹㄴ]
+s|ㅈㅜㄹㅁㅗㄹㅡㄷㅏ||v|chain|2|[ㄹㄴ]
+s|ㅈㅜㄹㅇㅣㅇㅑ|||chain|2|[ㄹ]
+s|ㄱㅓㅅㄱㅏㅌㄷㅏ||v,adj|chain|2|[ㄹㄴ]
+s|ㄱㅓㄱㅏㅌㄷㅏ||v,adj|chain|2|[ㄹㄴ]
+s|ㅃㅓㄴㅎㅏㄷㅏ||v|chain|2|[ㄹ]
+s|ㅁㅏㄴㅎㅏㄷㅏ||v,adj|chain|2|[ㄹ]
+s|ㅊㅓㄱㅎㅏㄷㅏ||v|chain|2|[ㄴㄹ]
+s|ㅊㅔㅎㅏㄷㅏ||v|chain|2|[ㄴㄹ]
+s|ㅈㅣㄷㅗ|||chain|2|[ㄹ]
+s|ㄷㅡㅅ|||chain|2|[ㄹㄴ]
+# patch-intent-connectives
+s|ㄹㅕㄷㅏㄱㅏ|ㄹㅕㄱㅗ||chain|2
+s|ㄹㅕㄴㅡㄴ|ㄹㅕㄱㅗ||chain|2
+s|ㄹㅕㄷㅓㄴ|ㄹㅕㄱㅗ||chain|2
+s|ㄹㄹㅕㄴㅏ|ㄹㄹㅕㄱㅗ||chain|2
+s|ㄹㅕㄱㅓㄷㅡㄴ|ㄹㅕㄱㅗ||chain|2
+s|ㄹㅕㄴㅡㄴㄷㅔ|ㄹㅕㄱㅗ||chain|2
+s|ㄹㅕㄴㅣㄲㅏ|ㄹㅕㄱㅗ||chain|2
+s|ㄹㅕㄴㅣ|ㄹㅕㄱㅗ||chain|2
+s|ㄹㅕㄴㅡㄴㅈㅣ|ㄹㅕㄱㅗ||chain|2
+s|ㄹㅕㅁ|ㄹㅕㄱㅗ||chain|2
+s|ㄹㅕㅁㅜㄴㅏ|ㄹㅕㄱㅗ||chain|2
+# patch-unspaced-eul-geoya
+s|ㄱㅓㅇㅑ|||chain|2|[ㄹㄴ]
+s|ㄱㅓㅇㅖㅇㅛ|||chain|2|[ㄹㄴ]
+s|ㄱㅓㄷㅏ|||chain|2|[ㄹㄴ]
+s|ㄲㅓㅇㅑ|||chain|2|[ㄹㄴ]
+s|ㄲㅓㅇㅖㅇㅛ|||chain|2|[ㄹㄴ]
+s|ㄲㅓㄷㅏ|||chain|2|[ㄹㄴ]
+s|ㄲㅔ|||chain|2|[ㄹ]
+s|ㄲㅔㅇㅛ|||chain|2|[ㄹ]
+# patch-verb-delimiters
+s|ㅈㅣㄹ|ㄷㅏ||v,adj,ida|2
+s|ㅈㅣㄴ|ㄷㅏ||v,adj,ida|2
+s|ㅈㅣㄷㅗ|ㄷㅏ||v,adj,ida|2
+s|ㄱㅣㅁㅏㄴ|ㄷㅏ||v,adj,ida|2
+s|ㄱㅣㄴ|ㄷㅏ||v,adj,ida|2
+s|ㄱㅣㄹ|ㄷㅏ||v,adj,ida|2
+s|ㄱㅗㅁㅏㄴ|ㄷㅏ||v,adj,ida|2
+s|ㅇㅏㅁㅏㄴ|ㄷㅏ||v,adj,ida|2||[ㅏㅓㅕㅡ]
+s|ㅇㅓㅁㅏㄴ|ㄷㅏ||v,adj,ida|2||[ㅏㅓㅕㅡ]
+s|ㅎㅐㅁㅏㄴ|ㅎㅏㄷㅏ||v,adj,ida
+# patch-noun-copula
+s|ㅇㅣㄷㅏ||ida,particle,v,adj|n|2
+s|ㅇㅑ|||n|2|{vowel}
+s|ㅇㅣㅇㅑ|||n|2|{consonant}
+s|ㅇㅖㅇㅛ|||n|2|{vowel}
+s|ㅇㅔㅇㅛ|||n|2|{vowel}
+s|ㅇㅣㅇㅔㅇㅛ|||n|2|{consonant}
+s|ㅇㅣㅇㅖㅇㅛ|||n|2|{consonant}
+s|ㄹㅏㄷㅗ|||n|2|{vowel}
+s|ㅇㅣㄹㅏㄷㅗ|||n|2|{consonant}
+s|ㄹㅏㄱㅗ|||n|2|{vowel}
+s|ㅇㅣㄹㅏㄱㅗ|||n|2|{consonant}
+s|ㄹㅏㅁㅕㄴ|||n|2|{vowel}
+s|ㅇㅣㄹㅏㅁㅕㄴ|||n|2|{consonant}
+s|ㄹㅏㅅㅓ|||n|2|{vowel}
+s|ㅇㅣㄹㅏㅅㅓ|||n|2|{consonant}
+s|ㄹㅏㄴㅣ|||n|2|{vowel}
+s|ㅇㅣㄹㅏㄴㅣ|||n|2|{consonant}
+s|ㄴㄷㅔ|||n|2|{vowel}
+s|ㅇㅣㄴㄷㅔ|||n|2|{consonant}
+s|ㅈㅏㄴㅎㅇㅏ|||n|2|{vowel}
+s|ㅈㅏㄴㅎㅇㅏㅇㅛ|||n|2|{vowel}
+s|ㄱㅓㄷㅡㄴ|||n|2|{vowel}
+s|ㄱㅓㄷㅡㄴㅇㅛ|||n|2|{vowel}
+s|ㄹㅐ|||n|2|{vowel}
+s|ㄹㅐㅇㅛ|||n|2|{vowel}
+s|ㄹㄲㅏ|||n|2|{vowel}
+s|ㅈㅣ|||n|2|{vowel}
+s|ㅈㅛ|||n|2|{vowel}
+s|ㅇㅣㅂㄴㅣㄷㅏ|||n|2|{consonant}
+s|ㅇㅣㅂㄴㅣㄷㅏㅁㅏㄴ|||n|2|{consonant}
+s|ㄹㅏㄴㅡㄴ|||n|4|{vowel}
+s|ㅇㅣㄹㅏㄴㅡㄴ|||n|2|{consonant}
+s|ㄹㅏㄴ|||n|4|{vowel}
+s|ㅇㅣㄹㅏㄴ|||n|2|{consonant}
+# patch-noun-derivational
+s|ㄷㅏㅂㄷㅏ||adj|n|2
+s|ㅅㅡㄹㅓㅂㄷㅏ||adj|n|2
+s|ㄹㅗㅂㄷㅏ||adj|n|2
+s|ㅅㅡㄹㅓㄴ|||n|2
+# patch-colloquial-variants
+s|ㄷㅗㅣㅆㄷㅏ|ㄷㅗㅣㄷㅏ|v,adj|v
+s|ㄷㅗㅣㅇㅛ|ㄷㅗㅣㄷㅏ||v
+w|ㅅㅜㄴ|ㅅㅜ||n
+w|ㅅㅜㄹ|ㅅㅜ||n
+w|ㄸㅐㄴ|ㄸㅐ||n
+w|ㄸㅐㄹ|ㄸㅐ||n
+w|ㄷㅔㄴ|ㄷㅔ||n
+w|ㄷㅔㄹ|ㄷㅔ||n
+w|ㄴㅜㄱㅜㄹ|ㄴㅜㄱㅜ||pron
+# patch-anida-variants
+w|ㅇㅏㄴㅖㅇㅛ|ㅇㅏㄴㅣㄷㅏ||adj
+w|ㅇㅏㄴㅕㅇㅛ|ㅇㅏㄴㅣㄷㅏ||adj
+w|ㅇㅏㄴㅣㅇㅖㅇㅛ|ㅇㅏㄴㅣㄷㅏ||adj
+w|ㅇㅏㄴㅣㅇㅕㅆㄷㅏ|ㅇㅏㄴㅣㄷㅏ||adj
+w|ㅇㅏㄴㅑ|ㅇㅏㄴㅣㄷㅏ||adj
+# patch-copula-formal
+w|ㅇㅣㅂㄴㅣㄷㅏㅁㅏㄴ|ㅇㅣㄷㅏ||v,ida,particle
+w|ㅇㅣㅂㄴㅣㄷㅏ|ㅇㅣㄷㅏ||v,ida,particle
+# patch-doe-consonant
+s|ㄷㅗㅣ|ㄷㅏ||v,adj,ida|2|[\u3131-\u3133\u3135-\u314E]
+s|ㄷㅗㅣ|||p,f|2|[\u3131-\u3133\u3135-\u314E]
+# patch-ha-contractions
+s|ㅈㅣ|ㅎㅏㄷㅏ||v,adj|4|[ㄱㅂㅅ]
+s|ㅈㅣㄷㅗ|ㅎㅏㄷㅏ||v,adj|4|[ㄱㅂㅅ]
+s|ㄱㅓㄴㄷㅐ|ㅎㅏㄷㅏ||v,adj|4|[ㄱㅂㅅ]
+s|ㅊㅣ|ㅎㅏㄷㅏ||v,adj|4|[ㄴㄹㅁㅇㅏ-ㅣ]
+w|ㅎㅡㄴㅊㅣ|ㅎㅡㄴㅎㅏㄷㅏ||adj
+w|ㅍㅕㄴㅊㅣ|ㅍㅕㄴㅎㅏㄷㅏ||adj
+s|ㅋㅔ|ㅎㅏㄷㅏ||v,adj|4
+# patch-spoken-extra
+s|ㄴㅡㄴㅒ|ㄷㅏ||v|2
+s|ㅇㅡㄴㅒ|ㄷㅏ||adj|2|[\u3131-\u3138\u313A-\u314E]
+s|ㅈㅏㄴㅎㄴㅣ|ㄷㅏ||v,adj,ida|2
+s|ㅈㅏㄴㅎㄴㅣ|||p,f,eusi|2
+s|ㄷㅔ|ㄷㅏ||v,adj,ida|2
+s|ㄷㅔ|||p,f,eusi|2
+s|ㅅㅓㄴ|ㅅㅓ||chain|3
+s|ㄹㅕㄱㅜ|ㄹㅕㄱㅗ||chain|2
+s|ㄷㅓㄹㅏㄱㅜ|ㄷㅓㄹㅏㄱㅗ||chain|2
+s|ㄷㅓㄹㅏㄱㅜㅇㅛ|ㄷㅓㄹㅏㄱㅗㅇㅛ||chain|2
+s|ㄷㅏㄱㅜ|ㄷㅏㄱㅗ||chain|2
+s|ㄷㅏㄱㅜㅇㅛ|ㄷㅏㄱㅗㅇㅛ||chain|2
+s|ㄱㅜㅅㅣㅍㄷㅏ|ㄱㅗㅅㅣㅍㄷㅏ|adj,v|v|2
+s|ㅇㅡㅂㄴㅣㄷㅏ|ㄷㅏ||v,adj,ida|2|[\u3131-\u3138\u313A-\u314E]
+s|ㅇㅡㅂㄴㅣㄷㅏ|||p,f|2|[\u3131-\u3138\u313A-\u314E]
+s|ㅅㅛ|ㅅㅣㄷㅏ||v,adj,ida|2|{vowel}
+s|ㅅㅛ|ㄷㅏ||v,adj,ida|2|{vowel}
+# patch-written-connectives
+s|ㄱㅓㄴㅁㅏㄴㅡㄴ|ㄷㅏ||v,adj,ida|2
+s|ㄱㅓㄴㅁㅏㄴㅡㄴ|||p,f,eusi|2
+s|ㄷㅓㄴㅂㅏ|ㄷㅏ||v,adj,ida|2
+s|ㄷㅓㄴㅂㅏ|||p,f,eusi|2
+s|ㄷㅡㄹ|||chain|2|[ㄴ]
+s|ㅁㅏㄴㅋㅡㅁ|||chain|3|[ㅣ]
+s|ㅁㅏㄴㅊㅣ|||chain|3|[ㅣ]
+s|ㅃㅜㄴㄷㅓㄹㅓ|||chain|2|[ㄹ]
+s|ㅅㅔㄹㅏ|||chain|2|[ㄹ]
+s|ㅂㅏㄲㅇㅔ|||chain|2|[ㄹ]
+s|ㅈㅡㄱ|||chain|2|[ㄴ]
+s|ㅈㅡㄱㅅㅡㄴ|||chain|2|[ㄴ]
+s|ㄴㅏㅁㅏ|ㄴㅏ||chain|2
+s|ㄹㅕㄴㅁㅏㄴ|ㄹㅕㄱㅗ||chain|2
+s|ㄹㅕㄴㅁㅏㄴㅡㄴ|ㄹㅕㄱㅗ||chain|2
+s|ㄹㅕㄴㅣㅇㅗㅏ|ㄹㅕㄱㅗ||chain|2
+s|ㄹㅕㄴㄷㅏ|ㄹㅕㄱㅗ||chain|2
+s|ㄹㅕㅇㅑ|ㄹㅕㄱㅗ||chain|2
+s|ㄹㅕㅅㄷㅏ|ㄹㅕㄱㅗ||chain|2
+s|ㄹㅣㅁㅏㄴㅊㅣ|ㄹㅕㄱㅗ||chain|2
+s|ㄹㅏㄴㅡㄴㅣ|ㄹㅏㄱㅗ||chain|2
+s|ㅂㄷㅣㄷㅏ|ㅂㄴㅣㄷㅏ||chain|2|{vowel}
+s|ㅅㅡㅂㄷㅣㄷㅏ|ㅅㅡㅂㄴㅣㄷㅏ||chain|2|[\u3131-\u3138\u313A-\u314E]
+s|ㅂㄷㅣㄲㅏ|ㅂㄴㅣㄷㅏ||chain|2|{vowel}
+s|ㅅㅡㅂㄷㅣㄲㅏ|ㅅㅡㅂㄴㅣㄷㅏ||chain|2|[\u3131-\u3138\u313A-\u314E]
+s|ㅅㅔ|||chain|2|[ㄹ]
+s|ㄲㅗ|||chain|2|[ㄹ]
+# patch-connective-stacking
+s|ㄷㅔㄷㅗ|ㄷㅔ||chain|3|[ㄴ]
+s|ㅁㅕㄴㅅㅓㄷㅗ|ㅁㅕㄴㅅㅓ||chain|2
+s|ㅁㅕㄴㅅㅓㅂㅜㅌㅓ|ㅁㅕㄴㅅㅓ||chain|2
+s|ㄱㅗㅅㅓㅇㅑ|ㄱㅗ||chain|2
+s|ㄱㅣㄴㅡㄴ|ㄱㅣ||chain|2
+s|ㄱㅣㄴㅡㄴㅇㅛ|ㄱㅣ||chain|2
+s|ㄱㅣㄴㅇㅛ|ㄱㅣ||chain|2
+s|ㄴㅣㄷㅏㅁㅏㄴ|ㄴㅣㄷㅏ||chain|3
+s|ㅈㅣㅇㅛ|ㅈㅣ||chain|3|[ㄴ]
+s|ㅈㅣㄹㅏ|ㅈㅣ||chain|3|[ㄴ]
+s|ㅈㅣㄹㅏㅅㅓ|ㅈㅣ||chain|3|[ㄴ]
+s|ㄷㅓㄴㄱㅏㅇㅛ|ㄷㅓㄴ||chain|2
+s|ㄷㅓㄴㅑ|ㄷㅓㄴ||chain|2
+s|ㅅㅓㅇㅣㄴㅈㅣ|ㅅㅓ||chain|3
+s|ㄱㅜㅁㅓㄴㅇㅛ|ㄱㅜㅁㅓㄴ||chain|2
+s|ㄱㅜㅁㅏㄴ|ㄱㅜㅁㅓㄴ||chain|2
+s|ㄱㅜㅁㅏㄴㅇㅛ|ㄱㅜㅁㅓㄴ||chain|2
+s|ㄷㅏㅁㅏㄷㅏ|ㄷㅏ||v,adj|2
+s|ㄴㅗㄹㅏㅁㅕㄴ|ㄷㅏ||v|2
+s|ㄴㅡㄹㅏㅁㅕㄴ|ㄷㅏ||v|2
+"""
 }
