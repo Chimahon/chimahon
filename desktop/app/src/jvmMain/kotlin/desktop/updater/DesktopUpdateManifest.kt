@@ -145,6 +145,11 @@ object DesktopHotUpdater {
                             os.write(buf, 0, n)
                         }
                     }
+                    if (!System.getProperty("os.name", "").lowercase().contains("win") &&
+                        out.name in setOf("ffmpeg", "ffprobe")
+                    ) {
+                        out.setExecutable(true, false)
+                    }
                 }
                 zis.closeEntry()
                 entry = zis.nextEntry

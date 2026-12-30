@@ -109,7 +109,7 @@ fun LocalMangaImportDialogs(
                         TextButton(
                             onClick = {
                                 state.showImportDialog = false
-                                novelPicker.launch(arrayOf("application/epub+zip"))
+                                novelPicker.launch(arrayOf("application/epub+zip", "text/plain"))
                             },
                         ) {
                             Text(stringResource(MR.strings.novel_singular))

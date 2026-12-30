@@ -4,8 +4,10 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.util.Log
 import chimahon.novel.data.epub.EpubParser
+import chimahon.novel.data.epub.TxtToEpubConverter
 import chimahon.novel.source.LocalNovelFiles
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -22,6 +24,22 @@ object BookImporter {
     private const val TAG = "BookImporter"
     private const val MAX_DIM = 2048
     private const val MAX_PIXELS = 4_000_000L
+    private const val MAX_TXT_BYTES = 64 * 1024 * 1024
+
+    private fun resolveDisplayName(context: Context, uri: Uri): String? {
+        runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) {
+                            cursor.getString(idx)?.takeIf { it.isNotBlank() }?.let { return it }
+                        }
+                    }
+                }
+        }
+        return uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+    }
 
     suspend fun importEpub(
         context: Context,
@@ -39,12 +57,43 @@ object BookImporter {
         try {
             Log.d(TAG, "Starting import from URI: $uri")
 
+            val displayName = resolveDisplayName(context, uri)
+            val mimeType = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+
             tempFile = File(context.cacheDir, "import_${System.currentTimeMillis()}.epub")
             context.contentResolver.openInputStream(uri)?.use { input ->
                 tempFile!!.outputStream().use { output -> input.copyTo(output) }
             } ?: return@withContext ImportResult(error = "Could not read file")
 
-            Log.d(TAG, "Copied to temp: ${tempFile!!.absolutePath}, size: ${tempFile.length()}")
+            Log.d(TAG, "Copied to temp: ${tempFile!!.absolutePath}, size: ${tempFile.length()}, name=$displayName, mime=$mimeType")
+
+            val headerBytes = ByteArray(4)
+            val headerLen = runCatching {
+                tempFile!!.inputStream().use { it.read(headerBytes) }
+            }.getOrDefault(0)
+            val isZip = headerLen >= 4 && TxtToEpubConverter.looksLikeZip(headerBytes)
+            if (!isZip && TxtToEpubConverter.isLikelyText(displayName, mimeType)) {
+                val rawBytes = tempFile!!.readBytes()
+                if (rawBytes.isEmpty()) {
+                    return@withContext ImportResult(error = "File is empty")
+                }
+                if (rawBytes.size > MAX_TXT_BYTES) {
+                    return@withContext ImportResult(error = "Text file is too large")
+                }
+                val fallbackTitle = displayName
+                    ?.substringBeforeLast('.', displayName)
+                    ?.trim()
+                    .orEmpty()
+                    .ifBlank { "Untitled" }
+                val converted = File(context.cacheDir, "import_txt_${System.currentTimeMillis()}.epub")
+                val parsed = TxtToEpubConverter.convertToEpub(rawBytes, fallbackTitle, converted)
+                Log.d(
+                    TAG,
+                    "Converted TXT '${parsed.title}' (rule=${parsed.ruleName}, chapters=${parsed.chapters.size}) -> ${converted.length()} bytes",
+                )
+                tempFile!!.delete()
+                tempFile = converted
+            }
 
             try {
                 ZipFile(tempFile).use { zip ->

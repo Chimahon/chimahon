@@ -8,6 +8,9 @@ import chimahon.build.ShrinkDesktopReleaseTask
 import chimahon.build.desktopJarCompileOnly
 import chimahon.build.desktopJarImpl
 import chimahon.build.mihonDir
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 import java.util.Properties
 
 // Runnable Compose Desktop module: compiles upstream Chimahon sources directly
@@ -767,38 +770,58 @@ val generateDesktopStubs by tasks.registering(chimahon.build.GenDesktopStubsTask
     })
     outputDir.set(layout.buildDirectory.dir("generated/desktop-stubs"))
 
+    val isCi = providers.environmentVariable("CI").isPresent
+    val forceGitMetadata = providers.gradleProperty("chimahon.gitMetadata").orNull.toBoolean()
+    val requestedReleaseTask = gradle.startParameter.taskNames.any { task ->
+        val t = task.lowercase()
+        listOf("release", "package", "prepare").any { t.contains(it) }
+    }
+    val useRealGitMetadata = isCi || forceGitMetadata || requestedReleaseTask
+
     fun gitOut(vararg args: String): String = runCatching {
-        val p = ProcessBuilder(listOf("git") + args)
-            .directory(mihonRoot)
-            .redirectErrorStream(true)
-            .start()
-        val text = p.inputStream.bufferedReader().readText().trim()
-        if (p.waitFor() == 0) text else ""
+        val result = providers.exec {
+            workingDir(mihonRoot)
+            commandLine(listOf("git") + args)
+            isIgnoreExitValue = true
+        }
+        if (result.result.get().exitValue == 0) result.standardOutput.asText.get().trim() else ""
     }.getOrDefault("")
 
-    val rawVer = providers.gradleProperty("chimahon.versionName").orNull?.trim()?.takeIf { it.isNotEmpty() }
-        ?: gitOut("describe", "--tags", "--match", "v*", "--abbrev=0").removePrefix("v").ifEmpty { "2.6.1" }
-    val cleanVer = rawVer.removePrefix("desktop-").removePrefix("v")
-    val sha = gitOut("rev-parse", "--short", "HEAD")
-    val count = gitOut("rev-list", "--count", "HEAD")
-    val isoTime = gitOut("show", "-s", "--format=%cI", "HEAD").let { raw ->
-        runCatching {
-            java.time.OffsetDateTime.parse(raw)
-                .withOffsetSameInstant(java.time.ZoneOffset.UTC)
-                .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss'Z'"))
-        }.getOrElse {
-            java.time.Instant.now().atOffset(java.time.ZoneOffset.UTC)
-                .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss'Z'"))
+    val propVer = providers.gradleProperty("chimahon.versionName").orNull?.trim()?.takeIf { it.isNotEmpty() }
+        ?: providers.gradleProperty("releaseVersionName").orNull?.trim()?.takeIf { it.isNotEmpty() }
+    val rawVer = propVer
+        ?: if (useRealGitMetadata) {
+            gitOut("describe", "--tags", "--match", "v*", "--abbrev=0").ifEmpty { "0.0.0-dev" }
+        } else {
+            "0.0.0-dev"
         }
+    val cleanVer = rawVer.removePrefix("desktop-").removePrefix("v")
+    val sha = if (useRealGitMetadata) gitOut("rev-parse", "--short", "HEAD").ifEmpty { "dev" } else "dev"
+    val count = if (useRealGitMetadata) gitOut("rev-list", "--count", "HEAD").ifEmpty { "0" } else "0"
+    val isoTime = if (useRealGitMetadata) {
+        val epoch = gitOut("log", "-1", "--format=%ct").toLongOrNull()
+        if (epoch != null) {
+            Instant.ofEpochSecond(epoch)
+                .atOffset(ZoneOffset.UTC)
+                .format(DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss'Z'"))
+        } else {
+            "1970-01-01T00:00:00Z"
+        }
+    } else {
+        "1970-01-01T00:00:00Z"
     }
 
     appVersionName.set(cleanVer)
-    appVersionCode.set(count.toIntOrNull() ?: 1)
+    appVersionCode.set(
+        providers.gradleProperty("releaseVersionCode").orNull?.toIntOrNull()
+            ?: count.toIntOrNull()?.takeIf { it > 0 }
+            ?: 1,
+    )
     appBuildTime.set(isoTime)
-    appBuildType.set("release")
+    appBuildType.set(if (useRealGitMetadata) "release" else "debug")
     appCommitSha.set(sha)
     appCommitCount.set(count)
-    appUpdaterEnabled.set(true)
+    appUpdaterEnabled.set(useRealGitMetadata || providers.gradleProperty("enable-updater").isPresent)
 }
 tasks.named("compileKotlinJvm") {
     dependsOn(generateDesktopStubs)
@@ -1107,22 +1130,24 @@ val generateLaunchScripts by tasks.registering {
         set "APP_DIR=%DIR%app"
         set "LIB_DIR=%DIR%lib"
         set "NATIVE_DIR=%DIR%native"
+        set "RES_DIR=%DIR%res"
         if exist "%UPDATES%\current.env" (
             for /f "usebackq tokens=1,* delims==" %%A in ("%UPDATES%\current.env") do (
                 if "%%A"=="APP_DIR" set "APP_DIR=%DIR%%%B"
                 if "%%A"=="LIB_DIR" set "LIB_DIR=%DIR%%%B"
                 if "%%A"=="NATIVE_DIR" set "NATIVE_DIR=%DIR%%%B"
+                if "%%A"=="RES_DIR" set "RES_DIR=%DIR%%%B"
             )
         )
         set "PATH=%NATIVE_DIR%;%DIR%native;%PATH%"
     """.trimIndent()
     val batContent = batCore + "\n" + """
         if exist "%DIR%jre\bin\javaw.exe" (set "JAVAW=%DIR%jre\bin\javaw.exe") else if defined JAVA_HOME (set "JAVAW=%JAVA_HOME%\bin\javaw.exe") else (set "JAVAW=javaw")
-        start "" "%JAVAW%" -Xmx2g -Xss4m --add-opens java.desktop/sun.awt=ALL-UNNAMED --add-opens java.desktop/sun.awt.windows=ALL-UNNAMED -Dchimahon.installDir="%DIR%" -Dchimahon.resDir="%DIR%res" -Djava.library.path="%NATIVE_DIR%;%DIR%native" -cp "%APP_DIR%\app.jar;%DIR%lib-first\*;%LIB_DIR%\*" desktop.MainKt %*
+        start "" "%JAVAW%" -Xmx2g -Xss4m --add-opens java.desktop/sun.awt=ALL-UNNAMED --add-opens java.desktop/sun.awt.windows=ALL-UNNAMED -Dchimahon.installDir="%DIR%" -Dchimahon.resDir="%RES_DIR%" -Djava.library.path="%NATIVE_DIR%;%DIR%native" -cp "%APP_DIR%\app.jar;%DIR%lib-first\*;%LIB_DIR%\*" desktop.MainKt %*
     """.trimIndent() + "\n"
     val batDebugContent = batCore + "\n" + """
         if exist "%DIR%jre\bin\java.exe" (set "JAVA=%DIR%jre\bin\java.exe") else if defined JAVA_HOME (set "JAVA=%JAVA_HOME%\bin\java.exe") else (set "JAVA=java")
-        "%JAVA%" -Xmx2g -Xss4m --add-opens java.desktop/sun.awt=ALL-UNNAMED --add-opens java.desktop/sun.awt.windows=ALL-UNNAMED -Dchimahon.installDir="%DIR%" -Dchimahon.resDir="%DIR%res" -Djava.library.path="%NATIVE_DIR%;%DIR%native" -cp "%APP_DIR%\app.jar;%DIR%lib-first\*;%LIB_DIR%\*" desktop.MainKt %*
+        "%JAVA%" -Xmx2g -Xss4m --add-opens java.desktop/sun.awt=ALL-UNNAMED --add-opens java.desktop/sun.awt.windows=ALL-UNNAMED -Dchimahon.installDir="%DIR%" -Dchimahon.resDir="%RES_DIR%" -Djava.library.path="%NATIVE_DIR%;%DIR%native" -cp "%APP_DIR%\app.jar;%DIR%lib-first\*;%LIB_DIR%\*" desktop.MainKt %*
     """.trimIndent() + "\n"
     val shContent = listOf(
         "#!/bin/sh",
@@ -1135,12 +1160,14 @@ val generateLaunchScripts by tasks.registering {
         "APP_DIR=\"\$DIR/app\"",
         "LIB_DIR=\"\$DIR/lib\"",
         "NATIVE_DIR=\"\$DIR/native\"",
+        "RES_DIR=\"\$DIR/res\"",
         "if [ -f \"\$UPDATES/current.env\" ]; then",
         "  while IFS='=' read -r k v; do",
         "    case \"\$k\" in",
         "      APP_DIR) APP_DIR=\"\$DIR/\$v\" ;;",
         "      LIB_DIR) LIB_DIR=\"\$DIR/\$v\" ;;",
         "      NATIVE_DIR) NATIVE_DIR=\"\$DIR/\$v\" ;;",
+        "      RES_DIR) RES_DIR=\"\$DIR/\$v\" ;;",
         "    esac",
         "  done < \"\$UPDATES/current.env\"",
         "fi",
@@ -1149,7 +1176,7 @@ val generateLaunchScripts by tasks.registering {
         "if [ -x \"\$DIR/jre/bin/java\" ]; then JAVA=\"\$DIR/jre/bin/java\"; elif [ -n \"\$JAVA_HOME\" ]; then JAVA=\"\$JAVA_HOME/bin/java\"; else JAVA=\"java\"; fi",
         "EXTRA_OPENS=\"\"",
         "if [ \"\$(uname -s)\" = \"Linux\" ]; then EXTRA_OPENS=\"--add-opens java.desktop/sun.awt.X11=ALL-UNNAMED\"; fi",
-        "exec \"\$JAVA\" -Xmx2g -Xss4m --add-opens java.desktop/sun.awt=ALL-UNNAMED \$EXTRA_OPENS -Dchimahon.installDir=\"\$DIR\" -Dchimahon.resDir=\"\$DIR/res\" -Djava.library.path=\"\$NATIVE_DIR:\$DIR/native\" -cp \"\$APP_DIR/app.jar:\$DIR/lib-first/*:\$LIB_DIR/*\" desktop.MainKt \"\$@\"",
+        "exec \"\$JAVA\" -Xmx2g -Xss4m --add-opens java.desktop/sun.awt=ALL-UNNAMED \$EXTRA_OPENS -Dchimahon.installDir=\"\$DIR\" -Dchimahon.resDir=\"\$RES_DIR\" -Djava.library.path=\"\$NATIVE_DIR:\$DIR/native\" -cp \"\$APP_DIR/app.jar:\$DIR/lib-first/*:\$LIB_DIR/*\" desktop.MainKt \"\$@\"",
         "",
     ).joinToString("\n")
     val readmeContent = "Chimahon Desktop\n" +

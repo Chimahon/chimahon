@@ -88,6 +88,7 @@ jobs:
           GOOGLE_DESKTOP_CLIENT_SECRETS_JSON: ${{ secrets.GOOGLE_DESKTOP_CLIENT_SECRETS_JSON }}
         run: |
           if [ -n "$GOOGLE_DESKTOP_CLIENT_SECRETS_JSON" ]; then
+            mkdir -p app/src/main/assets
             printf '%s' "$GOOGLE_DESKTOP_CLIENT_SECRETS_JSON" > app/src/main/assets/client_secrets.json
           fi
 
@@ -125,7 +126,11 @@ jobs:
           deps_short="${deps_hash:0:12}"
           mv dist-upload/deps.zip "dist-upload/deps-${deps_short}.zip"
 
-          "$JAVA_HOME/bin/jar" -cMf dist-upload/native.zip -C desktop/build/chimahon-desktop/native .
+          if [ "${{ matrix.platform }}" = "windows-x64" ]; then
+            "$JAVA_HOME/bin/jar" -cMf dist-upload/native.zip -C desktop/build/chimahon-desktop/native .
+          else
+            (cd desktop/build/chimahon-desktop/native && zip -qr "../../../../dist-upload/native.zip" .)
+          fi
           native_hash=$(sha256sum dist-upload/native.zip | awk '{print $1}')
           native_short="${native_hash:0:12}"
           mv dist-upload/native.zip "dist-upload/native-${{ matrix.platform }}-${native_short}.zip"

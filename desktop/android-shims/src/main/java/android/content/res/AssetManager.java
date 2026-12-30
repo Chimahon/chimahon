@@ -43,15 +43,17 @@ public class AssetManager {
             File f = new File(new File(res, "assets"), rel);
             if (f.isFile()) return f;
         }
-        String installDir = System.getProperty("chimahon.installDir");
-        if (installDir != null && !installDir.isBlank()) {
-            File f = new File(new File(new File(installDir), "res/assets"), rel);
-            if (f.isFile()) return f;
-        }
         File user = userAssetsDir();
         if (user != null) {
             File f = new File(user, rel);
             if (f.isFile()) return f;
+        }
+        if (res == null) {
+            String installDir = System.getProperty("chimahon.installDir");
+            if (installDir != null && !installDir.isBlank()) {
+                File f = new File(new File(new File(installDir), "res/assets"), rel);
+                if (f.isFile()) return f;
+            }
         }
         // Dev & packaged fallback roots.
         String[] devRoots = {
