@@ -49,6 +49,7 @@ target_sources(dictionary_core PRIVATE
 target_include_directories(dictionary_core PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/native_epub/src
     ${CMAKE_CURRENT_SOURCE_DIR}/native_epub/third_party/stb
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../../dictionary-renderer-core/src
 )
 if(TARGET zlibstatic)
     target_link_libraries(dictionary_core PRIVATE zlibstatic)

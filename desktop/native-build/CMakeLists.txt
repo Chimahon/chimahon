@@ -91,6 +91,7 @@ target_include_directories(dictionary_core PRIVATE
     "${CHIMAHON_CPP}"
     "${CHIMAHON_CPP}/native_epub/src"
     "${CHIMAHON_CPP}/native_epub/third_party/stb"
+    "${MIHON_DIR}/dictionary-renderer-core/src"
 )
 target_link_libraries(dictionary_core PRIVATE hoshidicts)
 if(TARGET zlibstatic)

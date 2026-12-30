@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <climits>
 #include <cmath>
 #include <cstring>
 #include <mutex>
@@ -117,6 +118,10 @@ struct FontFace::Impl {
   mutable double cached_space_v = -1;
   bool bold = false;
   bool italic = false;
+  bool is_bitmap_only = false;
+  bool is_color = false;
+  float pixel_size = 16.0f;
+  float bitmap_scale = 1.0f;
 
   ~Impl() {
     if (font) hb_font_destroy(font);
@@ -147,9 +152,28 @@ FontFace::FontFace(std::string_view path, float pixel_size,
   error = FT_New_Face(impl_->library, owned_path.c_str(),
                       static_cast<FT_Long>(face_index), &impl_->face);
   if (error) throw std::runtime_error("cannot open font face: " + owned_path);
+  impl_->pixel_size = pixel_size;
   const auto char_size = static_cast<FT_F26Dot6>(std::lround(pixel_size * 64.0f));
   error = FT_Set_Char_Size(impl_->face, 0, char_size, 72, 72);
-  if (error) throw std::runtime_error("cannot set font pixel size");
+  if (error) {
+    if (FT_HAS_FIXED_SIZES(impl_->face) && impl_->face->num_fixed_sizes > 0) {
+      int best_idx = 0;
+      int best_dist = INT_MAX;
+      float best_ppem = pixel_size;
+      for (int i = 0; i < impl_->face->num_fixed_sizes; ++i) {
+        const int ppem = impl_->face->available_sizes[i].y_ppem >> 6;
+        const int dist = std::abs(ppem - static_cast<int>(std::lround(pixel_size)));
+        if (dist < best_dist) { best_dist = dist; best_idx = i; best_ppem = static_cast<float>(ppem); }
+      }
+      if (FT_Select_Size(impl_->face, best_idx) != 0)
+        throw std::runtime_error("cannot select bitmap font size");
+      impl_->is_bitmap_only = true;
+      impl_->bitmap_scale = best_ppem > 0 ? pixel_size / best_ppem : 1.0f;
+    } else {
+      throw std::runtime_error("cannot set font pixel size");
+    }
+  }
+  impl_->is_color = FT_HAS_COLOR(impl_->face) != 0;
   impl_->blob = hb_blob_create_from_file_or_fail(owned_path.c_str());
   if (!impl_->blob) throw std::runtime_error("cannot map font face: " + owned_path);
   impl_->hb_face = hb_face_create(impl_->blob, static_cast<unsigned int>(face_index));
@@ -165,9 +189,22 @@ FontFace::FontFace(std::string_view path, float pixel_size,
   // on device: char_size (26.6) alone made advances 1024x too small
   // (every glyph stacked at the origin); pixel_size*65536 alone made
   // them 65536x too large.
-  const int scale = static_cast<int>(char_size) * 1024;
+  const int scale = impl_->is_bitmap_only
+      ? static_cast<int>(std::lround(pixel_size * 64.0f * 1024.0f))
+      : static_cast<int>(char_size) * 1024;
   hb_font_set_scale(impl_->font, scale, scale);
 }
+
+bool FontFace::has_glyph(std::uint32_t codepoint) const {
+  if (!impl_) return false;
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  return FT_Get_Char_Index(impl_->face, codepoint) != 0;
+}
+
+bool FontFace::is_color_font() const { return impl_ && impl_->is_color; }
+float FontFace::bitmap_scale() const { return impl_ ? impl_->bitmap_scale : 1.0f; }
+float FontFace::pixel_size() const { return impl_ ? impl_->pixel_size : 16.0f; }
+void* FontFace::hb_font_handle() const { return impl_ ? impl_->font : nullptr; }
 
 std::size_t FontFace::mask_count() const {
   if (!impl_) return 0;
@@ -191,9 +228,11 @@ FontFace::FontFace(const std::uint8_t* data, std::size_t size, float pixel_size,
                              static_cast<FT_Long>(impl_->data.size()),
                              static_cast<FT_Long>(face_index), &impl_->face);
   if (error) throw std::runtime_error("cannot open embedded font face");
+  impl_->pixel_size = pixel_size;
   const auto char_size = static_cast<FT_F26Dot6>(std::lround(pixel_size * 64.0f));
   error = FT_Set_Char_Size(impl_->face, 0, char_size, 72, 72);
   if (error) throw std::runtime_error("cannot set font pixel size");
+  impl_->is_color = FT_HAS_COLOR(impl_->face) != 0;
   impl_->blob = hb_blob_create(reinterpret_cast<const char*>(impl_->data.data()),
                                            static_cast<unsigned int>(impl_->data.size()),
                                            HB_MEMORY_MODE_READONLY, nullptr, nullptr);
@@ -383,12 +422,15 @@ const GlyphMask& FontFace::rasterize(std::uint32_t glyph_id) const {
     return cached->second;
   }
   FT_Error error;
+  const FT_Int32 load_flags = impl_->is_color
+      ? (FT_LOAD_COLOR | FT_LOAD_NO_HINTING | FT_LOAD_RENDER)
+      : (FT_LOAD_DEFAULT | FT_LOAD_RENDER);
   if (!impl_->italic && !impl_->bold) {
     // The common case: FreeType can load and render in one call.
-    error = FT_Load_Glyph(impl_->face, glyph_id, FT_LOAD_DEFAULT | FT_LOAD_RENDER);
+    error = FT_Load_Glyph(impl_->face, glyph_id, load_flags);
     if (error) throw std::runtime_error("FreeType could not rasterize glyph");
   } else {
-    if (impl_->italic) {
+    if (impl_->italic && !impl_->is_bitmap_only) {
       FT_Matrix matrix;
       matrix.xx = 1 << 16;
       matrix.xy = int(0.2 * (1 << 16));
@@ -398,9 +440,9 @@ const GlyphMask& FontFace::rasterize(std::uint32_t glyph_id) const {
     } else {
       FT_Set_Transform(impl_->face, nullptr, nullptr);
     }
-    error = FT_Load_Glyph(impl_->face, glyph_id, FT_LOAD_DEFAULT);
+    error = FT_Load_Glyph(impl_->face, glyph_id, impl_->is_color ? (FT_LOAD_COLOR | FT_LOAD_NO_HINTING) : FT_LOAD_DEFAULT);
     if (error) throw std::runtime_error("FreeType could not load glyph");
-    if (impl_->bold) FT_GlyphSlot_Embolden(impl_->face->glyph);
+    if (impl_->bold && !impl_->is_color) FT_GlyphSlot_Embolden(impl_->face->glyph);
     error = FT_Render_Glyph(impl_->face->glyph, FT_RENDER_MODE_NORMAL);
     if (error) throw std::runtime_error("FreeType could not rasterize glyph");
   }
@@ -411,31 +453,44 @@ const GlyphMask& FontFace::rasterize(std::uint32_t glyph_id) const {
   result.height = bitmap.rows;
   result.left = impl_->face->glyph->bitmap_left;
   result.top = impl_->face->glyph->bitmap_top;
-  result.stride = bitmap.width;
-  // The copy loops below fill every pixel in the formats FreeType returns
-  // for text (gray/mono); zero-filling first was pure overhead.
-  result.pixels.resize(result.stride * result.height);
+  if (bitmap.pixel_mode == FT_PIXEL_MODE_BGRA) {
+    result.is_color = true;
+    result.color_scale = impl_->bitmap_scale;
+    result.stride = static_cast<std::size_t>(bitmap.width) * 4;
+    result.pixels.resize(result.stride * result.height);
+    const int pitch = bitmap.pitch;
+    const std::size_t source_pitch = static_cast<std::size_t>(std::abs(pitch));
+    for (std::uint32_t y = 0; y < result.height; ++y) {
+      const auto source_y = pitch >= 0 ? y : result.height - 1 - y;
+      std::memcpy(result.pixels.data() + y * result.stride, bitmap.buffer + source_y * source_pitch, result.stride);
+    }
+  } else {
+    result.stride = bitmap.width;
+    // The copy loops below fill every pixel in the formats FreeType returns
+    // for text (gray/mono); zero-filling first was pure overhead.
+    result.pixels.resize(result.stride * result.height);
 
-  const int pitch = bitmap.pitch;
-  const std::size_t source_pitch = static_cast<std::size_t>(std::abs(pitch));
-  for (std::uint32_t y = 0; y < result.height; ++y) {
-    const auto source_y = pitch >= 0 ? y : result.height - 1 - y;
-    const unsigned char* source = bitmap.buffer + source_y * source_pitch;
-    auto* destination = result.pixels.data() + y * result.stride;
-    if (bitmap.pixel_mode == FT_PIXEL_MODE_GRAY) {
-      if (bitmap.num_grays == 256) {
-        std::memcpy(destination, source, result.width);
-      } else {
+    const int pitch = bitmap.pitch;
+    const std::size_t source_pitch = static_cast<std::size_t>(std::abs(pitch));
+    for (std::uint32_t y = 0; y < result.height; ++y) {
+      const auto source_y = pitch >= 0 ? y : result.height - 1 - y;
+      const unsigned char* source = bitmap.buffer + source_y * source_pitch;
+      auto* destination = result.pixels.data() + y * result.stride;
+      if (bitmap.pixel_mode == FT_PIXEL_MODE_GRAY) {
+        if (bitmap.num_grays == 256) {
+          std::memcpy(destination, source, result.width);
+        } else {
+          for (std::uint32_t x = 0; x < result.width; ++x)
+            destination[x] = static_cast<std::uint8_t>(
+                (static_cast<unsigned int>(source[x]) * 255u) /
+                std::max<unsigned int>(1, bitmap.num_grays - 1));
+        }
+      } else if (bitmap.pixel_mode == FT_PIXEL_MODE_MONO) {
         for (std::uint32_t x = 0; x < result.width; ++x)
-          destination[x] = static_cast<std::uint8_t>(
-              (static_cast<unsigned int>(source[x]) * 255u) /
-              std::max<unsigned int>(1, bitmap.num_grays - 1));
+          destination[x] = (source[x >> 3] & (0x80u >> (x & 7))) ? 255 : 0;
+      } else if (result.width && result.height) {
+        throw std::runtime_error("unsupported FreeType bitmap pixel mode");
       }
-    } else if (bitmap.pixel_mode == FT_PIXEL_MODE_MONO) {
-      for (std::uint32_t x = 0; x < result.width; ++x)
-        destination[x] = (source[x >> 3] & (0x80u >> (x & 7))) ? 255 : 0;
-    } else if (result.width && result.height) {
-      throw std::runtime_error("unsupported FreeType bitmap pixel mode");
     }
   }
   auto inserted = impl_->masks.emplace(glyph_id, std::move(result)).first;

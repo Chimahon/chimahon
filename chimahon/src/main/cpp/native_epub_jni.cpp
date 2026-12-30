@@ -29,6 +29,10 @@
 #include "render.hpp"
 #include "style.hpp"
 #include "xhtml.hpp"
+#include "android_dictionary_fonts.h"
+#include "portable_color_glyph.hpp"
+#include <hb.h>
+#include <hb-ot.h>
 
 namespace {
 
@@ -349,13 +353,38 @@ struct FontCache {
   std::map<std::pair<int, int>, std::unique_ptr<epub::text::FontFace>> embedded_faces;
   std::map<std::string, std::vector<std::uint8_t>> family_bytes;
   std::map<std::tuple<std::string, int, int>, std::unique_ptr<epub::text::FontFace>> family_faces;
+  // Lazy cross-platform fallback catalog (reusing dictionary_system_fonts).
+  // Slot index is 1-based index into `fallback_catalog` (0 = primary face).
+  std::vector<dc_font_file> fallback_catalog;
+  bool fallback_catalog_loaded = false;
+  std::map<std::uint32_t, std::uint16_t> fallback_slot_cache;
+  std::map<std::tuple<std::uint16_t, int, int>, std::unique_ptr<epub::text::FontFace>> fallback_faces;
+  std::map<std::uint16_t, std::unique_ptr<epub::text::FontFace>> fallback_probe_faces;
 
   std::size_t maskCount() const {
     std::size_t count = 0;
     for (const auto& [key, face] : faces) count += face->mask_count();
     for (const auto& [key, face] : embedded_faces) count += face->mask_count();
     for (const auto& [key, face] : family_faces) count += face->mask_count();
+    for (const auto& [key, face] : fallback_faces) count += face->mask_count();
     return count;
+  }
+
+  epub::text::FontFace* fallbackFace(std::uint16_t slot, double px, bool bold, bool italic) {
+    if (slot == 0 || slot > fallback_catalog.size()) return nullptr;
+    const int qpx = int(std::lround(px * 64.0));
+    const int style_bits = int(bold) | (int(italic) << 1);
+    const auto key = std::make_tuple(slot, qpx, style_bits);
+    auto it = fallback_faces.find(key);
+    if (it != fallback_faces.end()) return it->second.get();
+    if (fallback_faces.size() > 96) fallback_faces.clear();
+    const auto& entry = fallback_catalog[slot - 1];
+    try {
+      auto created = std::make_unique<epub::text::FontFace>(entry.path, float(px), entry.collection_index, bold, italic);
+      return fallback_faces.emplace(key, std::move(created)).first->second.get();
+    } catch (const std::exception&) {
+      return nullptr;
+    }
   }
 };
 
@@ -405,6 +434,7 @@ struct Document {
   std::unique_ptr<epub::Canvas> canvas;
   epub::FontLookup lookup;
   epub::FamilyFontLookup family_lookup;
+  epub::FallbackFontLookup fallback_lookup;
   epub::ResourceResolver resolve;
   epub::ImageSizeLookup image_size;
 };
@@ -555,9 +585,50 @@ std::string jni_safe_utf8(std::string_view s) {
 }
 std::string jstring_to_string(JNIEnv* env, jstring value) {
   if (!value) return {};
-  const char* chars = env->GetStringUTFChars(value, nullptr);
-  std::string result(chars);
-  env->ReleaseStringUTFChars(value, chars);
+  // GetStringUTFChars returns Modified UTF-8 (CESU-8), which encodes every
+  // supplementary code point (emojis, CJK Ext-B) as two invalid 3-byte
+  // surrogates that XHTML/FreeType turn into 6 replacement boxes. Decode from
+  // UTF-16 directly to standard RFC 3629 UTF-8.
+  const jsize len = env->GetStringLength(value);
+  if (len <= 0) return {};
+  const jchar* chars = env->GetStringChars(value, nullptr);
+  if (!chars) return {};
+  std::string result;
+  result.reserve(static_cast<std::size_t>(len) * 2);
+  auto emit = [&](std::uint32_t cp) {
+    if (cp <= 0x7fu) {
+      result.push_back(static_cast<char>(cp));
+    } else if (cp <= 0x7ffu) {
+      result.push_back(static_cast<char>(0xc0u | (cp >> 6)));
+      result.push_back(static_cast<char>(0x80u | (cp & 0x3fu)));
+    } else if (cp <= 0xffffu) {
+      result.push_back(static_cast<char>(0xe0u | (cp >> 12)));
+      result.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3fu)));
+      result.push_back(static_cast<char>(0x80u | (cp & 0x3fu)));
+    } else {
+      result.push_back(static_cast<char>(0xf0u | (cp >> 18)));
+      result.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3fu)));
+      result.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3fu)));
+      result.push_back(static_cast<char>(0x80u | (cp & 0x3fu)));
+    }
+  };
+  for (jsize i = 0; i < len; ++i) {
+    const std::uint32_t u = chars[i];
+    if (u >= 0xd800u && u <= 0xdbffu && i + 1 < len) {
+      const std::uint32_t lo = chars[i + 1];
+      if (lo >= 0xdc00u && lo <= 0xdfffu) {
+        emit(0x10000u + (((u - 0xd800u) << 10) | (lo - 0xdc00u)));
+        ++i;
+        continue;
+      }
+      emit(0xfffdu);
+    } else if (u >= 0xdc00u && u <= 0xdfffu) {
+      emit(0xfffdu);
+    } else {
+      emit(u);
+    }
+  }
+  env->ReleaseStringChars(value, chars);
   return result;
 }
 
@@ -1084,6 +1155,81 @@ Java_chimahon_nativeepub_NativeEpub_openDocument(JNIEnv* env, jclass, jlong hand
                       double px, bool bold, bool italic) -> epub::text::FontFace& {
       return fl(std::string{}, px, bold, italic);
     };
+    doc->fallback_lookup = [fonts = doc->fonts, effective_font](
+                               std::string_view cluster_utf8, double px, bool bold,
+                               bool italic) -> std::pair<epub::text::FontFace*, std::uint16_t> {
+      // Decode first non-selector codepoint and presentation flags (U+FE0F/U+FE0E).
+      std::uint32_t target_cp = 0;
+      bool want_emoji = false, want_mono = false;
+      const auto* bytes = reinterpret_cast<const unsigned char*>(cluster_utf8.data());
+      for (std::size_t i = 0; i < cluster_utf8.size();) {
+        std::uint32_t cp = 0;
+        std::size_t n = 1;
+        const unsigned char c0 = bytes[i];
+        if (c0 < 0x80) cp = c0;
+        else if ((c0 & 0xe0) == 0xc0 && i + 1 < cluster_utf8.size()) {
+          cp = ((c0 & 0x1f) << 6) | (bytes[i + 1] & 0x3f); n = 2;
+        } else if ((c0 & 0xf0) == 0xe0 && i + 2 < cluster_utf8.size()) {
+          cp = ((c0 & 0x0f) << 12) | ((bytes[i + 1] & 0x3f) << 6) | (bytes[i + 2] & 0x3f); n = 3;
+        } else if ((c0 & 0xf8) == 0xf0 && i + 3 < cluster_utf8.size()) {
+          cp = ((c0 & 0x07) << 18) | ((bytes[i + 1] & 0x3f) << 12) | ((bytes[i + 2] & 0x3f) << 6) | (bytes[i + 3] & 0x3f); n = 4;
+        }
+        i += n;
+        if (cp == 0xfe0fu) { want_emoji = true; continue; }
+        if (cp == 0xfe0eu) { want_mono = true; continue; }
+        if (target_cp == 0 && cp != 0) target_cp = cp;
+      }
+      if (target_cp == 0) return {nullptr, 0};
+      // Heuristic: prefer monochrome vector symbol glyphs for dingbats/arrows/
+      // box-drawing unless U+FE0F requests color; prefer color for emoji planes.
+      if (!want_emoji && !want_mono && target_cp >= 0x1f000u) want_emoji = true;
+      const std::uint32_t cache_key = target_cp | (want_emoji ? 0x80000000u : 0u) | (want_mono ? 0x40000000u : 0u);
+      auto cached = fonts->fallback_slot_cache.find(cache_key);
+      if (cached != fonts->fallback_slot_cache.end()) {
+        if (cached->second == 0) return {nullptr, 0};
+        return {fonts->fallbackFace(cached->second, px, bold, italic), cached->second};
+      }
+      if (!fonts->fallback_catalog_loaded) {
+        fonts->fallback_catalog_loaded = true;
+        try {
+          const char* gen = (effective_font.find("Sans") != std::string::npos || effective_font.find("Roboto") != std::string::npos) ? "sans-serif" : "serif";
+          fonts->fallback_catalog = dictionary_system_fonts(nullptr, gen);
+        } catch (const std::exception&) {
+          fonts->fallback_catalog.clear();
+        }
+      }
+      std::uint16_t found_slot = 0;
+      const std::size_t max_scan = std::min<std::size_t>(fonts->fallback_catalog.size(), 256);
+      for (int pass = 0; pass < 2 && found_slot == 0; ++pass) {
+        for (std::size_t idx = 0; idx < max_scan; ++idx) {
+          const std::uint16_t slot = static_cast<std::uint16_t>(idx + 1);
+          auto pit = fonts->fallback_probe_faces.find(slot);
+          epub::text::FontFace* probe = nullptr;
+          if (pit == fonts->fallback_probe_faces.end()) {
+            try {
+              const auto& entry = fonts->fallback_catalog[idx];
+              auto pf = std::make_unique<epub::text::FontFace>(entry.path, 16.0f, entry.collection_index, false, false);
+              probe = fonts->fallback_probe_faces.emplace(slot, std::move(pf)).first->second.get();
+            } catch (const std::exception&) {
+              fonts->fallback_probe_faces.emplace(slot, nullptr);
+              continue;
+            }
+          } else {
+            probe = pit->second.get();
+          }
+          if (!probe) continue;
+          const bool is_color = probe->is_color_font();
+          if (pass == 0 && ((want_emoji && !is_color) || (want_mono && is_color))) continue;
+          if (probe->has_glyph(target_cp)) {
+            found_slot = slot;
+            break;
+          }
+        }
+      }
+      fonts->fallback_slot_cache.emplace(cache_key, found_slot);
+      if (found_slot == 0) return {nullptr, 0};
+      return {fonts->fallbackFace(found_slot, px, bold, italic), found_slot};
+    };
     doc->resolve = [raw](const std::string& href) {
       return Book::resolve_href(raw->href, href);
     };
@@ -1135,7 +1281,8 @@ Java_chimahon_nativeepub_NativeEpub_openDocument(JNIEnv* env, jclass, jlong hand
                                               doc->width, doc->height,
                                               font_scale, to_rgba(text_color), false,
                                               doc->family_lookup,
-                                              book_handle->display_density);
+                                              book_handle->display_density,
+                                              doc->fallback_lookup);
     doc->continuous = (continuous == JNI_TRUE);
     if (doc->continuous) {
       double origin_min = std::numeric_limits<double>::max();
@@ -2042,6 +2189,34 @@ Java_chimahon_nativeepub_NativeEpub_renderPageInto(JNIEnv* env, jclass, jlong ha
       }
       auto& face = *last_face;
       for (const auto& glyph : fragment.glyphs) {
+        epub::text::FontFace* use_face = last_face;
+        if (glyph.fallback_slot > 0 && doc->fonts) {
+          if (auto* fb = doc->fonts->fallbackFace(glyph.fallback_slot, fragment.font_size, fragment.bold, fragment.italic))
+            use_face = fb;
+        }
+        auto& face = *use_face;
+        bool drew_color = false;
+        if (face.is_color_font()) {
+          auto* hb = static_cast<hb_font_t*>(face.hb_font_handle());
+          if (hb) {
+            unsigned layers = 0;
+            if (hb_ot_color_glyph_has_paint(hb_font_get_face(hb), glyph.glyph_id) ||
+                hb_ot_color_glyph_get_layers(hb_font_get_face(hb), glyph.glyph_id, 0, &layers, nullptr)) {
+              try {
+                // portable_color_glyph expects ARGB foreground; fragment.color is RGBA.
+                const std::uint32_t fg_argb = ((fragment.color & 0xffu) << 24) | (fragment.color >> 8);
+                const auto cg = portable_color_glyph(hb, glyph.glyph_id, float(fragment.font_size), fg_argb);
+                if (cg.width > 0 && cg.height > 0 && !cg.bgra.empty()) {
+                  canvas.blend_bgra(cg.bgra.data(), cg.width, cg.height, cg.left, -cg.top, glyph.pen_x, glyph.baseline_y, 1.0f);
+                  drew_color = true;
+                  ++glyph_count;
+                }
+              } catch (const std::exception&) {
+              }
+            }
+          }
+        }
+        if (drew_color) continue;
         const auto& mask = face.rasterize(glyph.glyph_id);
         ++glyph_count;
         if (mask.stride < mask.width || mask.pixels.size() < mask.stride * mask.height) continue;

@@ -27,6 +27,7 @@ struct Glyph {
   float x_offset = 0;
   float y_offset = 0;
   bool missing = false;
+  std::uint16_t fallback_slot = 0;
 };
 
 struct GlyphMask {
@@ -36,8 +37,10 @@ struct GlyphMask {
   int left = 0;
   int top = 0;
   std::size_t stride = 0;
-  // 8-bit grayscale, top row first.
+  // 8-bit grayscale, or premultiplied BGRA when is_color is true.
   std::vector<std::uint8_t> pixels;
+  bool is_color = false;
+  float color_scale = 1.0f;
 };
 
 class FontFace {
@@ -69,6 +72,11 @@ class FontFace {
   // lifetime of the face.
   const GlyphMask& rasterize(std::uint32_t glyph_id) const;
   std::size_t mask_count() const;
+  bool has_glyph(std::uint32_t codepoint) const;
+  bool is_color_font() const;
+  float bitmap_scale() const;
+  float pixel_size() const;
+  void* hb_font_handle() const;
 
  private:
   struct Impl;

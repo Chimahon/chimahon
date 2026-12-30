@@ -232,7 +232,9 @@ double space_advance(text::FontFace& face,text::Direction direction,double size)
 
 std::vector<Cluster> build_clusters_text(const std::string& text,const std::vector<std::size_t>& source,
                                          text::FontFace& face,text::Direction direction,double size,
-                                         double letter_spacing=0,double word_spacing=0){
+                                         double letter_spacing=0,double word_spacing=0,
+                                         const FallbackFontLookup* fallback=nullptr,
+                                         bool bold=false,bool italic=false){
   std::vector<Cluster> clusters;
   if(text.empty())return clusters;
   const auto glyphs=face.shape(text,direction);
@@ -251,14 +253,34 @@ std::vector<Cluster> build_clusters_text(const std::string& text,const std::vect
     c.space=whitespace(c.text);
     c.overhang_space=c.space||is_ideographic_sp||space_separator(first_codepoint(c.text));
     {
-      // CSS Text 3 §5.2 / UAX #14: exact CJK ideographs, kana, and precomposed
-      // Hangul syllables (U+AC00..U+D7A3) allow line breaks between syllables
-      // under `word-break: normal` (matching WebView/Chrome). Explicit
-      // `word-break: keep-all` suppresses breaks between wide clusters in
-      // line_break_allowed(). Non-CJK 3-byte scripts (Vietnamese, Indic, Greek
-      // Extended, curly apostrophe U+2019, NNBSP U+202F) stay non-wide.
       const std::uint32_t cp=first_codepoint(c.text);
       c.wide=!c.space&&is_cjk_or_hangul_breakable(cp);
+    }
+    bool any_missing=false;
+    for(std::size_t k=i;k<j;++k)if(glyphs[k].missing){any_missing=true;break;}
+    if(any_missing&&fallback&&*fallback&&!c.space){
+      const std::uint32_t cp=first_codepoint(c.text);
+      if(cp==0xfe0eu||cp==0xfe0fu){
+        // Drop standalone variation selectors cleanly with zero advance.
+        i=j;continue;
+      }
+      const auto fb=(*fallback)(c.text,size,bold,italic);
+      if(fb.first&&fb.second>0){
+        const auto fb_glyphs=fb.first->shape(c.text,direction);
+        bool fb_ok=!fb_glyphs.empty();
+        for(const auto& fg:fb_glyphs)if(fg.missing){fb_ok=false;break;}
+        if(fb_ok){
+          for(auto fg:fb_glyphs){
+            fg.fallback_slot=fb.second;
+            c.advance+=std::abs(direction==text::Direction::Vertical?fg.y_advance:fg.x_advance);
+            c.glyphs.push_back(fg);
+          }
+          c.advance+=c.space?word_spacing:letter_spacing;
+          clusters.push_back(std::move(c));
+          i=j;
+          continue;
+        }
+      }
     }
     for(std::size_t k=i;k<j;++k){
       c.advance+=std::abs(direction==text::Direction::Vertical?glyphs[k].y_advance:glyphs[k].x_advance);
@@ -280,10 +302,33 @@ std::vector<Cluster> build_clusters_text(const std::string& text,const std::vect
   return clusters;
 }
 
-std::vector<Cluster> build_clusters(const Node& n,text::FontFace& face,text::Direction direction,double size,double letter_spacing=0,double word_spacing=0){
+std::vector<Cluster> build_clusters(const Node& n,text::FontFace& face,text::Direction direction,double size,double letter_spacing=0,double word_spacing=0,int text_transform=0,const FallbackFontLookup* fallback=nullptr,bool bold=false,bool italic=false){
   std::vector<std::size_t> source(n.text.size()+1);
   for(std::size_t i=0;i<=n.text.size();++i)source[i]=map_at(n,i);
-  return build_clusters_text(n.text,source,face,direction,size,letter_spacing,word_spacing);
+  if(text_transform==0)
+    return build_clusters_text(n.text,source,face,direction,size,letter_spacing,word_spacing,fallback,bold,italic);
+  std::string transformed=n.text;
+  bool word_start=true;
+  for(char& ch:transformed){
+    const unsigned char uc=static_cast<unsigned char>(ch);
+    if(uc<128){
+      if(text_transform==1){
+        ch=char(std::toupper(uc));
+      }else if(text_transform==2){
+        ch=char(std::tolower(uc));
+      }else if(text_transform==3){
+        if(std::isalpha(uc)){
+          if(word_start)ch=char(std::toupper(uc));
+          word_start=false;
+        }else{
+          word_start=!std::isdigit(uc);
+        }
+      }
+    }else if(text_transform==3){
+      word_start=false;
+    }
+  }
+  return build_clusters_text(transformed,source,face,direction,size,letter_spacing,word_spacing,fallback,bold,italic);
 }
 
 struct FloatRect {
@@ -318,6 +363,7 @@ struct Flow { double x{},y{}; bool paragraph_seen{}, clipped{}; double last_line
   bool in_float{};
   std::vector<FloatRect> floats;
   const FamilyFontLookup* family_lookup{};
+  const FallbackFontLookup* fallback_lookup{};
   std::string font_family;
 
   double float_left_at(double y0, double h0, double base_left) const {
@@ -694,7 +740,7 @@ void shaped_ruby(const Node& n,LayoutResult& out,double w,double h,Flow& flow,
             f.block=flow.block;f.text=c.text;f.font_size=size;f.color=color;f.bold=bold;f.italic=italic;f.href=link;f.text_decoration=ts.text_decoration;f.emphasis_style=ts.emphasis_style;f.emphasis_color=ts.emphasis_color_set?ts.emphasis_color:color;f.font_family=flow.font_family;
             double gx=pen;
             for(const auto& g:c.glyphs){
-              f.glyphs.push_back({g.id,gx+g.x_offset,baseline-g.y_offset,g.missing});
+              f.glyphs.push_back({g.id,gx+g.x_offset,baseline-g.y_offset,g.missing,g.fallback_slot});
               gx+=g.x_advance;
             }
             out.fragments.push_back(std::move(f));
@@ -1159,9 +1205,11 @@ void shaped_visit(const Node& n,LayoutResult& out,double w,double h,Flow& flow,
           flow.line_has_content=false;flow.last_line=0;
         }
       }
+      if(horizontal&&(wants_box||(st.background_color&0xffu)!=0||(st.background_gradient_color&0xffu)!=0)){
+        box_top_y=flow.y-p_block-b_block;
+      }
       if(horizontal&&((st.background_color&0xffu)!=0||(st.background_gradient_color&0xffu)!=0)){
         has_block_bg=true;
-        box_top_y=flow.y-p_block-b_block;
         const double bw=std::max(0.0,box_right_x-box_left_x);
         if((st.background_color&0xffu)!=0){
           bg_box_idx=out.boxes.size();
@@ -1465,7 +1513,7 @@ void shaped_visit(const Node& n,LayoutResult& out,double w,double h,Flow& flow,
     // everywhere else HTML whitespace collapses.
     const bool preserve=ts.white_space==1||ts.white_space==2||ts.white_space==4;
     const std::size_t frags_before=out.fragments.size();
-    auto clusters=build_clusters(n,face,direction,size,ts.letter_spacing*flow.font_scale,ts.word_spacing*flow.font_scale);
+    auto clusters=build_clusters(n,face,direction,size,ts.letter_spacing*flow.font_scale,ts.word_spacing*flow.font_scale,ts.text_transform,flow.fallback_lookup,bold,italic);
     if(!preserve&&clusters.size()>=3){
       // W3C CSS Text Module Level 3 §4.1.2 (Segment Break Transformation Rules):
       // remove segment breaks (\n/\r) sitting between two non-Hangul East Asian
@@ -1616,7 +1664,7 @@ void shaped_visit(const Node& n,LayoutResult& out,double w,double h,Flow& flow,
             f.block=flow.block;f.text=c.text;f.font_size=size;f.color=color;f.bold=bold;f.italic=italic;f.href=link;f.text_decoration=ts.text_decoration;f.emphasis_style=ts.emphasis_style;f.emphasis_color=ts.emphasis_color_set?ts.emphasis_color:color;f.font_family=flow.font_family;
             double gx=fx;
             for(const auto& g:c.glyphs){
-              f.glyphs.push_back({g.id,gx+g.x_offset,baseline-g.y_offset,g.missing});
+              f.glyphs.push_back({g.id,gx+g.x_offset,baseline-g.y_offset,g.missing,g.fallback_slot});
               gx+=std::abs(g.x_advance);
             }
             out.fragments.push_back(std::move(f));
@@ -1807,7 +1855,7 @@ void shaped_visit(const Node& n,LayoutResult& out,double w,double h,Flow& flow,
             f.block=flow.block;f.text=c.text;f.font_size=size;f.color=color;f.bold=bold;f.italic=italic;f.href=link;f.text_decoration=ts.text_decoration;f.emphasis_style=ts.emphasis_style;f.emphasis_color=ts.emphasis_color_set?ts.emphasis_color:color;f.font_family=flow.font_family;
             double gx=pen;
             for(const auto& g:c.glyphs){
-              f.glyphs.push_back({g.id,gx+g.x_offset,baseline-g.y_offset,g.missing});
+              f.glyphs.push_back({g.id,gx+g.x_offset,baseline-g.y_offset,g.missing,g.fallback_slot});
               gx+=std::abs(g.x_advance);
             }
             out.fragments.push_back(std::move(f));
@@ -2000,7 +2048,7 @@ void shaped_visit(const Node& n,LayoutResult& out,double w,double h,Flow& flow,
             f.block=flow.block;f.text=c.text;f.font_size=size;f.color=color;f.bold=bold;f.italic=italic;f.href=link;f.text_decoration=ts.text_decoration;f.emphasis_style=ts.emphasis_style;f.emphasis_color=ts.emphasis_color_set?ts.emphasis_color:color;f.font_family=flow.font_family;
             double gy=pen;
             for(const auto& g:c.glyphs){
-              f.glyphs.push_back({g.id,x+size*0.5+g.x_offset,gy-g.y_offset,g.missing});
+              f.glyphs.push_back({g.id,x+size*0.5+g.x_offset,gy-g.y_offset,g.missing,g.fallback_slot});
               gy+=std::abs(g.y_advance);
             }
             out.fragments.push_back(std::move(f));
@@ -2067,7 +2115,7 @@ void shaped_visit(const Node& n,LayoutResult& out,double w,double h,Flow& flow,
     }
     if(box_style.padding_right>0&&flow.line_has_content)flow.x+=box_style.padding_right*sc;
   }
-  if(wants_box){
+  if(wants_box&&(!is_block||!box_horizontal)){
     const double height=content_line>0?content_line:size*1.2;
     const double bl=box_style.border_left*flow.font_scale;
     const double br=box_style.border_right*flow.font_scale;
@@ -2092,7 +2140,7 @@ void shaped_visit(const Node& n,LayoutResult& out,double w,double h,Flow& flow,
   if(is_block){
     const bool rl=mode==WritingMode::vertical_rl;
     const double sc=flow.font_scale;
-    if(has_block_bg&&box_horizontal){
+    if((has_block_bg||wants_box)&&box_horizontal){
       const double pb=box_style.padding_bottom*sc,bb=box_style.border_bottom*sc;
       double content_bot=flow.y+(flow.line_has_content?(flow.last_line>0?flow.last_line:(content_line>0?content_line:size*1.2)):0.0);
       for(std::size_t fi=span_frag_begin;fi<out.fragments.size();++fi)
@@ -2110,6 +2158,16 @@ void shaped_visit(const Node& n,LayoutResult& out,double w,double h,Flow& flow,
         out.boxes[grad_box_idx].rect.y=box_top_y+total_h-gh;
         out.boxes[grad_box_idx].rect.height=gh;
         out.boxes[grad_box_idx].block=target_block;
+      }
+      if(wants_box){
+        const double bl=box_style.border_left*sc;
+        const double br=box_style.border_right*sc;
+        const double bt=box_style.border_top*sc;
+        const double bw=std::max(0.0,box_right_x-box_left_x);
+        if(bl>0)out.boxes.push_back({{box_left_x,box_top_y,bl,total_h},target_block,box_style.border_left_color});
+        if(br>0)out.boxes.push_back({{box_right_x-br,box_top_y,br,total_h},target_block,box_style.border_right_color});
+        if(bt>0)out.boxes.push_back({{box_left_x,box_top_y,bw,bt},target_block,box_style.border_top_color});
+        if(bb>0)out.boxes.push_back({{box_left_x,box_top_y+total_h-bb,bw,bb},target_block,box_style.border_bottom_color});
       }
     }
     const double end_inset=(box_horizontal?box_style.padding_bottom+box_style.border_bottom
@@ -2400,7 +2458,8 @@ LayoutResult layout_shaped_document(const Node& root,double width,double height,
                                     double page_width,double page_height,
                                     double font_scale,std::uint32_t text_color,bool snap_pages,
                                     const FamilyFontLookup& font_for_family,
-                                    double css_px_scale){
+                                    double css_px_scale,
+                                    const FallbackFontLookup& fallback_font){
   clear_style_cache();
   LayoutResult r;if(width<=0||height<=0)throw std::invalid_argument("viewport dimensions must be positive");
   Flow flow{};flow.page_w=page_width>0?page_width:width;flow.page_h=page_height>0?page_height:height;
@@ -2408,6 +2467,7 @@ LayoutResult layout_shaped_document(const Node& root,double width,double height,
   flow.css_px_scale=css_px_scale>0?css_px_scale:flow.font_scale;
   flow.text_color=text_color;flow.snap_pages=snap_pages;
   flow.family_lookup=font_for_family?&font_for_family:nullptr;
+  flow.fallback_lookup=fallback_font?&fallback_font:nullptr;
   {
     // One post-order pass marking every node whose subtree contains <ruby>.
     std::unordered_set<const Node*> ruby_nodes;

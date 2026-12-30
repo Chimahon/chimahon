@@ -83,6 +83,7 @@ struct GlyphPlacement {
   std::uint32_t glyph_id{};
   double pen_x{}, baseline_y{};
   bool missing{};
+  std::uint16_t fallback_slot{}; // 0 = primary face, 1..N = fallback face index
 };
 struct Fragment {
   Rect bounds;
