@@ -113,7 +113,7 @@ jobs:
             (cd desktop/build && tar -czf "../../dist-upload/chimahon-desktop-linux-x64.tar.gz" chimahon-desktop)
           fi
 
-          # Modular hot-update payloads (app, deps-<platform>, native-<platform>)
+          # Modular hot-update payloads (app, deps-<platform>, native-<platform>, res)
           app_jar="desktop/build/chimahon-desktop/app/app.jar"
           app_hash=$(sha256sum "$app_jar" | awk '{print $1}')
           app_short="${app_hash:0:12}"
@@ -129,12 +129,18 @@ jobs:
           native_short="${native_hash:0:12}"
           mv dist-upload/native.zip "dist-upload/native-${{ matrix.platform }}-${native_short}.zip"
 
+          "$JAVA_HOME/bin/jar" -cMf dist-upload/res.zip -C desktop/build/chimahon-desktop/res .
+          res_hash=$(sha256sum dist-upload/res.zip | awk '{print $1}')
+          res_short="${res_hash:0:12}"
+          mv dist-upload/res.zip "dist-upload/res-${res_short}.zip"
+
           cat > "dist-upload/meta-${{ matrix.platform }}.json" <<EOF
           {
             "platform": "${{ matrix.platform }}",
             "app": { "file": "app-${app_short}.jar", "hash": "${app_hash}", "size": $(wc -c < "dist-upload/app-${app_short}.jar"), "kind": "jar" },
             "deps": { "file": "deps-${deps_short}.zip", "hash": "${deps_hash}", "size": $(wc -c < "dist-upload/deps-${deps_short}.zip"), "kind": "zip" },
-            "native": { "file": "native-${{ matrix.platform }}-${native_short}.zip", "hash": "${native_hash}", "size": $(wc -c < "dist-upload/native-${{ matrix.platform }}-${native_short}.zip"), "kind": "zip" }
+            "native": { "file": "native-${{ matrix.platform }}-${native_short}.zip", "hash": "${native_hash}", "size": $(wc -c < "dist-upload/native-${{ matrix.platform }}-${native_short}.zip"), "kind": "zip" },
+            "res": { "file": "res-${res_short}.zip", "hash": "${res_hash}", "size": $(wc -c < "dist-upload/res-${res_short}.zip"), "kind": "zip" }
           }
           EOF
 
@@ -211,6 +217,7 @@ jobs:
           add_mod("deps-linux-x64", "all-artifacts/desktop-linux-x64", lin_meta["deps"])
           add_mod("native-windows-x64", "all-artifacts/desktop-windows-x64", win_meta["native"])
           add_mod("native-linux-x64", "all-artifacts/desktop-linux-x64", lin_meta["native"])
+          add_mod("res", "all-artifacts/desktop-windows-x64", win_meta["res"])
 
           manifest = {"version": version, "tag": tag, "modules": modules}
           with open("channel-upload/desktop-manifest.json", "w") as f:

@@ -89,12 +89,19 @@ object DesktopHotUpdater {
         }
     }
 
-    fun writePendingEnv(installDir: File, appRelDir: String?, libRelDir: String?, nativeRelDir: String?) {
+    fun writePendingEnv(
+        installDir: File,
+        appRelDir: String?,
+        libRelDir: String?,
+        nativeRelDir: String?,
+        resRelDir: String? = null,
+    ) {
         val updatesDir = File(installDir, "updates").apply { mkdirs() }
         val lines = buildList {
             if (!appRelDir.isNullOrBlank()) add("APP_DIR=$appRelDir")
             if (!libRelDir.isNullOrBlank()) add("LIB_DIR=$libRelDir")
             if (!nativeRelDir.isNullOrBlank()) add("NATIVE_DIR=$nativeRelDir")
+            if (!resRelDir.isNullOrBlank()) add("RES_DIR=$resRelDir")
         }
         val tmp = File(updatesDir, "pending.env.tmp")
         val target = File(updatesDir, "pending.env")

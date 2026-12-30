@@ -83,7 +83,7 @@ class AppUpdateDownloadJob(private val context: Context, workerParams: WorkerPar
 
                 val depsKey = DesktopHotUpdater.platformKey("deps")
                 val nativeKey = DesktopHotUpdater.platformKey("native")
-                val desiredKeys = listOf("app", depsKey, nativeKey).filter { it in manifest.modules }
+                val desiredKeys = listOf("app", depsKey, nativeKey, "res").filter { it in manifest.modules }
                 val toDownload = desiredKeys.filter { key ->
                     val mod = manifest.modules[key] ?: return@filter false
                     val existingHash = installed.hashes[key]
@@ -171,6 +171,7 @@ class AppUpdateDownloadJob(private val context: Context, workerParams: WorkerPar
                     appRelDir = newDirs["app"],
                     libRelDir = newDirs[depsKey],
                     nativeRelDir = newDirs[nativeKey],
+                    resRelDir = newDirs["res"],
                 )
                 notifier.cancel()
                 withUIContext {

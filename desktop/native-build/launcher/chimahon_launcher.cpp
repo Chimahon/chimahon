@@ -14,6 +14,7 @@ struct LaunchPaths {
     fs::path app_dir;
     fs::path lib_dir;
     fs::path native_dir;
+    fs::path res_dir;
 };
 
 static std::string trim_cr(std::string s) {
@@ -42,7 +43,7 @@ static LaunchPaths resolve_launch_paths(const fs::path& base_dir) {
         }
     }
 
-    LaunchPaths lp{base_dir / "app", base_dir / "lib", base_dir / "native"};
+    LaunchPaths lp{base_dir / "app", base_dir / "lib", base_dir / "native", base_dir / "res"};
     if (fs::is_regular_file(current, ec)) {
         std::ifstream f(current);
         std::string line;
@@ -56,6 +57,7 @@ static LaunchPaths resolve_launch_paths(const fs::path& base_dir) {
             if (k == "APP_DIR") lp.app_dir = base_dir / v;
             else if (k == "LIB_DIR") lp.lib_dir = base_dir / v;
             else if (k == "NATIVE_DIR") lp.native_dir = base_dir / v;
+            else if (k == "RES_DIR") lp.res_dir = base_dir / v;
         }
     }
     return lp;
@@ -133,7 +135,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         L"--add-opens", L"java.desktop/sun.awt=ALL-UNNAMED",
         L"--add-opens", L"java.desktop/sun.awt.windows=ALL-UNNAMED",
         L"-Dchimahon.installDir=" + base_dir.wstring(),
-        L"-Dchimahon.resDir=" + (base_dir / "res").wstring(),
+        L"-Dchimahon.resDir=" + lp.res_dir.wstring(),
         L"-Djava.library.path=" + nat_path,
         L"-cp", cp,
         L"desktop.MainKt",
@@ -232,7 +234,7 @@ int main(int argc, char** argv) {
         "--add-opens", "java.desktop/sun.awt=ALL-UNNAMED",
         "--add-opens", "java.desktop/sun.awt.X11=ALL-UNNAMED",
         "-Dchimahon.installDir=" + base_dir.string(),
-        "-Dchimahon.resDir=" + (base_dir / "res").string(),
+        "-Dchimahon.resDir=" + lp.res_dir.string(),
         "-Djava.library.path=" + nat_path,
         "-cp", cp,
         "desktop.MainKt",
