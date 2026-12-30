@@ -318,10 +318,11 @@ fun ReaderScreen(
     var wallpaperFailed by remember(wallpaper) { mutableStateOf(false) }
     val hasWallpaper = wallpaper.isNotBlank() && !wallpaperFailed
     val wallpaperAlpha = ((wallpaperOpacityPreview ?: opacity.toFloat()) / 100f).coerceIn(0f, 1f)
+    val showWallpaper = hasWallpaper && wallpaperAlpha > 0f
     // Drop the transient drag preview once the persisted opacity catches up.
-    LaunchedEffect(opacity, wallpaperOpacityPreview) {
+    LaunchedEffect(opacity, wallpaperOpacityPreview, isSliderPreviewing) {
         val preview = wallpaperOpacityPreview
-        if (preview != null && preview.roundToInt().coerceIn(0, 100) == opacity) {
+        if (!isSliderPreviewing && preview != null && preview.roundToInt().coerceIn(0, 100) == opacity) {
             wallpaperOpacityPreview = null
         }
     }
@@ -329,7 +330,7 @@ fun ReaderScreen(
         if (wallpaper.isBlank()) wallpaperOpacityPreview = null
     }
     // Paint the background once, below both paged and scrolling native surfaces.
-    val pageBackground = if (hasWallpaper || bgColor.alpha < 1f) 0 else currentSettings.backgroundColor
+    val pageBackground = if (showWallpaper || bgColor.alpha < 1f) 0 else currentSettings.backgroundColor
 
     ReaderThemedArea(currentSettings) {
         // System bar icons sit over the HUD app bars when visible, so drive
@@ -349,7 +350,7 @@ fun ReaderScreen(
                 .onGloballyPositioned { rootPosInWindow = it.positionInWindow() }
                 .background(opaqueBgColor),
         ) {
-            if (hasWallpaper) {
+            if (showWallpaper) {
                 coil3.compose.AsyncImage(
                     model = android.net.Uri.parse(wallpaper),
                     contentDescription = null,

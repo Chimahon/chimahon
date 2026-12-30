@@ -225,7 +225,10 @@ class NovelReaderSettings(private val context: Context, private val namespace: S
                     val current = runCatching { dataStore.data.first() }
                     if (current.isSuccess) {
                         val prefs = current.getOrThrow()
-                        val persisted = decodeWallpaperList(prefs[keys.WALLPAPERS]).contains(result.fileName)
+                        val persisted = resolveSavedWallpaperList(
+                            prefs[keys.WALLPAPERS],
+                            prefs[keys.WALLPAPER],
+                        ).contains(result.fileName)
                         if (persisted) {
                             stored = true
                         } else {
@@ -249,8 +252,23 @@ class NovelReaderSettings(private val context: Context, private val namespace: S
         var failed = 0
         val importedNames = mutableListOf<String>()
 
+        val remainingSlots: Int? = try {
+            val prefs = dataStore.data.first()
+            val savedCount = resolveSavedWallpaperList(prefs[keys.WALLPAPERS], prefs[keys.WALLPAPER]).size
+            (MAX_SAVED_WALLPAPERS - savedCount).coerceAtLeast(0)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Fall back safely and let the atomic edit enforce the limit.
+            null
+        }
+
         try {
             for (uri in uris) {
+                if (remainingSlots != null && importedNames.size >= remainingSlots) {
+                    limitReached++
+                    continue
+                }
                 val result = try {
                     ReaderWallpaperStore.import(context, namespace, uri)
                 } catch (e: CancellationException) {
@@ -336,16 +354,20 @@ class NovelReaderSettings(private val context: Context, private val namespace: S
                         prefs[keys.WALLPAPERS],
                         prefs[keys.WALLPAPER],
                     ).toHashSet()
-                    val committed = acceptedNames.isNotEmpty() &&
-                        acceptedNames.all { it in saved }
-                    if (committed) {
-                        importedCount = acceptedNames.size
-                        limitReached += rejectedCount
-                        val persistedNames = acceptedNames.toHashSet()
-                        importedNames.forEach { fileName ->
-                            if (fileName !in persistedNames) {
-                                ReaderWallpaperStore.delete(context, fileName)
-                            }
+                    val persistedNames = importedNames.filter { it in saved }.toHashSet()
+                    if (persistedNames.isNotEmpty()) {
+                        importedCount = persistedNames.size
+                        val unpersistedNames = importedNames.filter { it !in persistedNames }
+                        val acceptedSet = acceptedNames.toHashSet()
+                        val rejectedUnpersisted = if (acceptedNames.isNotEmpty()) {
+                            unpersistedNames.count { it !in acceptedSet }.coerceAtMost(rejectedCount)
+                        } else {
+                            0
+                        }
+                        limitReached += rejectedUnpersisted
+                        failed += unpersistedNames.size - rejectedUnpersisted
+                        unpersistedNames.forEach { fileName ->
+                            ReaderWallpaperStore.delete(context, fileName)
                         }
                     } else if (acceptedNames.isEmpty() && rejectedCount == importedNames.size) {
                         // Every new copy hit the saved-wallpaper limit.

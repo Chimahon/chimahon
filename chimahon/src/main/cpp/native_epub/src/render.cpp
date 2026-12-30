@@ -56,6 +56,10 @@ void Canvas::clear(std::uint32_t bg) {
 }
 
 namespace {
+inline unsigned div255(unsigned x) {
+  return ((x + 128u) * 0x8081u) >> 23;
+}
+
 // Source-over blend of a straight-alpha foreground onto a premultiplied RGBA
 // destination, keeping the destination premultiplied.
 inline void blend_pixel(std::uint8_t* dst, unsigned r, unsigned g, unsigned b, unsigned a) {
@@ -68,10 +72,10 @@ inline void blend_pixel(std::uint8_t* dst, unsigned r, unsigned g, unsigned b, u
     return;
   }
   const unsigned inv = 255u - a;
-  dst[0] = std::uint8_t((r * a + dst[0] * inv + 127u) / 255u);
-  dst[1] = std::uint8_t((g * a + dst[1] * inv + 127u) / 255u);
-  dst[2] = std::uint8_t((b * a + dst[2] * inv + 127u) / 255u);
-  dst[3] = std::uint8_t(a + (dst[3] * inv + 127u) / 255u);
+  dst[0] = std::uint8_t(div255(r * a + dst[0] * inv));
+  dst[1] = std::uint8_t(div255(g * a + dst[1] * inv));
+  dst[2] = std::uint8_t(div255(b * a + dst[2] * inv));
+  dst[3] = std::uint8_t(a + div255(dst[3] * inv));
 }
 
 void paint_box(std::vector<std::uint8_t>& rgba, unsigned width, unsigned height,
@@ -244,7 +248,7 @@ void blend_mask(std::vector<std::uint8_t>& rgba,unsigned width,unsigned height,
     const std::uint8_t* src=b.pixels.data()+std::size_t(gy)*b.width+std::size_t(gx0);
     std::uint8_t* dst=rgba.data()+std::size_t(iy+gy)*dst_stride+std::size_t(ix+gx0)*4;
     for(int gx=gx0;gx<gx1;++gx,++src,dst+=4){
-      const unsigned alpha=(*src*(color & 255u)+127u)/255u;
+      const unsigned alpha=div255(*src*(color & 255u));
       if(!alpha)continue;
       blend_pixel(dst,fg0,fg1,fg2,alpha);
     }
