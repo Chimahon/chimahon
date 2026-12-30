@@ -766,6 +766,39 @@ val generateDesktopStubs by tasks.registering(chimahon.build.GenDesktopStubsTask
         exclude("desktop/**", "ref/**", "tools/**", "**/build/**", "**/.gradle/**", "**/.git/**")
     })
     outputDir.set(layout.buildDirectory.dir("generated/desktop-stubs"))
+
+    fun gitOut(vararg args: String): String = runCatching {
+        val p = ProcessBuilder(listOf("git") + args)
+            .directory(mihonRoot)
+            .redirectErrorStream(true)
+            .start()
+        val text = p.inputStream.bufferedReader().readText().trim()
+        if (p.waitFor() == 0) text else ""
+    }.getOrDefault("")
+
+    val rawVer = providers.gradleProperty("chimahon.versionName").orNull?.trim()?.takeIf { it.isNotEmpty() }
+        ?: gitOut("describe", "--tags", "--match", "v*", "--abbrev=0").removePrefix("v").ifEmpty { "2.6.1" }
+    val cleanVer = rawVer.removePrefix("desktop-").removePrefix("v")
+    val sha = gitOut("rev-parse", "--short", "HEAD")
+    val count = gitOut("rev-list", "--count", "HEAD")
+    val isoTime = gitOut("show", "-s", "--format=%cI", "HEAD").let { raw ->
+        runCatching {
+            java.time.OffsetDateTime.parse(raw)
+                .withOffsetSameInstant(java.time.ZoneOffset.UTC)
+                .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss'Z'"))
+        }.getOrElse {
+            java.time.Instant.now().atOffset(java.time.ZoneOffset.UTC)
+                .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss'Z'"))
+        }
+    }
+
+    appVersionName.set(cleanVer)
+    appVersionCode.set(count.toIntOrNull() ?: 1)
+    appBuildTime.set(isoTime)
+    appBuildType.set("release")
+    appCommitSha.set(sha)
+    appCommitCount.set(count)
+    appUpdaterEnabled.set(true)
 }
 tasks.named("compileKotlinJvm") {
     dependsOn(generateDesktopStubs)

@@ -34,7 +34,8 @@ jobs:
           else
             tag="${GITHUB_REF#refs/tags/}"
           fi
-          version="${tag#v}"
+          version="${tag#desktop-}"
+          version="${version#v}"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
@@ -95,7 +96,7 @@ jobs:
         env:
           GRADLE_OPTS: '-Xmx3g -Dorg.gradle.daemon=false'
         run: |
-          ./gradlew -Pchimahon.desktop=true -Dchimahon.r8.xmx=3g :desktop:app:packageRelease --no-daemon --stacktrace
+          ./gradlew -Pchimahon.desktop=true "-Pchimahon.versionName=${{ needs.resolve_tag.outputs.version }}" -Dchimahon.r8.xmx=3g :desktop:app:packageRelease --no-daemon --stacktrace
 
       - name: Verify bundled JRE TLS cacerts on Linux
         if: runner.os == 'Linux'
