@@ -55,14 +55,34 @@ class MorphotacticsTest {
     fun `junctions allow a space and auxiliary particles, nothing else`() {
         assertTrue(has("잊어만 가다", "잊다 + -아/어/여만 가다"), Fixtures.dump(analyze("잊어만 가다")))
         assertTrue(has("먹지는 않았다", "먹다 + -지는 않다 + -았/었/였- + -(ㄴ/는)다"), Fixtures.dump(analyze("먹지는 않았다")))
-        // After -지 the object particle may stand there too; after other connectives no case particle may.
+        // After -지 the subject and object particles may stand there too; after other connectives no case particle may.
         assertTrue(has("먹지를 않았다", "먹다 + -지를 않다 + -았/었/였- + -(ㄴ/는)다"), Fixtures.dump(analyze("먹지를 않았다")))
-        assertFalse(analyze("먹지가 않았다").any { it.lemma == "먹다" && it.end == "먹지가 않았다".length })
+        assertTrue(has("먹지가 않았다", "먹다 + -지가 않다 + -았/었/였- + -(ㄴ/는)다"), Fixtures.dump(analyze("먹지가 않았다")))
+        assertTrue(whole("먹지에 않았다", "먹다").isEmpty())
         assertFalse(analyze("잊어를 가다").any { it.lemma == "잊다" && it.end == "잊어를 가다".length })
         // No junction joins a noun to the next word.
         assertTrue(analyze("사과 먹고").none { it.end == "사과 먹고".length }, Fixtures.dump(analyze("사과 먹고")))
         // A word followed by an unrelated one is matched only up to the space.
         assertEquals("먹고".length, analyze("먹고 가다").filter { it.lemma == "먹다" }.maxOf { it.end })
+    }
+
+    @Test
+    fun `a construction's own word is not cut out of a longer one`() {
+        fun longest(q: String, lemma: String) = q.take(analyze(q).filter { it.lemma == lemma }.maxOf { it.end })
+        for ((q, matched) in listOf(
+            "먹는 한약" to "먹는", // not -는 한
+            "먹은 이상한" to "먹은", // not -(으)ㄴ 이상
+            "크게 한숨을" to "크게", // not -게 하다 + -(으)ㄴ
+            "먹고 말했다" to "먹고", // not -고 말다 + -(으)ㄹ
+            "먹은 훈남" to "먹은", // not -(으)ㄴ 후 + ㄴ
+        )) {
+            assertEquals(matched, longest(q, q.take(1) + "다"), q)
+        }
+        // An ending of the auxiliary's own may be followed by an unspaced word, and particles by anything.
+        assertEquals("먹고 싶은", longest("먹고 싶은것", "먹다"))
+        assertEquals("먹는 한", longest("먹는 한", "먹다"))
+        assertEquals("먹은 후에도", longest("먹은 후에도", "먹다"))
+        assertEquals("먹는한", longest("먹는한약", "먹다"), "written without a space there is no boundary to respect")
     }
 
     @Test

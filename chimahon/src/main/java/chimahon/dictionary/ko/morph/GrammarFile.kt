@@ -107,6 +107,12 @@ internal data class GrammarLine(
     /** Morphemes allowed immediately before: pre-final keys, `stem`, or lemmas; null = any. */
     val after: Set<String>?,
     val not: Set<String>,
+    /** `[colloquial after …]`: also allowed after these, whatever [after] and [not] say, as colloquial. */
+    val spokenAfter: Set<String>,
+    /** `[like -었-]`: conditions that name that pre-final cover this one too. */
+    val like: String?,
+    /** `[also after -지]`: inside a construction these connectives take this particle too, not only 보조사. */
+    val alsoAfter: Set<String>,
     /** C / V: the host must end in a consonant / vowel. */
     val shape: Char?,
     val register: Register?,
@@ -119,6 +125,8 @@ internal data class GrammarLine(
     val haContracts: Boolean,
     /** `[ends in a noun]`: the shortest spelling ends in a noun that particles and the copula may follow (갈 때야). */
     val endsInNoun: Boolean,
+    /** `[used as a noun]`: the clause takes case particles and the copula (하는지를, 좋아서였다). */
+    val asNoun: Boolean,
     /** `[short for 을/를]`: a particle that is a contraction of another (ㄹ for 를). */
     val shortFor: String?,
     val showContracted: Boolean,
@@ -234,12 +242,16 @@ internal object GrammarFile {
         private var afterGiven = false
         private var shape: Char? = null
         private var not: Set<String> = emptySet()
+        private var spokenAfter: Set<String> = emptySet()
+        private var like: String? = null
+        private var alsoAfter: Set<String> = emptySet()
         private var neunAfter: Set<String> = emptySet()
         private var register: Register? = null
         private var yo: Boolean? = null
         private var contract = false
         private var haContracts = false
         private var endsInNoun = false
+        private var asNoun = false
         private var shortFor: String? = null
         private var showContracted = false
         private var ender = false
@@ -256,8 +268,9 @@ internal object GrammarFile {
             c.kind = kind; c.level = level; c.category = category; c.hostCats = hostCats
             c.copulaOnly = copulaOnly; c.after = after; c.afterGiven = afterGiven; c.shape = shape
             c.not = not; c.neunAfter = neunAfter; c.register = register; c.yo = yo; c.contract = contract
-            c.haContracts = haContracts; c.endsInNoun = endsInNoun; c.shortFor = shortFor
+            c.haContracts = haContracts; c.endsInNoun = endsInNoun; c.asNoun = asNoun; c.shortFor = shortFor
             c.showContracted = showContracted; c.ender = ender; c.order = order; c.vowelFirst = vowelFirst
+            c.spokenAfter = spokenAfter; c.like = like; c.alsoAfter = alsoAfter
             c.minHost = minHost; c.derivTo = derivTo; c.prefer = prefer
             c.given.putAll(given)
         }
@@ -301,12 +314,25 @@ internal object GrammarFile {
                 }
                 lower == "after sentence enders" -> { slot(lower, setOf(Kind.PARTICLE)); ender = true }
                 lower == "after anything" -> { slot("after"); afterGiven = true; after = null }
+                lower.startsWith("colloquial after ") -> { slot("colloquial after"); spokenAfter = values(tag.substring(17)) }
+                lower.startsWith("like ") -> {
+                    slot("like", setOf(Kind.PREFINAL))
+                    like = values(tag.substring(5)).singleOrNull() ?: throw GrammarParseException("[$tag]: like one pre-final")
+                }
+                lower.startsWith("also after ") -> {
+                    slot("also after", setOf(Kind.PARTICLE))
+                    alsoAfter = tag.substring(11).trim().split(spaces).map {
+                        if (!it.startsWith("-") || it.length < 2) throw GrammarParseException("`$it` is not a connective such as -지")
+                        it.substring(1)
+                    }.toSet()
+                }
                 lower.startsWith("not after ") -> { slot("not after"); not = values(tag.substring(10)) }
                 lower.startsWith("는 form after ") -> { slot("는 form after"); neunAfter = values(tag.substring(13)) }
                 lower.startsWith("after ") -> { slot("after"); afterGiven = true; after = values(tag.substring(6)) }
                 lower == "takes 요" || lower == "no 요" -> { slot("요"); yo = lower == "takes 요" }
                 lower == "quotative" -> { slot(lower, setOf(Kind.CONS)); contract = true }
                 lower == "하 may contract" -> { slot(lower, PREDICATE_KINDS); haContracts = true }
+                lower == "used as a noun" -> { slot(lower, setOf(Kind.CONN, Kind.FINAL)); asNoun = true }
                 lower == "ends in a noun" -> { slot(lower, setOf(Kind.CONN)); endsInNoun = true }
                 lower.startsWith("short for ") -> { slot("short for", setOf(Kind.PARTICLE)); shortFor = tag.substring(10).trim() }
                 lower == "show contracted" -> { slot(lower, setOf(Kind.CONS)); showContracted = true }
@@ -376,8 +402,9 @@ internal object GrammarFile {
             return GrammarLine(
                 source = source, lineNumber = lineNumber, pattern = pattern, kind = kind, gloss = gloss,
                 level = level, hostCats = hostCats, copulaOnly = copulaOnly, after = after, not = not,
+                spokenAfter = spokenAfter, like = like, alsoAfter = alsoAfter,
                 shape = shape, register = register, yo = yo, neunAfter = neunAfter, contract = contract,
-                haContracts = haContracts, endsInNoun = endsInNoun, shortFor = shortFor,
+                haContracts = haContracts, endsInNoun = endsInNoun, asNoun = asNoun, shortFor = shortFor,
                 showContracted = showContracted, ender = ender, order = order ?: 0, particleCat = category,
                 vowelFirst = vowelFirst, minHostSyllables = minHost, derivTo = derivTo, derivClass = derivClass,
                 prefer = prefer, variants = variants,

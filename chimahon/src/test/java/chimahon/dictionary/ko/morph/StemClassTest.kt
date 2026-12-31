@@ -92,11 +92,24 @@ class StemClassTest {
     }
 
     @Test
-    fun `a compound takes the harmony of the predicate it ends in`() {
-        // 손쓰다 alone would follow 손 (손싸); 쓰다 takes 어, so 손쓰다 does too (손써).
-        assertEquals(false, classes.readings("손쓰다", FixtureLexicon.of("손쓰다", "쓰다")).first().yang)
-        assertEquals(true, classes.readings("손쓰다", FixtureLexicon.of("손쓰다")).first().yang)
+    fun `a compound of a one-syllable verb keeps its harmony`() {
+        // 쓰다 takes 어, so 손써 is standard; without 쓰다 in the dictionary it is found but marked.
+        fun flags(q: String, vararg words: String) =
+            Fixtures.analyzer.analyze(q, FixtureLexicon.of(*words)).first { it.end == q.length && it.root == RootType.PREDICATE }.flags
+        assertEquals(emptySet<Flag>(), flags("손써", "손쓰다", "쓰다"))
+        assertEquals(setOf(Flag.NONSTANDARD), flags("손써", "손쓰다"))
         assertEquals(classesOf("듣다"), classesOf("알아듣다", FixtureLexicon.of("알아듣다", "듣다")))
+    }
+
+    @Test
+    fun `no other headword changes how a stem conjugates`() {
+        // A dictionary may list 프다 or 느다; 아프다 and 고프다 still take 아.
+        for ((q, lemma) in listOf("아팠어요" to "아프다", "고파서" to "고프다", "고달파서" to "고달프다", "바빠" to "바쁘다")) {
+            for (words in listOf(arrayOf(lemma), arrayOf(lemma, lemma.takeLast(2)))) {
+                val p = Fixtures.analyzer.analyze(q, FixtureLexicon.of(*words)).firstOrNull { it.lemma == lemma && it.end == q.length }
+                assertEquals(emptySet<Flag>(), p?.flags, "$q with ${words.toList()}")
+            }
+        }
     }
 
     @Test

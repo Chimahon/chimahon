@@ -79,7 +79,7 @@ internal class StemClasses(private val facts: LexicalFacts) {
             in facts.copula -> listOf(StemReading(StemClass.REGULAR, copLike = true))
             in facts.defective -> listOf(StemReading(StemClass.DEFECTIVE))
             else -> listed(lemma)?.let { if (lemma in facts.alsoRegular) it + StemReading(StemClass.REGULAR, rank = it.size) else it }
-                ?: shapeReadings(head(stem, lexicon))
+                ?: withCompoundHarmony(stem, shapeReadings(stem), lexicon)
         }
         return if (isHonSi(lemma)) base.map { it.copy(honSi = true) } else base
     }
@@ -100,13 +100,13 @@ internal class StemClasses(private val facts: LexicalFacts) {
         return false
     }
 
-    /** The longest whole-syllable predicate [stem] ends in that is a word, or [stem] itself. */
-    private fun head(stem: String, lexicon: Lexicon): String {
-        for (k in 1 until stem.length) {
-            val head = stem.substring(k)
-            if (lexicon.has(head + "다")) return head
-        }
-        return stem
+    /**
+     * A stem in ㅡ follows the syllable before it (아파). A compound of a one-syllable verb keeps 어
+     * (손쓰다 → 손써), so when that verb is a word its 어 form is standard too, beside the usual one.
+     */
+    private fun withCompoundHarmony(stem: String, own: List<StemReading>, lexicon: Lexicon): List<StemReading> {
+        if (stem.length < 2 || !lexicon.has(stem.takeLast(1) + "다")) return own
+        return own.map { if (it.yang == false && it.register == Register.NONSTANDARD) it.copy(register = null) else it }
     }
 
     companion object {

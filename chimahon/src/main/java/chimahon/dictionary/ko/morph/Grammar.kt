@@ -23,21 +23,42 @@ internal class Grammar(
     /** Pre-final keys that mark tense or mood (order 2 and up): after them 는 forms do not apply. */
     val tenseKeys: Set<String> = lines.filter { it.kind == Kind.PREFINAL && it.order >= 2 }.map { it.key }.toSet()
 
+    /** `[like -었-]`: the pre-final whose conditions also cover this one (었었 → 었). */
+    val likes: Map<String, String> = lines.mapNotNull { l -> l.like?.let { l.key to it } }.toMap()
+
+    private val particleByPattern = particles.associateBy { it.pattern }
+
+    /**
+     * The particles a clause does not take as a noun (`[used as a noun]`): 보조사 and 요 follow its
+     * ending already, and a contracted 를 or 는 would hide in the ending (는지 + ㄹ → 는질).
+     */
+    val notAfterClause: Set<GrammarLine> = particles.filterTo(HashSet()) {
+        it.particleCat == ParticleCat.AUX || it.particleCat == ParticleCat.YO || it.shortFor != null
+    }
+
+    /** `[also after …]` of [particle]; a contracted form follows what its full form does (먹질 = 먹지를). */
+    fun alsoAfter(particle: GrammarLine): Set<String> =
+        (particle.shortFor?.let(particleByPattern::get) ?: particle).alsoAfter
+
     private val byPattern: Map<String, List<GrammarLine>> = lines.groupBy { it.pattern }
 
     /** The line written exactly as [pattern] (used by `form` facts); a final wins over a connective. */
     fun line(pattern: String): GrammarLine? = byPattern[pattern]?.minByOrNull { if (it.kind == Kind.FINAL) 0 else 1 }
 
     init {
-        // `[after …]`, `[not after …]` and `[는 form after …]` name pre-finals by their short form;
-        // a typo would silently never match.
+        // Conditions name pre-finals and connectives by their short form; a typo would silently
+        // never match.
         val prefinals = lines.filter { it.kind == Kind.PREFINAL }.map { it.key }.toSet()
+        val junctionHeads = lines.filter { it.kind == Kind.CONS || it.kind == Kind.CONN }
+            .flatMap { l -> l.variants.map { it.head.piece.written } }.toSet()
         for (line in lines) {
-            for (v in line.after.orEmpty() + line.not + line.neunAfter) {
+            for (v in line.after.orEmpty() + line.not + line.neunAfter + line.spokenAfter) {
                 if (v != GrammarFile.STEM && v !in prefinals && !v.endsWith("다")) {
                     throw GrammarParseException("$line: no pre-final -$v-")
                 }
             }
+            line.like?.let { if (it !in prefinals) throw GrammarParseException("$line: no pre-final -$it-") }
+            for (v in line.alsoAfter) if (v !in junctionHeads) throw GrammarParseException("$line: no connective -$v")
         }
         for (form in facts.forms) {
             for (pattern in form.patterns) {

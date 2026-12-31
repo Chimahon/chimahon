@@ -132,7 +132,8 @@ internal object KoreanMorphologyLookup : MorphologicalAnalyzer {
         form = p.form ?: p.label,
         kind = p.line?.particleCat?.label ?: p.kind?.label ?: COPULA_KIND,
         gloss = p.line?.gloss ?: COPULA_GLOSS,
-        notes = listOfNotNull(p.register?.label, UNWRITTEN_NOTE.takeIf { p.unwritten }),
+        // A form outside the standard says what it stands for: `꺼 for 거`.
+        notes = listOfNotNull(p.register?.label, p.note.takeIf { p.register != null }, UNWRITTEN_NOTE.takeIf { p.unwritten }),
         unwritten = p.unwritten,
         lookup = lookupTerm(p, lexicon),
         inner = p.inner.map { part(it, lexicon) },
@@ -149,9 +150,10 @@ internal object KoreanMorphologyLookup : MorphologicalAnalyzer {
             Kind.PARTICLE, Kind.QUOTE -> listOf({ it }, { "-$it" })
             else -> listOf({ "-$it" }, { it })
         }
-        // The allomorph the text used first: 는데 in 했는데, not ㄴ데.
+        // The allomorph the card shows first: -였- for 했, 는데 for 했는데.
         val all = spellings(core)
-        val ordered = if (p.realized in all) listOf(p.realized) + (all - p.realized) else all
+        val shown = p.form?.substringBefore(' ')?.trim('-')
+        val ordered = (listOfNotNull(shown, p.realized).filter { it in all } + all).distinct()
         for (spelling in ordered) {
             for (form in forms) {
                 val term = form(spelling)

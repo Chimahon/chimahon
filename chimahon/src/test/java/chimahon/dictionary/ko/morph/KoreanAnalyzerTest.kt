@@ -68,6 +68,44 @@ class KoreanAnalyzerTest {
     }
 
     @Test
+    fun `the card lists the other kind of an ending as an alternative`() {
+        for (query in listOf("먹게", "가자")) {
+            val group = KoreanAnalyzer.group(analyze(query)).first { it.best.end == query.length }
+            val kinds = (listOf(group.best) + group.alternatives).filter { it.parts.size == 1 }.map { it.parts.single().kind }
+            assertEquals(setOf(Kind.CONN, Kind.FINAL), kinds.toSet(), query)
+        }
+    }
+
+    @Test
+    fun `without parts of speech a word shaped like a predicate is read as one first`() {
+        fun best(query: String) = analyzer.analyze(query, FixtureLexicon.of("있다", "좋다", "아프다", "바다")).first { it.end == query.length }
+        for ((query, lemma) in listOf("있다는" to "있다", "좋다는" to "좋다", "아프다는" to "아프다")) {
+            assertEquals("$lemma + -(ㄴ/는)다고 하다 + -는", best(query).summary)
+        }
+        assertEquals("바다 + 은/는", best("바다는").summary)
+    }
+
+    @Test
+    fun `a part links the spelling its card shows`() {
+        val endings = arrayOf("-았-", "-었-", "-였-", "-다", "-ㄴ다", "-는다", "-아서", "-어서", "-여서").map { it to emptySet<Pos>() }.toTypedArray()
+        val lexicon = Fixtures.lexiconA.with(*endings)
+        fun links(query: String) = KoreanMorphologyLookup.breakdown(analyze(query, lexicon).first(), emptyList(), lexicon).parts.map { it.lookup }
+        assertEquals(listOf("-였-", "-다"), links("했다"))
+        assertEquals(listOf("-었-", "-다"), links("먹었다"))
+        assertEquals(listOf("-ㄴ다"), links("간다"))
+        assertEquals(listOf("-여서"), links("해서"))
+    }
+
+    @Test
+    fun `the card says what a respelling stands for`() {
+        fun notes(query: String) = KoreanMorphologyLookup.breakdown(analyze(query).first(), emptyList(), Fixtures.lexiconA).parts.flatMap { it.notes }
+        assertTrue(notes("할꺼야").any { "꺼 for 거" in it }, notes("할꺼야").toString())
+        assertTrue(notes("가려구").any { "구 for 고" in it }, notes("가려구").toString())
+        // A standard contraction needs no remark.
+        assertEquals(emptyList<String>(), notes("했다"))
+    }
+
+    @Test
     fun `a contracted particle never stands for an ending spelled the same`() {
         assertTrue(analyze("가면").none { it.parts.any { p -> p.line?.shortFor != null } }, Fixtures.dump(analyze("가면")))
         // It stays where nothing else reads the word: 먹곤 is 먹고 + ㄴ.

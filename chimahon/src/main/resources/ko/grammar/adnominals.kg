@@ -2,8 +2,8 @@
 # (명사형 어미) turn it into a noun that takes particles. README.md explains the patterns and the tags.
 
 [adnominal]
--는        (that) is …ing; (that) …s  [verbs]  [있다/없다]  [not after -었- -더-]
--(으)ㄴ    (verbs) that …ed; (adjectives) that is …  [not after -더-]
+-는        (that) is …ing; (that) …s  [verbs]  [있다/없다]  [not after -더-]  [colloquial after -었-]
+-(으)ㄴ    (verbs) that …ed; (adjectives) that is …  [not after -었- -겠- -더-]
 -(으)ㄹ    (that) will …; to …
 -던        (that) used to / was …ing
 

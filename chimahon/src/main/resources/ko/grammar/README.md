@@ -17,6 +17,27 @@ add readings for words it produces.
 3. Run `./gradlew :chimahon:testDebugUnitTest --tests "chimahon.dictionary.ko.*"`.
    `GrammarFileTest` checks the entry parses; `RoundTripTest` runs it on every stem class.
 
+## Loosening or tightening an ending
+
+What an ending may follow is written on its own line and nowhere else, so changing it is a one-line
+edit with no code:
+
+```
+-(으)러      in order to (go / come)  [verbs]  [not after -었- -겠- -더-]
+-아/어/여서  so; and then  [colloquial after -었- -겠-]
+```
+
+- To allow a combination people have started to use, delete it from `[not after …]` (or delete the
+  tag). To allow it but label it colloquial, name it in `[colloquial after …]` instead.
+- To forbid one, add `[not after …]`.
+- Prefer `[not after …]` to `[after …]`: the first rules out only what it names, the second rules out
+  everything else, including archaic and dialect forms nobody thought of.
+- When unsure, leave it out. A combination nobody writes does no harm by being accepted; a wrong
+  restriction loses real text.
+
+The rejected examples are in `chimahon/src/test/resources/ko/rejects.tsv`; remove the matching row
+when you lift a restriction.
+
 ## Files
 
 | File | Contents |
@@ -97,7 +118,8 @@ A space in a pattern is a junction. The writer may leave the space out (`먹을�
 particles in it. Which particles depends on what is to the left:
 
 - after a connective (`-아/어/여`, `-고`, `-지`, `-게`): 보조사 only — 잊어만 가다, 먹지는 않다 —
-  and after `-지` also 을/를 (먹지를 않다);
+  and any particle whose `[also after …]` names the connective (이/가 and 을/를 after `-지`: 먹지를
+  않다, 먹지가 않다);
 - after a noun or nominalizer (`수`, `적`, `-기`): any particle — 갈 수도 있다, 먹은 적이 없다;
 - after an adnominal (`-(으)ㄴ`, `-(으)ㄹ`): none.
 
@@ -106,7 +128,11 @@ words (`-는 척~하다`): the breakdown shows 척하다, and 척 하다 and 척
 right after the ending (`-아/어/여~지다`, `-아/어/여~하다`) takes a space (예뻐 지다) but no particle.
 
 A connective tagged `[ends in a noun]` (`-(으)ㄹ 때`, `-(으)ㄴ 후{에|}`) may also go on as that
-noun: with particles (갈 때도), with the copula (갈 때다, 갈때임), spaced or not (먹은후에).
+noun: with particles (갈 때도), with the copula (갈 때다, 갈때임), spaced or not (먹은후에). An
+ending tagged `[used as a noun]` lets the whole clause go on that way: 하는지에, 가느냐가, 좋아서다.
+
+After a space, a construction's own word must be a whole word: 먹는 한약 is not `-는 한`, and 크게
+한숨 is not `-게 하다`. What follows an ending of its own is free (먹고 싶은것).
 
 ### Tags
 
@@ -119,15 +145,19 @@ noun: with particles (갈 때도), with the copula (갈 때다, 갈때임), spac
 | `[after anything]` | lifts that default |
 | `[after a consonant]` / `[after a vowel]` | the host must end in a consonant / a vowel |
 | `[not after …]` | never directly after these |
+| `[colloquial after …]` | allowed after these too, whatever the other conditions say, and labelled colloquial (먹었어서) |
+| `[like -었-]` | pre-final: every condition that names -었- covers this one as well (-었었-) |
 | `[는 form after …]` | use the 는 / 느 form after these pre-finals too (`먹었는데`) |
 | `[colloquial]` `[North Korean]` `[archaic]` `[nonstandard]` | register: accepted, labelled, ranked lower (see below) |
 | `[takes 요]` / `[no 요]` | allow / forbid 요 after it (default: 해체 finals and connectives take 요) |
 | `[quotative]` | construction: 고 may drop and 하 may fuse (간다고 해도 → 간대도) |
 | `[하 may contract]` | after a 하다 word, 하 may contract before it: 생각지 않다, 흔치 않다, 간편케 (only these endings, so 정치 stays a noun) |
 | `[ends in a noun]` | connective: its last word is a noun the word may go on as (see Junctions) |
+| `[used as a noun]` | connective or final: the clause may take case particles and the copula (하는지를, 좋아서였다) |
 | `[show contracted]` | construction: show the contracted form as one part instead of the full construction |
 | `[order N]` | pre-final order |
 | `[case]` `[possessive]` `[adverbial]` `[conjunctive]` `[보조사]` `[요]` `[vocative]` | particle category |
+| `[also after …]` | particle: may stand after these connectives inside a construction (먹지가 않다) |
 | `[after sentence enders]` | particle: may also follow a sentence ender other than a 해 / 해요 form (했다만, 합니다만) |
 | `[vowel form first]` | particle pair written vowel form first (와/과) |
 | `[nouns of N+ syllables]` | particle: the host noun needs at least N syllables |
@@ -190,7 +220,8 @@ In the `[conjugates like …]` lists, `*X` is X and every word that ends in it (
 
 Parses are kept only if they reproduce the input. They are then ordered by: longer match; exact
 headword; fewest penalties (cross-category 1; vocative 1; colloquial / North Korean 2; derived 2; a
-derivation whose preferred form is missing 2; archaic 3; nonstandard 4); fewer morphemes, so a
+derivation whose preferred form is missing 2; archaic 3; nonstandard 4); for a word with no part of
+speech, a predicate before a noun when it is shaped like one (있다, 아프다, 착하다; not 바다); fewer morphemes, so a
 compound comes before its parts (높아지다 before 높다 + -아/어/여지다); confirmed part of speech;
 more of the lemma written, then less of the stem rewritten by its own sound change (들다 before 듣다
 in 들어); the stem shape's usual class before a rarer one; fewer 하게체 and 하오체 endings (먹게 is
@@ -199,8 +230,13 @@ breakdown and the kinds of its parts, so the order never depends on the search.
 
 The installed dictionaries are asked only whether a word exists and, through the standard Yomitan
 `rules` field (`v`, `adj`, `n`), what part of speech it is. Nothing else in them is read, so every
-conjugation class a stem's shape allows is tried: 물어 is both 물다 and 묻다. The `[conjugates like …]`
-lists in `lexicon.kg` are the exception: a listed word takes only its listed class (돕다 is 도와,
+conjugation class a stem's shape allows is tried: 물어 is both 물다 and 묻다.
+
+A stem in ㅡ takes 아 after ㅏ or ㅗ (아파, 고파) whatever else the dictionary holds. The other vowel
+(아퍼, 손써) is read too, and is nonstandard unless the stem ends in a one-syllable verb the dictionary
+has: 쓰다 in 손쓰다.
+
+The `[conjugates like …]` lists in `lexicon.kg` are the exception: a listed word takes only its listed class (돕다 is 도와,
 never 돕아 or 도워), plus the regular one where `[also regular]` says so.
 
 ## Opt-in tests

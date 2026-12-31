@@ -7,8 +7,8 @@
 # README.md explains the patterns and the tags.
 
 [particle] [case]
-이/가               subject
-을/를               object
+이/가               subject  [also after -지]
+을/를               object  [also after -지]
 
 [particle] [adverbial]
 # 께서 marks the subject but stacks like an adverbial case (께서는, 께서도), so it is filed as one.

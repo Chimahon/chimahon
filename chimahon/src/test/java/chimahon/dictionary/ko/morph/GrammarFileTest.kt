@@ -207,6 +207,45 @@ class GrammarFileTest {
     }
 
     @Test
+    fun `a misspelled condition is an error, not a rule that never applies`() {
+        val base = Grammar.fromResources()
+        for (entry in listOf(
+            "[connective]\n-고  and  [colloquial after -엇-]",
+            "[pre-final]\n-았었/었었/였었-  had  [order 2]  [like -엇-]",
+            "[particle] [case]\n이/가  subject  [also after -짖]",
+        )) {
+            assertThrows(GrammarParseException::class.java, { Grammar(base.lines + GrammarFile.parse("x.kg", entry), base.facts) }, entry)
+        }
+        for ((section, entry) in listOf(
+            "[pre-final] [order 2]" to "-았었/었었/였었-  had  [like -었- -겠-]",
+            "[particle] [case]" to "이/가  subject  [also after 지]",
+            "[connective]" to "-고  and  [also after -지]",
+            "[adnominal]" to "-는  that  [used as a noun]",
+        )) {
+            assertThrows(GrammarParseException::class.java, { line(section, entry) }, "$section / $entry")
+        }
+    }
+
+    @Test
+    fun `a restriction lives in its line alone`() {
+        fun read(file: String) = Grammar::class.java.classLoader!!.getResourceAsStream("ko/grammar/$file")!!
+            .use { it.readBytes().toString(Charsets.UTF_8) }
+        fun covers(q: String, edit: (String) -> String): Boolean {
+            val lines = Grammar.FILES.flatMap { f -> GrammarFile.parse(f, read(f).lineSequence().joinToString("\n", transform = edit)) }
+            val analyzer = KoreanAnalyzer(Grammar(lines, Grammar.default.facts))
+            return analyzer.analyze(q, Fixtures.lexiconA).any { it.lemma == "먹다" && it.end == q.length }
+        }
+        val notAfter = Regex("\\s*\\[not after [^]]*]")
+        for ((q, pattern) in listOf("먹었으러" to "-(으)러", "먹었읍시다" to "-(으)ㅂ시다", "먹었은" to "-(으)ㄴ")) {
+            assertFalse(covers(q) { it }, q)
+            assertTrue(covers(q) { if (it.startsWith("$pattern ")) it.replace(notAfter, "") else it }, "$q without the tag")
+        }
+        // And the other way round.
+        assertTrue(covers("먹었어서") { it })
+        assertFalse(covers("먹었어서") { if (it.startsWith("-아/어/여서 ")) it.replace("[colloquial after", "[not after") else it })
+    }
+
+    @Test
     fun `lexicon facts parse`() {
         val facts = LexiconFile.parse(
             """
