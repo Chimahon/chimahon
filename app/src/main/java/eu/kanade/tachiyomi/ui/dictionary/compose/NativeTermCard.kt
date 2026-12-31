@@ -273,6 +273,11 @@ internal fun nativeCardPieces(card: TermCard, presentation: TermCardPresentation
                         element("span", "morpheme-or") { text(options.breakdownAlternativeLabel + " ") }
                         morphemeChain(lemma, lead, alternative.parts, arrow = null)
                         alternative.tags.forEach { morphemeTag(it) }
+                        breakdown.sameFormOtherPart(alternative).forEach { part ->
+                            element("div", "morpheme-kind") {
+                                text(listOf(part.kind, part.gloss).filter { it.isNotBlank() }.joinToString(" \u00b7 "))
+                            }
+                        }
                     }
                 }
             }

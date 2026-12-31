@@ -1,5 +1,8 @@
 package chimahon.dictionary.ko.morph
 
+import chimahon.MorphemeAlternative
+import chimahon.MorphemeBreakdown
+import chimahon.MorphemePart
 import chimahon.dictionary.morph.Lexicon
 import chimahon.dictionary.morph.Pos
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -74,6 +77,21 @@ class KoreanAnalyzerTest {
             val kinds = (listOf(group.best) + group.alternatives).filter { it.parts.size == 1 }.map { it.parts.single().kind }
             assertEquals(setOf(Kind.CONN, Kind.FINAL), kinds.toSet(), query)
         }
+    }
+
+    @Test
+    fun `an alternative written like the first reading says what it is`() {
+        fun told(query: String): List<List<String>> {
+            val group = KoreanAnalyzer.group(analyze(query)).first { it.best.end == query.length }
+            val breakdown = KoreanMorphologyLookup.breakdown(group.best, group.alternatives, Fixtures.lexiconA)
+            return breakdown.alternatives.map { alt -> breakdown.sameFormOtherPart(alt).map { it.kind } }
+        }
+        assertEquals(listOf("final ending"), told("먹게").first { it.isNotEmpty() })
+        assertEquals(listOf("connective ending"), told("가자").first { it.isNotEmpty() })
+        // Spelled apart, the forms already tell the readings apart.
+        val best = MorphemeBreakdown("먹다", listOf(MorphemePart("-게", kind = "connective ending", gloss = "so that")), emptyList())
+        val other = MorphemeAlternative(listOf(MorphemePart("-거라", kind = "final ending", gloss = "do …")), emptyList())
+        assertEquals(emptyList<MorphemePart>(), best.sameFormOtherPart(other))
     }
 
     @Test

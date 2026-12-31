@@ -15,7 +15,16 @@ data class MorphemeBreakdown(
     val alternatives: List<MorphemeAlternative> = emptyList(),
     /** The text with its contractions undone (Korean 간대도 → 간다고 해도); null when nothing contracted. */
     val fullForm: String? = null,
-)
+) {
+    /**
+     * The parts of [alternative] written like a part of this reading that is something else (Korean
+     * -게: "so that" or a command). The forms alone would show the two readings as the same line.
+     */
+    fun sameFormOtherPart(alternative: MorphemeAlternative): List<MorphemePart> = alternative.parts.filter { other ->
+        val written = parts.filter { it.form == other.form }
+        written.isNotEmpty() && written.none { it.kind == other.kind && it.pattern == other.pattern }
+    }
+}
 
 /** Another reading of the same text. */
 data class MorphemeAlternative(
