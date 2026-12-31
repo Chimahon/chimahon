@@ -5,6 +5,7 @@ import chimahon.TermResult
 import chimahon.dictionary.DeinflectionResult
 import chimahon.dictionary.Deinflector
 import java.text.Normalizer
+import java.util.StringTokenizer
 
 /**
  * Korean deinflector powered by the upstream `bee-san/hoshidicts` Korean ruleset
@@ -45,10 +46,48 @@ object KoreanDeinflector : Deinflector {
         "-었" to false,
         "-겠" to false,
         "-다" to false,
+        "jab" to false,
     )
 
+    private val conditionBits = CONDITIONS.mapIndexed { i, (name, _) -> name to (1 shl i) }.toMap()
+    private val dictionaryFormMask = CONDITIONS.fold(0) { mask, (name, isDictionaryForm) ->
+        if (isDictionaryForm) mask or conditionBits.getValue(name) else mask
+    }
+
+    /** Rules come from dictionaries, so an absent or unrecognized tag is inconclusive. */
+    internal fun matchesRules(conditions: Int, rules: String): Boolean {
+        if (conditions == 0 || rules.isEmpty()) return true
+        val tokens = StringTokenizer(rules, " \t\n\r,")
+        var known = false
+        while (tokens.hasMoreTokens()) {
+            val tag = when (val token = tokens.nextToken()) {
+                "verb" -> "v"
+                "adjective" -> "adj"
+                "noun" -> "n"
+                "pn", "pronoun" -> "pron"
+                else -> token
+            }
+            val bit = conditionBits[tag] ?: continue
+            if (bit and dictionaryFormMask == 0) continue
+            if (bit and conditions != 0) return true
+            known = true
+        }
+        return !known
+    }
+
+    /** One per matchLength scan. Shorter prefixes can reach the same lemma with different conditions. */
+    internal class MatchFilter(private val query: (String) -> Array<TermResult>) {
+        private val rulesByText = HashMap<String, List<String>>()
+
+        /** The native existence probe has already succeeded. Only derived forms need an entry read. */
+        fun accepts(candidate: DeinflectionResult): Boolean {
+            if (candidate.conditionsOut == 0) return true
+            val rules = rulesByText.getOrPut(candidate.text) { query(candidate.text).map { it.rules } }
+            return rules.any { matchesRules(candidate.conditionsOut, it) }
+        }
+    }
+
     private class CompiledRule(
-        val inflected: String,
         val deinflected: String,
         val conditionsInMask: Int,
         val conditionsOutMask: Int,
@@ -56,15 +95,11 @@ object KoreanDeinflector : Deinflector {
         val stemEndsWith: CharClassMatcher?,
         val stemNotEndsWith: CharClassMatcher?,
     ) {
-        fun matchesStem(stem: String): Boolean {
-            if (stemMinLength > 0 && stem.length < stemMinLength) return false
-            if (stemEndsWith != null && (stem.isEmpty() || !stemEndsWith.matches(stem[stem.length - 1]))) {
-                return false
-            }
-            if (stemNotEndsWith != null && stem.isNotEmpty() && stemNotEndsWith.matches(stem[stem.length - 1])) {
-                return false
-            }
-            return true
+        fun matchesStem(text: String, end: Int): Boolean {
+            if (end < stemMinLength) return false
+            if (end == 0) return stemEndsWith == null
+            val last = text[end - 1]
+            return stemEndsWith?.matches(last) != false && stemNotEndsWith?.matches(last) != true
         }
     }
 
@@ -97,7 +132,6 @@ object KoreanDeinflector : Deinflector {
     private class Engine(
         val suffixRoot: SuffixTrieNode,
         val wholeWordRules: Map<String, Array<CompiledRule>>,
-        val dictionaryFormMask: Int,
     ) {
         data class State(val text: String, val conditions: Int, val depth: Int)
 
@@ -132,12 +166,13 @@ object KoreanDeinflector : Deinflector {
                 while (node != null && queue.size < MAX_RESULTS) {
                     val rules = node.rules
                     if (rules != null) {
-                        val stem = current.text.substring(0, pos)
+                        var stem: String? = null
                         for (rIdx in rules.indices) {
                             val rule = rules[rIdx]
                             if (!conditionsMatch(current.conditions, rule.conditionsInMask)) continue
-                            if (!rule.matchesStem(stem)) continue
-                            val nextText = stem + rule.deinflected
+                            if (!rule.matchesStem(current.text, pos)) continue
+                            if (stem == null) stem = current.text.substring(0, pos)
+                            val nextText = if (rule.deinflected.isEmpty()) stem else stem + rule.deinflected
                             if (nextText.isEmpty()) continue
                             if (enqueue(queue, seen, nextText, rule.conditionsOutMask, current.depth + 1)) break
                         }
@@ -204,11 +239,10 @@ object KoreanDeinflector : Deinflector {
                     "{vowel}" -> return CharClassMatcher(VOWEL_RANGE, EMPTY_CHARS)
                     "{consonant}" -> return CharClassMatcher(CONSONANT_RANGE, EMPTY_CHARS)
                 }
-                val body = if (pattern.startsWith("[") && pattern.endsWith("]")) {
-                    pattern.substring(1, pattern.length - 1)
-                } else {
-                    pattern
+                require(pattern.length > 2 && pattern.startsWith("[") && pattern.endsWith("]")) {
+                    "Invalid stem class '$pattern'"
                 }
+                val body = pattern.substring(1, pattern.length - 1)
                 val ranges = ArrayList<Int>()
                 val singles = ArrayList<Char>()
                 var i = 0
@@ -216,6 +250,7 @@ object KoreanDeinflector : Deinflector {
                     val (first, nextIdx) = readClassChar(body, i)
                     if (nextIdx + 1 < body.length && body[nextIdx] == '-') {
                         val (last, afterRange) = readClassChar(body, nextIdx + 1)
+                        require(first <= last) { "Reversed range in '$pattern'" }
                         ranges.add(first.code)
                         ranges.add(last.code)
                         i = afterRange
@@ -228,41 +263,33 @@ object KoreanDeinflector : Deinflector {
             }
 
             private fun readClassChar(s: String, index: Int): Pair<Char, Int> {
-                if (s[index] == '\\' && index + 5 < s.length && s[index + 1] == 'u') {
-                    val hex = s.substring(index + 2, index + 6)
-                    return hex.toInt(16).toChar() to (index + 6)
-                }
-                return s[index] to (index + 1)
+                val escaped = s.startsWith("\\u", index)
+                val end = index + if (escaped) 6 else 1
+                require(end <= s.length) { "Incomplete escape in [$s]" }
+                val ch = if (escaped) s.substring(index + 2, end).toInt(16).toChar() else s[index]
+                require(ch in 'ㄱ'..'ㅣ') { "Invalid character in [$s]" }
+                return ch to end
             }
         }
     }
 
-    private val engine: Engine by lazy { loadEngine() }
+    private val engine: Engine by lazy { loadEngine(ruleTables()) }
 
-    private fun loadEngine(): Engine {
-        val conditionBits = HashMap<String, Int>(CONDITIONS.size * 2)
-        var dictFormMask = 0
-        for ((bit, entry) in CONDITIONS.withIndex()) {
-            val (key, isDict) = entry
-            val mask = 1 shl bit
-            conditionBits[key] = mask
-            if (isDict) dictFormMask = dictFormMask or mask
-        }
+    internal fun validateRuleTable(table: String) {
+        loadEngine(listOf(table))
+    }
 
-        fun toMask(csv: String): Int {
-            if (csv.isEmpty()) return 0
-            if (csv == "chain") return CHAIN_MASK
+    private fun loadEngine(tables: List<String>): Engine {
+        require(CONDITIONS.size <= 30 && conditionBits.size == CONDITIONS.size) { "Invalid condition bit layout" }
+
+        val masks = hashMapOf("" to 0)
+        fun toMask(csv: String): Int = masks.getOrPut(csv) {
             var mask = 0
-            var start = 0
-            while (start <= csv.length) {
-                val end = csv.indexOf(',', start).let { if (it < 0) csv.length else it }
-                if (end > start) {
-                    val b = conditionBits[csv.substring(start, end)]
-                    if (b != null) mask = mask or b
-                }
-                start = end + 1
+            for (token in csv.split(',')) {
+                val bit = requireNotNull(conditionBits[token]) { "Unknown condition '$token'" }
+                mask = mask or bit
             }
-            return mask
+            mask
         }
 
         val matcherCache = HashMap<String, CharClassMatcher>()
@@ -274,53 +301,48 @@ object KoreanDeinflector : Deinflector {
         val suffixRoot = SuffixTrieNode()
         val wholeWordMutable = HashMap<String, ArrayList<CompiledRule>>()
 
-        fun ingestTable(table: String) {
-            var lineStart = 0
-            val len = table.length
-            while (lineStart < len) {
-                val lineEnd = table.indexOf('\n', lineStart).let { if (it < 0) len else it }
-                if (lineEnd > lineStart && table[lineStart] != '#') {
-                    val line = table.substring(lineStart, lineEnd)
-                    val parts = line.split('|')
-                    if (parts.size >= 5) {
-                        val type = parts[0]
-                        val inflected = parts[1]
-                        val deinflected = parts[2]
-                        val cIn = parts[3]
-                        val cOut = parts[4]
-                        val stemMinLength = if (parts.size > 5 && parts[5].isNotEmpty()) parts[5].toInt() else 0
-                        val stemEndsWith = if (parts.size > 6) parts[6] else ""
-                        val stemNotEndsWith = if (parts.size > 7) parts[7] else ""
-
-                        val compiled = CompiledRule(
-                            inflected = inflected,
-                            deinflected = deinflected,
-                            conditionsInMask = toMask(cIn),
-                            conditionsOutMask = toMask(cOut),
-                            stemMinLength = stemMinLength,
-                            stemEndsWith = matcher(stemEndsWith),
-                            stemNotEndsWith = matcher(stemNotEndsWith),
-                        )
-                        when (type) {
-                            "s" -> {
-                                var node = suffixRoot
-                                for (i in inflected.lastIndex downTo 0) {
-                                    node = node.childOrCreate(inflected[i])
-                                }
-                                node.addRule(compiled)
-                            }
-                            "w" -> {
-                                wholeWordMutable.getOrPut(inflected) { ArrayList(2) }.add(compiled)
-                            }
-                        }
-                    }
+        fun ingestRow(line: String) {
+            val parts = line.split('|')
+            require(parts.size in 5..8) { "Expected 5 to 8 fields" }
+            val (type, inflected, deinflected, cIn, cOut) = parts
+            require(type == "s" || type == "w") { "Unknown rule type '$type'" }
+            require(inflected.isNotBlank() && (type != "w" || (deinflected.isNotBlank() && parts.size == 5))) {
+                "Invalid rule form or whole-word constraints"
+            }
+            require(inflected.all(::isRuleChar) && deinflected.all(::isRuleChar)) { "Expected disassembled Jamo" }
+            val minLength = parts.getOrNull(5)?.takeIf { it.isNotEmpty() }?.toInt() ?: 0
+            require(minLength >= 0) { "Negative minimum stem length" }
+            val compiled = CompiledRule(
+                deinflected = deinflected,
+                conditionsInMask = toMask(cIn),
+                conditionsOutMask = if (cOut == "chain") CHAIN_MASK else toMask(cOut),
+                stemMinLength = minLength,
+                stemEndsWith = matcher(parts.getOrNull(6).orEmpty()),
+                stemNotEndsWith = matcher(parts.getOrNull(7).orEmpty()),
+            )
+            if (type == "w") {
+                wholeWordMutable.getOrPut(inflected) { ArrayList(2) }.add(compiled)
+            } else {
+                var node = suffixRoot
+                for (i in inflected.lastIndex downTo 0) {
+                    node = node.childOrCreate(inflected[i])
                 }
-                lineStart = lineEnd + 1
+                node.addRule(compiled)
             }
         }
 
-        for (table in ruleTables()) {
-            ingestTable(table)
+        for ((tableIndex, table) in tables.withIndex()) {
+            for ((lineIndex, line) in table.lineSequence().withIndex()) {
+                if (line.isEmpty() || line.startsWith('#')) continue
+                try {
+                    ingestRow(line)
+                } catch (e: IllegalArgumentException) {
+                    throw IllegalArgumentException(
+                        "Korean rule table ${tableIndex + 1}, line ${lineIndex + 1}: ${e.message} ($line)",
+                        e,
+                    )
+                }
+            }
         }
 
         suffixRoot.freeze()
@@ -329,26 +351,38 @@ object KoreanDeinflector : Deinflector {
             wholeWordMap[k] = list.toTypedArray()
         }
 
-        return Engine(suffixRoot, wholeWordMap, dictFormMask)
+        return Engine(suffixRoot, wholeWordMap)
     }
 
-    override fun preProcess(text: String): List<String> = listOf(disassembleFull(text))
+    private fun isRuleChar(ch: Char) = ch == ' ' || (ch in 'ㄱ'..'ㅣ' && splitCompoundJamo(ch) == null)
 
+    /** Dictionary-provided formOf references are looked up without running the rule engine. */
+    internal fun lemmaVariants(text: String): List<String> {
+        val jamo = disassembleFull(text)
+        return listOf(assembleFull(jamo), jamo)
+    }
+
+    // Use the default identity preprocessor so splitting ㄳ or joining a trailing ㅋ
+    // cannot discard the original spelling before the exact lookup.
     override fun deinflect(
         text: String,
         languageCode: String,
     ): List<DeinflectionResult> {
-        val states = engine.deinflect(text)
-        val seen = HashSet<String>(states.size * 2)
-        val results = ArrayList<DeinflectionResult>(states.size)
-        for (i in states.indices) {
-            val state = states[i]
+        if (text.isEmpty()) return emptyList()
+        val states = engine.deinflect(disassembleFull(text))
+        val candidates = LinkedHashMap<String, Int>(states.size + 1)
+        candidates[text] = 0
+        for (state in states) {
             val assembled = assembleFull(state.text)
-            if (seen.add(assembled)) {
-                results.add(DeinflectionResult(assembled, state.conditions))
+            val previous = candidates[assembled]
+            // Distinct paths can license different parts of speech. An exact match is unrestricted.
+            candidates[assembled] = when {
+                previous == null -> state.conditions
+                previous == 0 || state.conditions == 0 -> 0
+                else -> previous or state.conditions
             }
         }
-        return results
+        return candidates.map { (candidate, conditions) -> DeinflectionResult(candidate, conditions) }
     }
 
     override fun wrapResults(
@@ -357,7 +391,7 @@ object KoreanDeinflector : Deinflector {
         terms: List<TermResult>,
     ): List<LookupResult> {
         val assembledCandidates = candidates.map { assembleFull(it) }
-        val allLookups = (assembledCandidates + candidates).distinct()
+        val allLookups = (candidates + assembledCandidates).distinct()
         val termsByText = terms.groupBy { it.expression }
         return allLookups.flatMap { candidate ->
             val termList = termsByText[candidate]
@@ -570,8 +604,9 @@ object KoreanDeinflector : Deinflector {
     )
 
     // Rule row format: type|inflected|deinflected|conditionsIn|conditionsOut|minLen|ends|notEnds
-    // Upstream `bee-san/hoshidicts` base rules (3007 rules, deduplicated and Jamo-normalized),
-    // split to stay comfortably under JVM's 65KB UTF-8 constant limit.
+    // Generated by chimahon/scripts/generate_korean_rules.py (3007 rules).
+    // https://raw.githubusercontent.com/bee-san/hoshidicts/7346c5250aa4d58f40f3774e03faff9e1a2a5049/languages/ko/transforms.json
+    // GPL-3.0-or-later. Includes Yomitan rules, Copyright (C) 2024-2026 Yomitan Authors.
     private const val BASE_RULES_PART_1 = """
 # 어간
 s|ㅃ|ㅃㄷㅏ||v,adj
@@ -827,7 +862,7 @@ s|ㅇㅡㄴㅏㅁㅏ|||p,f
 # -나이까
 s|ㄴㅏㅇㅣㄲㅏ|||p,f,eusi,saob,euob
 # -나이다
-s|ㄴㅏㅇㅣㄷㅏ|||p,f,eusi,saob,jaob,euob
+s|ㄴㅏㅇㅣㄷㅏ|||p,f,eusi,saob,jaob,jab,euob
 # -남
 s|ㄴㅏㅁ|||p,f,eusi
 # -(으)냐
@@ -4048,7 +4083,7 @@ w|ㅁㅜㅇㅓㅅㅇㅡㄹ|ㅁㅜㅇㅓㅅ||n,pron
 w|ㄴㅜㄱㅜㄷㅗ|ㄴㅜㄱㅜ||n,pron
 """
 
-    // Modern, spoken, quotative, copula, and auxiliary extensions (32 groups / 275 rules).
+    // Modern, spoken, quotative, copula, and auxiliary extensions (33 groups / 286 rules).
     private const val EXTENDED_RULES = """
 # patch-doda
 s|ㄷㅗㄷㅏ|ㄷㅏ||v,adj,ida|2
@@ -4172,6 +4207,9 @@ s|ㄱㅔㅎㅏㄷㅏ|ㄷㅏ|v|v,adj|2
 s|ㄱㅗㅍㅡㄷㅏ|ㄷㅏ|adj,v|v|2
 s|ㄱㅣㄴㅎㅏㄷㅏ|ㄷㅏ|v|v,adj,ida|2
 s|ㄱㅣㄷㅗㅎㅏㄷㅏ|ㄷㅏ|v|v,adj,ida|2
+# patch-spaced-go-sipda
+s|ㄱㅗ ㅅㅣㅍㄷㅏ|ㄷㅏ|adj,v|v|2
+s|ㄱㅜ ㅅㅣㅍㄷㅏ|ㄷㅏ|adj,v|v|2
 # patch-unspaced-adnominal-aux
 s|ㅌㅔㄷㅏ||v,adj,ida|chain|2|[ㄹ]
 s|ㅅㅜㅇㅣㅆㄷㅏ||v,adj|chain|2|[ㄹ]
@@ -4270,6 +4308,15 @@ w|ㄸㅐㄹ|ㄸㅐ||n
 w|ㄷㅔㄴ|ㄷㅔ||n
 w|ㄷㅔㄹ|ㄷㅔ||n
 w|ㄴㅜㄱㅜㄹ|ㄴㅜㄱㅜ||pron
+w|ㄴㅜㄱㅜㄴ|ㄴㅜㄱㅜ||pron
+w|ㅇㅓㄷㅣㄹ|ㅇㅓㄷㅣ||pron
+w|ㅇㅓㄷㅣㄴ|ㅇㅓㄷㅣ||pron
+w|ㅇㅏㅂㅓㅈㅣㄴ|ㅇㅏㅂㅓㅈㅣ||n
+w|ㅇㅓㅁㅁㅏㄴ|ㅇㅓㅁㅁㅏ||n
+w|ㅇㅏㅃㅏㄴ|ㅇㅏㅃㅏ||n
+w|ㅇㅣㅇㅑㄱㅣㄴ|ㅇㅣㅇㅑㄱㅣ||n
+w|ㅈㅓㄴㅅㅣㅎㅗㅣㄴ|ㅈㅓㄴㅅㅣㅎㅗㅣ||n
+w|ㅈㅓㄴㅅㅣㅎㅗㅣㄹ|ㅈㅓㄴㅅㅣㅎㅗㅣ||n
 # patch-anida-variants
 w|ㅇㅏㄴㅖㅇㅛ|ㅇㅏㄴㅣㄷㅏ||adj
 w|ㅇㅏㄴㅕㅇㅛ|ㅇㅏㄴㅣㄷㅏ||adj

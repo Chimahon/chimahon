@@ -1,9 +1,12 @@
 package chimahon.dictionary.ko
 
+import chimahon.TermResult
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.text.Normalizer
 
 class KoreanDeinflectorTest {
 
@@ -12,6 +15,109 @@ class KoreanDeinflectorTest {
             .flatMap { variant -> KoreanDeinflector.deinflect(variant, "ko") }
             .map { it.text }
             .toSet()
+    }
+
+    @Test
+    fun `every modern syllable round trips from NFC and NFD`() {
+        for (ch in '가'..'힣') {
+            val syllable = ch.toString()
+            val jamo = KoreanDeinflector.disassembleFull(syllable)
+            val nfd = Normalizer.normalize(syllable, Normalizer.Form.NFD)
+            assertEquals(jamo, KoreanDeinflector.disassembleFull(nfd), syllable)
+            assertEquals(syllable, KoreanDeinflector.assembleFull(jamo), syllable)
+        }
+    }
+
+    @Test
+    fun `original spelling comes first and is unrestricted even when jamo reassemble differently`() {
+        val nfd = Normalizer.normalize("먹었어요", Normalizer.Form.NFD)
+        for (surface in listOf("ㄳ", "ㅘ", "진짜ㅋㅋ", "좋다ㅋ", "먹었어요", nfd)) {
+            val input = KoreanDeinflector.preProcess(surface).single()
+            val results = KoreanDeinflector.deinflect(input, "ko")
+            assertEquals(surface, results.first().text)
+            assertEquals(0, results.first().conditionsOut)
+            assertEquals(results.size, results.distinctBy { it.text }.size)
+        }
+        assertTrue(candidatesFor(nfd).containsAll(listOf("먹었어요", "먹다")))
+        assertTrue("먹었어요" in KoreanDeinflector.lemmaVariants(nfd))
+        assertTrue(candidatesFor("").isEmpty())
+    }
+
+    @Test
+    fun `tagged senses must fit the candidate but exact and untagged entries survive`() {
+        fun entry(text: String, rules: String) = TermResult(text, "", rules, emptyArray(), emptyArray(), emptyArray())
+
+        val cases = listOf(
+            Triple("떨어졌다", "떨다", "adj"),
+            Triple("예쁘는", "예쁘다", "v"),
+        )
+        for ((surface, lemma, expected) in cases) {
+            val candidate = KoreanDeinflector.deinflect(surface, "ko").single { it.text == lemma }
+            val wrong = if (expected == "v") "adj" else "v"
+            for (rules in listOf(wrong, "n", "unknown $wrong")) {
+                assertFalse(KoreanDeinflector.matchesRules(candidate.conditionsOut, rules), "$surface / $rules")
+                val filter = KoreanDeinflector.MatchFilter { arrayOf(entry(it, rules)) }
+                assertFalse(filter.accepts(candidate))
+            }
+            for (rules in listOf(expected, "n\t$expected", "$wrong,$expected", "", "custom")) {
+                assertTrue(KoreanDeinflector.matchesRules(candidate.conditionsOut, rules), "$surface / $rules")
+                val filter = KoreanDeinflector.MatchFilter { arrayOf(entry(it, wrong), entry(it, rules)) }
+                assertTrue(filter.accepts(candidate))
+            }
+            val exact = KoreanDeinflector.deinflect(lemma, "ko").first()
+            assertTrue(KoreanDeinflector.matchesRules(exact.conditionsOut, wrong))
+            val filter = KoreanDeinflector.MatchFilter { error("Exact match queried twice") }
+            assertTrue(filter.accepts(exact))
+        }
+    }
+
+    @Test
+    fun `a scan reuses rule tags but rechecks the conditions of shorter prefixes`() {
+        var reads = 0
+        val filter = KoreanDeinflector.MatchFilter {
+            reads++
+            arrayOf(TermResult(it, "", "v", emptyArray(), emptyArray(), emptyArray()))
+        }
+        fun candidate(surface: String) = KoreanDeinflector.deinflect(surface, "ko").single { it.text == "떨다" }
+        assertFalse(filter.accepts(candidate("떨어졌다")))
+        assertTrue(filter.accepts(candidate("떨어")))
+        assertEquals(1, reads)
+    }
+
+    @Test
+    fun `multiple derivations of a lemma retain all allowed parts of speech`() {
+        val result = KoreanDeinflector.deinflect("건강하려면", "ko").single { it.text == "건강하다" }
+        assertTrue(KoreanDeinflector.matchesRules(result.conditionsOut, "adjective"))
+        assertTrue(KoreanDeinflector.matchesRules(result.conditionsOut, "verb"))
+        assertFalse(KoreanDeinflector.matchesRules(result.conditionsOut, "noun"))
+    }
+
+    @Test
+    fun `invalid rule rows fail at load time with their location`() {
+        val invalid = listOf(
+            "s|ㄴ|ㄷㅏ|typo|v",
+            "s|ㄴ|ㄷㅏ||v,typo",
+            "s|ㄴ|ㄷㅏ||chain,v",
+            "s|ㄴ|ㄷㅏ||v,",
+            "x|ㄴ|ㄷㅏ||v",
+            "s||ㄷㅏ||v",
+            "w|ㄴ|||v",
+            "w|ㄴ|ㄷㅏ||v|2",
+            "s|ㄴ|다||v",
+            "s|ㄴ|ㄷㅏ|v",
+            "s|ㄴ|ㄷㅏ||v|2|||extra",
+            "s|ㄴ|ㄷㅏ||v|-1",
+            "s|ㄴ|ㄷㅏ||v|x",
+            "s|ㄴ|ㄷㅏ||v||{typo}",
+            "s|ㄴ|ㄷㅏ||v||[ㅣ-ㅏ]",
+            "s|ㄴ|ㄷㅏ||v|||[\\u31]",
+        )
+        for (row in invalid) {
+            val error = assertThrows(IllegalArgumentException::class.java) {
+                KoreanDeinflector.validateRuleTable("# test\n$row")
+            }
+            assertTrue(error.message.orEmpty().contains("line 2"), row)
+        }
     }
 
     @Test
@@ -92,13 +198,16 @@ class KoreanDeinflectorTest {
             "아니였다" to listOf("아니다"),
             "아냐" to listOf("아니다"),
 
-            // Unspaced auxiliaries, compound endings & irregular stacking
+            // Auxiliaries, compound endings & irregular stacking
             "먹지않았지만" to listOf("먹다"),
             "먹지못했지만" to listOf("먹다"),
             "먹지마세요" to listOf("먹다"),
             "읽고있으면" to listOf("읽다"),
             "읽고계세요" to listOf("읽다"),
             "먹고싶은데" to listOf("먹다"),
+            "먹고 싶어요" to listOf("먹다"),
+            "먹구 싶어" to listOf("먹다"),
+            "가구 싶다" to listOf("가다"),
             "먹어봤자" to listOf("먹다"),
             "먹어버리면" to listOf("먹다"),
             "써놓았다" to listOf("쓰다"),
@@ -214,6 +323,15 @@ class KoreanDeinflectorTest {
             "순" to listOf("수"),
             "땐" to listOf("때"),
             "누굴" to listOf("누구"),
+            "누군" to listOf("누구"),
+            "어딜" to listOf("어디"),
+            "어딘" to listOf("어디"),
+            "아버진" to listOf("아버지"),
+            "엄만" to listOf("엄마"),
+            "아빤" to listOf("아빠"),
+            "이야긴" to listOf("이야기"),
+            "전시횐" to listOf("전시회"),
+            "전시횔" to listOf("전시회"),
         )
 
         val failures = mutableListOf<String>()

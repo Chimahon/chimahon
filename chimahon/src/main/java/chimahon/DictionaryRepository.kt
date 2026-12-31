@@ -11,6 +11,7 @@ import chimahon.dictionary.readDictionaryTypes
 import chimahon.dictionary.resolveDictionaryDeinflections
 import chimahon.dictionary.touchDictionariesDir
 import chimahon.dictionary.writeDictionaryTypes
+import chimahon.dictionary.ko.KoreanDeinflector
 import chimahon.diagnostics.LookupProfiler
 import chimahon.dictionary.ko.KoreanAnalyzerDeinflector
 import chimahon.dictionary.ko.KoreanParserMode
@@ -194,7 +195,15 @@ class DictionaryRepository(
                 }
                 if (candidates.isNotEmpty()) {
                     val substringResults = candidates.flatMap { (candidateText, deinflected) ->
-                        LookupProfiler.section(requestId, "jni.query") { HoshiDicts.query(activeSession, candidateText) }.map { termResult ->
+                        val entries = LookupProfiler.section(requestId, "jni.query") {
+                            HoshiDicts.query(activeSession, candidateText)
+                        }
+                        entries.mapNotNull { termResult ->
+                            if (deinflector === KoreanDeinflector &&
+                                !KoreanDeinflector.matchesRules(deinflected.conditionsOut, termResult.rules)
+                            ) {
+                                return@mapNotNull null
+                            }
                             chimahon.LookupResult(
                                 matched = substring,
                                 deinflected = candidateText,
@@ -212,7 +221,11 @@ class DictionaryRepository(
                 queryTerms = { candidate ->
                     LookupProfiler.section(requestId, "jni.query") { HoshiDicts.query(activeSession, candidate) }
                 },
-                preProcess = { deinflector.preProcess(it) },
+                preProcess = if (deinflector === KoreanDeinflector) {
+                    KoreanDeinflector::lemmaVariants
+                } else {
+                    deinflector::preProcess
+                },
                 maxResults = maxResults,
             )
             if (resolution.modified) {
@@ -248,8 +261,8 @@ class DictionaryRepository(
      * successful result is retained, and a hit is consumed rather than cached indefinitely.
      */
     /**
-     * Returns the longest matched code-point length at the start of [query] without materializing
-     * glossaries, frequencies, pitches, or overwriting the active lookup / coalesced cache.
+     * Returns the longest matched code-point length at the start of [query] without overwriting
+     * the active lookup / coalesced cache. Only inflected Korean hits need entry data to check POS.
      */
     fun matchLength(
         query: String,
@@ -272,6 +285,11 @@ class DictionaryRepository(
             if (effectiveLang == "ja" || genericDeinflector == null) {
                 HoshiDicts.matchLength(activeSession, query, scanLength)
             } else {
+                val koreanFilter = if (genericDeinflector === KoreanDeinflector) {
+                    KoreanDeinflector.MatchFilter { HoshiDicts.query(activeSession, it) }
+                } else {
+                    null
+                }
                 val maxCp = minOf(scanLength, query.codePointCount(0, query.length))
                 var endIdx = query.offsetByCodePoints(0, maxCp)
                 for (cpCount in maxCp downTo 1) {
@@ -279,9 +297,9 @@ class DictionaryRepository(
                     val seen = HashSet<String>()
                     for (preprocessed in genericDeinflector.preProcess(substring)) {
                         for (deinflected in genericDeinflector.deinflect(preprocessed, effectiveLang)) {
-                            if (seen.add(deinflected.text) && HoshiDicts.hasTerm(activeSession, deinflected.text)) {
-                                return@readLocked cpCount
-                            }
+                            if (!seen.add(deinflected.text) || !HoshiDicts.hasTerm(activeSession, deinflected.text)) continue
+                            if (koreanFilter != null && !koreanFilter.accepts(deinflected)) continue
+                            return@readLocked cpCount
                         }
                     }
                     if (cpCount > 1) {
