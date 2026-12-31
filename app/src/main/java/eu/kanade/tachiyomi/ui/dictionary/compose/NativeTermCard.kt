@@ -253,7 +253,6 @@ internal fun nativeCardPieces(card: TermCard, presentation: TermCardPresentation
         element("div", "headword-tag-list") { tags.take(8).forEach { tagChip(it) } }
     }
     val breakdown = card.breakdown
-    // A breakdown names the same steps as the deinflection rows, so a card shows one or the other.
     if (breakdown != null) {
         // The line goes on from the headword above, unless the headword is another word.
         val lemma = breakdown.lemma.takeUnless { it.isEmpty() || it == card.expression || it == card.reading }
@@ -282,7 +281,9 @@ internal fun nativeCardPieces(card: TermCard, presentation: TermCardPresentation
                 }
             }
         }
-    } else if (card.process.isNotEmpty() && card.process.map { it.name } != listOf(card.expression)) {
+    }
+    // Beside a breakdown, these are only the dictionary's own redirects from one form to another.
+    if (card.process.isNotEmpty() && card.process.map { it.name } != listOf(card.expression)) {
         if (card.process.all { it.description.isBlank() }) {
             add(before = 2, after = 4) {
                 element("div", "entry-deinflection-row") {

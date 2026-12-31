@@ -146,7 +146,7 @@ internal data class TermCard(
      * entry would have used.
      */
     val resultIndex: Int = -1,
-    /** The analyzer's morpheme breakdown, shown in place of the deinflection steps. */
+    /** The analyzer's morpheme breakdown, shown above the steps of any redirect. */
     val breakdown: MorphemeBreakdown? = null,
 )
 

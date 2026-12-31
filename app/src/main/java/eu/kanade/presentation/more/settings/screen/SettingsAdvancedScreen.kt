@@ -72,6 +72,7 @@ import eu.kanade.tachiyomi.ui.more.OnboardingScreen
 import eu.kanade.tachiyomi.util.CrashLogUtil
 import eu.kanade.tachiyomi.util.storage.DiskUtil
 import eu.kanade.tachiyomi.util.system.GLUtil
+import eu.kanade.tachiyomi.util.system.LocaleHelper
 import eu.kanade.tachiyomi.util.system.isDebugBuildType
 import eu.kanade.tachiyomi.util.system.isShizukuInstalled
 import eu.kanade.tachiyomi.util.system.powerManager
@@ -112,7 +113,6 @@ import tachiyomi.presentation.core.util.collectAsState
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.File
-import java.util.Locale
 
 object SettingsAdvancedScreen : SearchableSettings {
     @Suppress("unused")
@@ -215,7 +215,7 @@ object SettingsAdvancedScreen : SearchableSettings {
     ): Preference.PreferenceGroup {
         // One parser setting per language with an analyzer; the breakdown switch matters once any uses it.
         val parsers = AnalyzerRegistry.all.map { analyzer ->
-            val language = Locale.forLanguageTag(analyzer.languageCode).displayLanguage
+            val language = LocaleHelper.getDisplayName(analyzer.languageCode)
             val preference = dictionaryPreferences.parserModePreference(analyzer.languageCode)
             val mode by preference.collectAsState()
             mode to Preference.PreferenceItem.ListPreference(
