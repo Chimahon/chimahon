@@ -87,7 +87,18 @@ public final class ResourceTable {
         File target = (explicitFile != null && explicitFile.isFile())
             ? explicitFile
             : (mihonRoot != null ? new File(mihonRoot, relativePath) : null);
-        if (target != null && target.isFile()) {
+        File valuesDir = target != null ? target.getParentFile() : (explicitFile != null ? explicitFile.getParentFile() : null);
+        if (valuesDir != null && valuesDir.isDirectory()) {
+            File[] xmls = valuesDir.listFiles((dir, name) -> name.startsWith("strings") && name.endsWith(".xml"));
+            if (xmls != null) {
+                java.util.Arrays.sort(xmls, Comparator.comparing(File::getName));
+                for (File xml : xmls) {
+                    try (InputStream in = new java.io.FileInputStream(xml)) {
+                        texts.putAll(parseXml(in));
+                    } catch (Throwable ignored) { }
+                }
+            }
+        } else if (target != null && target.isFile()) {
             try (InputStream in = new java.io.FileInputStream(target)) {
                 texts = parseXml(in);
             } catch (Throwable ignored) { }

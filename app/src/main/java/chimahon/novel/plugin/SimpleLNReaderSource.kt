@@ -51,12 +51,27 @@ class SimpleLNReaderSource(
     override val id: Long = pluginId.hashCode().toLong() and Long.MAX_VALUE
     override val name: String = pluginName
     override val lang: String = pluginLang
-    val baseUrl: String get() = siteUrl
+    val baseUrl: String
+        get() {
+            val prefs = context.getSharedPreferences("jsplugin_storage_$pluginId", Context.MODE_PRIVATE)
+            val override = prefs.getString("domain", null)?.trim()
+                ?: prefs.getString("baseUrl", null)?.trim()
+                ?: prefs.getString("site", null)?.trim()
+            if (!override.isNullOrBlank()) {
+                val normalized = if (override.startsWith("http://") || override.startsWith("https://")) {
+                    override
+                } else {
+                    "https://$override"
+                }
+                return normalized.trimEnd('/') + "/"
+            }
+            return siteUrl
+        }
 
     override fun getNovelUrl(novel: SNNovel): String? {
         val path = novel.url.trim()
         if (path.startsWith("http://") || path.startsWith("https://")) return path
-        val base = siteUrl.trim().trimEnd('/')
+        val base = baseUrl.trim().trimEnd('/')
         if (base.isBlank() || path.isBlank()) return null
         return base + "/" + path.trimStart('/')
     }
@@ -64,7 +79,7 @@ class SimpleLNReaderSource(
     override fun getChapterUrl(chapter: SNChapter): String? {
         val path = chapter.url.trim()
         if (path.startsWith("http://") || path.startsWith("https://")) return path
-        val base = siteUrl.trim().trimEnd('/')
+        val base = baseUrl.trim().trimEnd('/')
         if (base.isBlank() || path.isBlank()) return null
         return base + "/" + path.trimStart('/')
     }
@@ -254,8 +269,9 @@ class SimpleLNReaderSource(
             }
             val jsonStr = evaluateToString(instance, script) ?: "[]"
             if (jsonStr.contains("\"__error\"")) {
-                logcat(LogPriority.WARN) { "[$pluginId] JS error: $jsonStr" }
-                return@withPlugin NovelPage(emptyList(), false)
+                val msg = extractJsErrorMessage(jsonStr)
+                logcat(LogPriority.WARN) { "[$pluginId] JS error: $msg" }
+                throw IllegalStateException(msg)
             }
             val novels = parseNovelItemsArray(jsonStr)
             // LNReader plugins do not report hasNextPage; infer via page size (assume 20? use non-empty as next)
@@ -450,8 +466,9 @@ class SimpleLNReaderSource(
             val script = "JSON.stringify(await plugin.parseNovel($path))"
             val jsonStr = evaluateToString(instance, script) ?: "{}"
             if (jsonStr.contains("\"__error\"")) {
-                logcat(LogPriority.WARN) { "[$pluginId] parseNovel error: $jsonStr" }
-                return@withPlugin novel
+                val msg = extractJsErrorMessage(jsonStr)
+                logcat(LogPriority.WARN) { "[$pluginId] parseNovel error: $msg" }
+                throw IllegalStateException(msg)
             }
             try {
                 val obj = json.parseToJsonElement(jsonStr) as? JsonObject ?: return@withPlugin novel
@@ -471,8 +488,9 @@ class SimpleLNReaderSource(
             val script = "JSON.stringify(await plugin.parseNovel($path))"
             val jsonStr = evaluateToString(instance, script) ?: "{}"
             if (jsonStr.contains("\"__error\"")) {
-                logcat(LogPriority.WARN) { "[$pluginId] parseNovel error: $jsonStr" }
-                return@withPlugin emptyList()
+                val msg = extractJsErrorMessage(jsonStr)
+                logcat(LogPriority.WARN) { "[$pluginId] parseNovel error: $msg" }
+                throw IllegalStateException(msg)
             }
             try {
                 val obj = json.parseToJsonElement(jsonStr) as? JsonObject ?: return@withPlugin emptyList()
@@ -618,20 +636,58 @@ class SimpleLNReaderSource(
         if (origin.isNotBlank()) put("Referer", "$origin/")
     }
 
+    private fun extractJsErrorMessage(jsonStr: String): String {
+        return runCatching {
+            val obj = json.parseToJsonElement(jsonStr) as? JsonObject
+            obj?.get("__error")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        }.getOrNull() ?: jsonStr
+    }
+
+    suspend fun hasPluginSettings(): Boolean {
+        val cached = pluginSettingsJsonCache
+        if (cached != null) return isNonEmptyJsonObject(cached)
+        return withContext(Dispatchers.IO) {
+            val jsFile = java.io.File(context.filesDir, "novel-plugins/$pluginId.js")
+            if (jsFile.isFile) {
+                val rawJs = runCatching { jsFile.readText() }.getOrNull()
+                if (rawJs != null && !rawJs.contains("pluginSettings")) {
+                    pluginSettingsJsonCache = "{}"
+                    bridgeCache.edit().putString("$bridgeCacheKey:settings", "{}").apply()
+                    return@withContext false
+                }
+            }
+            val evaluated = runCatching {
+                withPlugin { instance ->
+                    evaluateToString(instance, "JSON.stringify(plugin.pluginSettings ?? {})") ?: "{}"
+                }
+            }.getOrDefault("{}")
+            pluginSettingsJsonCache = evaluated
+            bridgeCache.edit().putString("$bridgeCacheKey:settings", evaluated).apply()
+            isNonEmptyJsonObject(evaluated)
+        }
+    }
+
+    private fun isNonEmptyJsonObject(raw: String): Boolean {
+        val trimmed = raw.trim()
+        if (trimmed.length <= 2 || trimmed == "{}") return false
+        return runCatching { (json.parseToJsonElement(trimmed) as? JsonObject)?.isNotEmpty() == true }
+            .getOrDefault(false)
+    }
+
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
-        // Bind to the same SharedPreferences that NovelPluginLibrary uses for storage
         screen.preferenceManager.sharedPreferencesName = "jsplugin_storage_$pluginId"
         screen.preferenceManager.sharedPreferencesMode = Context.MODE_PRIVATE
         try {
-            val settingsJson = kotlinx.coroutines.runBlocking {
-                withContext(Dispatchers.IO) {
-                    try {
-                        withPlugin { instance ->
-                            evaluateToString(instance, "JSON.stringify(plugin.pluginSettings ?? {})") ?: "{}"
-                        }
-                    } catch (_: Exception) { "{}" }
+            val settingsJson = pluginSettingsJsonCache?.takeIf { it.isNotBlank() && it != "{}" }
+                ?: kotlinx.coroutines.runBlocking {
+                    withContext(Dispatchers.IO) {
+                        try {
+                            withPlugin { instance ->
+                                evaluateToString(instance, "JSON.stringify(plugin.pluginSettings ?? {})") ?: "{}"
+                            }
+                        } catch (_: Exception) { "{}" }
+                    }
                 }
-            }
             if (settingsJson.isBlank() || settingsJson == "{}") return
             val obj = try { json.parseToJsonElement(settingsJson) as? JsonObject } catch (_: Exception) { null } ?: return
             if (obj.isEmpty()) return
@@ -652,6 +708,25 @@ class SimpleLNReaderSource(
                             this.title = label
                             setDefaultValue(defaultValue == "true" || defaultValue == "1")
                             isPersistent = true
+                        }
+                        screen.addPreference(pref)
+                    }
+                    "Picker" -> {
+                        val options = (def["options"] as? JsonArray).orEmpty().mapNotNull { opt ->
+                            val o = opt as? JsonObject ?: return@mapNotNull null
+                            val optVal = o["value"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                            val optLabel = o["label"]?.jsonPrimitive?.contentOrNull ?: optVal
+                            optLabel to optVal
+                        }
+                        val pref = androidx.preference.ListPreference(screen.context).apply {
+                            this.key = key
+                            this.title = label
+                            this.dialogTitle = label
+                            entries = options.map { it.first }.toTypedArray()
+                            entryValues = options.map { it.second }.toTypedArray()
+                            setDefaultValue(defaultValue)
+                            isPersistent = true
+                            summaryProvider = androidx.preference.ListPreference.SimpleSummaryProvider.getInstance()
                         }
                         screen.addPreference(pref)
                     }

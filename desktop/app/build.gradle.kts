@@ -1122,6 +1122,7 @@ val generateLaunchScripts by tasks.registering {
         @echo off
         setlocal EnableDelayedExpansion
         set "DIR=%~dp0"
+        set "INSTALL_DIR=%DIR:~0,-1%"
         set "UPDATES=%DIR%updates"
         if exist "%UPDATES%\pending.env" (
             if exist "%UPDATES%\current.env" copy /y "%UPDATES%\current.env" "%UPDATES%\previous.env" >nul
@@ -1143,11 +1144,11 @@ val generateLaunchScripts by tasks.registering {
     """.trimIndent()
     val batContent = batCore + "\n" + """
         if exist "%DIR%jre\bin\javaw.exe" (set "JAVAW=%DIR%jre\bin\javaw.exe") else if defined JAVA_HOME (set "JAVAW=%JAVA_HOME%\bin\javaw.exe") else (set "JAVAW=javaw")
-        start "" "%JAVAW%" -Xmx2g -Xss4m --add-opens java.desktop/sun.awt=ALL-UNNAMED --add-opens java.desktop/sun.awt.windows=ALL-UNNAMED -Dchimahon.installDir="%DIR%" -Dchimahon.resDir="%RES_DIR%" -Djava.library.path="%NATIVE_DIR%;%DIR%native" -cp "%APP_DIR%\app.jar;%DIR%lib-first\*;%LIB_DIR%\*" desktop.MainKt %*
+        start "" "%JAVAW%" -Xmx2g -Xss4m --add-opens java.desktop/sun.awt=ALL-UNNAMED --add-opens java.desktop/sun.awt.windows=ALL-UNNAMED -Dchimahon.installDir="%INSTALL_DIR%" -Dchimahon.resDir="%RES_DIR%" -Djava.library.path="%NATIVE_DIR%;%DIR%native" -cp "%APP_DIR%\app.jar;%DIR%lib-first\*;%LIB_DIR%\*" desktop.MainKt %*
     """.trimIndent() + "\n"
     val batDebugContent = batCore + "\n" + """
         if exist "%DIR%jre\bin\java.exe" (set "JAVA=%DIR%jre\bin\java.exe") else if defined JAVA_HOME (set "JAVA=%JAVA_HOME%\bin\java.exe") else (set "JAVA=java")
-        "%JAVA%" -Xmx2g -Xss4m --add-opens java.desktop/sun.awt=ALL-UNNAMED --add-opens java.desktop/sun.awt.windows=ALL-UNNAMED -Dchimahon.installDir="%DIR%" -Dchimahon.resDir="%RES_DIR%" -Djava.library.path="%NATIVE_DIR%;%DIR%native" -cp "%APP_DIR%\app.jar;%DIR%lib-first\*;%LIB_DIR%\*" desktop.MainKt %*
+        "%JAVA%" -Xmx2g -Xss4m --add-opens java.desktop/sun.awt=ALL-UNNAMED --add-opens java.desktop/sun.awt.windows=ALL-UNNAMED -Dchimahon.installDir="%INSTALL_DIR%" -Dchimahon.resDir="%RES_DIR%" -Djava.library.path="%NATIVE_DIR%;%DIR%native" -cp "%APP_DIR%\app.jar;%DIR%lib-first\*;%LIB_DIR%\*" desktop.MainKt %*
     """.trimIndent() + "\n"
     val shContent = listOf(
         "#!/bin/sh",
@@ -1355,7 +1356,7 @@ tasks.register<Sync>("prepareRelease") {
     for (dir in resDirs) {
         from(dir) {
             into("res")
-            include("drawable*/**", "mipmap*/**", "values/colors.xml", "values/strings.xml")
+            include("drawable*/**", "mipmap*/**", "values/colors.xml", "values/strings*.xml")
         }
     }
     from(jlinkRuntimeDir.get().asFile) {

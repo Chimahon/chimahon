@@ -54,7 +54,7 @@ fun BrowseNovelSourceToolbar(
         actions = {
             if (onSettingsClick != null) {
                 IconButton(onClick = onSettingsClick) {
-                    Icon(Icons.Outlined.Settings, contentDescription = androidx.compose.ui.res.stringResource(eu.kanade.tachiyomi.R.string.opds_settings))
+                    Icon(Icons.Outlined.Settings, contentDescription = stringResource(MR.strings.label_settings))
                 }
             }
             if (onWebViewClick != null) {

@@ -158,6 +158,13 @@ data class BrowseNovelSourceScreen(
             }
         }
         val canOpenInWebView = source is chimahon.novel.plugin.SimpleLNReaderSource && source.baseUrl.isNotBlank()
+        val hasSourceSettings by androidx.compose.runtime.produceState(initialValue = false, source.id) {
+            value = when (source) {
+                is chimahon.novel.plugin.SimpleLNReaderSource -> source.hasPluginSettings()
+                is eu.kanade.tachiyomi.sourcenovel.NovelConfigurableSource -> true
+                else -> false
+            }
+        }
         var searchQuery by rememberSaveable {
             mutableStateOf((initialListing as? BrowseNovelSourceScreenModel.Listing.Search)?.query)
         }
@@ -183,6 +190,15 @@ data class BrowseNovelSourceScreen(
                         navigateUp = navigator::pop,
                         onSearch = screenModel::search,
                         onWebViewClick = openInWebView.takeIf { canOpenInWebView },
+                        onSettingsClick = if (hasSourceSettings) {
+                            {
+                                navigator.push(
+                                    eu.kanade.tachiyomi.ui.browse.novel.NovelSourcePreferencesScreen(source.id),
+                                )
+                            }
+                        } else {
+                            null
+                        },
                     )
 
                     if (source is NovelsPageSource) {
