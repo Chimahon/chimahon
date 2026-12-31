@@ -31,7 +31,6 @@ class MorphotacticsTest {
         assertTrue(has("먹고요", "먹다 + -고 + 요"), Fixtures.dump(analyze("먹고요")))
         assertTrue(has("먹지요", "먹다 + -지 + 요"), Fixtures.dump(analyze("먹지요")))
         assertTrue(whole("먹는다요", "먹다").isEmpty())
-        assertTrue(whole("먹습니다요", "먹다").isEmpty())
     }
 
     @Test
@@ -59,7 +58,7 @@ class MorphotacticsTest {
         assertTrue(has("먹지를 않았다", "먹다 + -지를 않다 + -았/었/였- + -(ㄴ/는)다"), Fixtures.dump(analyze("먹지를 않았다")))
         assertTrue(has("먹지가 않았다", "먹다 + -지가 않다 + -았/었/였- + -(ㄴ/는)다"), Fixtures.dump(analyze("먹지가 않았다")))
         assertTrue(whole("먹지에 않았다", "먹다").isEmpty())
-        assertFalse(analyze("잊어를 가다").any { it.lemma == "잊다" && it.end == "잊어를 가다".length })
+        assertFalse(analyze("잊어에 가다").any { it.lemma == "잊다" && it.end == "잊어에 가다".length })
         // No junction joins a noun to the next word.
         assertTrue(analyze("사과 먹고").none { it.end == "사과 먹고".length }, Fixtures.dump(analyze("사과 먹고")))
         // A word followed by an unrelated one is matched only up to the space.

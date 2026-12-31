@@ -41,7 +41,11 @@ internal val lexicalFacts = LexicalFacts(
 
     // Nouns that a verb with an ending is also spelled like. With only particles after it, the noun comes first:
     // 그는 is 그 + 는, not 그느다.
-    beforeParticles = setOf("나", "너", "저", "우리", "누구", "그", "이", "여기", "저기", "때", "데", "것"),
+    beforeParticles = setOf("나", "너", "저", "우리", "누구", "그", "이", "여기", "저기", "때", "데", "것", "거", "이거", "그거", "저거", "요거", "고거", "조거", "아무거"),
+
+    // Nouns ending in one of these may take ㄹ or ㄴ for 를 or 는 before a set phrase: 이걸 가지고, 날 위해. No others,
+    // because 말 가지고 is 말, not 마 + ㄹ.
+    contractedBeforePhrases = setOf("거", "뭐", "무어", "나", "너", "누구"),
 
     // Words that a verb's -아/어/여 form is spelled like. Alone in the word, they come first: 세 가지 is not 세다, and
     // 뭐 하는 is not 무다. Left out are words as often the verb: 나 (화가 나 있다), 내, 해, 서, 차.
@@ -52,10 +56,15 @@ internal val lexicalFacts = LexicalFacts(
         FormFact("마", "말다", listOf("-아/어/여")),
         FormFact("마라", "말다", listOf("-아/어/여라")),
         FormFact("마요", "말다", listOf("-아/어/여요")),
+        FormFact("말라", "말다", listOf("-(으)라")),
         FormFact("내가", "나", listOf("이/가")),
         FormFact("네가", "너", listOf("이/가")),
         FormFact("제가", "저", listOf("이/가")),
         FormFact("누가", "누구", listOf("이/가")),
+        FormFact("니가", "너", listOf("이/가")),
+        FormFact("지가", "저", listOf("이/가")),
+        FormFact("날더러", "나", listOf("더러")),
+        FormFact("널더러", "너", listOf("더러")),
         FormFact("내게", "나", listOf("에게")),
         FormFact("네게", "너", listOf("에게")),
         FormFact("제게", "저", listOf("에게")),
@@ -67,17 +76,25 @@ internal val lexicalFacts = LexicalFacts(
     // Contractions across two parts, full then short. The breakdown shows the full one with a note.
     contractions = listOf(
         Contraction("지요", "죠"),
-        Contraction("것이", "게"),
-        Contraction("것은", "건"),
-        Contraction("것인데", "건데"),
-        Contraction("것인지", "건지"),
-        Contraction("것인가", "건가"),
-        Contraction("것을", "걸"),
-        Contraction("것입니", "겁니"),
+        // 게, 이게, 그게 are 거, 이거, 그거 + 이/가. 건 and 걸 need no line: they are 거 + ㄴ and 거 + ㄹ.
+        Contraction("것이", "게", noun = "거", remark = "special contraction of 것이"),
+        Contraction("거로", "걸로", form = "ㄹ로", remark = "form of 로 after 거, 뭐, 무어"),
+        Contraction("뭐로", "뭘로", form = "ㄹ로", remark = "form of 로 after 거, 뭐, 무어"),
+        Contraction("무어로", "무얼로", form = "ㄹ로", remark = "form of 로 after 거, 뭐, 무어"),
+        // 거 + 이다 + an ending, before 걸다 (겁니다, 걸까) and before the noun 건지.
+        Contraction("거인데", "건데", preferred = true),
+        Contraction("거인지", "건지", preferred = true),
+        Contraction("거인가", "건가", preferred = true),
+        Contraction("거일까", "걸까", preferred = true),
+        Contraction("거일지", "걸지", preferred = true),
+        Contraction("거일세", "걸세", preferred = true),
+        Contraction("거입니", "겁니", preferred = true),
         Contraction("야 하겠", "야겠"),
         Contraction("시오", "쇼"),
         Contraction("터이", "테"),
         Contraction("터인", "텐"),
+        Contraction("터이야", "테야"),
+        Contraction("말이야", "말야"),
     ),
 
     // How any ending or particle may be written in speech-like text, standard then written: 가려구, 먹구 싶어. Tried

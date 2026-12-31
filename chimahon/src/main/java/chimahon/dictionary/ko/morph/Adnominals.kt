@@ -11,5 +11,5 @@ internal val adnominals = listOf(
     Adnominal("-던", "(that) used to / was …ing"),
 
     Nominalizer("-기", "…ing (nominalizer)"),
-    Nominalizer("-(으)ㅁ", "…ing; the fact of (nominalizer)"),
+    Nominalizer("-(으)ㅁ", "…ing; the fact of; (at the end of a note) …"),
 )

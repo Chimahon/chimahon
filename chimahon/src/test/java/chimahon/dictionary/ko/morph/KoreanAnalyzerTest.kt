@@ -267,6 +267,23 @@ class KoreanAnalyzerTest {
     }
 
     @Test
+    fun `게 says it is 것이, and 걸로 has its own form of 로`() {
+        fun breakdown(query: String) =
+            KoreanMorphologyLookup.breakdown(analyze(query).first(), emptyList(), Fixtures.lexiconA)
+        for ((query, full) in listOf("게" to "것이", "이게" to "이것이", "하는 게 아니야" to "하는 것이 아니야")) {
+            val breakdown = breakdown(query)
+            assertTrue("special contraction of 것이" in breakdown.parts.first().notes, breakdown.toString())
+            assertEquals(full, breakdown.fullForm)
+        }
+        for ((query, form) in listOf("걸로" to "ㄹ로", "이걸로" to "ㄹ로", "뭘로" to "ㄹ로", "걸로서" to "ㄹ로서")) {
+            val breakdown = breakdown(query)
+            assertEquals(form, breakdown.parts.first().form)
+            assertTrue("form of 로 after 거, 뭐, 무어" in breakdown.parts.first().notes, breakdown.toString())
+            assertEquals(null, breakdown.fullForm)
+        }
+    }
+
+    @Test
     fun `a stem whose vowel fused with the ending counts as written`() {
         // The dictionary may hold a noun spelled like the conjugated form (봐, a song title; 해, the sun).
         val lexicon = Fixtures.lexiconA.with("봐" to setOf(Pos.NOUN)).with("해" to setOf(Pos.NOUN))

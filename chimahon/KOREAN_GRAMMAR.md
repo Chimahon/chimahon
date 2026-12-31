@@ -25,6 +25,7 @@ add readings for words it produces.
 | `Particles.kt` | 조사, by category |
 | `Quotatives.kt` | indirect quotation (-(ㄴ/는)다고 하다 …) and direct-quote markers |
 | `Constructions.kt` | auxiliaries and bound-noun patterns |
+| `Phrases.kt` | grammar that starts with a particle: 에 대하다, 을/를 위하다, 에도 불구하고 |
 | `Suffixes.kt` | productive derivational suffixes |
 | `LexicalFacts.kt` | the few facts about words that no rule predicts |
 | `GrammarLine.kt` | what each argument means |
@@ -49,6 +50,9 @@ What an ending may follow is written on its own line and nowhere else.
 - Prefer `notAfter` to `onlyAfter`: the first rules out only what it names, the second rules out
   everything else, including archaic and dialect forms nobody thought of.
 - `usedWith` forbids nothing: with another kind of word the ending is flagged and ranked lower.
+- A few lines say what they take instead: `takesOnly` on -아/어/여 달다 (해 달라고, 해 다오), `takesCopula`
+  on a suffix that 이다 does not follow, `endsWord` on a particle that nothing follows ((이)란), and
+  `onlyAfterSentence` on one that follows only a finished sentence (그려).
 - When unsure, leave it out. A combination nobody writes does no harm by being accepted; a wrong
   restriction loses real text.
 
@@ -79,7 +83,8 @@ particles in it. Which particles depends on what is to the left:
   and any particle whose `afterConnectives` names the connective (이/가 and 을/를 after `-지`: 먹지를
   않다, 먹지가 않다);
 - after a noun or nominalizer (`수`, `적`, `-기`): any particle — 갈 수도 있다, 먹은 적이 없다;
-- after an adnominal (`-(으)ㄴ`, `-(으)ㄹ`): none.
+- after an adnominal (`-(으)ㄴ`, `-(으)ㄹ`) or an ending in 다: none;
+- after the particle that starts a phrase: 보조사 only — 학교에는 대해.
 
 Nothing lists the combinations. Write `~` instead of a space where the standard spelling joins the
 words (`-는 척~하다`): the breakdown shows 척하다, and 척 하다 and 척을 하다 are still recognized. A `~`
@@ -107,6 +112,9 @@ Two spoken respellings apply to every ending and particle, so no line lists them
 (고 → 구: 가려구, 먹구 싶어). Both are flagged colloquial and are a last resort: a reading with one is
 kept only when it reaches further than every reading without (강 stays the noun, and so does 가구).
 
+A colloquial or archaic reading that stops inside a word is dropped, and so is an archaic ending on a
+copula that is not written.
+
 ## Particle stacking
 
 At most three particles stack. A possessive (의), 요 and a vocative end the word. A case or
@@ -117,11 +125,27 @@ particle (에서의, 너와의). After a vowel 는 and 를 may contract to ㄴ a
 flagged colloquial, and end the word (눈에 is not 누 + ㄴ + 에); after an ending, never where another
 ending is spelled the same (가면 is -(으)면, not -(으)며 + 는).
 
+거 and its compounds (이거, 그거, 저거, 아무거) are read as they are written, never as 것:
+
+| Written | Read as | Where |
+|---|---|---|
+| 건, 이건 | 거 + ㄴ | the contracted particle |
+| 걸, 이걸 | 거 + ㄹ | the contracted particle |
+| 게, 이게 | 거 + 이/가, noted "special contraction of 것이" | `contractions` in `LexicalFacts.kt` |
+| 걸로, 뭘로, 무얼로 | 거, 뭐, 무어 + ㄹ로, a form of 로 | `contractions` |
+| 겁니다, 건지 | 거 + 이다 + the ending | `contractions`, `preferred` |
+
+A construction follows the writing too: 하는 게 아니다 shows -는 게 아니다.
+
 ## Phrases
 
 A headword may be a phrase (정신을 차리다, 눈에 띄다). It inflects as its last word does, so 정신을
 차렸다 shows that entry. Exact headwords are looked up in the first 40 characters of the text; words
-are parsed in the first three words, or 24 characters.
+are parsed in the first five words, or 24 characters.
+
+A line of `Phrases.kt` is something else: grammar after any noun. 학교에 대해 is 학교 + 에 대하다 + -아/어/여.
+After the nouns of `contractedBeforePhrases` its 를 or 는 may be contracted (이걸 가지고, 날 위해); after others it
+may not, because 말 가지고 is no 마 + ㄹ.
 
 ## Ranking
 
@@ -130,12 +154,16 @@ headword; what the first word says (below); fewest penalties (cross-category 1; 
 colloquial / North Korean 2; derived 2; a derivation whose preferred form is missing 2; archaic 3;
 nonstandard 4); any other reading before a noun with only particles and 요 (가세요); for a word with
 no part of speech, a predicate before a noun when it is shaped like one (있다, 아프다, 착하다; not
-바다); fewer morphemes, so a compound comes before its parts (높아지다 before 높다 +
--아/어/여지다); confirmed part of speech; more of the lemma written, then less of the stem rewritten
-by its own sound change (들다 before 듣다 in 들어); the stem shape's usual class before a rarer one; fewer 하게체 and 하오체 endings (먹게 is
-the connective first); a predicate before a noun with an unwritten copula, then before any noun; a
-stem written as is before one whose vowel fused; then the lemma, the breakdown and the kinds of its
-parts, so the order never depends on the search.
+바다); a plain reading before a humble one (-(으)오-); a construction written with its spaces before
+one without; a verb the dictionary marks as one before a word it does not, if it marks any (거 + 이다
+before 거다 in 거라고); fewer morphemes, so a compound comes before its parts (높아지다 before 높다 +
+-아/어/여지다); confirmed part of speech; an ending that only asks (-니) last where no question mark
+follows; more of the lemma written, then less of the stem rewritten by its own sound change (들다
+before 듣다 in 들어); the stem shape's usual class before a rarer one; fewer 하게체 and 하오체 endings
+(먹게 is the connective first); a predicate before a noun with an unwritten copula, then before any
+noun; a final where the sentence ends, a connective where it goes on; a stem written as is before one
+whose vowel fused; then the lemma, the breakdown and the kinds of its parts, so the order never
+depends on the search.
 
 A reading that needs the next word can be an accident of spelling, so the first word is also read by
 itself (`FirstWord.kt`). These readings rank as if they covered the first word only, after the others
@@ -149,6 +177,24 @@ that do:
 | 막걸리가 없다 | 막걸다 + -(으)ㄹ 리가 없다 | the bound noun is not spaced, and 막걸리가 is 막걸리 + 가 |
 | 얘기 시작해 | 얘 + -이- + -기 시작하다 | the copula is not written, and 얘기 is a word |
 | 보러 왔다 | 보르다 + -아/어/여 오다 | 보러 is nonstandard for 보르다, standard for 보다 |
+| 절대 먹지 | 절다 + -(ㄴ/는)다고 하다 + -아/어/여 먹다 | the quotation is contracted, and 절대 is a word |
+| 여기까지 하자 | 여다 + -기까지 하다 | 여기까지 is 여기 + 까지 |
+
+A contraction marked `preferred` in `LexicalFacts.kt` ranks first when the text starts with it, before a headword too:
+겁니다 is 거 + -이- + -(스)ㅂ니다, then 걸다 + -(스)ㅂ니다; 건지 is 거 + -이- + -(으)ㄴ/는지, then the noun 건지.
+
+Some whole words have a second reading that is hardly ever meant. It ranks after the others of the
+same length:
+
+| Text | Doubtful reading | Meant |
+|---|---|---|
+| 비밀이야. | 비밀 + (이)야 | 비밀 + -이- + -야, at the end of a sentence |
+| 집어서 | 집어 + 서 | 집다 + -아/어/여서 |
+| 모여든 | 모여 + (이)든 | 모여들다 + -(으)ㄴ |
+| 아니란 | 아니 + (이)란 | 아니다 + -라고 하다 + -(으)ㄴ |
+| 뼈라도 | 삐다 + -아/어/여라도 | 뼈 + (이)라도 |
+| 가는 | 가느다 + -(으)ㄴ | 가다 + -는 |
+| 하오니 | 하오 + -이- + -(으)니 | 하다 + -(으)오- + -(으)니 |
 
 The installed dictionaries are asked only whether a word exists and, through the standard Yomitan
 `rules` field (`v`, `adj`, `n`), what part of speech it is. Nothing else in them is read, so every

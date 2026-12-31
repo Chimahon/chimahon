@@ -48,5 +48,5 @@ private fun without(line: GrammarLine): Map<String, GrammarLine> = when (line) {
         "onlyAfterConsonant" to line.copy(onlyAfterConsonant = false),
         "onlyAfterVowel" to line.copy(onlyAfterVowel = false),
     )
-    is QuoteMarker, is Suffix -> emptyMap()
+    is QuoteMarker, is Suffix, is Phrase -> emptyMap()
 }.filterValues { it != line }

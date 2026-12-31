@@ -57,6 +57,8 @@ internal data class KoreanMorpheme(
     val piece: Piece? = null,
     /** How to undo a quotative contraction at this part (간다 하지, 간대도). */
     val restore: Restore? = null,
+    /** What the breakdown always says about this part: `special contraction of 것이`. */
+    val remark: String? = null,
 ) {
     val isCopula: Boolean get() = kind == null
 }
@@ -97,6 +99,14 @@ internal data class KoreanParse(
     /** The text with its contractions undone (간대도 → 간다고 해도); null when nothing contracted. */
     val full: String? = null,
     val standing: Standing = Standing.NORMAL,
+    /** Whether the sentence ends where the parse does (가? 가.): then it is a final, else a connective. */
+    val endsSentence: Boolean = false,
+    /** A space of a construction is not written: 떠난지 as -(으)ㄴ 지. */
+    val glued: Boolean = false,
+    /** A verb or adjective that the dictionary, which marks others, does not mark as one: 거다 in 거라니까. */
+    val unmarked: Boolean = false,
+    /** A final that asks, with no question mark after it. */
+    val unasked: Boolean = false,
     /** The length the parse ranks by: [end], or the first word when that word speaks against it. */
     val span: Int = end,
 ) {
@@ -134,7 +144,7 @@ internal class KoreanAnalyzer(private val grammar: Grammar = Grammar.default) {
             val search = Search(grammar, expansion.text, lexicon, headless = i == 0 && !covered)
             search.run()
             for (p in search.out) {
-                val mapped = expansion.mapBack(p) ?: continue
+                val mapped = expansion.mapBack(p, lexicon) ?: continue
                 if (expansion.lastResort) respelled += mapped else plain += mapped
             }
         }
@@ -145,10 +155,19 @@ internal class KoreanAnalyzer(private val grammar: Grammar = Grammar.default) {
         val parses = dedupe(plain + respelled.filter { p -> p.end > reach && (added == null || p.parts.none { added.note in it.note.orEmpty() }) })
         // So is a particle written short after an ending: 가면 is -(으)면, never -(으)며 + 는 (먹곤, 먹어선 stay).
         val standard = parses.filter { it.flags.isEmpty() }.mapTo(HashSet()) { it.end }
-        val kept = parses.filterNot { it.end in standard && it.shortAfterEnding() }
-        val firstWord = FirstWord(text, kept, grammar.facts)
+        // An archaic ending does not follow a copula that is not written.
+        val sound = parses.filterNot { p ->
+            (p.end in standard && p.shortAfterEnding()) || (p.unwrittenCopula && p.parts.any { it.register == Register.ARCHAIC })
+        }
+        // A colloquial or archaic reading that stops inside a word is an accident.
+        val kept = sound.filterNot { it.penalty > 1 && splitsWord(query, it.end) }.ifEmpty { sound }
+        val marksVerbs = Pos.VERB in lexicon.pos("하다")
+        val firstWord = FirstWord(text, query, kept, grammar.facts, marksVerbs)
         return kept.map(firstWord::weigh).sortedWith(RANK)
     }
+
+    private fun splitsWord(query: String, at: Int): Boolean =
+        at < query.length && query[at - 1] != ' ' && Hangul.isSyllable(query[at])
 
     private fun parsedPart(query: String): String {
         var words = 0
@@ -172,13 +191,13 @@ internal class KoreanAnalyzer(private val grammar: Grammar = Grammar.default) {
         val identity = Expansion(text, IntArray(text.length + 1) { it }, emptyList())
         val found = ArrayList<Rewrite>()
         for (c in grammar.facts.contractions) {
-            for (i in occurrences(text, c.short)) found += Rewrite(i, c.short, c.full, "${c.full} → ${c.short}")
+            for (i in occurrences(text, c.short)) found += Rewrite(i, c.short, c.full, "${c.full} → ${c.short}", contraction = c)
         }
         for (c in grammar.facts.spellings) {
             for (i in occurrences(text, c.written)) found += Rewrite(i, c.written, c.standard, "${c.written} for ${c.standard}", c.register)
         }
         expressiveFinal(text)?.let(found::add)
-        // One place may stand for several spellings: 건 is 것은 or 것인.
+        // One place may stand for several spellings: 테 is 터이, and 테야 is 터이야.
         var choices = listOf(emptyList<Rewrite>())
         var places = 0
         for ((at, rewrites) in found.groupBy { it.at }.toSortedMap()) {
@@ -199,7 +218,7 @@ internal class KoreanAnalyzer(private val grammar: Grammar = Grammar.default) {
                     val start = sb.length
                     sb.append(c.full)
                     repeat(c.full.length) { map += i }
-                    regions += Region(start, sb.length, c.note, c.register)
+                    regions += Region(start, sb.length, c.note, c.register, c.contraction)
                     i += c.short.length
                 } else {
                     sb.append(text[i])
@@ -239,14 +258,27 @@ internal class KoreanAnalyzer(private val grammar: Grammar = Grammar.default) {
      * [short] at [at] in the query is read as [full]. With a [register] it is a respelling: it
      * must fall in an ending or particle, and its parses are a last resort.
      */
-    private data class Rewrite(val at: Int, val short: String, val full: String, val note: String, val register: Register? = null)
+    private data class Rewrite(
+        val at: Int,
+        val short: String,
+        val full: String,
+        val note: String,
+        val register: Register? = null,
+        val contraction: Contraction? = null,
+    )
 
-    private data class Region(val start: Int, val end: Int, val note: String, val register: Register?)
+    private data class Region(
+        val start: Int,
+        val end: Int,
+        val note: String,
+        val register: Register?,
+        val contraction: Contraction?,
+    )
 
     private class Expansion(val text: String, val map: IntArray, val regions: List<Region>) {
         val lastResort: Boolean = regions.any { it.register != null }
 
-        fun mapBack(p: KoreanParse): KoreanParse? {
+        fun mapBack(p: KoreanParse, lexicon: Lexicon): KoreanParse? {
             if (regions.isEmpty()) return p
             if (regions.any { p.end > it.start && p.end < it.end }) return null
             val covered = regions.filter { it.end <= p.end }
@@ -260,13 +292,41 @@ internal class KoreanAnalyzer(private val grammar: Grammar = Grammar.default) {
                 if (r.register != null && (i < 0 || parts[i].line == null || parts[i].realized.isEmpty())) return null
                 if (i >= 0) {
                     val part = parts[i]
-                    val noted = part.copy(note = listOfNotNull(part.note, r.note).joinToString("; "), register = worst(part.register, r.register))
-                    parts = parts.toMutableList().also { it[i] = noted }
+                    val noted = part.copy(
+                        note = listOfNotNull(part.note, r.note).joinToString("; "),
+                        register = worst(part.register, r.register),
+                        remark = r.contraction?.remark ?: part.remark,
+                    )
+                    parts = parts.toMutableList().also { it[i] = r.contraction?.let(noted::contracted) ?: noted }
                 }
             }
             fun remap(part: KoreanMorpheme): KoreanMorpheme = part.copy(end = map[part.end.coerceIn(0, map.size - 1)], inner = part.inner.map(::remap))
-            val full = p.full ?: text.substring(0, p.end)
-            var mapped = p.copy(end = map[p.end], span = map[p.end], parts = parts.map(::remap), full = full)
+            // 걸로 has a form of 로, nothing to undo.
+            val full = p.full ?: text.substring(0, p.end).takeIf { covered.any { it.contraction?.form == null } }
+            // The contraction that starts in the noun's last syllable: 것이 in 이것 + 이.
+            val atNoun = covered.firstOrNull { p.root == RootType.NOUN && p.lemma.length == it.start + 1 }?.contraction
+            // 게 is no 것 + -이 (유진이).
+            if (atNoun?.noun != null && p.parts.firstOrNull()?.kind == Kind.DERIV) return null
+            val lemma = atNoun?.noun?.let { p.lemma.dropLast(1) + it }?.takeIf(lexicon::has) ?: p.lemma
+            // 겁니다 is 거 + 이다, never 거이다. 건지다 is the verb before 거 + 인지 + 이다.
+            val isNounWithCopula = p.parts.firstOrNull()?.let { it.isCopula && !it.unwritten } == true
+            val preferred = covered.any { it.contraction?.preferred == true && it.start == 0 }
+            if (preferred && !isNounWithCopula) return null
+            val standing = when {
+                preferred && p.parts.count { it.isCopula } == 1 -> Standing.PREFERRED
+                // 뭘로 is 뭐 + ㄹ로 before 뭘 + (으)로.
+                atNoun?.form != null -> Standing.FAVORED
+                else -> p.standing
+            }
+            var mapped = p.copy(
+                lemma = lemma,
+                end = map[p.end],
+                span = map[p.end],
+                written = lemma.length.takeIf { p.root == RootType.NOUN } ?: p.written,
+                parts = parts.map(::remap),
+                full = full,
+                standing = standing,
+            )
             for (register in covered.mapNotNull { it.register }.distinct()) {
                 val flag = Flag.of(register)
                 if (flag !in mapped.flags) mapped = mapped.copy(flags = mapped.flags + flag, penalty = mapped.penalty + flag.penalty)
@@ -285,27 +345,37 @@ internal class KoreanAnalyzer(private val grammar: Grammar = Grammar.default) {
         const val MAX_NOUN = 12
         const val MAX_HEADWORD = 40
         const val MAX_TEXT = 24
-        const val MAX_WORDS = 3
+        const val MAX_WORDS = 5
         const val MAX_STEPS = 60_000
         private const val MAX_EXPANSIONS = 2
 
+        /** The pre-finals of humble speech, which read much like 오다. */
+        val HUMBLE = setOf("-(으)오-", "-사오-", "-(으)옵-", "-사옵-", "-(으)옵시-")
+
         /**
-         * Best first; `KOREAN_GRAMMAR.md` explains the order. The last three keys only break ties, so
+         * Best first; `KOREAN_GRAMMAR.md` explains the order. The last four keys only break ties, so
          * the order never depends on the search.
          */
         val RANK: Comparator<KoreanParse> = compareBy(
             { -it.span },
-            { if (it.exact) 0 else 1 },
+            { if (it.exact || it.standing == Standing.PREFERRED) 0 else 1 },
             { it.standing },
             { it.penalty },
             // A noun and its particles before 요 (가세 + 요, 말이 + 에 + 요) is a cut-off answer, rarer than a sentence.
             { if (isNounWithYo(it)) 1 else 0 },
             // With no part of speech to go by, 있다는 is -다고 하는 before a noun 있다 + 는.
             { if (it.root == RootType.NOUN && !it.posConfirmed && looksLikePredicate(it.lemma)) 1 else 0 },
+            // A plain reading before a humble one.
+            { it.parts.count { p -> p.label in HUMBLE } },
+            // 개 + -이- + -(으)ㄴ/는지 before 개이다 + -(으)ㄴ 지 in 개인지.
+            { if (it.glued) 1 else 0 },
+            // 거 before 거다 in 거라고.
+            { if (it.unmarked) 1 else 0 },
             // 높아지다 before 높다 + -아/어/여지다.
             { it.parts.size },
-            // 거 before 거다, which the dictionary's rules leave unmarked, in 거라고.
             { if (it.posConfirmed) 0 else 1 },
+            // 테니 is -(으)니 before the question -니.
+            { if (it.unasked) 1 else 0 },
             // 들어서다 before 들다 in 들어서, then 가다 before 가늘다 in 가는.
             { -it.written },
             { it.altered },
@@ -314,11 +384,20 @@ internal class KoreanAnalyzer(private val grammar: Grammar = Grammar.default) {
             { it.parts.count { p -> p.line?.level == Level.HAGE || p.line?.level == Level.HAO } },
             { if (it.unwrittenCopula) 1 else 0 },
             { if (it.root == RootType.NOUN) 1 else 0 },
+            { if (isOutOfPlace(it)) 1 else 0 },
             { if (it.fused) 1 else 0 },
             { it.lemma },
+            // -다니 before -(ㄴ/는)다니 where both are written 다니.
+            { it.parts.count { p -> p.form != null && p.form != p.label && "(는)" !in p.label && "(느/으)" !in p.label } },
             { it.summary },
             { it.parts.joinToString(",") { p -> (p.kind?.ordinal ?: Kind.entries.size).toString() } },
         )
+
+        /** A final before more words, or a connective at the end of the sentence. An indirect question (할지) may end one. */
+        private fun isOutOfPlace(parse: KoreanParse): Boolean {
+            val last = parse.parts.lastOrNull() ?: return false
+            return if (parse.endsSentence) last.kind == Kind.CONN && last.line?.actsAsNoun != true else last.kind == Kind.FINAL
+        }
 
         /** 가세 + 요, 마음 + 대로 + 요, and as much a noun: 맛다 + -(으)ㅁ + 대로 + 요. */
         private fun isNounWithYo(parse: KoreanParse): Boolean {
@@ -336,11 +415,13 @@ internal class KoreanAnalyzer(private val grammar: Grammar = Grammar.default) {
 
         /**
          * One parse per reading: two lines that realize the same form (-(느/으)냐 and -냐 in 크냐)
-         * are one reading, the better ranked.
+         * are one reading, the better ranked. The vocative 야 and the copula's -야 stay two.
          */
         fun dedupe(parses: List<KoreanParse>): List<KoreanParse> =
-            parses.groupBy { p -> listOf(p.lemma, p.root, p.end, p.parts.map { it.kind to (it.form ?: it.label) }) }
+            parses.groupBy { p -> listOf(p.lemma, p.root, p.end, p.parts.map(::written)) }
                 .values.map { same -> same.minWith(RANK) }
+
+        private fun written(p: KoreanMorpheme) = Triple(p.kind, p.form ?: p.label, p.line?.particleCat == ParticleCat.VOC)
 
         /** What tells two readings apart: -게 the connective and -게 the 하게체 command are two. */
         private fun reading(p: KoreanParse) = p.parts.map { it.kind to it.label }
@@ -379,6 +460,17 @@ private val HIDING_CODAS = setOf('ㄴ', 'ㄹ', 'ㅁ', 'ㅂ')
 
 /** Single-piece endings a later join may rewrite: pre-finals (가세요), connectives and nominalizers (먹진, 먹긴). */
 private val REWRITABLE = setOf(Kind.PREFINAL, Kind.CONN, Kind.NOM)
+
+/** This part as [contraction] is written: -는 게 아니다 for -는 것이 아니다, ㄹ로 for 로. */
+private fun KoreanMorpheme.contracted(contraction: Contraction): KoreanMorpheme {
+    if (kind == Kind.CONS && contraction.noun != null) {
+        fun written(pattern: String) =
+            pattern.replace(contraction.full, contraction.short).replace("것(이)", contraction.noun + "(이)")
+        return copy(label = written(label), form = form?.let(::written))
+    }
+    if (contraction.form == null || form?.startsWith(contraction.full.last()) != true) return this
+    return copy(form = contraction.form + form.drop(1))
+}
 
 /** The register furthest from the standard, null when all are standard. */
 private fun worst(vararg registers: Register?): Register? = registers.filterNotNull().maxByOrNull { it.penalty }
@@ -440,6 +532,8 @@ private data class SearchState(
     val pendingCopula: Boolean = false,
     /** After an ending (했어서일까요) the copula is written: 먹고다 is not 먹고 + -이- + -다. */
     val copulaWritten: Boolean = false,
+    /** The copula hides in a particle, which only a clause used as a noun allows: 어디론가, 언제부턴가. */
+    val copulaHidden: Boolean = false,
     /** The clause a silent 이 follows whole: 좋아서다, but never 는지 + ㄹ → 는질. */
     val copulaWhole: String? = null,
     val fusion: Fusion? = null,
@@ -450,6 +544,8 @@ private data class SearchState(
      * (친구 in 친군데, 에게 in 나에겐, 시 in 가세요). Nothing is accepted while open.
      */
     val open: Boolean = false,
+    /** Where the last construction's predicate starts (나 in 먹고 나). */
+    val predStart: Int = -1,
     /** Where the last fixed word of a construction ends (한 in -는 한, the stem of an auxiliary). */
     val fixedEnd: Int = 0,
 ) {
@@ -506,7 +602,8 @@ private data class ConstructionMatch(
      * with [head], the head's allomorph replaces its pattern (`-ㄹ 수도 있다`).
      */
     fun label(head: String? = null): String {
-        val source = if (head == null) variant.label else "-" + head + variant.label.substring(headLength())
+        val dash = if (variant.label.startsWith("-")) "-" else ""
+        val source = if (head == null) variant.label else dash + head + variant.label.substring(headLength())
         val sb = StringBuilder()
         var j = 0
         for (c in source) {
@@ -606,7 +703,13 @@ private class Search(
         val stem = lemma.dropLast(1)
         val root = Root(lemma, RootType.PREDICATE, confirmed)
         val start = SearchState(
-            root, pos = 0, segStart = 0, host = Host(stem, StemClass.REGULAR), phase = Phase.PRED, pred = ctx, prev = STEM,
+            root,
+            pos = 0,
+            segStart = 0,
+            host = Host(stem, StemClass.REGULAR),
+            phase = Phase.PRED,
+            pred = ctx,
+            prev = STEM,
             fixedEnd = if (' ' in stem) stem.length else 0,
         )
         for (r in readings) visit(start.reading(stem, r))
@@ -631,7 +734,10 @@ private class Search(
             if (noun) Pos.NOUN in pos else Pos.VERB in pos || Pos.ADJ in pos,
         )
         val base = SearchState(
-            root, pos = 0, segStart = 0, host = Host(form.lemma, StemClass.NOUN),
+            root,
+            pos = 0,
+            segStart = 0,
+            host = Host(form.lemma, StemClass.NOUN),
             phase = if (noun) Phase.NOUN else Phase.PRED,
             pred = if (noun) null else ctx(form.lemma),
             prev = if (noun) null else STEM,
@@ -662,8 +768,13 @@ private class Search(
         }
         val parts = lines.mapIndexed { i, line ->
             KoreanMorpheme(
-                line.variants.first().display, line.kind, line, if (i == 0) form.surface else "", if (i == 0) note else null,
-                end = end, form = if (i == 0) formOf(line) else null,
+                line.variants.first().display,
+                line.kind,
+                line,
+                if (i == 0) form.surface else "",
+                if (i == 0) note else null,
+                end = end,
+                form = if (i == 0) formOf(line) else null,
             )
         }
         val last = lines.last()
@@ -702,7 +813,7 @@ private class Search(
                 if (s.lastLine?.takesYo == true) yoStep(s)
                 // 만 after a sentence ender (했다만, 합니다만); after a 해 / 해요 form it would be -지만.
                 val level = s.lastLine?.level
-                if (level != null && level != Level.HAE && level != Level.HAEYO) particleSteps(s, Scope.AUX, allowYo = false, ender = true)
+                if (level != null) particleSteps(s, Scope.AUX, allowYo = false, ender = true)
                 quoteSteps(s)
             }
             Phase.CONN -> {
@@ -714,6 +825,7 @@ private class Search(
             Phase.NOM -> {
                 accept(s)
                 particleSteps(s, Scope.ALL)
+                phraseSteps(s)
                 copulaStep(s)
             }
             Phase.NOUN -> {
@@ -722,6 +834,7 @@ private class Search(
                 if (s.scope == Scope.ALL) {
                     copulaStep(s)
                     quoteSteps(s)
+                    phraseSteps(s)
                 }
                 if (s.root.type == RootType.NOUN && s.parts.isEmpty()) derivSteps(s)
             }
@@ -729,6 +842,7 @@ private class Search(
                 accept(s)
                 particleSteps(s, s.scope)
                 val last = s.stack.lastOrNull()
+                if (s.scope == Scope.ALL) phraseSteps(s)
                 if (s.scope == Scope.ALL && (last == ParticleCat.ADV || last == ParticleCat.AUX)) copulaStep(s)
             }
             Phase.QUOTE -> {
@@ -760,7 +874,7 @@ private class Search(
                 // Only the ending may have changed the stem's last syllable: a vowel fused in
                 // (보+아 → 봐, 하+여 → 해) or a consonant added (가+ㄹ → 갈). A stem that loses or
                 // changes its own final consonant (알 → 아, 듣 → 들) is altered.
-                if (written != stemLength - 1 || !endingOnly(a, b)) break
+                if (!predicate || written != stemLength - 1 || !endingOnly(a, b)) break
                 fused = Hangul.vowel(a) != Hangul.vowel(b)
                 written++
                 break
@@ -808,14 +922,25 @@ private class Search(
 
     private fun predSteps(s: SearchState) {
         for (line in grammar.predLines) {
-            if (!allowed(line, s)) continue
-            val soft = softMismatch(line, s)
+            var allowed: Boolean? = null
+            var soft = false
             for (variant in line.variants) {
                 // The copula fuses with the ending's first syllable (의사 + -에요 → 의사예요), and a
                 // contracted 하 may aspirate it (흔하 + 지 → 흔치).
-                val fuses = s.host.cls == StemClass.COPULA || s.host.copLike || s.host.cls == StemClass.HA
-                val anchor = if (line.kind == Kind.PREFINAL || line is Quotative || fuses) null else variant.head.piece.anchor
+                val own = variant.head.piece.anchor
+                val fuses = when {
+                    own == null || line.kind == Kind.PREFINAL || line is Quotative -> true
+                    s.host.cls == StemClass.COPULA || s.host.copLike -> Hangul.initial(own) == 'ㅇ'
+                    else -> s.host.cls == StemClass.HA && line.contractsHa
+                }
+                val anchor = if (fuses) null else own
                 if (anchor != null && !anchored(anchor, s.segStart)) continue
+                if (!variant.fixedWords.all { anchored(it, s.segStart) }) continue
+                if (allowed == null) {
+                    allowed = allowed(line, s) && !(s.pendingCopula && s.copulaHidden && !line.actsAsNoun)
+                    soft = allowed && softMismatch(line, s)
+                }
+                if (!allowed) break
                 for ((piece, markerCross) in headPieces(variant.head, line, s)) {
                     val cross = soft || markerCross
                     attach(s, line, variant, piece, cross, dropped = false)
@@ -835,13 +960,15 @@ private class Search(
      * contracted particle added (지 in 먹진, 서 in 먹어선).
      */
     private fun anchored(anchor: Char, from: Int): Boolean {
-        val open = Hangul.isSyllable(anchor) && !Hangul.hasFinal(anchor)
-        for (i in from until q.length) {
-            val c = q[i]
-            if (c == anchor) return true
-            if (open && Hangul.hasFinal(c) && Hangul.withoutFinal(c) == anchor) return true
+        return (lastAt[anchor] ?: -1) >= from
+    }
+
+    /** Where each syllable last occurs in the text, with its coda and without. */
+    private val lastAt: Map<Char, Int> = HashMap<Char, Int>().apply {
+        q.forEachIndexed { i, c ->
+            put(c, i)
+            if (Hangul.isSyllable(c) && Hangul.hasFinal(c)) put(Hangul.withoutFinal(c), i)
         }
-        return false
     }
 
     /** Hard conditions: `onlyAfter` / `notAfter`, a consonant before, pre-final order. */
@@ -853,7 +980,12 @@ private class Search(
             if (line.notAfter.any { matches(it, s) }) return false
         }
         if (line.onlyAfterConsonant && s.host.text.lastOrNull()?.let(Hangul::hasFinal) != true) return false
+        // 해 달라, 해 다오, but not 해 달고.
+        val takesOnly = (s.parts.lastOrNull()?.line as? Construction)?.takesOnly.orEmpty()
+        if (takesOnly.isNotEmpty() && takesOnly.none(line.variants.first().head.piece.body::startsWith)) return false
         if (line is Prefinal && line.order <= s.order) return false
+        // 나오니 is 나오다, not 나다 + -(으)오-.
+        if (line is Prefinal && line.name == 오 && s.prev == STEM && lexicon.has(s.host.text.substringAfterLast(' ') + "오다")) return false
         if (line.kind == Kind.CONS && s.cons >= KoreanAnalyzer.MAX_CONS) return false
         return true
     }
@@ -864,9 +996,11 @@ private class Search(
     /** Whether [token] came right before: [STEM], a pre-final's name, or a lemma (`이다` is the copula). */
     private fun matches(token: String, s: SearchState): Boolean {
         if (token == STEM) return s.prev == STEM
+        if (token == 시 && s.prev == STEM && s.host.honSi) return true
         if (token.length >= 2 && token.endsWith("다") && Hangul.allSyllables(token)) {
             val ctx = s.pred ?: return false
-            if (s.prev != STEM) return false
+            // 선생님이시라서: -(으)시- does not hide the copula.
+            if (s.prev != STEM && !(s.prev == 시 && token in COPULA)) return false
             return if (token == "이다") ctx.copula && ctx.lemma == "이다" else ctx.lemma == token || ctx.lemma.endsWith(token)
         }
         return s.prev != null && (s.prev == token || grammar.countsAs[s.prev] == token)
@@ -1001,7 +1135,7 @@ private class Search(
         val rest = b.variant.rest
         if (idx == rest.size) {
             // A multi-word connective ends on a word: 먹기 때문에.
-            if (b.line.kind != Kind.CONN) return
+            if (b.line.kind != Kind.CONN && b.line.kind != Kind.PHRASE) return
             val word = if (s.open) s.host.text else q.substring(s.segStart, s.pos)
             val part = b.part(q.substring(b.start, s.pos), s.pos, emptyList())
             val done = s.copy(prev = null, parts = s.parts + part, lastLine = b.line)
@@ -1069,6 +1203,8 @@ private class Search(
      * `afterConnectives` names it (먹지를 않다, 먹지가 않다); after an adnominal (-(으)ㄴ, -는) or a word that is no noun (안 in -(으)면 안 되다) none.
      */
     private fun junctionScope(b: ConstructionMatch, idx: Int): Scope? {
+        // 와는 달리, 로만 인해: 보조사 after the particle, nothing after a later word.
+        if (b.line.kind == Kind.PHRASE) return if (idx == 0) Scope.AUX else null
         val piece = b.variant.head.piece
         val body = piece.body
         val adnominal = piece.lead != Lead.VOWEL && (body == "는" || body == "던" || body == "ㄴ" || body == "ㄹ")
@@ -1076,7 +1212,8 @@ private class Search(
         if (idx > 0 && b.variant.rest[idx - 1] is Segment.Literal) return if (adnominal || nominal) Scope.ALL else null
         return when {
             piece.lead == Lead.VOWEL -> Scope.AUX
-            adnominal -> null
+            // 싸다는 말 is a quotation, not -다 말다.
+            adnominal || body.endsWith("다") -> null
             nominal -> Scope.ALL
             else -> Scope.AUX
         }
@@ -1091,7 +1228,7 @@ private class Search(
         val fusedHead = idx == 0 && head.lead == Lead.VOWEL && head.body.isEmpty() && head.jong == Hangul.NONE
         for (line in grammar.particles) {
             val cat = line.particleCat
-            if (cat == ParticleCat.YO || cat == ParticleCat.VOC || cat == ParticleCat.GEN) continue
+            if (cat == ParticleCat.YO || cat == ParticleCat.VOC || cat == ParticleCat.GEN || line.onlyAfterSentence) continue
             if (!particleAllowed(line, cat, s, scope, host.text, b.variant.head.piece.written)) continue
             for (variant in line.variants) {
                 for (piece in particlePieces(variant.head, line, host)) {
@@ -1138,9 +1275,12 @@ private class Search(
         if (start >= q.length) return
         // 집 나간 is 집 + 나가다, not 집 나다 + -아/어/여 가다.
         if (s.parts.isEmpty() && ' ' in s.root.lemma && lexicon.has(q.substring(s.root.lemma.lastIndexOf(' ') + 1, start) + seg.lemma)) return
+        // 들고 나가다 is 들고 + 나가다, not -고 나다 + -아/어/여 가다.
+        val joined = if (s.predStart >= 0 && s.cons > 0) q.substring(s.predStart, start) + seg.lemma else null
+        if (joined != null && ' ' !in joined && lexicon.has(joined)) return
         // Shown with the auxiliary's stem (어버리, 어만 가): a later ending may rewrite its last syllable (리+었 → 렸).
         val part = b.part(q.substring(b.start, start) + seg.stem, start, listOf(seg.lemma))
-        val base = s.copy(segStart = start, parts = s.parts + part, cons = s.cons + 1, fixedEnd = start + seg.stem.length).enter(ctx(seg.lemma))
+        val base = s.copy(segStart = start, predStart = start, parts = s.parts + part, cons = s.cons + 1, fixedEnd = start + seg.stem.length).enter(ctx(seg.lemma))
         // The citation form: 잊어 가다 is 잊다 + -아/어/여 가다, with no further ending.
         if (q.startsWith(seg.lemma, start)) accept(base.copy(pos = start + seg.lemma.length))
         for (r in grammar.stemClasses.readings(seg.lemma, lexicon)) visit(base.reading(seg.stem, r))
@@ -1172,11 +1312,18 @@ private class Search(
 
     private fun copulaStep(s: SearchState) {
         if (s.copulas >= KoreanAnalyzer.MAX_COPULAS) return
+        if ((s.parts.lastOrNull()?.line as? Suffix)?.takesCopula == false) return
         // Only a bare noun may hide the copula's coda ending in its last syllable (친군데).
-        if (s.open && s.phase != Phase.NOUN) return
+        if (s.open && s.phase != Phase.NOUN && s.phase != Phase.PART) return
         val text = s.host.text
         if (text.isEmpty()) return
-        val copula = s.copy(pendingCopula = true, copulaWritten = s.phase == Phase.CONN, copulaWhole = s.host.text.takeIf { s.lastLine?.actsAsNoun == true }, copulas = s.copulas + 1)
+        val copula = s.copy(
+            pendingCopula = true,
+            copulaWritten = s.phase == Phase.CONN,
+            copulaHidden = s.open && s.phase == Phase.PART,
+            copulaWhole = s.host.text.takeIf { s.lastLine?.actsAsNoun == true },
+            copulas = s.copulas + 1,
+        )
         visit(copula.enter(COPULA_CTX, Host(text + "이", StemClass.COPULA)))
     }
 
@@ -1191,7 +1338,8 @@ private class Search(
             val next = commit(s, r, false, listOfNotNull(r.register, line.register))
             visit(
                 next.copy(
-                    host = Host(r.text, StemClass.NOUN), phase = Phase.YO,
+                    host = Host(r.text, StemClass.NOUN),
+                    phase = Phase.YO,
                     parts = next.parts + KoreanMorpheme(
                         variant.display, Kind.PARTICLE, line, r.realized, r.note, worst(r.register, line.register),
                         end = r.end, form = Phonology.allomorph(host, piece), piece = piece,
@@ -1207,12 +1355,13 @@ private class Search(
         val probe = s.copy(host = host)
         for (line in grammar.particles) {
             val cat = line.particleCat
-            if (ender && !line.afterSentence) continue
+            val follows = if (ender) line.onlyAfterSentence || (line.afterSentence && s.lastLine?.casual != true) else !line.onlyAfterSentence
+            if (!follows) continue
             // Nothing follows a contracted particle: 눈에 is not 누 + ㄴ + 에.
             if (cat != ParticleCat.YO && s.parts.lastOrNull()?.line?.shortFor != null) continue
             if (cat == ParticleCat.YO && !allowYo) continue
             if (!particleAllowed(line, cat, s, scope, hostText)) continue
-            if (cat == ParticleCat.VOC && (s.phase != Phase.NOUN || s.parts.isNotEmpty() || hostText.length < line.minSyllables)) continue
+            if (cat == ParticleCat.VOC && (s.parts.any { it.label != "들" } || hostText.length < line.minSyllables)) continue
             for (variant in line.variants) {
                 for (piece in particlePieces(variant.head, line, host)) {
                     // Tentative: a contracted particle may follow and rewrite the last syllable (에게 + ㄴ → 에겐).
@@ -1229,7 +1378,10 @@ private class Search(
                                 host = Host(r.text, StemClass.NOUN),
                                 // Nothing follows a particle after a sentence ender.
                                 phase = if (cat == ParticleCat.YO || ender) Phase.YO else Phase.PART,
-                                parts = next.parts + part, stack = s.stack + cat, usedParticles = s.usedParticles + line, scope = scope,
+                                parts = next.parts + part,
+                                stack = s.stack + cat,
+                                usedParticles = s.usedParticles + line,
+                                scope = scope,
                             ),
                         )
                     }
@@ -1249,9 +1401,48 @@ private class Search(
             Scope.AUX -> cat == ParticleCat.AUX || cat == ParticleCat.YO || (connective != null && "-$connective" in grammar.afterConnectives(line))
         }
         if (!inScope || line in s.usedParticles || !stackAllows(s.stack, cat)) return false
+        if ((s.parts.lastOrNull()?.line as? Particle)?.endsWord == true) return false
         if (!line.onlyAfterConsonant && !line.onlyAfterVowel) return true
         val last = hostText.lastOrNull()
         return last != null && Hangul.isSyllable(last) && line.onlyAfterConsonant == Hangul.hasFinal(last)
+    }
+
+    /** ㄹ for 을/를, ㄴ for 은/는. */
+    private fun contractedParticle(head: Head): Particle? {
+        val (consonant, vowel) = head.pair ?: return null
+        return grammar.particles.firstOrNull { it.shortFor == "$consonant/$vowel" }
+    }
+
+    /** Grammar that starts with a particle: 학교에 대해, 너를 위해, 그런데도 불구하고. */
+    private fun phraseSteps(s: SearchState) {
+        if (s.cons >= KoreanAnalyzer.MAX_CONS || s.parts.lastOrNull()?.line?.shortFor != null) return
+        if (!stackAllows(s.stack, ParticleCat.ADV)) return
+        val host = Host(s.host.text, StemClass.NOUN)
+        val probe = s.copy(host = host)
+        // 걸 가지고 is 거 + 를 가지고: only the contracted particle fits a noun written with a final consonant.
+        val contracts = s.root.lemma == host.text && facts.contractedBeforePhrases.any(host.text::endsWith)
+        if (s.open && !contracts) return
+        for (line in grammar.phrases) {
+            for (variant in line.variants) {
+                val short = if (contracts) contractedParticle(variant.head) else null
+                val pieces = if (s.open) emptyList() else particlePieces(variant.head, line, host)
+                for (piece in pieces + listOfNotNull(short?.variants?.first()?.head?.piece)) {
+                    val contracted = piece !in pieces
+                    for (r in realize(probe, piece, tentative = true)) {
+                        // A contracted particle adds no syllable, only a final consonant.
+                        val written = if (contracted) r.text != host.text else r.end > s.pos
+                        if (!written) continue
+                        val spoken = short?.register?.takeIf { contracted }
+                        val next = commit(s, r, false, listOfNotNull(r.register, variant.register, line.register, spoken))
+                        val register = worst(r.register, variant.register, line.register, spoken)
+                        val head = Phonology.allomorph(host, piece)
+                        val match = ConstructionMatch(line, variant, r.start, register, variant.noted(r.note), dropped = false, head = head)
+                        val joined = next.copy(host = Host(r.text, StemClass.PLAIN), stack = emptyList(), usedParticles = emptySet())
+                        segments(joined, match, 0)
+                    }
+                }
+            }
+        }
     }
 
     /** Direct-quote markers after a sentence or a noun: 바빠라고, 선생님이라고. */
@@ -1271,8 +1462,12 @@ private class Search(
                         )
                         visit(
                             next.copy(
-                                host = Host(r.text, StemClass.NOUN), phase = Phase.QUOTE,
-                                parts = next.parts + part, quotes = s.quotes + 1, stack = emptyList(), lastLine = null,
+                                host = Host(r.text, StemClass.NOUN),
+                                phase = Phase.QUOTE,
+                                parts = next.parts + part,
+                                quotes = s.quotes + 1,
+                                stack = emptyList(),
+                                lastLine = null,
                             ),
                         )
                     }
@@ -1289,6 +1484,7 @@ private class Search(
         val noun = s.root.lemma
         if (s.open || s.segStart != 0 || s.pos != noun.length || s.pos >= q.length) return
         for (line in grammar.suffixes) {
+            if (line.onlyAfterConsonant && !Hangul.hasFinal(noun.last())) continue
             val variant = line.variants.first()
             val suffix = variant.head.piece.body
             val next = q[s.pos]
@@ -1298,9 +1494,12 @@ private class Search(
                 val lemma = noun + suffix
                 if (lexicon.has(lemma)) continue
                 var st = s.copy(
-                    pos = 0, host = Host(noun + suffix.dropLast(1), line.conjugation ?: StemClass.REGULAR), phase = Phase.PRED,
+                    pos = 0,
+                    host = Host(noun + suffix.dropLast(1), line.conjugation ?: StemClass.REGULAR),
+                    phase = Phase.PRED,
                     pred = PredCtx(lemma, verb = Cat.VERB in line.makes, adj = Cat.ADJ in line.makes, exist = false, copula = false),
-                    prev = STEM, parts = listOf(part),
+                    prev = STEM,
+                    parts = listOf(part),
                 ).flagged(Flag.DERIVED)
                 if (line.expects != null && !lexicon.has(noun + line.expects)) st = st.flagged(Flag.UNATTESTED)
                 if (q.startsWith(suffix, s.pos)) accept(st.copy(pos = s.pos + suffix.length))
@@ -1330,7 +1529,7 @@ private class Search(
             // A 보조사 replaces structural case rather than following it: 책도, never 책을도.
             ParticleCat.AUX -> prev != ParticleCat.CASE
             ParticleCat.YO -> true
-            ParticleCat.VOC -> false
+            ParticleCat.VOC -> prev == ParticleCat.AUX
         }
     }
 
@@ -1379,6 +1578,7 @@ private class Search(
             val t = j.text
             if (t.isEmpty() || (j.haContracted && !haContracts)) continue
             if (s.pendingCopula && s.copulaWritten && j.unwritten) continue
+            if (s.pendingCopula && s.copulaHidden && !j.unwritten) continue
             if (s.pendingCopula && j.unwritten && s.copulaWhole != null && !t.startsWith(s.copulaWhole)) continue
             val exact = q.startsWith(t, s.segStart)
             if (!exact && !(tentative && openTail(t, s.segStart))) continue
@@ -1443,7 +1643,13 @@ private class Search(
             val at = s.segStart + s.host.text.length - 1
             val written = if (!r.unwritten && at < r.end && q[at] == '이') "이" else ""
             parts = parts + KoreanMorpheme(
-                "-이-", null, null, written, unwritten = r.unwritten, lookup = listOf("이다"), end = at + written.length,
+                "-이-",
+                null,
+                null,
+                written,
+                unwritten = r.unwritten,
+                lookup = listOf("이다"),
+                end = at + written.length,
                 form = if (r.unwritten) "(이)" else "이",
             )
         }
@@ -1467,5 +1673,4 @@ private class Search(
         while (i < n && a[i] == b[i]) i++
         return i
     }
-
 }

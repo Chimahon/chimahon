@@ -19,6 +19,7 @@ internal class Grammar(
             it.kind == Kind.ADN || it.kind == Kind.NOM || it.kind == Kind.CONS
     }
     val particles: List<Particle> = lines.filterIsInstance<Particle>()
+    val phrases: List<Phrase> = lines.filterIsInstance<Phrase>()
     val quotes: List<QuoteMarker> = lines.filterIsInstance<QuoteMarker>()
     val suffixes: List<Suffix> = lines.filterIsInstance<Suffix>()
     val yo: Particle = particles.first { it.particleCat == ParticleCat.YO }
@@ -43,7 +44,10 @@ internal class Grammar(
 
     /** `afterConnectives` of [particle]; a contracted form follows what its full form does (먹질 = 먹지를). */
     fun afterConnectives(particle: Particle): Set<String> =
-        (particle.shortFor?.let(particleByPattern::get) ?: particle).afterConnectives
+        (particle.shortFor?.let(particleByPattern::get) ?: particle).afterConnectives.mapTo(HashSet(), ::headOf)
+
+    /** -아/어/여 as [Piece.written] has it. */
+    private fun headOf(connective: String): String = connective.replace("아/어/여", "어")
 
     private val byPattern: Map<String, List<GrammarLine>> = lines.groupBy { it.pattern }
 
@@ -59,7 +63,7 @@ internal class Grammar(
             (line.onlyAfter.orEmpty() + line.notAfter + line.colloquialAfter + listOfNotNull((line as? Prefinal)?.countsAs))
                 .filter { it !in names && !(it.endsWith("다") && Hangul.allSyllables(it)) }
                 .map { "$line: `$it` is not STEM, a pre-final (${prefinals.joinToString { p -> p.name }}) or a word in -다" } +
-                (line as? Particle)?.afterConnectives.orEmpty().filter { it !in heads }.map { "$line: there is no connective $it" }
+                (line as? Particle)?.afterConnectives.orEmpty().filter { headOf(it) !in heads }.map { "$line: there is no connective $it" }
         } + facts.forms.flatMap { form -> form.patterns.filter { line(it) == null }.map { "${form.surface}: there is no ending $it" } }
         if (problems.isNotEmpty()) throw GrammarException(problems.joinToString("\n"))
     }
@@ -67,7 +71,7 @@ internal class Grammar(
     companion object {
         val default: Grammar by lazy {
             Grammar(
-                prefinals + finals + connectives + adnominals + copulaEndings + particles + quotatives + constructions + suffixes,
+                prefinals + finals + connectives + adnominals + copulaEndings + particles + quotatives + constructions + suffixes + phrases,
                 lexicalFacts,
             )
         }

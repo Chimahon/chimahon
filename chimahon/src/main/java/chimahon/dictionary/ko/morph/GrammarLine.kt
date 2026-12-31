@@ -1,7 +1,8 @@
 package chimahon.dictionary.ko.morph
 
 // How to edit the endings. They are in Prefinals.kt, Finals.kt, Connectives.kt, Adnominals.kt, Copula.kt, Particles.kt,
-// Quotatives.kt, Constructions.kt and Suffixes.kt, one line each: its pattern, its meaning, then what is special about it.
+// Quotatives.kt, Constructions.kt, Phrases.kt and Suffixes.kt, one line each: its pattern, its meaning, then what is
+// special about it.
 //
 //   Add      copy a line and change it; the order does not matter. Add a word that uses it to ko/cases.tsv.
 //   Refuse   notAfter = setOf(겠) refuses it after -겠-; onlyAfter = setOf(었) refuses it after anything else.
@@ -44,6 +45,9 @@ internal sealed class GrammarLine(val kind: Kind) {
     open val register: Register? get() = null
 
     open val level: Level? get() = null
+
+    /** 해체 or 해요체, which 만 does not follow: 먹지만 is -지만. */
+    val casual: Boolean get() = level == Level.HAE || level == Level.HAEYO
 
     /** 요 may follow: 먹지요. */
     open val takesYo: Boolean get() = false
@@ -89,11 +93,13 @@ internal data class Prefinal(
     override val meaning: String,
     /** They stack in increasing order, each at most once. */
     val order: Int,
+    override val onlyAfter: Set<String>? = null,
     override val notAfter: Set<String> = emptySet(),
     override val onlyAfterConsonant: Boolean = false,
     /** Conditions that name this pre-final cover the new one too: 었었 counts as 었. */
     val countsAs: String? = null,
     override val register: Register? = null,
+    override val misspellings: Set<String> = emptySet(),
 ) : GrammarLine(Kind.PREFINAL) {
     /** What conditions call it: 었 for -았/었/였-. */
     val name: String get() = variants.first().head.piece.written
@@ -110,6 +116,8 @@ internal data class Final(
     override val colloquialAfter: Set<String> = emptySet(),
     override val onlyAfterConsonant: Boolean = false,
     override val takesYo: Boolean = level == Level.HAE,
+    /** Only ever a question: 갈 테니. is -(으)니, 갔니? is -니. */
+    val asks: Boolean = false,
     override val actsAsNoun: Boolean = false,
     override val register: Register? = null,
     override val otherForms: Set<String> = emptySet(),
@@ -161,6 +169,8 @@ internal data class Construction(
     val alsoAfter: Set<String> = emptySet(),
     override val notAfter: Set<String> = emptySet(),
     override val colloquialAfter: Set<String> = emptySet(),
+    /** What the endings on its verb start with, if it takes only a few: 해 달라, 해 다오. */
+    val takesOnly: Set<String> = emptySet(),
     override val contractsHa: Boolean = false,
     override val register: Register? = null,
     override val otherForms: Set<String> = emptySet(),
@@ -184,6 +194,17 @@ internal data class Quotative(
     override val misspellings: Set<String> = emptySet(),
 ) : GrammarLine(Kind.CONS)
 
+/** Grammar that starts with a particle: 에 대하다, 을/를 위하다, 에도 불구하고. It ends in a predicate, (이)다 or a fixed word. */
+internal data class Phrase(
+    override val pattern: String,
+    override val meaning: String,
+    override val vowelFirst: Boolean = false,
+    override val register: Register? = null,
+    override val otherForms: Set<String> = emptySet(),
+    override val colloquialForms: Set<String> = emptySet(),
+    override val misspellings: Set<String> = emptySet(),
+) : GrammarLine(Kind.PHRASE)
+
 /** After a whole quoted sentence. */
 internal data class QuoteMarker(
     override val pattern: String,
@@ -201,6 +222,10 @@ internal data class Particle(
     val minSyllables: Int = 0,
     /** May also follow a finished sentence: 했다만. */
     val afterSentence: Boolean = false,
+    /** Follows nothing but a finished sentence: 했네그려. */
+    val onlyAfterSentence: Boolean = false,
+    /** Nothing follows it: 사랑이란. */
+    val endsWord: Boolean = false,
     /** Connectives it may follow inside a construction, where otherwise only 보조사 stand: 먹지를 않다. */
     val afterConnectives: Set<String> = emptySet(),
     override val vowelFirst: Boolean = false,
@@ -219,6 +244,9 @@ internal data class Suffix(
     val makes: Set<Cat>,
     /** The derived word is flagged when the noun has no word in this: 시키다 where there is no 하다. */
     val expects: String? = null,
+    /** Whether 이다 follows: 유진이다 is 유진 + 이다, not 유진 + -이 + 이다. */
+    val takesCopula: Boolean = true,
+    override val onlyAfterConsonant: Boolean = false,
 ) : GrammarLine(Kind.DERIV) {
     /** A derived predicate conjugates as its suffix's shape usually does: -답다 like other ㅂ stems. */
     val conjugation: StemClass? by lazy {
@@ -236,6 +264,7 @@ internal enum class Kind(val label: String) {
     QUOTE("quotation marker"),
     CONS("construction"),
     DERIV("derivational suffix"),
+    PHRASE("particle phrase"),
 }
 
 /** Speech levels (상대 높임법). */

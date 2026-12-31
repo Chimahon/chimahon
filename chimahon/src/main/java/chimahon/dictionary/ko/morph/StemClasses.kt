@@ -51,6 +51,8 @@ internal data class LexicalFacts(
     val spellings: List<Respelling> = emptyList(),
     /** Words that win over a verb when only particles follow (그는, not 그느다). */
     val beforeParticles: Set<String> = emptySet(),
+    /** The nouns, or their last syllables, that may take ㄹ or ㄴ before a set phrase: 날 위해, 이걸 가지고. */
+    val contractedBeforePhrases: Set<String> = emptySet(),
     /** Words that win over a verb when they are the whole first word (세 가지, not 세다). */
     val standAlone: Set<String> = emptySet(),
     /** Standard stems in ㄹ르 (들르다); others are respellings of a 르 verb (불르다). */
@@ -66,8 +68,21 @@ internal data class LexicalFacts(
     }
 }
 
-/** `지요 → 죠`: where [full] spans a morpheme boundary it may be written [short]. */
-internal data class Contraction(val full: String, val short: String)
+/**
+ * `지요 → 죠`: where [full] spans a morpheme boundary it may be written [short]. A word that starts with a [preferred]
+ * one is read so before any other word spelled the same.
+ */
+internal data class Contraction(
+    val full: String,
+    val short: String,
+    val preferred: Boolean = false,
+    /** The noun to show where [full] starts with 것: 게 is 거 + 이/가. */
+    val noun: String? = null,
+    /** How the particle is written: ㄹ로 for 로 in 걸로. */
+    val form: String? = null,
+    /** What the breakdown says about it. */
+    val remark: String? = null,
+)
 
 /** `고 → 구`: [standard] in an ending may be [written] so, in [register]. */
 internal data class Respelling(val standard: String, val written: String, val register: Register)

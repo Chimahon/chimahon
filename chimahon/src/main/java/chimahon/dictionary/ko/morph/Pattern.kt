@@ -74,6 +74,9 @@ internal data class Variant(
 ) {
     /** The label as the breakdown shows it (`~` joins words). */
     val display: String = label.replace("~", "")
+
+    /** The first syllable of each fixed word: with no 수 in the text there is no -(으)ㄹ 수 있다. */
+    val fixedWords: List<Char> = rest.mapNotNull { (it as? Segment.Literal)?.text?.firstOrNull(Hangul::isSyllable) }.distinct()
 }
 
 internal class GrammarException(message: String) : RuntimeException(message)
@@ -114,7 +117,7 @@ private fun variant(kind: Kind, pattern: String): Variant {
 
     fun checked(word: String) = word.also { if (!Hangul.allSyllables(it)) fail("`$it` is not a word") }
     val first = when (kind) {
-        Kind.PARTICLE, Kind.QUOTE -> words.first()
+        Kind.PARTICLE, Kind.QUOTE, Kind.PHRASE -> words.first()
         Kind.PREFINAL -> words.first().also {
             if (it.length < 3 || !it.startsWith("-") || !it.endsWith("-")) fail("a pre-final starts and ends with -")
         }.removeSurrounding("-")
@@ -124,6 +127,7 @@ private fun variant(kind: Kind, pattern: String): Variant {
         val noun = word.removeSuffix("(이)다")
         listOf(Segment.Junction) + when {
             noun != word -> listOf(Segment.Literal(checked(noun)), Segment.Copula)
+            kind == Kind.PHRASE && i == words.size - 2 && word.endsWith("다") -> listOf(Segment.Pred(checked(word)))
             kind == Kind.CONS && i == words.size - 2 -> {
                 if (!word.endsWith("다")) fail("a construction ends in a predicate or (이)다")
                 listOf(Segment.Pred(checked(word)))
@@ -131,6 +135,7 @@ private fun variant(kind: Kind, pattern: String): Variant {
             else -> listOf(Segment.Literal(checked(word)))
         }
     }
+    if (kind == Kind.PHRASE && rest.isEmpty()) fail("a particle phrase has a word after the particle: 에 대하다")
     if (kind == Kind.CONS && rest.isEmpty()) fail("a construction has a space or ~ before its predicate: -아/어/여~지다")
     val head = if (kind == Kind.DERIV) Head(Marker.NONE, Piece(Lead.PLAIN, checked(first))) else readHead(first, kind, ::fail)
     return Variant(pattern, null, head, rest)
@@ -162,7 +167,7 @@ private fun readHead(text: String, kind: Kind, fail: (String) -> Nothing): Head 
         text.startsWith("아/어/여") -> Head(Marker.NONE, Piece(Lead.VOWEL, after("아/어/여", optional = true), NONE))
         text.startsWith("(스)ㅂ") -> plain(Lead.SEU, after("(스)"))
         text.startsWith("(으)") -> plain(Lead.EPEN, after("(으)"))
-        kind == Kind.PARTICLE && text.count { it == '/' } == 1 -> {
+        (kind == Kind.PARTICLE || kind == Kind.PHRASE) && text.count { it == '/' } == 1 -> {
             val (consonant, vowel) = text.split('/')
             if (!Hangul.allSyllables(consonant) || !Hangul.allSyllables(vowel)) fail("a pair is two words: 이/가")
             Head(Marker.PAIR, Piece(Lead.PLAIN, consonant), consonant to vowel)
