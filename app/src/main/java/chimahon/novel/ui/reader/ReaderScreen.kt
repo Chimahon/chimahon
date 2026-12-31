@@ -317,6 +317,9 @@ fun ReaderScreen(
     val opacity by settings.wallpaperOpacity.collectAsState(initial = 30)
     var wallpaperFailed by remember(wallpaper) { mutableStateOf(false) }
     val hasWallpaper = wallpaper.isNotBlank() && !wallpaperFailed
+    val wallpaperUri = remember(wallpaper) {
+        if (wallpaper.isNotBlank()) android.net.Uri.parse(wallpaper) else null
+    }
     val wallpaperAlpha = ((wallpaperOpacityPreview ?: opacity.toFloat()) / 100f).coerceIn(0f, 1f)
     val showWallpaper = hasWallpaper && wallpaperAlpha > 0f
     // Drop the transient drag preview once the persisted opacity catches up.
@@ -352,11 +355,12 @@ fun ReaderScreen(
         ) {
             if (showWallpaper) {
                 coil3.compose.AsyncImage(
-                    model = android.net.Uri.parse(wallpaper),
+                    model = wallpaperUri,
                     contentDescription = null,
                     contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                    alpha = wallpaperAlpha,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { alpha = wallpaperAlpha },
                     onError = { wallpaperFailed = true },
                 )
             }

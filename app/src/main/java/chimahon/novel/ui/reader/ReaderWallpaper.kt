@@ -55,6 +55,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -62,6 +63,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
 import chimahon.novel.data.MAX_SAVED_WALLPAPERS
 import chimahon.novel.data.NovelReaderSettings
 import chimahon.novel.data.ReaderWallpaperStore
@@ -367,7 +369,7 @@ internal fun ReaderWallpaperControls(
                         fileName = fileName,
                         label = stringResource(KMR.strings.novel_wallpaper_indexed, index + 1),
                         selected = activeName == fileName,
-                        liveAlpha = liveAlpha,
+                        cardAlpha = if (isAdjusting) (percent / 100f).coerceIn(0f, 1f) else liveAlpha,
                         themeBackgroundColor = themeBackgroundColor,
                         themeTextColor = themeTextColor,
                         onSelect = { selectWallpaper(fileName) },
@@ -500,7 +502,7 @@ private fun WallpaperPreviewCard(
     fileName: String,
     label: String,
     selected: Boolean,
-    liveAlpha: Float,
+    cardAlpha: Float,
     themeBackgroundColor: Int,
     themeTextColor: Int,
     onSelect: () -> Unit,
@@ -509,6 +511,15 @@ private fun WallpaperPreviewCard(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val uri = remember(fileName) { ReaderWallpaperStore.uriFor(context, fileName) }
+    val density = LocalDensity.current
+    val thumbnailWidthPx = with(density) { 72.dp.roundToPx() }
+    val thumbnailHeightPx = with(density) { 52.dp.roundToPx() }
+    val thumbnailRequest = remember(context, uri, thumbnailWidthPx, thumbnailHeightPx) {
+        ImageRequest.Builder(context)
+            .data(Uri.parse(uri))
+            .size(thumbnailWidthPx, thumbnailHeightPx)
+            .build()
+    }
     val effectiveBackground = remember(themeBackgroundColor) {
         opaqueReaderBackground(Color(themeBackgroundColor))
     }
@@ -524,17 +535,17 @@ private fun WallpaperPreviewCard(
         }
     }
 
-    val ratio = remember(sampledPixels, themeBackgroundColor, themeTextColor, liveAlpha) {
+    val ratio = remember(sampledPixels, themeBackgroundColor, themeTextColor, cardAlpha) {
         sampledPixels?.let { pixels ->
             worstCaseWallpaperContrast(
                 sampledPixels = pixels,
                 themeBackgroundColor = themeBackgroundColor,
                 themeTextColor = themeTextColor,
-                wallpaperOpacity = liveAlpha,
+                wallpaperOpacity = cardAlpha,
             )
         }
     }
-    val thumbnailAlpha = if (selected) liveAlpha else 1f
+    val thumbnailAlpha = if (selected) cardAlpha else 1f
 
     Column(
         modifier = Modifier.width(72.dp),
@@ -562,7 +573,7 @@ private fun WallpaperPreviewCard(
         ) {
             if (uri.isNotBlank()) {
                 AsyncImage(
-                    model = Uri.parse(uri),
+                    model = thumbnailRequest,
                     contentDescription = label,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
