@@ -87,6 +87,7 @@ import eu.kanade.tachiyomi.ui.player.settings.GesturePreferences
 import eu.kanade.tachiyomi.ui.player.settings.PlayerPreferences
 import eu.kanade.tachiyomi.ui.player.settings.SubtitlePreferences
 import eu.kanade.tachiyomi.ui.player.sync.SubtitleAutoSync
+import eu.kanade.tachiyomi.ui.player.sync.SubtitleSyncMode
 import eu.kanade.tachiyomi.ui.youtube.YouTubePreferences
 import eu.kanade.tachiyomi.ui.youtube.YouTubeResolver
 import eu.kanade.tachiyomi.ui.youtube.allowsExternalSubtitleLookup
@@ -690,6 +691,7 @@ class PlayerViewModel @JvmOverloads constructor(
         val path = (if (isContentUri) uri.openContentFd(activity) else url)
             ?: return
         val name = if (isContentUri) uri.getFileName(activity) else null
+        subtitleSync.rememberUri(path, uri)
         val title = name ?: url.substringAfterLast('/')
         rememberAddedAudioForCurrentEpisode(
             AddedAudioTrack(
@@ -715,14 +717,24 @@ class PlayerViewModel @JvmOverloads constructor(
         _selectedAudio.update { id }
     }
 
-    fun autoSyncSubtitle() {
-        startSubtitleSync(_subtitleListTrack.value)
+    fun hasSubtitleSyncReference(): Boolean = subtitleSync.hasReference(_subtitleListTrack.value, currentVideo.value)
+
+    fun autoSyncSubtitle(mode: SubtitleSyncMode = SubtitleSyncMode.Auto) {
+        startSubtitleSync(_subtitleListTrack.value, mode = mode)
     }
 
-    private fun startSubtitleSync(slot: SubtitleListTrack, jimakuPath: String? = null) {
+    fun cancelSubtitleSync() {
+        subtitleSync.cancel()
+    }
+
+    private fun startSubtitleSync(
+        slot: SubtitleListTrack,
+        jimakuPath: String? = null,
+        mode: SubtitleSyncMode = SubtitleSyncMode.Auto,
+    ) {
         val video = currentVideo.value
         val headers = if (video?.headers == null) (currentSource.value as? AnimeHttpSource)?.headers else null
-        subtitleSync.start(slot, video, headers?.toList().orEmpty(), jimakuPath)
+        subtitleSync.start(slot, video, headers?.toList().orEmpty(), jimakuPath, mode)
     }
 
     fun addSubtitle(uri: Uri) {
@@ -2349,6 +2361,7 @@ class PlayerViewModel @JvmOverloads constructor(
                 track.path
             } ?: return@forEach
 
+            if (track.isContentUri) subtitleSync.rememberUri(path, Uri.parse(track.uriString))
             if (track.title == null) {
                 MPVLib.command(arrayOf("audio-add", path, "cached"))
             } else {

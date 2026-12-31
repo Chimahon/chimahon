@@ -42,6 +42,7 @@ import eu.kanade.tachiyomi.ui.player.controls.components.panels.SubtitleRegexPan
 import eu.kanade.tachiyomi.ui.player.controls.components.panels.SubtitleSettingsPanel
 import eu.kanade.tachiyomi.ui.player.controls.components.panels.VideoFiltersPanel
 import eu.kanade.tachiyomi.ui.player.settings.PlayerPreferences
+import eu.kanade.tachiyomi.ui.player.sync.SubtitleSyncMode
 import eu.kanade.tachiyomi.ui.player.utils.SubtitleListEmptyReason
 import eu.kanade.tachiyomi.ui.player.utils.SubtitleListTiming
 import eu.kanade.tachiyomi.ui.player.utils.SubtitleListTrack
@@ -67,7 +68,9 @@ fun PlayerPanels(
     onSelectSubtitleCue: (Int) -> Unit,
     onSyncSubtitleCue: (Int) -> Unit,
     subtitleSyncRunning: Boolean,
-    onAutoSyncSubtitle: () -> Unit,
+    hasSubtitleSyncReference: () -> Boolean,
+    onAutoSyncSubtitle: (SubtitleSyncMode) -> Unit,
+    onCancelSubtitleSync: () -> Unit,
     onLookupSubtitleCueWord: (SubtitleLookupRequest) -> Unit,
     onSubtitleRegexFiltersChanged: () -> Unit,
     onDismissRequest: () -> Unit,
@@ -101,7 +104,9 @@ fun PlayerPanels(
                     onSelectCue = onSelectSubtitleCue,
                     onSyncCue = onSyncSubtitleCue,
                     subtitleSyncRunning = subtitleSyncRunning,
+                    hasSubtitleSyncReference = hasSubtitleSyncReference,
                     onAutoSyncSubtitle = onAutoSyncSubtitle,
+                    onCancelSubtitleSync = onCancelSubtitleSync,
                     onLookupWord = onLookupSubtitleCueWord,
                     onDismissRequest = onDismissRequest,
                 )

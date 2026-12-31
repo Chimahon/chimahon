@@ -37,6 +37,8 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -78,6 +80,7 @@ import androidx.compose.ui.unit.dp
 import eu.kanade.tachiyomi.ui.player.PlayerViewModel.SubtitleCue
 import eu.kanade.tachiyomi.ui.player.controls.SubtitleLookupRequest
 import eu.kanade.tachiyomi.ui.player.controls.panelCardsColors
+import eu.kanade.tachiyomi.ui.player.sync.SubtitleSyncMode
 import eu.kanade.tachiyomi.ui.player.utils.SubtitleListEmptyReason
 import eu.kanade.tachiyomi.ui.player.utils.SubtitleListTiming
 import eu.kanade.tachiyomi.ui.player.utils.SubtitleListTrack
@@ -105,7 +108,9 @@ fun SubtitleListPanel(
     emptyReason: SubtitleListEmptyReason,
     timing: SubtitleListTiming,
     subtitleSyncRunning: Boolean,
-    onAutoSyncSubtitle: () -> Unit,
+    hasSubtitleSyncReference: () -> Boolean,
+    onAutoSyncSubtitle: (SubtitleSyncMode) -> Unit,
+    onCancelSubtitleSync: () -> Unit,
     onSelectTrack: (SubtitleListTrack) -> Unit,
     onSelectCue: (Int) -> Unit,
     onSyncCue: (Int) -> Unit,
@@ -150,7 +155,9 @@ fun SubtitleListPanel(
             emptyReason = emptyReason,
             timing = timing,
             subtitleSyncRunning = subtitleSyncRunning,
+            hasSubtitleSyncReference = hasSubtitleSyncReference,
             onAutoSyncSubtitle = onAutoSyncSubtitle,
+            onCancelSubtitleSync = onCancelSubtitleSync,
             onSelectTrack = onSelectTrack,
             onSelectCue = onSelectCue,
             onSyncCue = onSyncCue,
@@ -172,7 +179,9 @@ private fun SubtitleSideListCard(
     emptyReason: SubtitleListEmptyReason,
     timing: SubtitleListTiming,
     subtitleSyncRunning: Boolean,
-    onAutoSyncSubtitle: () -> Unit,
+    hasSubtitleSyncReference: () -> Boolean,
+    onAutoSyncSubtitle: (SubtitleSyncMode) -> Unit,
+    onCancelSubtitleSync: () -> Unit,
     onSelectTrack: (SubtitleListTrack) -> Unit,
     onSelectCue: (Int) -> Unit,
     onSyncCue: (Int) -> Unit,
@@ -199,7 +208,9 @@ private fun SubtitleSideListCard(
                 selectedTrack = selectedTrack,
                 searchExpanded = searchExpanded,
                 subtitleSyncRunning = subtitleSyncRunning,
+                hasSubtitleSyncReference = hasSubtitleSyncReference,
                 onAutoSyncSubtitle = onAutoSyncSubtitle,
+                onCancelSubtitleSync = onCancelSubtitleSync,
                 onSelectTrack = onSelectTrack,
                 onToggleSearch = {
                     if (searchExpanded) {
@@ -248,7 +259,9 @@ private fun SubtitleListHeader(
     selectedTrack: SubtitleListTrack,
     searchExpanded: Boolean,
     subtitleSyncRunning: Boolean,
-    onAutoSyncSubtitle: () -> Unit,
+    hasSubtitleSyncReference: () -> Boolean,
+    onAutoSyncSubtitle: (SubtitleSyncMode) -> Unit,
+    onCancelSubtitleSync: () -> Unit,
     onSelectTrack: (SubtitleListTrack) -> Unit,
     onToggleSearch: () -> Unit,
     onClose: () -> Unit,
@@ -273,13 +286,49 @@ private fun SubtitleListHeader(
                 fontWeight = FontWeight.SemiBold,
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onAutoSyncSubtitle, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                    if (subtitleSyncRunning) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(6.dp))
-                        Text(stringResource(MR.strings.action_cancel))
-                    } else {
-                        Text(stringResource(MR.strings.player_subtitle_auto_sync))
+                var syncMenuExpanded by remember { mutableStateOf(false) }
+                LaunchedEffect(subtitleSyncRunning) {
+                    if (subtitleSyncRunning) syncMenuExpanded = false
+                }
+                Box {
+                    TextButton(
+                        onClick = {
+                            if (subtitleSyncRunning) {
+                                onCancelSubtitleSync()
+                            } else if (hasSubtitleSyncReference()) {
+                                syncMenuExpanded = true
+                            } else {
+                                onAutoSyncSubtitle(SubtitleSyncMode.Audio)
+                            }
+                        },
+                        contentPadding = PaddingValues(horizontal = 6.dp),
+                    ) {
+                        if (subtitleSyncRunning) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(MR.strings.action_cancel))
+                        } else {
+                            Text(stringResource(MR.strings.player_subtitle_auto_sync))
+                        }
+                    }
+                    DropdownMenu(
+                        expanded = syncMenuExpanded && !subtitleSyncRunning,
+                        onDismissRequest = { syncMenuExpanded = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(MR.strings.player_subtitle_sync_subtitles)) },
+                            onClick = {
+                                syncMenuExpanded = false
+                                onAutoSyncSubtitle(SubtitleSyncMode.Subtitles)
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(MR.strings.player_subtitle_sync_audio)) },
+                            onClick = {
+                                syncMenuExpanded = false
+                                onAutoSyncSubtitle(SubtitleSyncMode.Audio)
+                            },
+                        )
                     }
                 }
                 IconButton(onClick = onToggleSearch) {

@@ -91,6 +91,7 @@ import eu.kanade.tachiyomi.ui.player.controls.components.ControlsButton
 import eu.kanade.tachiyomi.ui.player.controls.components.SeekbarWithTimers
 import eu.kanade.tachiyomi.ui.player.controls.components.TextPlayerUpdate
 import eu.kanade.tachiyomi.ui.player.controls.components.sheets.HosterState
+import eu.kanade.tachiyomi.ui.player.sync.SubtitleSyncMode
 import eu.kanade.tachiyomi.ui.player.utils.SubtitleListEmptyReason
 import eu.kanade.tachiyomi.ui.player.utils.SubtitleListTiming
 import eu.kanade.tachiyomi.ui.player.utils.SubtitleListTrack
@@ -230,7 +231,9 @@ internal fun DesktopPlayerOverlayContent(
     onSelectSubtitleCue: (Int) -> Unit,
     onSyncSubtitleCue: (Int) -> Unit,
     subtitleSyncRunning: Boolean,
-    onAutoSyncSubtitle: () -> Unit,
+    hasSubtitleSyncReference: () -> Boolean,
+    onAutoSyncSubtitle: (SubtitleSyncMode) -> Unit,
+    onCancelSubtitleSync: () -> Unit,
     onLookupSubtitleCueWord: (SubtitleLookupRequest) -> Unit,
     onSubtitleRegexFiltersChanged: () -> Unit,
     onBookmarkEpisode: (Long?, Boolean) -> Unit,
@@ -651,7 +654,9 @@ internal fun DesktopPlayerOverlayContent(
                 onSelectSubtitleCue = onSelectSubtitleCue,
                 onSyncSubtitleCue = onSyncSubtitleCue,
                 subtitleSyncRunning = subtitleSyncRunning,
+                hasSubtitleSyncReference = hasSubtitleSyncReference,
                 onAutoSyncSubtitle = onAutoSyncSubtitle,
+                onCancelSubtitleSync = onCancelSubtitleSync,
                 onLookupSubtitleCueWord = onLookupSubtitleCueWord,
                 onSubtitleRegexFiltersChanged = onSubtitleRegexFiltersChanged,
                 onDismissRequest = onDismissPanel,
