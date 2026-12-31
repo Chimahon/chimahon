@@ -4083,7 +4083,7 @@ w|ㅁㅜㅇㅓㅅㅇㅡㄹ|ㅁㅜㅇㅓㅅ||n,pron
 w|ㄴㅜㄱㅜㄷㅗ|ㄴㅜㄱㅜ||n,pron
 """
 
-    // Modern, spoken, quotative, copula, and auxiliary extensions (33 groups / 286 rules).
+    // Modern, spoken, quotative, copula, and auxiliary extensions (33 groups / 291 rules).
     private const val EXTENDED_RULES = """
 # patch-doda
 s|ㄷㅗㄷㅏ|ㄷㅏ||v,adj,ida|2
@@ -4326,6 +4326,11 @@ w|ㅇㅏㄴㅑ|ㅇㅏㄴㅣㄷㅏ||adj
 # patch-copula-formal
 w|ㅇㅣㅂㄴㅣㄷㅏㅁㅏㄴ|ㅇㅣㄷㅏ||v,ida,particle
 w|ㅇㅣㅂㄴㅣㄷㅏ|ㅇㅣㄷㅏ||v,ida,particle
+w|ㅇㅣㅇㅔㅇㅛ|ㅇㅣㄷㅏ||v,ida,particle
+w|ㅇㅖㅇㅛ|ㅇㅣㄷㅏ||v,ida,particle
+w|ㅇㅣㄹㅏㅅㅓ|ㅇㅣㄷㅏ||v,ida,particle
+w|ㅇㅣㅇㅑ|ㅇㅣㄷㅏ||v,ida,particle
+w|ㅇㅣㄹㅏㅁㅕㄴ|ㅇㅣㄷㅏ||v,ida,particle
 # patch-doe-consonant
 s|ㄷㅗㅣ|ㄷㅏ||v,adj,ida|2|[\u3131-\u3133\u3135-\u314E]
 s|ㄷㅗㅣ|||p,f|2|[\u3131-\u3133\u3135-\u314E]

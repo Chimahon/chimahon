@@ -93,6 +93,16 @@ class KoreanDeinflectorTest {
     }
 
     @Test
+    fun `bare copula forms match verb-tagged ida dictionaries`() {
+        for (surface in listOf("입니다", "입니다만", "이에요", "예요", "이라서", "이야", "이라면")) {
+            val candidate = KoreanDeinflector.deinflect(surface, "ko").single { it.text == "이다" }
+            for (rules in listOf("v", "ida", "particle", "")) {
+                assertTrue(KoreanDeinflector.matchesRules(candidate.conditionsOut, rules), "$surface / $rules")
+            }
+        }
+    }
+
+    @Test
     fun `invalid rule rows fail at load time with their location`() {
         val invalid = listOf(
             "s|ㄴ|ㄷㅏ|typo|v",
