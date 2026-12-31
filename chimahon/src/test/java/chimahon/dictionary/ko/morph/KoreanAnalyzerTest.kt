@@ -7,9 +7,9 @@ import chimahon.dictionary.morph.Lexicon
 import chimahon.dictionary.morph.Pos
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
-import org.junit.jupiter.api.DynamicTest
 import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.TestFactory
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.MethodSource
 
 /**
  * Table-driven analyzer tests (`resources/ko/cases.tsv`, `flagged.tsv`, `rejects.tsv`) over the
@@ -19,45 +19,42 @@ class KoreanAnalyzerTest {
 
     private val analyzer = Fixtures.analyzer
 
-    private fun analyze(query: String, lexicon: Lexicon = Fixtures.lexiconA): List<Parse> =
-        analyzer.analyze(Normalized.of(query, KoreanMorphologyLookup.MAX_CHARS).text, lexicon)
+    private fun analyze(query: String, lexicon: Lexicon = Fixtures.lexiconA): List<KoreanParse> =
+        analyzer.analyze(Normalized.of(query).text, lexicon)
 
-    @TestFactory
-    fun cases(): List<DynamicTest> = Fixtures.tsv("ko/cases.tsv").map { cols ->
-        val (query, expected) = cols
-        val any = cols.getOrElse(2) { "" } == "any"
-        DynamicTest.dynamicTest("$query → $expected") {
-            val parses = analyze(query)
-            val groups = KoreanAnalyzer.group(parses)
-            val message = "for $query expected $expected\n${Fixtures.dump(parses)}"
-            if (any) {
-                val found = groups.any { g -> g.best.summary == expected || g.alternatives.any { it.summary == expected } }
-                assertTrue(found, message)
-            } else {
-                assertEquals(expected, groups.firstOrNull()?.best?.summary, message)
-                assertEquals(query.length, groups.first().best.end, "whole query not covered\n$message")
-            }
+    @ParameterizedTest
+    @MethodSource("cases")
+    fun `cases read as expected`(row: List<String>) {
+        val (query, expected) = row
+        val parses = analyze(query)
+        val groups = KoreanAnalyzer.group(parses)
+        val message = "for $query expected $expected\n${Fixtures.dump(parses)}"
+        if (row.getOrNull(2) == "any") {
+            val found = groups.any { g -> g.best.summary == expected || g.alternatives.any { it.summary == expected } }
+            assertTrue(found, message)
+        } else {
+            assertEquals(expected, groups.firstOrNull()?.best?.summary, message)
+            assertEquals(query.length, groups.first().best.end, "whole query not covered\n$message")
         }
     }
 
-    @TestFactory
-    fun flagged(): List<DynamicTest> = Fixtures.tsv("ko/flagged.tsv").map { (query, lemma, flag) ->
-        DynamicTest.dynamicTest("$query → $lemma [$flag]") {
-            val parses = analyze(query)
-            val hit = parses.any { it.lemma == lemma && it.end == query.length && Flag.valueOf(flag) in it.flags }
-            assertTrue(hit, "for $query expected $lemma flagged $flag\n${Fixtures.dump(parses)}")
-        }
+    @ParameterizedTest
+    @MethodSource("flagged")
+    fun `unusual readings are flagged`(row: List<String>) {
+        val (query, lemma, flag) = row
+        val parses = analyze(query)
+        val hit = parses.any { it.lemma == lemma && it.end == query.length && Flag.valueOf(flag) in it.flags }
+        assertTrue(hit, "for $query expected $lemma flagged $flag\n${Fixtures.dump(parses)}")
     }
 
-    @TestFactory
-    fun rejects(): List<DynamicTest> = Fixtures.tsv("ko/rejects.tsv").map { cols ->
-        val (query, lemma) = cols
-        val standardOnly = cols.getOrElse(2) { "" } == "standard"
-        DynamicTest.dynamicTest("$query ✗ $lemma") {
-            val parses = analyze(query)
-            val bad = parses.filter { it.lemma == lemma && it.end == query.length && (!standardOnly || it.flags.isEmpty()) }
-            assertTrue(bad.isEmpty(), "for $query $lemma must not be read\n${Fixtures.dump(bad)}")
-        }
+    @ParameterizedTest
+    @MethodSource("rejects")
+    fun `wrong readings are rejected`(row: List<String>) {
+        val (query, lemma) = row
+        val standardOnly = row.getOrNull(2) == "standard"
+        val bad = analyze(query)
+            .filter { it.lemma == lemma && it.end == query.length && (!standardOnly || it.flags.isEmpty()) }
+        assertTrue(bad.isEmpty(), "for $query $lemma must not be read\n${Fixtures.dump(bad)}")
     }
 
     @Test
@@ -92,6 +89,32 @@ class KoreanAnalyzerTest {
         val best = MorphemeBreakdown("먹다", listOf(MorphemePart("-게", kind = "connective ending", gloss = "so that")), emptyList())
         val other = MorphemeAlternative(listOf(MorphemePart("-거라", kind = "final ending", gloss = "do …")), emptyList())
         assertEquals(emptyList<MorphemePart>(), best.sameFormOtherPart(other))
+    }
+
+    @Test
+    fun `the first word outweighs a reading that needs the next one`() {
+        val firstWords = listOf(
+            "비가 오는" to "비 + 이/가",
+            "내가 할" to "나 + 이/가",
+            "때도 있고" to "때 + 도",
+            "나는 한 번도" to "나 + 은/는",
+            "세 가지" to "세",
+            "왜 내가" to "왜",
+            "막걸리가 없다" to "막걸리 + 이/가",
+            "얘기 시작해" to "얘기",
+            "보러 왔다" to "보다 + -(으)러",
+            "떠도는 대기" to "떠돌다 + -는",
+        )
+        for ((query, expected) in firstWords) {
+            val parses = analyze(query)
+            assertEquals(expected, parses.first().summary, "$query\n${Fixtures.dump(parses)}")
+        }
+    }
+
+    @Test
+    fun `a long headword is found past the words that are parsed`() {
+        val word = "가격 상한 규제 방식"
+        assertEquals(word, analyze(word, FixtureLexicon.of(word)).first().lemma)
     }
 
     @Test
@@ -315,5 +338,16 @@ class KoreanAnalyzerTest {
     fun `an exact headword match carries no breakdown`() {
         val groups = KoreanAnalyzer.group(analyze("먹다"))
         assertTrue(groups.first().best.exact)
+    }
+
+    companion object {
+        @JvmStatic
+        fun cases() = Fixtures.tsv("ko/cases.tsv")
+
+        @JvmStatic
+        fun flagged() = Fixtures.tsv("ko/flagged.tsv")
+
+        @JvmStatic
+        fun rejects() = Fixtures.tsv("ko/rejects.tsv")
     }
 }

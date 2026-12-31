@@ -8,9 +8,9 @@ import java.io.File
 
 /**
  * Opt-in (`KO_AUDIT=<endings.tsv>`): can the grammar produce every modern 어미 / 조사 headword of a
- * dictionary snapshot after some host? The snapshot (`term <TAB> kind <TAB> headword`, as
- * `tools/ko-morph/audit.py` writes it) is dictionary data, so it stays out of the repository. A headword counts as produced when a word built from a host and it is
- * analyzed, whole, as that host plus at least one morpheme.
+ * dictionary snapshot after some host? The snapshot (`term <TAB> kind <TAB> headword`) is
+ * dictionary data, so it stays out of the repository. A headword counts as produced when a word
+ * built from a host and it is analyzed, whole, as that host plus at least one morpheme.
  *
  * Gaps must be listed in `coverage_waivers.tsv` with a reason. The full report, waived gaps
  * included, goes to `build/reports/ko-audit.txt`.
@@ -86,7 +86,7 @@ class CoverageAuditTest {
     }
 
     /** A word that shows [Row.term], and its best breakdown. */
-    private data class Example(val surface: String, val parse: Parse) {
+    private data class Example(val surface: String, val parse: KoreanParse) {
         override fun toString() = surface
     }
 

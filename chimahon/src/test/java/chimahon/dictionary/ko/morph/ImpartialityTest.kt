@@ -3,9 +3,9 @@ package chimahon.dictionary.ko.morph
 import chimahon.dictionary.morph.Lexicon
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
-import org.junit.jupiter.api.DynamicTest
 import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.TestFactory
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.MethodSource
 
 /**
  * The analyzer must not depend on how a dictionary is made. The case table runs over three
@@ -14,22 +14,20 @@ import org.junit.jupiter.api.TestFactory
  */
 class ImpartialityTest {
 
-    private fun best(query: String, lexicon: Lexicon): Parse? {
-        val parses = Fixtures.analyzer.analyze(Normalized.of(query, KoreanMorphologyLookup.MAX_CHARS).text, lexicon)
+    private fun best(query: String, lexicon: Lexicon): KoreanParse? {
+        val parses = Fixtures.analyzer.analyze(Normalized.of(query).text, lexicon)
         return KoreanAnalyzer.group(parses).firstOrNull()?.best
     }
 
-    @TestFactory
-    fun sameBestReading(): List<DynamicTest> = Fixtures.tsv("ko/cases.tsv")
-        .filter { it.getOrElse(2) { "" } != "any" }
-        .flatMap { (query, expected) ->
-            listOf("B" to Fixtures.lexiconB, "C" to Fixtures.lexiconC).map { (name, lexicon) ->
-                DynamicTest.dynamicTest("$name: $query → $expected") {
-                    val parses = Fixtures.analyzer.analyze(Normalized.of(query, KoreanMorphologyLookup.MAX_CHARS).text, lexicon)
-                    assertEquals(expected, best(query, lexicon)?.summary, "lexicon $name, $query\n${Fixtures.dump(parses)}")
-                }
-            }
+    @ParameterizedTest
+    @MethodSource("cases")
+    fun `the best reading is the same in every dictionary`(row: List<String>) {
+        val (query, expected) = row
+        for ((name, lexicon) in listOf("B" to Fixtures.lexiconB, "C" to Fixtures.lexiconC)) {
+            val parses = Fixtures.analyzer.analyze(Normalized.of(query).text, lexicon)
+            assertEquals(expected, best(query, lexicon)?.summary, "lexicon $name, $query\n${Fixtures.dump(parses)}")
         }
+    }
 
     @Test
     fun `ending headwords in a dictionary do not change the segmentation`() {
@@ -50,5 +48,10 @@ class ImpartialityTest {
         // A dictionary without ending headwords gets no link, and the row is plain text.
         val bare = KoreanMorphologyLookup.breakdown(p, emptyList(), Fixtures.lexiconA)
         assertTrue(bare.parts.all { it.lookup == null })
+    }
+
+    companion object {
+        @JvmStatic
+        fun cases() = Fixtures.tsv("ko/cases.tsv").filter { it.getOrNull(2) != "any" }
     }
 }

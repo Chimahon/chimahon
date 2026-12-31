@@ -4,7 +4,7 @@
 #   [adverbial]    adverbial case           [conjunctive] and / with
 #   [보조사]       auxiliary particles      [요]          요 (ends a word)
 #   [vocative]     directly on a noun
-# README.md explains the patterns and the tags.
+# KOREAN_GRAMMAR.md explains the patterns and the tags.
 
 [particle] [case]
 이/가               subject  [also after -지]

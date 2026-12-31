@@ -88,7 +88,7 @@ internal class Grammar(
 }
 
 /**
- * Parser for `lexicon.kg` (see `resources/ko/grammar/README.md`): sections of words, forms,
+ * Parser for `lexicon.kg` (see `chimahon/KOREAN_GRAMMAR.md`): sections of words, forms,
  * contractions and spellings, each under a `[header]`.
  */
 internal object LexiconFile {
@@ -103,6 +103,9 @@ internal object LexiconFile {
         val contractions = ArrayList<Contraction>()
         val spellings = ArrayList<Respelling>()
         val alsoRegular = HashSet<String>()
+        val beforeParticles = HashSet<String>()
+        val standAlone = HashSet<String>()
+        val doubledReu = HashSet<String>()
         var section: String? = null
         text.lineSequence().forEachIndexed { index, raw ->
             val line = raw.substringBefore('#').trim()
@@ -120,14 +123,18 @@ internal object LexiconFile {
                 "copula" -> copula += tokens
                 "consonant endings only" -> defective += tokens
                 "also regular" -> alsoRegular += tokens
+                "words before particles" -> beforeParticles += tokens
+                "words on their own" -> standAlone += tokens
+                "standard stems in ㄹ르" -> doubledReu += tokens
                 "forms" -> {
                     // <surface> = <lemma> <morphemes…>
                     if (tokens.size < 4 || tokens[1] != "=") fail("expected `<surface> = <lemma> <morphemes…>`")
                     forms += FormFact(tokens[0], tokens[2], tokens.drop(3))
                 }
                 "contractions" -> {
-                    if (tokens.size != 3 || tokens[1] != "→") fail("expected `<full> → <short>`")
-                    contractions += Contraction(tokens[0], tokens[2])
+                    // The full form may have a space: 야 하겠 → 야겠.
+                    val (full, short) = line.split("→").map { it.trim() }.takeIf { it.size == 2 && "" !in it } ?: fail("expected `<full> → <short>`")
+                    contractions += Contraction(full, short)
                 }
                 else -> if (name.endsWith(SPELLINGS)) {
                     val register = Register.fromTag(name.removeSuffix(SPELLINGS)) ?: fail("unknown register in [$name]")
@@ -143,7 +150,7 @@ internal object LexiconFile {
         }
         val listed = classes.values.flatten().map { it.removePrefix("*") }
         for (l in alsoRegular) if (l !in listed) throw GrammarParseException("lexicon.kg: [also regular] `$l` is in no class")
-        for (lemmas in listOf(honSi, exist, copula, defective, listed)) {
+        for (lemmas in listOf(honSi, exist, copula, defective, listed, doubledReu)) {
             for (l in lemmas) if (!l.endsWith("다") || l.length < 2 || !Hangul.allSyllables(l)) {
                 throw GrammarParseException("lexicon.kg: `$l` is not a predicate lemma")
             }
@@ -151,7 +158,10 @@ internal object LexiconFile {
         listed.groupingBy { it }.eachCount().filterValues { it > 1 }.keys.firstOrNull()?.let {
             throw GrammarParseException("lexicon.kg: `$it` is in two classes")
         }
-        return LexicalFacts(honSi, exist, copula, defective, classes, forms, alsoRegular, contractions, spellings)
+        return LexicalFacts(
+            honSi, exist, copula, defective, classes, forms, alsoRegular, contractions, spellings,
+            beforeParticles, standAlone, doubledReu,
+        )
     }
 
     /** `[conjugates like 돕다]`: the class of the lemma named, from [StemClasses.LISTED]. */

@@ -1,6 +1,6 @@
 # Sentence-final endings (종결 어미), by speech level. 요 may follow the 해체 finals (먹지 → 먹지요);
 # [takes 요] allows it after another level (먹나요) and [no 요] forbids it. The finals only the
-# copula takes are in copula.kg. README.md explains the patterns and the tags.
+# copula takes are in copula.kg. KOREAN_GRAMMAR.md explains the patterns and the tags.
 
 [final] [해라체]
 # plain / written

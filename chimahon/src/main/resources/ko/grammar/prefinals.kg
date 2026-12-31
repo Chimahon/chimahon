@@ -1,6 +1,6 @@
 # Pre-final endings (선어말 어미). They stack in increasing [order] (시 < 었 < 겠/리 < 옵 < 더),
 # each at most once. Other files name them by their short form: -시-, -었-, -었었-, -겠-, -리-,
-# -옵-, -사옵-, -삽-, -더-. README.md explains the patterns and the tags.
+# -옵-, -사옵-, -삽-, -더-. KOREAN_GRAMMAR.md explains the patterns and the tags.
 
 [pre-final]
 -(으)시-            honorific (the subject is respected)  [order 1]

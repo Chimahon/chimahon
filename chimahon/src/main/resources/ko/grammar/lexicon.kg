@@ -64,15 +64,34 @@
 네     = 너 의
 제     = 저 의
 
+[words before particles]
+# Nouns that a verb with an ending is also spelled like: 그는 is 그 + 는, not 그느다. With only
+# particles after it, such a noun comes before any verb (여기는: 여기, then 여기다).
+나 너 저 우리 누구 그 이 여기 저기 때 데 것
+
+[words on their own]
+# The same for words that a verb's -아/어/여 form is spelled like, when nothing follows them in the
+# word: 세 가지 is not 세다 + -아/어/여 가다, and 뭐 하는 is not 무다. Left out are words as often the
+# verb: 나 (화가 나 있다), 내, 해, 서, 차.
+너 저 제 네 세 왜 뭐 게 거 때 채
+
+[standard stems in ㄹ르]
+# Any other stem in ㄹ르, ㄹ라 or ㄹ러 comes after the 르 verb it respells, if the dictionary has that
+# verb (불르다, 부르다).
+들르다 놀라다
+
 [contractions]
 # Spellings that contract across a morpheme boundary: `<full> → <short>`. The breakdown shows the
 # full form with a note.
 지요 → 죠
 것이 → 게
 것은 → 건
+것인데 → 건데
+것인지 → 건지
+것인가 → 건가
 것을 → 걸
-것입니다 → 겁니다
-야하겠 → 야겠
+것입니 → 겁니
+야 하겠 → 야겠
 시오 → 쇼
 터이 → 테
 터인 → 텐

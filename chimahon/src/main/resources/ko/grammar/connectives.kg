@@ -1,5 +1,5 @@
 # Connective endings (연결 어미). Every connective may take 요 and the 보조사 (먹어서도, 먹고만).
-# A multi-word connective is written with spaces; each space may also be left out (README.md).
+# A multi-word connective is written with spaces; each space may also be left out (KOREAN_GRAMMAR.md).
 # [ends in a noun]: its shortest spelling ends in a noun that particles and the copula may follow
 # like any noun (갈 때도, 갈 때야, 갈 때다, 먹은 후에도).
 
@@ -52,6 +52,9 @@
 -듯{이|}                      as if; like
 -(ㄴ/는)다고                  saying that …; because (they say)  [not after 이다 아니다 -더- -리-]
 -라고                         saying that (it is) …; (after -리-) that … will  [after 이다 아니다 -리-]
+-(ㄴ/는)다면                  if (it is so that) …  [not after 이다 아니다 -더- -리-]
+-(ㄴ/는)다면서                saying …, and yet; (at the end) I hear …, right?  [not after 이다 아니다 -더- -리-]
+-(ㄴ/는)다니까                since (they say) …; (at the end) I'm telling you, …  [not after 이다 아니다 -더- -리-]
 -더라고                       (I saw) that …, you know  [after stem -시- -었- -겠-]
 -(느/으)냐고                  asking whether …  [는 form after -었- -겠-]
 -냐고                         asking whether …
@@ -90,6 +93,9 @@
 -(으)ㄹ 때                    when  [ends in a noun]
 -(으)ㄹ 겸                    also to; while (doing)  [verbs]  [ends in a noun]
 -(으)ㄹ 정도로                to the extent that
+-(으)ㄹ 만큼                  enough to; as much as (will)  [ends in a noun]
+-는 만큼                      as much as; since  [verbs]  [있다/없다]  [ends in a noun]
+-(으)ㄴ 만큼                  as much as; since  [ends in a noun]
 -(으)ㄹ 뿐만 아니라           not only … but also
 -(으)ㄹ까 봐{서|}             for fear that; in case
 -는 듯{이|}                   as if  [verbs]  [있다/없다]

@@ -1,5 +1,5 @@
 # Adnominal endings (관형사형 어미) turn a predicate into a modifier of the next noun; nominalizers
-# (명사형 어미) turn it into a noun that takes particles. README.md explains the patterns and the tags.
+# (명사형 어미) turn it into a noun that takes particles. KOREAN_GRAMMAR.md explains the patterns and the tags.
 
 [adnominal]
 -는        (that) is …ing; (that) …s  [verbs]  [있다/없다]  [not after -더-]  [colloquial after -었-]

@@ -1,8 +1,8 @@
 # Korean grammar for the morpheme analyzer
 
-These files are the grammar the Korean "Morpheme analyzer" uses. They are written in learner
-notation, and **the pattern is what the breakdown shows**: `먹어버렸습니다` is shown as
-`먹다 + -아/어/여 버리다 + -았/었/였- + -(스)ㅂ니다`.
+The files in `src/main/resources/ko/grammar` are the grammar the Korean "Morpheme analyzer" uses.
+They are written in learner notation, and **the pattern is what the breakdown shows**:
+`먹어버렸습니다` is shown as `먹다 + -아/어/여 버리다 + -았/었/였- + -(스)ㅂ니다`.
 
 The analyzer never trusts a pattern blindly. It proposes a stem and a chain of lines, realizes the
 chain forward with the sound rules in `Phonology.kt`, and keeps the parse only when the result is
@@ -100,7 +100,7 @@ Every section names one kind.
 | `(으)ㄴ/는` | 는 for a present verb, (으)ㄴ otherwise | `-(으)ㄴ/는데` |
 | leading `ㄴ ㄹ ㅁ ㅂ` | attaches as the final consonant | `-(으)ㄹ까`, `-ㅂ시오` |
 | `(이)` | 이 after a consonant only | `(이)나` |
-| `X/Y` (particles) | X after a consonant, Y after a vowel | `이/가`, `와/과 … vc` |
+| `X/Y` (particles) | X after a consonant, Y after a vowel; `[vowel form first]` swaps them | `이/가`, `와/과` |
 | `{a\|b}` | alternatives; groups with the same options agree | `-(으)ㄹ{락\|랑} 말{락\|랑} 하다` |
 | `{a\|b:tag}` | an alternative with a register; the breakdown shows the first option and notes the other ("께 for 게") | `-(으)ㄹ{게\|께:nonstandard}` |
 | `{a\|}` | optional text | `-(으)ㄴ 후{에\|}` |
@@ -131,8 +131,8 @@ A connective tagged `[ends in a noun]` (`-(으)ㄹ 때`, `-(으)ㄴ 후{에|}`) 
 noun: with particles (갈 때도), with the copula (갈 때다, 갈때임), spaced or not (먹은후에). An
 ending tagged `[used as a noun]` lets the whole clause go on that way: 하는지에, 가느냐가, 좋아서다.
 
-After a space, a construction's own word must be a whole word: 먹는 한약 is not `-는 한`, and 크게
-한숨 is not `-게 하다`. What follows an ending of its own is free (먹고 싶은것).
+After a space, a reading ends with a whole word: 먹는 한약 is not `-는 한`, and 스쳐 지나갔다 is not
+-아/어/여지다 + -(으)나. Only a noun written onto an adnominal ending may follow (먹고 싶은것).
 
 ### Tags
 
@@ -154,6 +154,7 @@ After a space, a construction's own word must be a whole word: 먹는 한약 is 
 | `[하 may contract]` | after a 하다 word, 하 may contract before it: 생각지 않다, 흔치 않다, 간편케 (only these endings, so 정치 stays a noun) |
 | `[ends in a noun]` | connective: its last word is a noun the word may go on as (see Junctions) |
 | `[used as a noun]` | connective or final: the clause may take case particles and the copula (하는지를, 좋아서였다) |
+| `[no particles]` | connective: no 보조사 follows it (학생이라는 is -라고 하는, not -라 + 는) |
 | `[show contracted]` | construction: show the contracted form as one part instead of the full construction |
 | `[order N]` | pre-final order |
 | `[case]` `[possessive]` `[adverbial]` `[conjunctive]` `[보조사]` `[요]` `[vocative]` | particle category |
@@ -191,8 +192,8 @@ conjunctive particle may start a stack or follow an adverbial or a 보조사; an
 an adverbial or a 보조사 (에서처럼, 에게로); a 보조사 may follow anything but case or the possessive
 (에서도, 만으로는; never 책을도); the possessive may follow an adverbial, a 보조사 or a conjunctive
 particle (에서의, 너와의). After a vowel 는 and 를 may contract to ㄴ and ㄹ (에겐, 뭘, 먹곤, 먹질),
-flagged colloquial; after an ending, never where another ending is spelled the same (가면 is
--(으)면, not -(으)며 + 는).
+flagged colloquial, and end the word (눈에 is not 누 + ㄴ + 에); after an ending, never where another
+ending is spelled the same (가면 is -(으)면, not -(으)며 + 는).
 
 ## lexicon.kg
 
@@ -211,22 +212,46 @@ its listed class (도와, never 돕아; 그러면, never 그렇으면):
 | `[conjugates like 이렇다]` | ㅎ + 어 becomes ㅐ (이래) |
 | `[conjugates like 이러다]` | ㅓ + 어 becomes ㅐ (이래, 어째); other stems in ㅓ keep it (건너) |
 | `[forms]` | `<form> = <lemma> <patterns…>`: whole forms no rule makes (마 = 말다 -아/어/여) |
-| `[contractions]` | `<full> → <short>`: spelling contractions across morphemes (지요 → 죠) |
+| `[words before particles]` | nouns a verb is also spelled like: with only particles after it, the noun comes first (그는, not 그느다) |
+| `[words on their own]` | words a verb's -아/어/여 form is spelled like: as the whole first word, the word comes first (세 가지, not 세다) |
+| `[standard stems in ㄹ르]` | standard verbs in ㄹ르 or ㄹ라 (들르다, 놀라다); any other comes after the 르 verb it respells, if the dictionary has that verb (불르다, 부르다) |
+| `[contractions]` | `<full> → <short>`: spelling contractions across morphemes (지요 → 죠, 야 하겠 → 야겠) |
 | `[colloquial spellings]` | `<standard> → <written>`: how an ending may be written in speech-like text (고 → 구; see Registers) |
 
 In the `[conjugates like …]` lists, `*X` is X and every word that ends in it (`*곱다`: 곱디곱다).
 
+## Phrases
+
+A headword may be a phrase (정신을 차리다, 눈에 띄다). It inflects as its last word does, so 정신을
+차렸다 shows that entry. Exact headwords are looked up in the first 40 characters of the text; words
+are parsed in the first three words, or 24 characters.
+
 ## Ranking
 
 Parses are kept only if they reproduce the input. They are then ordered by: longer match; exact
-headword; fewest penalties (cross-category 1; vocative 1; colloquial / North Korean 2; derived 2; a
-derivation whose preferred form is missing 2; archaic 3; nonstandard 4); for a word with no part of
-speech, a predicate before a noun when it is shaped like one (있다, 아프다, 착하다; not 바다); fewer morphemes, so a
-compound comes before its parts (높아지다 before 높다 + -아/어/여지다); confirmed part of speech;
-more of the lemma written, then less of the stem rewritten by its own sound change (들다 before 듣다
-in 들어); the stem shape's usual class before a rarer one; fewer 하게체 and 하오체 endings (먹게 is
-the connective first); a predicate before a noun with an unwritten copula; then the lemma, the
-breakdown and the kinds of its parts, so the order never depends on the search.
+headword; what the first word says (below); fewest penalties (cross-category 1; vocative 1;
+colloquial / North Korean 2; derived 2; a derivation whose preferred form is missing 2; archaic 3;
+nonstandard 4); any other reading before a noun with only particles and 요 (가세요); for a word with
+no part of speech, a predicate before a noun when it is shaped like one (있다, 아프다, 착하다; not
+바다); fewer morphemes, so a compound comes before its parts (높아지다 before 높다 +
+-아/어/여지다); confirmed part of speech; more of the lemma written, then less of the stem rewritten
+by its own sound change (들다 before 듣다 in 들어); the stem shape's usual class before a rarer one; fewer 하게체 and 하오체 endings (먹게 is
+the connective first); a predicate before a noun with an unwritten copula, then before any noun; a
+stem written as is before one whose vowel fused; then the lemma, the breakdown and the kinds of its
+parts, so the order never depends on the search.
+
+A reading that needs the next word can be an accident of spelling, so the first word is also read by
+itself (`FirstWord.kt`). These readings rank as if they covered the first word only, after the others
+that do:
+
+| Text | Doubtful reading | Because |
+|---|---|---|
+| 비가 오는 | 비가다 + -아/어/여 오다 | the -아/어/여 leaves no letter, and 비가 is 비 + 가 (올라가 있다 stays: 올라 is itself a verb form) |
+| 때도 있고 | 때다 + -아/어/여도 있다 | 때도 is 때 + 도 |
+| 세 가지, 나는 한 번도 | 세다 + -아/어/여 가다, 나다 + -는 한 | the word is in a list of `lexicon.kg` |
+| 막걸리가 없다 | 막걸다 + -(으)ㄹ 리가 없다 | the bound noun is not spaced, and 막걸리가 is 막걸리 + 가 |
+| 얘기 시작해 | 얘 + -이- + -기 시작하다 | the copula is not written, and 얘기 is a word |
+| 보러 왔다 | 보르다 + -아/어/여 오다 | 보러 is nonstandard for 보르다, standard for 보다 |
 
 The installed dictionaries are asked only whether a word exists and, through the standard Yomitan
 `rules` field (`v`, `adj`, `n`), what part of speech it is. Nothing else in them is read, so every
@@ -236,8 +261,8 @@ A stem in ㅡ takes 아 after ㅏ or ㅗ (아파, 고파) whatever else the dict
 (아퍼, 손써) is read too, and is nonstandard unless the stem ends in a one-syllable verb the dictionary
 has: 쓰다 in 손쓰다.
 
-The `[conjugates like …]` lists in `lexicon.kg` are the exception: a listed word takes only its listed class (돕다 is 도와,
-never 돕아 or 도워), plus the regular one where `[also regular]` says so.
+The `[conjugates like …]` lists in `lexicon.kg` are the exception: a listed word takes only its
+listed class (돕다 is 도와, never 돕아 or 도워), plus the regular one where `[also regular]` says so.
 
 ## Opt-in tests
 

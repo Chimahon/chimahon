@@ -8,10 +8,10 @@ import chimahon.MorphemeTag
 import chimahon.TermResult
 import chimahon.diagnostics.LookupProfiler
 import chimahon.dictionary.MorphologicalAnalyzer
-import chimahon.dictionary.morph.SessionLexicon
 import chimahon.dictionary.morph.Lexicon
 import chimahon.dictionary.morph.Pos
 import chimahon.dictionary.morph.RulePos
+import chimahon.dictionary.morph.SessionLexicon
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -21,10 +21,6 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal object KoreanMorphologyLookup : MorphologicalAnalyzer {
 
     override val languageCode = "ko"
-
-    /** The analyzer reads at most this many characters, and at most [MAX_WORDS] words. */
-    const val MAX_CHARS = 24
-    const val MAX_WORDS = 3
 
     /** The `rules` names Korean dictionaries mark parts of speech with. */
     val rulePos = RulePos(mapOf("v" to Pos.VERB, "adj" to Pos.ADJ, "n" to Pos.NOUN))
@@ -48,7 +44,7 @@ internal object KoreanMorphologyLookup : MorphologicalAnalyzer {
     override fun invalidate() = lexicons.invalidate()
 
     override fun lookup(session: Long, query: String, maxResults: Int, profilingId: Long): List<LookupResult> {
-        val input = Normalized.of(query, MAX_CHARS)
+        val input = Normalized.of(query)
         if (input.text.isEmpty()) return emptyList()
         val analyzer = loaded.getOrNull() ?: return emptyList()
         val lexicon = lexicons.of(session)
@@ -96,7 +92,7 @@ internal object KoreanMorphologyLookup : MorphologicalAnalyzer {
      * The entries whose part of speech (by their `rules`) fits the root; entries without one stay.
      * Never filters down to nothing.
      */
-    private fun senses(parse: Parse, results: Array<TermResult>): List<TermResult> {
+    private fun senses(parse: KoreanParse, results: Array<TermResult>): List<TermResult> {
         val out = results.toList()
         val fits: Set<Pos> = when (parse.root) {
             RootType.PREDICATE -> setOf(Pos.VERB, Pos.ADJ)
@@ -108,7 +104,7 @@ internal object KoreanMorphologyLookup : MorphologicalAnalyzer {
 
     // ---- breakdown --------------------------------------------------------------------------
 
-    internal fun breakdown(best: Parse, alternatives: List<Parse>, lexicon: Lexicon): MorphemeBreakdown =
+    internal fun breakdown(best: KoreanParse, alternatives: List<KoreanParse>, lexicon: Lexicon): MorphemeBreakdown =
         MorphemeBreakdown(
             lemma = best.lemma,
             parts = best.parts.map { part(it, lexicon) },
@@ -117,7 +113,7 @@ internal object KoreanMorphologyLookup : MorphologicalAnalyzer {
             fullForm = best.full,
         )
 
-    private fun tags(p: Parse): List<MorphemeTag> = p.flags.sortedBy { it.ordinal }.map { MorphemeTag(it.label, category(it)) }
+    private fun tags(p: KoreanParse): List<MorphemeTag> = p.flags.sortedBy { it.ordinal }.map { MorphemeTag(it.label, category(it)) }
 
     /** The dictionary tag category whose colour a flag takes. */
     private fun category(flag: Flag): String? = when (flag) {
@@ -127,7 +123,7 @@ internal object KoreanMorphologyLookup : MorphologicalAnalyzer {
         else -> null
     }
 
-    private fun part(p: Part, lexicon: Lexicon): MorphemePart = MorphemePart(
+    private fun part(p: KoreanMorpheme, lexicon: Lexicon): MorphemePart = MorphemePart(
         pattern = p.label,
         form = p.form ?: p.label,
         kind = p.line?.particleCat?.label ?: p.kind?.label ?: COPULA_KIND,
@@ -140,7 +136,7 @@ internal object KoreanMorphologyLookup : MorphologicalAnalyzer {
     )
 
     /** A headword for [p] in the installed dictionaries: its predicate, or a spelling of the ending. */
-    private fun lookupTerm(p: Part, lexicon: Lexicon): String? {
+    private fun lookupTerm(p: KoreanMorpheme, lexicon: Lexicon): String? {
         p.lookup.firstOrNull(lexicon::has)?.let { return it }
         if (p.kind == null || p.kind == Kind.CONS) return null
         val label = p.label.substringBefore(' ')
@@ -244,8 +240,8 @@ internal object KoreanMorphologyLookup : MorphologicalAnalyzer {
 }
 
 /**
- * The query as the analyzer reads it: jamo composed, spaces collapsed to one, cut after
- * [KoreanMorphologyLookup.MAX_WORDS] words; [originalEnd] maps an end back to the query.
+ * The query as the analyzer reads it: jamo composed, spaces collapsed to one, and no longer than
+ * a headword may be; [originalEnd] maps an end back to the query.
  */
 internal class Normalized private constructor(val text: String, private val ends: IntArray) {
 
@@ -253,17 +249,15 @@ internal class Normalized private constructor(val text: String, private val ends
     fun originalEnd(end: Int): Int = if (end <= 0) 0 else ends[minOf(end, ends.size) - 1]
 
     companion object {
-        fun of(query: String, maxChars: Int): Normalized {
+        fun of(query: String): Normalized {
             val (composed, map) = Hangul.compose(query)
             val sb = StringBuilder()
             val ends = ArrayList<Int>()
-            var words = 1
             for (i in composed.indices) {
-                if (sb.length >= maxChars) break
+                if (sb.length >= KoreanAnalyzer.MAX_HEADWORD) break
                 val c = composed[i]
                 if (c.isWhitespace()) { // Kotlin counts the no-break space too
                     if (sb.isEmpty() || sb.last() == ' ') continue
-                    if (++words > KoreanMorphologyLookup.MAX_WORDS) break
                     sb.append(' ')
                 } else {
                     sb.append(c)

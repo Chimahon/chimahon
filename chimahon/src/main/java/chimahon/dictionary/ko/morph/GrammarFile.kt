@@ -125,6 +125,8 @@ internal data class GrammarLine(
     val haContracts: Boolean,
     /** `[ends in a noun]`: the shortest spelling ends in a noun that particles and the copula may follow (갈 때야). */
     val endsInNoun: Boolean,
+    /** `[no particles]`: no 보조사 follows (학생이라는 is -라고 하는, never -라 + 는). */
+    val noParticles: Boolean,
     /** `[used as a noun]`: the clause takes case particles and the copula (하는지를, 좋아서였다). */
     val asNoun: Boolean,
     /** `[short for 을/를]`: a particle that is a contraction of another (ㄹ for 를). */
@@ -160,7 +162,7 @@ internal data class GrammarLine(
 internal class GrammarParseException(message: String) : RuntimeException(message)
 
 /**
- * Parser for the grammar files (see `resources/ko/grammar/README.md`). A line made only of
+ * Parser for the grammar files (see `chimahon/KOREAN_GRAMMAR.md`). A line made only of
  * `[tags]` starts a section; every entry below it has those tags as well as its own:
  *
  * ```
@@ -251,6 +253,7 @@ internal object GrammarFile {
         private var contract = false
         private var haContracts = false
         private var endsInNoun = false
+        private var noParticles = false
         private var asNoun = false
         private var shortFor: String? = null
         private var showContracted = false
@@ -268,7 +271,7 @@ internal object GrammarFile {
             c.kind = kind; c.level = level; c.category = category; c.hostCats = hostCats
             c.copulaOnly = copulaOnly; c.after = after; c.afterGiven = afterGiven; c.shape = shape
             c.not = not; c.neunAfter = neunAfter; c.register = register; c.yo = yo; c.contract = contract
-            c.haContracts = haContracts; c.endsInNoun = endsInNoun; c.asNoun = asNoun; c.shortFor = shortFor
+            c.haContracts = haContracts; c.endsInNoun = endsInNoun; c.noParticles = noParticles; c.asNoun = asNoun; c.shortFor = shortFor
             c.showContracted = showContracted; c.ender = ender; c.order = order; c.vowelFirst = vowelFirst
             c.spokenAfter = spokenAfter; c.like = like; c.alsoAfter = alsoAfter
             c.minHost = minHost; c.derivTo = derivTo; c.prefer = prefer
@@ -334,6 +337,7 @@ internal object GrammarFile {
                 lower == "하 may contract" -> { slot(lower, PREDICATE_KINDS); haContracts = true }
                 lower == "used as a noun" -> { slot(lower, setOf(Kind.CONN, Kind.FINAL)); asNoun = true }
                 lower == "ends in a noun" -> { slot(lower, setOf(Kind.CONN)); endsInNoun = true }
+                lower == "no particles" -> { slot(lower, setOf(Kind.CONN)); noParticles = true }
                 lower.startsWith("short for ") -> { slot("short for", setOf(Kind.PARTICLE)); shortFor = tag.substring(10).trim() }
                 lower == "show contracted" -> { slot(lower, setOf(Kind.CONS)); showContracted = true }
                 orderTag != null -> { slot("order", setOf(Kind.PREFINAL)); order = orderTag.groupValues[1].toInt() }
@@ -404,14 +408,13 @@ internal object GrammarFile {
                 level = level, hostCats = hostCats, copulaOnly = copulaOnly, after = after, not = not,
                 spokenAfter = spokenAfter, like = like, alsoAfter = alsoAfter,
                 shape = shape, register = register, yo = yo, neunAfter = neunAfter, contract = contract,
-                haContracts = haContracts, endsInNoun = endsInNoun, asNoun = asNoun, shortFor = shortFor,
+                haContracts = haContracts, endsInNoun = endsInNoun, noParticles = noParticles, asNoun = asNoun, shortFor = shortFor,
                 showContracted = showContracted, ender = ender, order = order ?: 0, particleCat = category,
                 vowelFirst = vowelFirst, minHostSyllables = minHost, derivTo = derivTo, derivClass = derivClass,
                 prefer = prefer, variants = variants,
             )
         }
     }
-
 
     /** One way to spell a pattern: its [text], and the [label] the breakdown shows for it. */
     data class Spelling(val text: String, val register: Register?, val label: String = text, val note: String? = null)

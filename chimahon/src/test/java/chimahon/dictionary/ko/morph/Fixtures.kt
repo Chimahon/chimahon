@@ -55,7 +55,7 @@ internal object Fixtures {
     }
 
     /** A readable dump of the best parses, for failure messages. */
-    fun dump(parses: List<Parse>, limit: Int = 8): String = parses.take(limit).joinToString("\n") { p ->
+    fun dump(parses: List<KoreanParse>, limit: Int = 8): String = parses.take(limit).joinToString("\n") { p ->
         val flags = if (p.flags.isEmpty()) "" else "  [${p.flags.joinToString { it.label }}]"
         val notes = p.parts.mapNotNull { it.note }.let { if (it.isEmpty()) "" else "  {${it.joinToString("; ")}}" }
         "    end=${p.end} pen=${p.penalty} ${p.root.name.lowercase()}  ${p.summary}$flags$notes"

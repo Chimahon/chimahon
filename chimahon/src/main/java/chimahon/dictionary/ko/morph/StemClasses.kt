@@ -49,6 +49,12 @@ internal data class LexicalFacts(
     val contractions: List<Contraction> = emptyList(),
     /** Respellings of an ending: 구 for 고 (가려구, 맛있더라구요). */
     val spellings: List<Respelling> = emptyList(),
+    /** Words that win over a verb when only particles follow (그는, not 그느다). */
+    val beforeParticles: Set<String> = emptySet(),
+    /** Words that win over a verb when they are the whole first word (세 가지, not 세다). */
+    val standAlone: Set<String> = emptySet(),
+    /** Standard stems in ㄹ르 (들르다); others are respellings of a 르 verb (불르다). */
+    val doubledReu: Set<String> = emptySet(),
 )
 
 /** `지요 → 죠`: where [full] spans a morpheme boundary it may be written [short]. */
@@ -71,7 +77,9 @@ internal data class FormFact(val surface: String, val lemma: String, val pattern
  */
 internal class StemClasses(private val facts: LexicalFacts) {
 
-    fun readings(lemma: String, lexicon: Lexicon): List<StemReading> {
+    /** A phrase (정신을 차리다) conjugates as its last word. */
+    fun readings(phrase: String, lexicon: Lexicon): List<StemReading> {
+        val lemma = phrase.substringAfterLast(' ')
         if (!lemma.endsWith("다") || lemma.length < 2) return emptyList()
         val stem = lemma.dropLast(1)
         if (!Hangul.allSyllables(stem)) return emptyList()

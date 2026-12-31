@@ -33,7 +33,7 @@ class PerformanceTest {
         // The grammar and stem index load once, at warm-up in the app.
         Fixtures.analyzer.analyze("가요", Fixtures.lexiconA)
         val t0 = System.nanoTime()
-        Fixtures.analyzer.analyze(Normalized.of(q, KoreanMorphologyLookup.MAX_CHARS).text, Fixtures.lexiconA)
+        Fixtures.analyzer.analyze(Normalized.of(q).text, Fixtures.lexiconA)
         val ms = (System.nanoTime() - t0) / 1_000_000.0
         assertTrue(ms < 100.0, "took ${ms}ms")
     }
