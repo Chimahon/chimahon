@@ -14,17 +14,12 @@ internal enum class StemClass {
     REGULAR, D, S, B_WU, B_O, REU, REO, H, H_AE, IREO, PU, NOH, NO, HA, DEFECTIVE, COPULA, PLAIN, NOUN, FUSED_HA,
 }
 
-/** Spelling registers; each costs a ranking penalty and is labelled in the breakdown. [tag] is how the grammar files write it. */
-internal enum class Register(val tag: String, val penalty: Int, val label: String) {
-    COLLOQUIAL("colloquial", 2, "colloquial"),
-    NORTH("North Korean", 2, "North Korean / colloquial"),
-    ARCHAIC("archaic", 3, "archaic"),
-    NONSTANDARD("nonstandard", 4, "nonstandard spelling"),
-    ;
-
-    companion object {
-        fun fromTag(tag: String): Register? = entries.firstOrNull { it.tag.equals(tag, ignoreCase = true) }
-    }
+/** Spelling registers; each costs a ranking penalty and is labelled in the breakdown. */
+internal enum class Register(val penalty: Int, val label: String) {
+    COLLOQUIAL(2, "colloquial"),
+    NORTH(2, "North Korean / colloquial"),
+    ARCHAIC(3, "archaic"),
+    NONSTANDARD(4, "nonstandard spelling"),
 }
 
 /** What a piece of an ending begins with, which decides how it attaches. */

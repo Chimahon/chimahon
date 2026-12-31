@@ -180,15 +180,7 @@ class KoreanAnalyzerTest {
     }
 
     @Test
-    fun `show contracted keeps a contraction as one part`() {
-        val base = Grammar.default
-        val lines = base.lines.map { if (it.pattern == "-(ㄴ/는)다고 하다") it.copy(showContracted = true) else it }
-        val contracted = KoreanAnalyzer(Grammar(lines, base.facts))
-        val p = contracted.analyze("간대도", Fixtures.lexiconA).first { it.lemma == "가다" && it.end == 3 }
-        assertTrue(p.labels.none { it.contains("하다") }, p.summary)
-        assertTrue(p.labels.last().endsWith("대도"), p.summary)
-        assertEquals("다고 해도 → 대도", p.parts.last().note)
-        // The default grammar shows the full construction.
+    fun `a contraction is shown as the full construction`() {
         assertEquals("가다 + -(ㄴ/는)다고 하다 + -아/어/여도", analyze("간대도").first().summary)
     }
 

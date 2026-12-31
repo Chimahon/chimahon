@@ -403,13 +403,13 @@ private val COPULA_CTX = PredCtx("이다", verb = false, adj = false, exist = fa
 /** Where the walk is: what may come next. */
 private enum class Phase { PRED, FINAL, CONN, ADN, NOM, NOUN, PART, YO, QUOTE, ADV }
 
-/** The particles allowed: all, or 보조사 only (and those whose `[also after …]` names the connective: 먹지를 않다). */
+/** The particles allowed: all, or 보조사 only (and those whose `afterConnectives` names the connective: 먹지를 않다). */
 private enum class Scope { ALL, AUX }
 
 private data class Root(val lemma: String, val type: RootType, val posConfirmed: Boolean)
 
 /** A quotative whose 하 fused into it: the next join records the contraction on its part. */
-private data class Fusion(val at: Int, val syllable: Char, val showContracted: Boolean)
+private data class Fusion(val at: Int, val syllable: Char)
 
 private data class SearchState(
     val root: Root,
@@ -420,7 +420,7 @@ private data class SearchState(
     val host: Host,
     val phase: Phase,
     val pred: PredCtx?,
-    /** What came right before: [GrammarFile.STEM], a pre-final key, or null. */
+    /** What came right before: [STEM], a pre-final's name, or null. */
     val prev: String?,
     /** Highest pre-final order used so far. */
     val order: Int = 0,
@@ -457,7 +457,7 @@ private data class SearchState(
 
     /** A new predicate starts here: [pred]'s endings follow, and nothing of the last word's endings or particles carries over. */
     fun enter(pred: PredCtx, host: Host = this.host): SearchState = copy(
-        host = host, phase = Phase.PRED, pred = pred, prev = GrammarFile.STEM, order = 0,
+        host = host, phase = Phase.PRED, pred = pred, prev = STEM, order = 0,
         stack = emptyList(), scope = Scope.ALL, usedParticles = emptySet(), lastLine = null,
     )
 
@@ -606,7 +606,7 @@ private class Search(
         val stem = lemma.dropLast(1)
         val root = Root(lemma, RootType.PREDICATE, confirmed)
         val start = SearchState(
-            root, pos = 0, segStart = 0, host = Host(stem, StemClass.REGULAR), phase = Phase.PRED, pred = ctx, prev = GrammarFile.STEM,
+            root, pos = 0, segStart = 0, host = Host(stem, StemClass.REGULAR), phase = Phase.PRED, pred = ctx, prev = STEM,
             fixedEnd = if (' ' in stem) stem.length else 0,
         )
         for (r in readings) visit(start.reading(stem, r))
@@ -634,7 +634,7 @@ private class Search(
             root, pos = 0, segStart = 0, host = Host(form.lemma, StemClass.NOUN),
             phase = if (noun) Phase.NOUN else Phase.PRED,
             pred = if (noun) null else ctx(form.lemma),
-            prev = if (noun) null else GrammarFile.STEM,
+            prev = if (noun) null else STEM,
         )
         applyForm(base, form, lines, 0)
     }
@@ -708,7 +708,7 @@ private class Search(
             Phase.CONN -> {
                 accept(s)
                 if (s.lastLine?.takesYo == true) yoStep(s)
-                if (s.lastLine?.noParticles != true) particleSteps(s, Scope.AUX, allowYo = false)
+                if (s.lastLine?.takesParticles != false) particleSteps(s, Scope.AUX, allowYo = false)
                 copulaStep(s)
             }
             Phase.NOM -> {
@@ -789,7 +789,7 @@ private class Search(
                     val piece = p.piece ?: return null
                     val joined = Phonology.join(host, piece).filter { it.register == null }.minByOrNull { it.text.length } ?: return null
                     host = when (p.kind) {
-                        Kind.PREFINAL -> Host(joined.text, StemClass.PLAIN, honSi = p.line?.key == "시")
+                        Kind.PREFINAL -> Host(joined.text, StemClass.PLAIN, honSi = (p.line as? Prefinal)?.name == 시)
                         Kind.PARTICLE, Kind.QUOTE -> Host(joined.text, StemClass.NOUN)
                         else -> Host(joined.text, StemClass.PLAIN)
                     }
@@ -814,12 +814,12 @@ private class Search(
                 // The copula fuses with the ending's first syllable (의사 + -에요 → 의사예요), and a
                 // contracted 하 may aspirate it (흔하 + 지 → 흔치).
                 val fuses = s.host.cls == StemClass.COPULA || s.host.copLike || s.host.cls == StemClass.HA
-                val anchor = if (line.kind == Kind.PREFINAL || line.contract || fuses) null else variant.head.piece.anchor
+                val anchor = if (line.kind == Kind.PREFINAL || line is Quotative || fuses) null else variant.head.piece.anchor
                 if (anchor != null && !anchored(anchor, s.segStart)) continue
                 for ((piece, markerCross) in headPieces(variant.head, line, s)) {
                     val cross = soft || markerCross
                     attach(s, line, variant, piece, cross, dropped = false)
-                    if (line.contract && piece.body.length > 1 && piece.body.endsWith("고")) {
+                    if (line is Quotative && piece.body.length > 1 && piece.body.endsWith("고")) {
                         // A quotative's 고 may drop (간다 하지), and 하 may then fuse (간대도, 가련다).
                         val short = piece.copy(body = piece.body.dropLast(1))
                         attach(s, line, variant, short, cross, dropped = true)
@@ -844,46 +844,42 @@ private class Search(
         return false
     }
 
-    /** Hard conditions: copula-only lines, `after:` / `not:`, consonant / vowel shape, pre-final order. */
+    /** Hard conditions: `onlyAfter` / `notAfter`, a consonant before, pre-final order. */
     private fun allowed(line: GrammarLine, s: SearchState): Boolean {
         val ctx = s.pred
-        if (line.copulaOnly && (ctx?.copula != true || s.prev != GrammarFile.STEM)) return false
         if (ctx == null && line.kind == Kind.CONS) return false
         if (!spoken(line, s)) {
-            line.after?.let { after -> if (after.none { matches(it, s) }) return false }
-            if (line.not.any { matches(it, s) }) return false
+            line.onlyAfter?.let { after -> if (after.none { matches(it, s) }) return false }
+            if (line.notAfter.any { matches(it, s) }) return false
         }
-        line.shape?.let { shape ->
-            val last = s.host.text.lastOrNull() ?: return false
-            if ((shape == 'C') != Hangul.hasFinal(last)) return false
-        }
-        if (line.kind == Kind.PREFINAL && line.order <= s.order) return false
+        if (line.onlyAfterConsonant && s.host.text.lastOrNull()?.let(Hangul::hasFinal) != true) return false
+        if (line is Prefinal && line.order <= s.order) return false
         if (line.kind == Kind.CONS && s.cons >= KoreanAnalyzer.MAX_CONS) return false
         return true
     }
 
-    /** `[colloquial after …]` lets [line] stand here. */
-    private fun spoken(line: GrammarLine, s: SearchState): Boolean = line.spokenAfter.any { matches(it, s) }
+    /** `colloquialAfter` lets [line] stand here. */
+    private fun spoken(line: GrammarLine, s: SearchState): Boolean = line.colloquialAfter.any { matches(it, s) }
 
-    /** `after:` / `not:` vocabulary: `stem`, a pre-final key, or a lemma (`이다` is the copula). */
+    /** Whether [token] came right before: [STEM], a pre-final's name, or a lemma (`이다` is the copula). */
     private fun matches(token: String, s: SearchState): Boolean {
-        if (token == GrammarFile.STEM) return s.prev == GrammarFile.STEM
+        if (token == STEM) return s.prev == STEM
         if (token.length >= 2 && token.endsWith("다") && Hangul.allSyllables(token)) {
             val ctx = s.pred ?: return false
-            if (s.prev != GrammarFile.STEM) return false
+            if (s.prev != STEM) return false
             return if (token == "이다") ctx.copula && ctx.lemma == "이다" else ctx.lemma == token || ctx.lemma.endsWith(token)
         }
-        return s.prev != null && (s.prev == token || grammar.likes[s.prev] == token)
+        return s.prev != null && (s.prev == token || grammar.countsAs[s.prev] == token)
     }
 
     /** A verb / adj / exist condition the predicate's part-of-speech evidence contradicts. */
     private fun softMismatch(line: GrammarLine, s: SearchState): Boolean {
-        if (line.hostCats.isEmpty()) return false
+        if (line.usedWith.isEmpty()) return false
         val ctx = s.pred ?: return false
         if (ctx.copula) return true
-        val ok = (Cat.VERB in line.hostCats && ctx.verb) ||
-            (Cat.ADJ in line.hostCats && ctx.adj) ||
-            (Cat.EXIST in line.hostCats && ctx.exist)
+        val ok = (Cat.VERB in line.usedWith && ctx.verb) ||
+            (Cat.ADJ in line.usedWith && ctx.adj) ||
+            (Cat.EXIST in line.usedWith && ctx.exist)
         return !ok && ctx.posKnown
     }
 
@@ -920,8 +916,8 @@ private class Search(
             else -> return listOf(head.piece to false)
         }
         val prev = s.prev
-        if (line.neunAfter.any { matches(it, s) }) return listOf(verbal to false)
-        if (prev != null && prev in grammar.tenseKeys) return listOf(plain to false)
+        if (head.marker.neunAfter.any { matches(it, s) }) return listOf(verbal to false)
+        if (prev != null && prev in grammar.tense) return listOf(plain to false)
         val ctx = s.pred ?: return listOf(verbal to false, plain to false)
         return when {
             ctx.copula -> listOf(plain to false)
@@ -944,19 +940,15 @@ private class Search(
         // A dropped 고 is still part of the construction's name: 간다 하지 shows -ㄴ다고 하다.
         val named = if (dropped) piece.copy(body = piece.body + "고") else piece
         val spoken = if (spoken(line, s)) Register.COLLOQUIAL else null
-        for (r in realize(s, piece, tentative, line.haContracts)) {
+        for (r in realize(s, piece, tentative, line.contractsHa)) {
             val register = worst(r.register, variant.register, line.register, spoken)
             val base = commit(s, r, cross, listOfNotNull(r.register, variant.register, line.register, spoken))
             val allomorph = Phonology.allomorph(s.host, named, r.register)
             if (variant.rest.isEmpty()) {
-                if (s.fusion?.showContracted == true) {
-                    finish(base, line, r.text)
-                } else {
-                    val note = variant.noted(if (s.fusion != null) null else r.note)
-                    val form = if (line.kind == Kind.PREFINAL) "-$allomorph-" else "-$allomorph"
-                    val part = KoreanMorpheme(variant.display, line.kind, line, r.realized, note, register, end = r.end, form = form, piece = piece)
-                    finish(base.copy(parts = base.parts + part), line, r.text)
-                }
+                val note = variant.noted(if (s.fusion != null) null else r.note)
+                val form = if (line.kind == Kind.PREFINAL) "-$allomorph-" else "-$allomorph"
+                val part = KoreanMorpheme(variant.display, line.kind, line, r.realized, note, register, end = r.end, form = form, piece = piece)
+                finish(base.copy(parts = base.parts + part), line, r.text)
             } else {
                 val note = variant.noted(if (dropped) "고 omitted" else r.note)
                 val restore = if (dropped) Restore.Insert(r.end, "고") else null
@@ -966,7 +958,7 @@ private class Search(
     }
 
     /** A quotative with 고 dropped whose 하 fuses into the next ending: 간다 + 해도 → 간대도. */
-    private fun fuse(s: SearchState, line: GrammarLine, variant: Variant, piece: Piece, cross: Boolean) {
+    private fun fuse(s: SearchState, line: Quotative, variant: Variant, piece: Piece, cross: Boolean) {
         if (s.cons >= KoreanAnalyzer.MAX_CONS) return
         for (r in realize(s, piece, tentative = true)) {
             val last = r.text.last()
@@ -979,7 +971,7 @@ private class Search(
                 variant.display, line.kind, line, r.realized, variant.spelling, worst(r.register, variant.register, line.register),
                 lookup = listOf("하다"), end = r.end, form = form, restore = restore,
             )
-            val fused = base.copy(parts = base.parts + part, cons = s.cons + 1, fusion = Fusion(r.end - 1, last, line.showContracted))
+            val fused = base.copy(parts = base.parts + part, cons = s.cons + 1, fusion = Fusion(r.end - 1, last))
             visit(fused.enter(ctx("하다"), Host(r.text, StemClass.FUSED_HA)))
         }
     }
@@ -987,15 +979,15 @@ private class Search(
     /** After a one-piece line: where the word may go next. */
     private fun finish(s: SearchState, line: GrammarLine, text: String) {
         val host = Host(text, StemClass.PLAIN)
-        when (line.kind) {
-            Kind.PREFINAL -> visit(s.copy(host = host.copy(honSi = line.key == "시"), phase = Phase.PRED, prev = line.key, order = line.order))
-            Kind.FINAL -> visit(s.copy(host = host, phase = Phase.FINAL, prev = null, lastLine = line))
-            Kind.CONN -> visit(s.copy(host = host, phase = Phase.CONN, prev = null, lastLine = line))
-            Kind.ADN -> visit(s.copy(host = host, phase = Phase.ADN, prev = null))
-            Kind.NOM -> visit(s.copy(host = host, phase = Phase.NOM, prev = null, stack = emptyList(), scope = Scope.ALL, usedParticles = emptySet()))
+        when (line) {
+            is Prefinal -> visit(s.copy(host = host.copy(honSi = line.name == 시), phase = Phase.PRED, prev = line.name, order = line.order))
+            is Final -> visit(s.copy(host = host, phase = Phase.FINAL, prev = null, lastLine = line))
+            is Connective -> visit(s.copy(host = host, phase = Phase.CONN, prev = null, lastLine = line))
+            is Adnominal -> visit(s.copy(host = host, phase = Phase.ADN, prev = null))
+            is Nominalizer -> visit(s.copy(host = host, phase = Phase.NOM, prev = null, stack = emptyList(), scope = Scope.ALL, usedParticles = emptySet()))
             else -> Unit
         }
-        if (line.asNoun) asNoun(s.copy(prev = null, lastLine = line), text, grammar.notAfterClause)
+        if (line.actsAsNoun) asNoun(s.copy(prev = null, lastLine = line), text, grammar.notAfterClause)
     }
 
     /** A clause or a noun that ends an ending goes on as a noun, with any particle but [blocked] and the copula. */
@@ -1015,7 +1007,7 @@ private class Search(
             val done = s.copy(prev = null, parts = s.parts + part, lastLine = b.line)
             visit(done.copy(host = Host(word, StemClass.PLAIN), phase = Phase.CONN))
             // The clause as a noun: 먹기 위해서였다.
-            if (b.line.asNoun) asNoun(done, word, grammar.notAfterClause)
+            if (b.line.actsAsNoun) asNoun(done, word, grammar.notAfterClause)
             // One that ends in a noun goes on as the noun: 갈 때다, 갈 때야, 먹은 후에도.
             nounEnd(b)?.let { asNoun(done, word, it) }
             return
@@ -1029,7 +1021,7 @@ private class Search(
     }
 
     /**
-     * For a `[ends in a noun]` line spelled with its noun last (`-(으)ㄹ 때`, `-기 전` of `-기 전{에|}`),
+     * For a line that `endsInNoun`, spelled with its noun last (`-(으)ㄹ 때`, `-기 전` beside `-기 전에`),
      * the particles the line's other spellings already write (에 of -기 전에), which may not
      * follow the noun again; null when the noun does not end this spelling.
      */
@@ -1074,7 +1066,7 @@ private class Search(
     /**
      * Which particles a junction takes, from what is to its left: after a noun (수 after -(으)ㄹ,
      * -기) any; after a connective (-아/어/여, -고) only 보조사 and the particles whose
-     * `[also after …]` names it (먹지를 않다, 먹지가 않다); after an adnominal (-(으)ㄴ, -는) or a word that is no noun (안 in -(으)면 안 되다) none.
+     * `afterConnectives` names it (먹지를 않다, 먹지가 않다); after an adnominal (-(으)ㄴ, -는) or a word that is no noun (안 in -(으)면 안 되다) none.
      */
     private fun junctionScope(b: ConstructionMatch, idx: Int): Scope? {
         val piece = b.variant.head.piece
@@ -1098,7 +1090,7 @@ private class Search(
         val head = b.variant.head.piece
         val fusedHead = idx == 0 && head.lead == Lead.VOWEL && head.body.isEmpty() && head.jong == Hangul.NONE
         for (line in grammar.particles) {
-            val cat = line.particleCat ?: continue
+            val cat = line.particleCat
             if (cat == ParticleCat.YO || cat == ParticleCat.VOC || cat == ParticleCat.GEN) continue
             if (!particleAllowed(line, cat, s, scope, host.text, b.variant.head.piece.written)) continue
             for (variant in line.variants) {
@@ -1184,7 +1176,7 @@ private class Search(
         if (s.open && s.phase != Phase.NOUN) return
         val text = s.host.text
         if (text.isEmpty()) return
-        val copula = s.copy(pendingCopula = true, copulaWritten = s.phase == Phase.CONN, copulaWhole = s.host.text.takeIf { s.lastLine?.asNoun == true }, copulas = s.copulas + 1)
+        val copula = s.copy(pendingCopula = true, copulaWritten = s.phase == Phase.CONN, copulaWhole = s.host.text.takeIf { s.lastLine?.actsAsNoun == true }, copulas = s.copulas + 1)
         visit(copula.enter(COPULA_CTX, Host(text + "이", StemClass.COPULA)))
     }
 
@@ -1214,13 +1206,13 @@ private class Search(
         val host = Host(hostText, StemClass.NOUN)
         val probe = s.copy(host = host)
         for (line in grammar.particles) {
-            val cat = line.particleCat ?: continue
-            if (ender && !line.ender) continue
+            val cat = line.particleCat
+            if (ender && !line.afterSentence) continue
             // Nothing follows a contracted particle: 눈에 is not 누 + ㄴ + 에.
             if (cat != ParticleCat.YO && s.parts.lastOrNull()?.line?.shortFor != null) continue
             if (cat == ParticleCat.YO && !allowYo) continue
             if (!particleAllowed(line, cat, s, scope, hostText)) continue
-            if (cat == ParticleCat.VOC && (s.phase != Phase.NOUN || s.parts.isNotEmpty() || hostText.length < line.minHostSyllables)) continue
+            if (cat == ParticleCat.VOC && (s.phase != Phase.NOUN || s.parts.isNotEmpty() || hostText.length < line.minSyllables)) continue
             for (variant in line.variants) {
                 for (piece in particlePieces(variant.head, line, host)) {
                     // Tentative: a contracted particle may follow and rewrite the last syllable (에게 + ㄴ → 에겐).
@@ -1251,15 +1243,15 @@ private class Search(
      * connective, and 을/를 or ㄹ too after -지), not twice, in stacking order, and in the shape
      * it needs (을랑 after a consonant: 먹어을랑 is no word).
      */
-    private fun particleAllowed(line: GrammarLine, cat: ParticleCat, s: SearchState, scope: Scope, hostText: String, connective: String? = null): Boolean {
+    private fun particleAllowed(line: Particle, cat: ParticleCat, s: SearchState, scope: Scope, hostText: String, connective: String? = null): Boolean {
         val inScope = when (scope) {
             Scope.ALL -> true
-            Scope.AUX -> cat == ParticleCat.AUX || cat == ParticleCat.YO || (connective != null && connective in grammar.alsoAfter(line))
+            Scope.AUX -> cat == ParticleCat.AUX || cat == ParticleCat.YO || (connective != null && "-$connective" in grammar.afterConnectives(line))
         }
         if (!inScope || line in s.usedParticles || !stackAllows(s.stack, cat)) return false
-        val shape = line.shape ?: return true
+        if (!line.onlyAfterConsonant && !line.onlyAfterVowel) return true
         val last = hostText.lastOrNull()
-        return last != null && Hangul.isSyllable(last) && (shape == 'C') == Hangul.hasFinal(last)
+        return last != null && Hangul.isSyllable(last) && line.onlyAfterConsonant == Hangul.hasFinal(last)
     }
 
     /** Direct-quote markers after a sentence or a noun: 바빠라고, 선생님이라고. */
@@ -1296,7 +1288,7 @@ private class Search(
     private fun derivSteps(s: SearchState) {
         val noun = s.root.lemma
         if (s.open || s.segStart != 0 || s.pos != noun.length || s.pos >= q.length) return
-        for (line in grammar.derivations) {
+        for (line in grammar.suffixes) {
             val variant = line.variants.first()
             val suffix = variant.head.piece.body
             val next = q[s.pos]
@@ -1306,17 +1298,17 @@ private class Search(
                 val lemma = noun + suffix
                 if (lexicon.has(lemma)) continue
                 var st = s.copy(
-                    pos = 0, host = Host(noun + suffix.dropLast(1), line.derivClass ?: StemClass.REGULAR), phase = Phase.PRED,
-                    pred = PredCtx(lemma, verb = Cat.VERB in line.derivTo, adj = Cat.ADJ in line.derivTo, exist = false, copula = false),
-                    prev = GrammarFile.STEM, parts = listOf(part),
+                    pos = 0, host = Host(noun + suffix.dropLast(1), line.conjugation ?: StemClass.REGULAR), phase = Phase.PRED,
+                    pred = PredCtx(lemma, verb = Cat.VERB in line.makes, adj = Cat.ADJ in line.makes, exist = false, copula = false),
+                    prev = STEM, parts = listOf(part),
                 ).flagged(Flag.DERIVED)
-                if (line.prefer != null && !lexicon.has(noun + line.prefer)) st = st.flagged(Flag.UNATTESTED)
+                if (line.expects != null && !lexicon.has(noun + line.expects)) st = st.flagged(Flag.UNATTESTED)
                 if (q.startsWith(suffix, s.pos)) accept(st.copy(pos = s.pos + suffix.length))
                 visit(st)
             } else if (q.startsWith(suffix, s.pos)) {
                 val end = s.pos + suffix.length
                 val derived = listOf(part.copy(realized = suffix, end = end))
-                if (Cat.NOUN in line.derivTo) {
+                if (Cat.NOUN in line.makes) {
                     // A noun stays a noun (번 + -씩), so particles and the copula may follow.
                     if (lexicon.has(noun + suffix)) continue
                     visit(s.copy(pos = end, host = Host(noun + suffix, StemClass.NOUN), parts = derived).flagged(Flag.DERIVED))
@@ -1376,7 +1368,7 @@ private class Search(
      * Every way [piece] joins the host that still matches the text. With [tentative] the last
      * syllable may differ from the input in all but its initial, for an ending the next one fuses
      * with (가시 + 어요 → 가세요, 간다 + 해도 → 간대도); the next join must then match exactly. A
-     * contracted 하 (생각지, 흔치) only with [haContracts], from a `[하 may contract]` line.
+     * contracted 하 (생각지, 흔치) only with [haContracts], from a line that `contractsHa`.
      */
     private fun realize(s: SearchState, piece: Piece, tentative: Boolean = false, haContracts: Boolean = false): List<Realization> {
         val host = s.host
@@ -1445,11 +1437,7 @@ private class Search(
             val contracted = q.substring(fusion.at, r.end)
             val note = "${fusion.syllable}고 $ha → $contracted"
             val last = parts.last()
-            parts = parts.dropLast(1) + if (fusion.showContracted) {
-                last.copy(label = "-$contracted", realized = contracted, note = note, end = r.end, form = "-$contracted", restore = null)
-            } else {
-                last.copy(note = note)
-            }
+            parts = parts.dropLast(1) + last.copy(note = note)
         }
         if (s.pendingCopula) {
             val at = s.segStart + s.host.text.length - 1

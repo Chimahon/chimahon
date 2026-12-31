@@ -46,8 +46,6 @@ kotlin {
 
     sourceSets {
         val jvmMain by getting {
-            // The morphological analyzers' grammar files, which they load from the classpath.
-            resources.srcDir(mihonDir().resolve("chimahon/src/main/resources"))
             kotlin {
                 val mihon = mihonDir()
                 val appExcludes = arrayOf(

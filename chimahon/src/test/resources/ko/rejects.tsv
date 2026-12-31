@@ -14,7 +14,7 @@
 누우으면서	눕다
 도오면서	돕다
 도워서	돕다
-# ㅂ → 오 only in 돕다 and 곱다 (lexicon.kg)
+# ㅂ → 오 only in 돕다 and 곱다 (LexicalFacts.kt)
 이와	입다
 기와	깁다
 # 놓다 alone is 놔; other ㅎ stems in ㅗ or ㅓ do not change that way

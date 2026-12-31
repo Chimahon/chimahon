@@ -21,7 +21,7 @@ internal class FirstWord(private val text: String, private val parses: List<Kore
         else -> parse
     }
 
-    /** 그는, 때도: a word of `[words before particles]` with only particles after it. */
+    /** 그는, 때도: a word of [LexicalFacts.beforeParticles] with only particles after it. */
     private fun isListedNoun(parse: KoreanParse): Boolean {
         if (parse.lemma !in facts.beforeParticles || !parse.isNounWithParticles) return false
         if (parse.parts.any { it.line?.particleCat !in LISTED_NOUN_PARTICLES }) return false
@@ -119,7 +119,7 @@ internal class FirstWord(private val text: String, private val parses: List<Kore
         }
 
     private val KoreanMorpheme.needsCopula: Boolean
-        get() = line != null && (line.copulaOnly || line.after?.contains("이다") == true)
+        get() = line?.onlyAfter?.contains(이다) == true
 
     private companion object {
         val LISTED_NOUN_PARTICLES = setOf(ParticleCat.CASE, ParticleCat.AUX)

@@ -1,3 +1,5 @@
+import org.gradle.api.tasks.testing.logging.TestExceptionFormat
+
 plugins {
     id("mihon.library")
     id("mihon.library.compose")
@@ -114,6 +116,16 @@ dependencies {
     testImplementation(libs.bundles.test)
     testImplementation(kotlinx.coroutines.test)
     testRuntimeOnly(libs.junit.platform.launcher)
+}
+
+tasks.withType<Test>().configureEach {
+    val why = providers.environmentVariable("KO_WHY")
+    inputs.property("KO_WHY", why).optional(true)
+    testLogging {
+        // A mistake in the Korean endings is explained by the exception's message.
+        exceptionFormat = TestExceptionFormat.FULL
+        showStandardStreams = why.isPresent
+    }
 }
 
 val cleanNative = providers.gradleProperty("chimahon.cleanNative").orNull.toBoolean() ||

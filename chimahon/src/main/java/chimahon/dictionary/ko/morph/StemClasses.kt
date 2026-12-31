@@ -24,7 +24,7 @@ internal data class StemReading(
 }
 
 /**
- * Lexical facts that no rule predicts and no dictionary field marks (`lexicon.kg`). Each list is
+ * Lexical facts that no rule predicts and no dictionary field marks ([lexicalFacts]). Each list is
  * closed and small; each has a reason in the file and a test.
  */
 internal data class LexicalFacts(
@@ -55,12 +55,21 @@ internal data class LexicalFacts(
     val standAlone: Set<String> = emptySet(),
     /** Standard stems in ㄹ르 (들르다); others are respellings of a 르 verb (불르다). */
     val doubledReu: Set<String> = emptySet(),
-)
+) {
+    /** What is wrong with the lists; [Grammar] reports it. */
+    fun problems(): List<String> {
+        val listed = classes.values.flatten().map { it.removePrefix("*") }
+        return (honSi + exist + copula + defective + doubledReu + listed)
+            .filter { !it.endsWith("다") || !Hangul.allSyllables(it) }.map { "`$it` is not a verb or adjective" } +
+            listed.groupBy { it }.filterValues { it.size > 1 }.keys.map { "$it is in two classes" } +
+            alsoRegular.filter { it !in listed }.map { "alsoRegular: $it is in no class" }
+    }
+}
 
 /** `지요 → 죠`: where [full] spans a morpheme boundary it may be written [short]. */
 internal data class Contraction(val full: String, val short: String)
 
-/** `고 → 구` under `[colloquial spellings]`: [standard] in an ending may be [written] so, in [register]. */
+/** `고 → 구`: [standard] in an ending may be [written] so, in [register]. */
 internal data class Respelling(val standard: String, val written: String, val register: Register)
 
 /** `form 내가 = 나 이/가`: [surface] is [lemma] followed by the morphemes [patterns]. */
@@ -70,7 +79,7 @@ internal data class FormFact(val surface: String, val lemma: String, val pattern
  * The conjugation classes (irregular families) a lemma may belong to. No dictionary says which
  * class a homonym takes, so every class the stem's shape allows is offered, the usual one first:
  * 물어 is 물다 and 묻다 alike, and the generator keeps whichever reproduces the text. The few
- * classes no shape predicts ([LISTED]) come from the lists in `lexicon.kg`.
+ * classes no shape predicts come from [LexicalFacts.classes].
  *
  * A compound takes the harmony of the predicate it ends in, when that is a word (손쓰다 → 쓰다:
  * 손써, not 손싸). The class rules themselves live in [Phonology]; this only lists the choices.
@@ -92,7 +101,7 @@ internal class StemClasses(private val facts: LexicalFacts) {
         return if (isHonSi(lemma)) base.map { it.copy(honSi = true) } else base
     }
 
-    /** The readings `lexicon.kg` fixes for [lemma] or a word it ends in, or null. */
+    /** The readings [LexicalFacts.classes] fixes for [lemma] or a word it ends in, or null. */
     private fun listed(lemma: String): List<StemReading>? {
         for ((cls, words) in facts.classes) {
             val listed = words.any { if (it.startsWith('*')) lemma.endsWith(it.drop(1)) else lemma == it }
@@ -118,16 +127,8 @@ internal class StemClasses(private val facts: LexicalFacts) {
     }
 
     companion object {
-        /** The classes only `lexicon.kg` assigns, by the lemma its section names (`[conjugates like 돕다]`). */
-        val LISTED: Map<String, StemClass> = mapOf(
-            "돕다" to StemClass.B_O,
-            "놓다" to StemClass.NOH,
-            "이렇다" to StemClass.H_AE,
-            "이러다" to StemClass.IREO,
-        )
-
         /**
-         * The readings of a lemma `lexicon.kg` puts in [cls]: that class alone, so 그렇으면 and
+         * The readings of a lemma [LexicalFacts.classes] puts in [cls]: that class alone, so 그렇으면 and
          * 돕아 are no words. 놓다 also has its colloquial stem 노- (논다, 노니), which drops ㅎ.
          */
         fun listedReadings(cls: StemClass): List<StemReading> = when (cls) {

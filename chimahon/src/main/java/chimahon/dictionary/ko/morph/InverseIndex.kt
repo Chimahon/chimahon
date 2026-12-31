@@ -8,7 +8,7 @@ import chimahon.dictionary.ko.morph.Hangul.NONE
  * stem's last syllable became: 나 (나아, ㅅ) → 낫, 누 (누워, ㅂ) → 눕, 라 (몰라, 르) → 르 with ㄹ
  * taken back from the syllable before, 세 (계세요, honorific 시) → 시. Only the probe stems and
  * endings are listed here, so a new sound rule in [Phonology] is found automatically; a new class
- * that only lexicon.kg assigns needs a probe stem.
+ * that only LexicalFacts.kt assigns needs a probe stem.
  *
  * Proposals over-generate; the analyzer keeps a stem only if the dictionary has its lemma and a
  * full forward realization reproduces the input.
@@ -64,7 +64,7 @@ internal object InverseIndex {
                     probe(stem, StemClasses.shapeReadings(stem))
                 }
             }
-            // Classes that depend on the exact syllable, or that only lexicon.kg assigns.
+            // Classes that depend on the exact syllable, or that only LexicalFacts.kt assigns.
             for (last in listOf("르", "하", "푸")) probe(prev + last, StemClasses.shapeReadings(prev + last))
             probe(prev + "곱", StemClasses.listedReadings(StemClass.B_O))
             probe(prev + "놓", StemClasses.listedReadings(StemClass.NOH))

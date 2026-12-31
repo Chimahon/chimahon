@@ -127,7 +127,7 @@ internal object KoreanMorphologyLookup : MorphologicalAnalyzer {
         pattern = p.label,
         form = p.form ?: p.label,
         kind = p.line?.particleCat?.label ?: p.kind?.label ?: COPULA_KIND,
-        gloss = p.line?.gloss ?: COPULA_GLOSS,
+        gloss = p.line?.meaning ?: COPULA_GLOSS,
         // A form outside the standard says what it stands for: `꺼 for 거`.
         notes = listOfNotNull(p.register?.label, p.note.takeIf { p.register != null }, UNWRITTEN_NOTE.takeIf { p.unwritten }),
         unwritten = p.unwritten,

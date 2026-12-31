@@ -24,8 +24,8 @@ class RoundTripTest {
     /** Endings whose realization is [Phonology.join] alone: no 는 marker, host condition or register. */
     private val endings: List<Pair<GrammarLine, Variant>> = grammar.lines
         .filter { it.kind == Kind.FINAL || it.kind == Kind.CONN }
-        .filter { it.hostCats.isEmpty() && !it.copulaOnly && it.shape == null && it.register == null && it.minHostSyllables == 0 }
-        .filter { it.after == null || GrammarFile.STEM in it.after }
+        .filter { it.usedWith.isEmpty() && !it.onlyAfterConsonant && it.register == null }
+        .filter { it.onlyAfter.let { after -> after == null || STEM in after } }
         .flatMap { line -> line.variants.map { line to it } }
         .filter { (_, v) -> v.register == null && v.rest.isEmpty() && v.head.marker == Marker.NONE }
 
@@ -38,7 +38,7 @@ class RoundTripTest {
             for (reading in grammar.stemClasses.readings(lemma, lexicon)) {
                 val host = reading.host(lemma.dropLast(1))
                 for ((line, variant) in endings) {
-                    if (line.not.isNotEmpty() && lemma in line.not) continue
+                    if (lemma in line.notAfter) continue
                     for (joined in Phonology.join(host, variant.head.piece)) {
                         if (joined.register != null) continue
                         val surface = joined.text
