@@ -25,6 +25,7 @@ class SubtitlePreferences(
     fun subtitleAudioPaddingBeforeMillis() = preferenceStore.getInt("pref_subtitle_audio_padding_before_ms", 100)
     fun subtitleAudioPaddingAfterMillis() = preferenceStore.getInt("pref_subtitle_audio_padding_after_ms", 500)
     fun jimakuApiKey() = preferenceStore.getString(Preference.privateKey(JIMAKU_API_KEY), "")
+    fun autoSyncJimaku() = preferenceStore.getBoolean("pref_auto_sync_jimaku", false)
     fun jimakuTitle() = preferenceStore.getString("pref_jimaku_title", "")
     fun subtitleRegexRemoveSpeakerNames() = preferenceStore.getBoolean(
         "pref_subtitle_regex_remove_speaker_names",

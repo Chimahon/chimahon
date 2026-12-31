@@ -1553,6 +1553,15 @@
     <string name="player_subtitle_regex_custom_pattern">Custom regex</string>
     <string name="player_subtitle_regex_invalid">Invalid regex</string>
     <string name="player_subtitle_list_title">Subtitles</string>
+    <string name="player_subtitle_auto_sync">Auto-sync</string>
+    <string name="player_subtitle_sync_jimaku">Auto-sync Jimaku downloads</string>
+    <string name="player_subtitle_sync_jimaku_summary">Match the selected subtitle to dialogue in the video. For streams, this may read the entire video again.</string>
+    <string name="player_subtitle_sync_done">Subtitles synced. The original is still in the track list.</string>
+    <string name="player_subtitle_sync_label">Synced · %1$s</string>
+    <string name="player_subtitle_sync_external">Select an original external text subtitle to sync.</string>
+    <string name="player_subtitle_sync_missing">No dialogue subtitle track found in this video.</string>
+    <string name="player_subtitle_sync_poor_match">No reliable timing match. The original subtitles are unchanged.</string>
+    <string name="player_subtitle_sync_failed">Could not sync subtitles. The original track is unchanged.</string>
     <string name="player_subtitle_list_primary">Primary</string>
     <string name="player_subtitle_list_secondary">Secondary</string>
     <string name="player_subtitle_list_search_hint">Search subtitles…</string>

@@ -66,6 +66,8 @@ fun PlayerPanels(
     onSelectSubtitleListTrack: (SubtitleListTrack) -> Unit,
     onSelectSubtitleCue: (Int) -> Unit,
     onSyncSubtitleCue: (Int) -> Unit,
+    subtitleSyncRunning: Boolean,
+    onAutoSyncSubtitle: () -> Unit,
     onLookupSubtitleCueWord: (SubtitleLookupRequest) -> Unit,
     onSubtitleRegexFiltersChanged: () -> Unit,
     onDismissRequest: () -> Unit,
@@ -98,6 +100,8 @@ fun PlayerPanels(
                     onSelectTrack = onSelectSubtitleListTrack,
                     onSelectCue = onSelectSubtitleCue,
                     onSyncCue = onSyncSubtitleCue,
+                    subtitleSyncRunning = subtitleSyncRunning,
+                    onAutoSyncSubtitle = onAutoSyncSubtitle,
                     onLookupWord = onLookupSubtitleCueWord,
                     onDismissRequest = onDismissRequest,
                 )

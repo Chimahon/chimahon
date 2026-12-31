@@ -13,6 +13,15 @@ import tachiyomi.core.common.preference.PreferenceStore
 class SubtitlePreferencesTest {
 
     @Test
+    fun automaticSyncIsOptIn() {
+        val store = mockk<PreferenceStore>()
+        val toggle = mockk<Preference<Boolean>>()
+        every { store.getBoolean("pref_auto_sync_jimaku", false) } returns toggle
+
+        assertSame(toggle, SubtitlePreferences(store).autoSyncJimaku())
+    }
+
+    @Test
     fun jimakuApiKeyUsesAPrivatePreference() {
         val preferenceStore = mockk<PreferenceStore>()
         val apiKeyPreference = mockk<Preference<String>>()

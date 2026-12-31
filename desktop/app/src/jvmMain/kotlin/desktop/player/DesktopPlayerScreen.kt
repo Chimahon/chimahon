@@ -91,6 +91,7 @@ import eu.kanade.tachiyomi.ui.player.settings.PlayerPreferences
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -191,6 +192,7 @@ import eu.kanade.tachiyomi.ui.player.settings.AdvancedPlayerPreferences
 import eu.kanade.tachiyomi.ui.player.settings.AudioChannels
 import eu.kanade.tachiyomi.ui.player.settings.AudioPreferences
 import eu.kanade.tachiyomi.ui.player.settings.SubtitlePreferences
+import eu.kanade.tachiyomi.ui.player.sync.SubtitleAutoSync
 import eu.kanade.tachiyomi.ui.player.utils.AniSkipApi
 import eu.kanade.tachiyomi.ui.player.utils.ChapterUtils
 import eu.kanade.tachiyomi.ui.player.utils.ChapterUtils.Companion.getStringRes
@@ -633,6 +635,8 @@ fun DesktopPlayerScreen(
     val dictionaryPreferences = remember { Injekt.get<DictionaryPreferences>() }
     val dictionaryRepository = remember { Injekt.get<DictionaryRepository>() }
     val jimakuApi = remember { JimakuApi() }
+    val subtitleSync = remember { SubtitleAutoSync(context, scope) }
+    val subtitleSyncRunning by subtitleSync.running.collectAsState()
     val downloadedSubtitleLoader = remember { DownloadedSubtitleLoader() }
 
     var activeEpisodeId by remember { mutableStateOf(episodeId) }
@@ -1465,6 +1469,7 @@ fun DesktopPlayerScreen(
     fun downloadJimakuFile(file: JimakuFile) {
         val apiKey = subtitlePreferences.jimakuApiKey().get().trim()
         val epId = currentEpisode?.id
+        val playback = currentPlayback
         jimakuState = JimakuState.Downloading(file)
         scope.launch {
             try {
@@ -1474,9 +1479,18 @@ fun DesktopPlayerScreen(
                     File(context.cacheDir, "jimaku_subtitles")
                 }
                 val saved = withContext(Dispatchers.IO) { jimakuApi.downloadFile(apiKey, file, targetDir) }
-                if (currentEpisode?.id == epId) {
+                if (currentEpisode?.id == epId && currentPlayback === playback) {
                     MPVLib.command(arrayOf("sub-add", saved.absolutePath, "cached", file.name))
-                    selectSubtitleByTitle(file.name)
+                    if (subtitlePreferences.autoSyncJimaku().get()) {
+                        subtitleSync.start(
+                            SubtitleListTrack.Primary,
+                            activeVideo,
+                            playback?.headers.orEmpty(),
+                            saved.absolutePath,
+                        )
+                    } else {
+                        selectSubtitleByTitle(file.name)
+                    }
                 }
                 refreshTracks()
                 jimakuState = JimakuState.Idle
@@ -1881,6 +1895,7 @@ fun DesktopPlayerScreen(
         }.isSuccess
 
         onDispose {
+            subtitleSync.reset()
             persistProgress()
             streamProxy.close()
             if (ok) {
@@ -2314,6 +2329,7 @@ fun DesktopPlayerScreen(
         val playback = pendingPlayback ?: return@LaunchedEffect
         if (!mpvInitialized || !canvasReady) return@LaunchedEffect
         pendingPlayback = null
+        subtitleSync.reset()
 
         val isWindows = System.getProperty("os.name").lowercase().contains("win")
         val targetUrl = if (isWindows && playback.url.startsWith("https://", ignoreCase = true)) {
@@ -2672,6 +2688,12 @@ fun DesktopPlayerScreen(
                 val cue = subtitleCues.getOrNull(idx)
                 if (cue != null && mpvInitialized) {
                     MPVLib.command(arrayOf("seek", cue.positionSeconds.toString(), "absolute"))
+                }
+            },
+            subtitleSyncRunning = subtitleSyncRunning,
+            onAutoSyncSubtitle = {
+                if (mpvInitialized) {
+                    subtitleSync.start(subtitleListTrack, activeVideo, currentPlayback?.headers.orEmpty())
                 }
             },
             onSyncSubtitleCue = { idx ->
