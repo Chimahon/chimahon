@@ -257,6 +257,7 @@ object HomeScreen : Screen() {
         val selected = tabNavigator.current::class == tab::class
         val onClickTab: () -> Unit = {
             if (!selected) {
+                if (tab == BrowseTab && tabNavigator.current == LibraryTab) syncBrowseMode()
                 tabNavigator.current = tab
             } else {
                 scope.launch { tab.onReselect(navigator) }
@@ -402,6 +403,7 @@ object HomeScreen : Screen() {
             selected = selected,
             onClick = {
                 if (!selected) {
+                    if (tab == BrowseTab && tabNavigator.current == LibraryTab) syncBrowseMode()
                     tabNavigator.current = tab
                 } else {
                     scope.launch { tab.onReselect(navigator) }
@@ -508,3 +510,15 @@ object HomeScreen : Screen() {
         ) : Tab
     }
 }
+
+private fun syncBrowseMode() {
+    val libraryMode = Injekt.get<LibraryPreferences>().lastUsedLibraryMode().get()
+    Injekt.get<UiPreferences>().lastUsedBrowseMode().set(browseModeForLibrary(libraryMode).ordinal)
+}
+
+internal fun browseModeForLibrary(savedMode: Int): BrowseViewMode =
+    when (LibraryViewMode.entries.getOrNull(savedMode)) {
+        LibraryViewMode.Anime -> BrowseViewMode.Anime
+        LibraryViewMode.Novels -> BrowseViewMode.Novels
+        LibraryViewMode.Manga, null -> BrowseViewMode.Sources
+    }

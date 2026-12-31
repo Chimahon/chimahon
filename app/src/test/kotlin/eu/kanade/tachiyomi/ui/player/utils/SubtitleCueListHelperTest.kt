@@ -10,6 +10,15 @@ import org.junit.jupiter.api.Test
 
 class SubtitleCueListHelperTest {
 
+    @Test
+    fun alignToPlaybackReplacesPreviousDelay() {
+        val timing = SubtitleListTiming(speed = 1.25, delaySeconds = 12.0)
+        assertEquals(-2.0, timing.delayToAlignCue(8.0, 8.0))
+        assertEquals(2.0, SubtitleListTiming().delayToAlignCue(8.0, 10.0))
+        assertNull(timing.delayToAlignCue(Double.NaN, 1.0))
+        assertNull(timing.delayToAlignCue(1.0, -0.5))
+    }
+
     private val json = Json { ignoreUnknownKeys = true }
     private val defaultOptions = SubtitleRegexFilterOptions(
         removeSpeakerNames = false,

@@ -2,19 +2,8 @@ package eu.kanade.tachiyomi.ui.dictionary.compose
 
 import android.graphics.Canvas
 import android.graphics.Paint
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.unit.constrainHeight
-import androidx.compose.ui.unit.constrainWidth
-import androidx.compose.ui.viewinterop.AndroidView
-import chimahon.renderer.DictionaryCore
 import chimahon.diagnostics.LookupProfiler
-import coil3.compose.AsyncImage
+import chimahon.renderer.DictionaryCore
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
@@ -68,6 +57,8 @@ public fun placeNativeCard(fragments: List<NativeCardFragment>, visible: Boolean
         fragment.document.items.forEach { item ->
             val source = when {
                 item is NativeGlossaryDetails -> item.copy(pieceIndex = fragment.pieceIndex)
+                item is NativeCardHeaderItem && fragment.tint != null ->
+                    item.copy(textColor = fragment.tint, chevronColor = fragment.tint)
                 item is NativeCommandSurface && fragment.tint != null -> item.tinted(fragment.tint)
                 else -> item
             }
@@ -84,77 +75,4 @@ public fun placeNativeCard(fragments: List<NativeCardFragment>, visible: Boolean
     return NativeGlossaryDocument(first.nodes, first.css, first.style, first.ancestors,
         first.density, first.direction, first.resolver, first.secondary, first.border, width,
         ceil(placed.last()).toInt().coerceAtLeast(1), items, profilingId, first.profilingPlanId)
-}
-
-/** CSS #RRGGBBAA (the card theme's own serialisation) to a Compose colour. */
-private fun nativeInheritedColor(value: String?): Color? {
-    if (value == null || value.length != 9 || value[0] != '#') return null
-    val hex = value.substring(1).toLongOrNull(16) ?: return null
-    return Color(
-        red = ((hex shr 24) and 0xFF).toInt(),
-        green = ((hex shr 16) and 0xFF).toInt(),
-        blue = ((hex shr 8) and 0xFF).toInt(),
-        alpha = (hex and 0xFF).toInt(),
-    )
-}
-
-/** A single drawing view per card; only images and real action controls remain Compose children. */
-@Composable
-public fun NativeDocumentContent(document: NativeGlossaryDocument, dictionary: String,
-    onLookup: ((String) -> Unit)?, onAction: (StructuredNode.Element) -> Unit,
-    modifier: Modifier = Modifier, onLongAction: ((StructuredNode.Element) -> Unit)? = null,
-    onKanjiLookup: ((String) -> Unit)? = null, onRecursiveLookup: ((NativeGlossaryHit) -> Unit)? = null,
-    onDetails: ((NativeGlossaryDetails) -> Unit)? = null, onTextSelectionChanged: ((String?) -> Unit)? = null,
-    onSelectionControllerChanged: ((NativeSelectionController?) -> Unit)? = null) {
-    val selection = LocalNativeRecursiveSelection.current
-    if (document.images.isEmpty()) {
-        AndroidView(modifier = modifier, factory = { createNativeGlossaryView(it, document) }, update = {
-            it.bind(document, dictionary, onLookup, onAction, onLongAction, onKanjiLookup, onRecursiveLookup, selection, onDetails, onTextSelectionChanged, onSelectionControllerChanged)
-        })
-        return
-    }
-    val media = LocalMediaDataUris.current
-    Layout(modifier = modifier, content = {
-        AndroidView(factory = { createNativeGlossaryView(it, document) }, update = {
-            it.bind(document, dictionary, onLookup, onAction, onLongAction, onKanjiLookup, onRecursiveLookup, selection, onDetails, onTextSelectionChanged, onSelectionControllerChanged)
-        })
-        document.images.forEach { image ->
-            val props = image.source.attributes.properties
-            val cssFilter = props["dc-css-filter"]
-            val monochromeTint = if (props["appearance"] == "monochrome") {
-                ColorFilter.tint(
-                    nativeInheritedColor(props["dc-current-color"]) ?: document.style.color,
-                    BlendMode.SrcIn,
-                )
-            } else {
-                null
-            }
-            val useRenderEffect = !cssFilter.isNullOrBlank() && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
-            val imageModifier = if (useRenderEffect) {
-                CssFilterSupport.applyToModifier(Modifier, cssFilter)
-            } else {
-                Modifier
-            }
-            val effectiveColorFilter = when {
-                monochromeTint != null -> monochromeTint
-                !cssFilter.isNullOrBlank() && !useRenderEffect -> CssFilterSupport.colorFilterForApiBelow31(cssFilter)
-                else -> null
-            }
-            AsyncImage(
-                model = resolveMediaUri2(props["cardDictionary"] ?: dictionary, props["path"].orEmpty(), media),
-                contentDescription = props["title"],
-                modifier = imageModifier,
-                colorFilter = effectiveColorFilter,
-            )
-        }
-    }) { children, bounds ->
-        val body = children.first().measure(Constraints.fixed(document.width, document.height))
-        val images = document.images.mapIndexed { index, image ->
-            children[index + 1].measure(Constraints.fixed(image.width, image.height))
-        }
-        layout(bounds.constrainWidth(document.width), bounds.constrainHeight(document.height)) {
-            body.place(0, 0)
-            images.forEachIndexed { index, image -> image.place(document.images[index].x, document.images[index].y) }
-        }
-    }
 }

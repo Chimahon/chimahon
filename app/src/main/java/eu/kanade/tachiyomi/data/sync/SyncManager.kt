@@ -15,6 +15,9 @@ import eu.kanade.tachiyomi.data.sync.service.GoogleDriveSyncService
 import eu.kanade.tachiyomi.data.sync.service.SyncData
 import eu.kanade.tachiyomi.data.sync.service.SyncYomiSyncService
 import eu.kanade.tachiyomi.data.sync.service.WebDavSyncService
+import eu.kanade.tachiyomi.util.system.cancelNotification
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.protobuf.ProtoBuf
 import logcat.LogPriority
@@ -73,6 +76,18 @@ class SyncManager(
      * from the database using the BackupManager, then synchronizes the data with a sync service.
      */
     suspend fun syncData() {
+        // Google Drive incremental sync (WebDAV and SyncYomi continue using legacy sync)
+        if (SyncService.fromInt(syncPreferences.syncService().get()) == SyncService.GOOGLE_DRIVE) {
+            val driveSyncEngine: chimahon.sync.drive.DriveSyncEngine = Injekt.get()
+            val result = driveSyncEngine.sync()
+            notifier.showSyncSuccess(
+                "Sync completed (pulled ${result.pulledFiles}" +
+                    (if (result.importedLegacyBackup) ", migrated previous sync data" else "") +
+                    (if (result.pushedDelta || result.pushedSnapshot) ", pushed" else "") + ")",
+            )
+            return
+        }
+
         // Reset isSyncing in case it was left over or failed syncing during restore.
         handler.await(inTransaction = true) {
             mangasQueries.resetIsSyncing()
@@ -265,6 +280,107 @@ class SyncManager(
             syncPreferences.lastSyncTimestamp().set(Date().time)
         } else {
             logcat(LogPriority.ERROR) { "Failed to write sync data to file" }
+        }
+    }
+
+    /**
+     * One-time read-only migration from a legacy Google Drive `*_sync.proto.gz` file.
+     * Reuses the existing [SyncManager] diffing path ([filterFavoritesAndNonFavorites] +
+     * [updateNonFavorites]) so unchanged manga are skipped, while muting Drive outbox
+     * triggers and guaranteeing the restore progress notification is cleared on exit.
+     */
+    suspend fun importLegacyDriveBackup(
+        legacyBytes: ByteArray,
+        syncOptions: eu.kanade.domain.sync.models.SyncSettings,
+    ) {
+        val protoBytes = try {
+            java.util.zip.GZIPInputStream(legacyBytes.inputStream()).use { it.readBytes() }
+        } catch (_: Exception) {
+            legacyBytes
+        }
+        val remoteBackup = Injekt.get<ProtoBuf>().decodeFromByteArray(Backup.serializer(), protoBytes)
+        val remoteLocalNovels = remoteBackup.backupNovels.takeIf { syncOptions.novels }.orEmpty()
+        val remoteSourceNovels = remoteBackup.backupSourceNovels.takeIf { syncOptions.sourceNovelLibrary }.orEmpty()
+        val remoteAnime = remoteBackup.backupAnime.takeIf { syncOptions.animeEntries }.orEmpty()
+
+        val animeHandler: tachiyomi.data.handlers.anime.AnimeDatabaseHandler = Injekt.get()
+        val tempFile = File(context.cacheDir, "drive_v2_legacy_bootstrap.proto.gz")
+        val backupNotifier = eu.kanade.tachiyomi.data.backup.BackupNotifier(context)
+        try {
+            handler.await { drive_syncQueries.setApplyingRemote(1L) }
+            animeHandler.await { anime_drive_syncQueries.setAnimeApplyingRemote(1L) }
+
+            val (filteredFavorites, nonFavorites) = if (syncOptions.libraryEntries) {
+                filterFavoritesAndNonFavorites(remoteBackup)
+            } else {
+                emptyList<BackupManga>() to emptyList()
+            }
+            if (nonFavorites.isNotEmpty()) {
+                updateNonFavorites(nonFavorites)
+            }
+
+            val filteredBackup = remoteBackup.copy(
+                backupManga = filteredFavorites,
+                backupAnime = remoteAnime,
+                backupNovels = remoteLocalNovels,
+                backupSourceNovels = remoteSourceNovels,
+            )
+
+            val hasAnythingToRestore = filteredFavorites.isNotEmpty() ||
+                remoteAnime.isNotEmpty() ||
+                remoteLocalNovels.isNotEmpty() ||
+                remoteSourceNovels.isNotEmpty() ||
+                (syncOptions.categories && (
+                    remoteBackup.backupCategories.isNotEmpty() ||
+                        remoteBackup.backupAnimeCategories.isNotEmpty() ||
+                        remoteBackup.backupNovelCategories.isNotEmpty()
+                    )) ||
+                (syncOptions.appSettings && remoteBackup.backupPreferences.isNotEmpty()) ||
+                (syncOptions.sourceSettings && remoteBackup.backupSourcePreferences.isNotEmpty()) ||
+                (syncOptions.extensionStores && (
+                    remoteBackup.backupExtensionStores.isNotEmpty() ||
+                        remoteBackup.backupAnimeExtensionRepo.isNotEmpty() ||
+                        remoteBackup.backupNovelExtensionRepo.isNotEmpty()
+                    )) ||
+                (syncOptions.savedSearchesFeeds && (
+                    remoteBackup.backupSavedSearches.isNotEmpty() ||
+                        remoteBackup.backupFeeds.isNotEmpty()
+                    ))
+
+            if (!hasAnythingToRestore) {
+                logcat(LogPriority.INFO) { "Legacy Google Drive backup already matches local library; skipping restore" }
+                return
+            }
+
+            tempFile.outputStream().use { out ->
+                out.write(ProtoBuf.encodeToByteArray(Backup.serializer(), filteredBackup))
+            }
+            val restoreOptions = RestoreOptions(
+                libraryEntries = syncOptions.libraryEntries && filteredFavorites.isNotEmpty(),
+                categories = syncOptions.categories,
+                appSettings = syncOptions.appSettings,
+                extensionStores = syncOptions.extensionStores,
+                sourceSettings = syncOptions.sourceSettings,
+                savedSearchesFeeds = syncOptions.savedSearchesFeeds,
+                novels = syncOptions.novels,
+                sourceNovelLibrary = syncOptions.sourceNovelLibrary,
+                history = syncOptions.history,
+                animeEntries = syncOptions.animeEntries,
+            )
+            eu.kanade.tachiyomi.data.backup.restore.BackupRestorer(
+                context = context,
+                notifier = backupNotifier,
+                isSync = true,
+            ).restore(Uri.fromFile(tempFile), restoreOptions)
+        } finally {
+            withContext(NonCancellable) {
+                runCatching { handler.await { drive_syncQueries.setApplyingRemote(0L) } }
+                runCatching { animeHandler.await { anime_drive_syncQueries.setAnimeApplyingRemote(0L) } }
+            }
+            runCatching {
+                context.cancelNotification(eu.kanade.tachiyomi.data.notification.Notifications.ID_RESTORE_PROGRESS)
+            }
+            tempFile.delete()
         }
     }
 

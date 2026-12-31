@@ -47,7 +47,7 @@ class JimakuApi(
 
     suspend fun downloadFile(apiKey: String, file: JimakuFile, outputDir: File): File {
         outputDir.mkdirs()
-        val outputFile = File(outputDir, file.name.toSafeFileName())
+        val outputFile = File(outputDir, file.name.toSafeJimakuFileName())
         val temporary = File.createTempFile(".jimaku-", ".tmp", outputDir)
         try {
             client.newCall(GET(file.url, authorizationHeaders(apiKey)))
@@ -71,17 +71,23 @@ class JimakuApi(
             .build()
     }
 
-    private fun String.toSafeFileName(): String {
-        return replace(Regex("""[\\/:*?"<>|]"""), "_")
-            .replace(Regex("""\s+"""), " ")
-            .trim()
-            .ifBlank { "jimaku-subtitle.srt" }
-    }
-
     companion object {
         private const val BASE_URL = "https://jimaku.cc/api"
     }
 }
+
+internal fun String.toSafeJimakuFileName(): String {
+    return replace(Regex("""[\\/:*?"<>|]"""), "_")
+        .replace(Regex("""\s+"""), " ")
+        .trim()
+        .ifBlank { "jimaku-subtitle.srt" }
+}
+
+@Serializable
+data class JimakuFlags(
+    val anime: Boolean = true,
+    val movie: Boolean = false,
+)
 
 @Serializable
 data class JimakuEntry(
@@ -91,6 +97,7 @@ data class JimakuEntry(
     val englishName: String? = null,
     @SerialName("japanese_name")
     val japaneseName: String? = null,
+    val flags: JimakuFlags = JimakuFlags(),
 )
 
 @Serializable

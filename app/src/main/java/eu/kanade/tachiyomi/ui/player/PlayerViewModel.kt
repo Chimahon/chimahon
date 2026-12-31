@@ -102,8 +102,10 @@ import eu.kanade.tachiyomi.ui.player.utils.SubtitleRegexFilterOptions
 import eu.kanade.tachiyomi.ui.player.utils.TrackSelect
 import eu.kanade.tachiyomi.ui.player.utils.appendLiveSubtitleCue
 import eu.kanade.tachiyomi.ui.player.utils.computeCueSeekTargetSeconds
+import eu.kanade.tachiyomi.ui.player.utils.delayToAlignCue
 import eu.kanade.tachiyomi.ui.player.utils.decodeSubtitleCues
 import eu.kanade.tachiyomi.ui.player.utils.findActiveSubtitleCueMatch
+import eu.kanade.tachiyomi.ui.player.utils.findMatchingJimakuFiles
 import eu.kanade.tachiyomi.ui.player.utils.isImageSubtitleCodec
 import eu.kanade.tachiyomi.ui.player.utils.maxSubtitleCueDuration
 import eu.kanade.tachiyomi.ui.player.utils.prepareSubtitleCues
@@ -111,8 +113,7 @@ import eu.kanade.tachiyomi.ui.player.utils.subtitleRegexFilterOptions
 import eu.kanade.tachiyomi.ui.player.utils.displayName
 import eu.kanade.tachiyomi.ui.player.utils.guessJimakuMedia
 import eu.kanade.tachiyomi.ui.player.utils.inPlaybackOrder
-import eu.kanade.tachiyomi.ui.player.utils.matchedSrtFiles
-import eu.kanade.tachiyomi.ui.player.utils.selectBestJimakuEntry
+import eu.kanade.tachiyomi.ui.player.utils.matchedSubtitleFiles
 import eu.kanade.tachiyomi.ui.reader.SaveImageNotifier
 import eu.kanade.tachiyomi.ui.youtube.YouTubeSource
 import eu.kanade.tachiyomi.ui.youtube.YouTubeVideoMetadata
@@ -812,29 +813,19 @@ class PlayerViewModel @JvmOverloads constructor(
                     return@launchIO
                 }
 
-                val entry = selectBestJimakuEntry(entries, guess.title)
-                    ?: entries.first()
-
-                _jimakuState.update { JimakuState.LoadingFiles(entry) }
-                val files = jimakuApi.getFiles(apiKey, entry.id, guess.episode)
-                    .matchedSrtFiles(guess, episodeFiltered = guess.episode != null)
-                    .ifEmpty {
-                        if (guess.episode == null) {
-                            emptyList()
-                        } else {
-                            jimakuApi.getFiles(apiKey, entry.id, null)
-                                .matchedSrtFiles(guess, episodeFiltered = false)
-                        }
-                    }
-                    .distinctBy { it.url }
+                val files = findMatchingJimakuFiles(entries, guess) { entry, episode ->
+                    _jimakuState.update { JimakuState.LoadingFiles(entry) }
+                    jimakuApi.getFiles(apiKey, entry.id, episode)
+                }
 
                 if (files.isEmpty()) {
-                    val episodeText = guess.episode?.let { " episode $it" }.orEmpty()
-                    updateJimakuFailure("No matching SRT Jimaku subtitles found for ${entry.name}$episodeText", showFeedback)
+                    updateJimakuFailure("No matching Jimaku subtitles found for ${guess.displayName()}", showFeedback)
                     return@launchIO
                 }
 
                 downloadJimakuSubtitles(apiKey, files, showFeedback)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 logcat(LogPriority.ERROR, e)
                 updateJimakuFailure(e.message ?: "Jimaku search failed", showFeedback)
@@ -853,10 +844,10 @@ class PlayerViewModel @JvmOverloads constructor(
         viewModelScope.launchIO {
             try {
                 val files = jimakuApi.getFiles(apiKey, entry.id, episode)
-                    .matchedSrtFiles(guess, episodeFiltered = episode != null)
+                    .matchedSubtitleFiles(guess, episodeFiltered = episode != null, movie = entry.flags.movie)
                 _jimakuState.update {
                     if (files.isEmpty()) {
-                        JimakuState.Error("No matching SRT Jimaku subtitles found for ${entry.name}")
+                        JimakuState.Error("No matching Jimaku subtitles found for ${entry.name}")
                     } else {
                         JimakuState.FileResults(entry, files)
                     }
@@ -894,11 +885,19 @@ class PlayerViewModel @JvmOverloads constructor(
         } else {
             File(activity.cacheDir, "jimaku_subtitles")
         }
-        var added = 0
+        val added = mutableListOf<JimakuFile>()
+        var failure: Exception? = null
         try {
             files.forEach { file ->
                 _jimakuState.update { JimakuState.Downloading(file) }
-                val subtitleFile = jimakuApi.downloadFile(apiKey, file, outputDir)
+                val subtitleFile = try {
+                    jimakuApi.downloadFile(apiKey, file, outputDir)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    failure = failure ?: e
+                    return@forEach
+                }
                 withUIContext {
                     if (isCurrentEpisode()) {
                         rememberAddedSubtitleForCurrentEpisode(
@@ -911,7 +910,7 @@ class PlayerViewModel @JvmOverloads constructor(
                             rememberSelection = true,
                         )
                         MPVLib.command(arrayOf("sub-add", subtitleFile.absolutePath, "cached", file.name))
-                        added += 1
+                        added += file
                     }
                 }
             }
@@ -922,15 +921,16 @@ class PlayerViewModel @JvmOverloads constructor(
                     }
                     return@withUIContext
                 }
-                selectFirstJimakuSubtitle(files)
+                if (added.isEmpty()) failure?.let { throw it }
+                selectFirstJimakuSubtitle(added)
                 loadTracks()
                 _jimakuState.update { JimakuState.Idle }
                 if (showFeedback) {
                     activity.toast(
-                        if (added == 1) {
+                        if (added.size == 1) {
                             "Jimaku subtitle added"
                         } else {
-                            "Added $added Jimaku subtitles"
+                            "Added ${added.size} Jimaku subtitles"
                         },
                     )
                 }
@@ -1207,6 +1207,16 @@ class PlayerViewModel @JvmOverloads constructor(
         }
         _selectedSubtitles.update { Pair(sid, secondarySid) }
         refreshSubtitleCues()
+    }
+
+    fun syncSubtitleCue(index: Int) {
+        val cue = subtitleCues.value.firstOrNull { it.index == index } ?: return
+        val track = _subtitleListTrack.value
+        val now = activity.player.timePosSeconds ?: return
+        val delay = currentSubtitleListTiming(track).delayToAlignCue(cue.positionSeconds, now) ?: return
+        val property = if (track == SubtitleListTrack.Secondary) "secondary-sub-delay" else "sub-delay"
+        MPVLib.setPropertyDouble(property, delay)
+        updateActiveSubtitleCue()
     }
 
     fun selectSubtitleCue(index: Int) {
@@ -1851,6 +1861,9 @@ class PlayerViewModel @JvmOverloads constructor(
         }
         // Static MPVLib has no close(); stop decoding so no orphan audio survives the VM.
         MPVLib.command(arrayOf("stop"))
+        if (!incognitoMode && syncPreferences.isSyncEnabled() && syncPreferences.getSyncTriggerOptions().syncOnReaderExit) {
+            SyncDataJob.startNow(Injekt.get<Application>())
+        }
     }
 
     fun updateCastProgress(position: Float) {
@@ -2399,6 +2412,8 @@ class PlayerViewModel @JvmOverloads constructor(
     {
         youtubeLoadJob?.cancel()
         youtubeLoadJob = viewModelScope.launchIO {
+            updateIsLoadingEpisode(true)
+            updateIsLoadingHosters(true)
             try {
                 // Get all stream metadata, then get channel info
                 val prefs = YouTubePreferences(Injekt.get<Application>())
@@ -2412,8 +2427,10 @@ class PlayerViewModel @JvmOverloads constructor(
                     throw IllegalStateException("No playable video streams found")
 
                 saveCurrentEpisodeWatchingProgress()
-                updateIsLoadingEpisode(true)
-                updateIsLoadingHosters(true)
+                flushAnimeWatchStats()
+                _currentAnime.update { null }
+                _currentEpisode.update { null }
+                episodeId = -1L
 
                 val hoster = Hoster(hosterName = "YouTube", videoList = videoMetadata.videoStreams)
                 val selected = streams.firstOrNull { it.preferred }
@@ -2440,7 +2457,9 @@ class PlayerViewModel @JvmOverloads constructor(
                 throw e
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
+                    updateIsLoadingEpisode(false)
                     updateIsLoadingHosters(false)
+                    isLoading.update { false }
                     activity.toast("Failed to load video: ${e.message}")
                 }
             }

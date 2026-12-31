@@ -1,5 +1,8 @@
 package eu.kanade.tachiyomi.data.backup.create.creators
 
+import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
+import eu.kanade.tachiyomi.animesource.preferenceKey
+import eu.kanade.tachiyomi.animesource.sourcePreferences
 import eu.kanade.tachiyomi.data.backup.models.BackupPreference
 import eu.kanade.tachiyomi.data.backup.models.BackupSourcePreferences
 import eu.kanade.tachiyomi.data.backup.models.BooleanPreferenceValue
@@ -13,6 +16,7 @@ import eu.kanade.tachiyomi.source.preferenceKey
 import eu.kanade.tachiyomi.source.sourcePreferences
 import tachiyomi.core.common.preference.Preference
 import tachiyomi.core.common.preference.PreferenceStore
+import tachiyomi.domain.source.anime.service.AnimeSourceManager
 import tachiyomi.domain.source.service.SourceManager
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
@@ -20,6 +24,7 @@ import uy.kohesive.injekt.api.get
 class PreferenceBackupCreator(
     private val sourceManager: SourceManager = Injekt.get(),
     private val preferenceStore: PreferenceStore = Injekt.get(),
+    private val animeSourceManager: AnimeSourceManager = Injekt.get(),
 ) {
 
     fun createApp(includePrivatePreferences: Boolean): List<BackupPreference> {
@@ -28,12 +33,18 @@ class PreferenceBackupCreator(
     }
 
     fun createSource(includePrivatePreferences: Boolean): List<BackupSourcePreferences> {
-        return sourceManager.getAll()
+        val sources = sourceManager.getAll()
             .filterIsInstance<ConfigurableSource>()
-            .map {
+            .map { it.preferenceKey() to it.sourcePreferences() }
+        val animeSources = animeSourceManager.getCatalogueSources()
+            .filterIsInstance<ConfigurableAnimeSource>()
+            .map { it.preferenceKey() to it.sourcePreferences() }
+
+        return (sources + animeSources)
+            .map { (key, prefs) ->
                 BackupSourcePreferences(
-                    it.preferenceKey(),
-                    it.sourcePreferences().all.toBackupPreferences()
+                    key,
+                    prefs.all.toBackupPreferences()
                         .withPrivatePreferences(includePrivatePreferences),
                 )
             }

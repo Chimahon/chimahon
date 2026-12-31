@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Chimahon
+Comment=Manga, Anime, and Novel reader for desktop
+Exec=sh -c 'cd "$(dirname "%k")" && exec ./Chimahon'
+Icon=chimahon
+Terminal=false
+Categories=Utility;AudioVideo;
+StartupWMClass=desktop-MainKt

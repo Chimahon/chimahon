@@ -4,8 +4,11 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.util.Log
 import chimahon.novel.data.epub.EpubParser
+import chimahon.novel.data.epub.TxtToEpubConverter
+import chimahon.novel.source.LocalNovelFiles
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -21,6 +24,22 @@ object BookImporter {
     private const val TAG = "BookImporter"
     private const val MAX_DIM = 2048
     private const val MAX_PIXELS = 4_000_000L
+    private const val MAX_TXT_BYTES = 64 * 1024 * 1024
+
+    private fun resolveDisplayName(context: Context, uri: Uri): String? {
+        runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) {
+                            cursor.getString(idx)?.takeIf { it.isNotBlank() }?.let { return it }
+                        }
+                    }
+                }
+        }
+        return uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+    }
 
     suspend fun importEpub(
         context: Context,
@@ -38,12 +57,43 @@ object BookImporter {
         try {
             Log.d(TAG, "Starting import from URI: $uri")
 
+            val displayName = resolveDisplayName(context, uri)
+            val mimeType = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+
             tempFile = File(context.cacheDir, "import_${System.currentTimeMillis()}.epub")
             context.contentResolver.openInputStream(uri)?.use { input ->
                 tempFile!!.outputStream().use { output -> input.copyTo(output) }
             } ?: return@withContext ImportResult(error = "Could not read file")
 
-            Log.d(TAG, "Copied to temp: ${tempFile!!.absolutePath}, size: ${tempFile.length()}")
+            Log.d(TAG, "Copied to temp: ${tempFile!!.absolutePath}, size: ${tempFile.length()}, name=$displayName, mime=$mimeType")
+
+            val headerBytes = ByteArray(4)
+            val headerLen = runCatching {
+                tempFile!!.inputStream().use { it.read(headerBytes) }
+            }.getOrDefault(0)
+            val isZip = headerLen >= 4 && TxtToEpubConverter.looksLikeZip(headerBytes)
+            if (!isZip && TxtToEpubConverter.isLikelyText(displayName, mimeType)) {
+                val rawBytes = tempFile!!.readBytes()
+                if (rawBytes.isEmpty()) {
+                    return@withContext ImportResult(error = "File is empty")
+                }
+                if (rawBytes.size > MAX_TXT_BYTES) {
+                    return@withContext ImportResult(error = "Text file is too large")
+                }
+                val fallbackTitle = displayName
+                    ?.substringBeforeLast('.', displayName)
+                    ?.trim()
+                    .orEmpty()
+                    .ifBlank { "Untitled" }
+                val converted = File(context.cacheDir, "import_txt_${System.currentTimeMillis()}.epub")
+                val parsed = TxtToEpubConverter.convertToEpub(rawBytes, fallbackTitle, converted)
+                Log.d(
+                    TAG,
+                    "Converted TXT '${parsed.title}' (rule=${parsed.ruleName}, chapters=${parsed.chapters.size}) -> ${converted.length()} bytes",
+                )
+                tempFile!!.delete()
+                tempFile = converted
+            }
 
             try {
                 ZipFile(tempFile).use { zip ->
@@ -90,7 +140,7 @@ object BookImporter {
             // private cache); cover stays null here and resolves from the
             // EPUB at read time.
             if (targetRootUni != null) {
-                val uniDir = chimahon.novel.source.LocalNovelFiles.uniqueTitleDirUni(
+                val uniDir = LocalNovelFiles.uniqueTitleDirUni(
                     targetRootUni, title,
                 ) ?: return@withContext ImportResult(error = "Could not create book folder")
                 // Reimports replace files (DB carries resume/history/stats).
@@ -117,6 +167,7 @@ object BookImporter {
                     return@withContext ImportResult(error = "Could not write EPUB file")
                 }
                 val dirName = uniDir.name ?: title
+                invalidateExtraction(context, dirName)
                 return@withContext ImportResult(
                     metadata = BookMetadata(
                         id = dirName,
@@ -207,6 +258,12 @@ object BookImporter {
         }
     }
 
+    private fun invalidateExtraction(context: Context, id: String) {
+        // A readable extracted directory can be returned directly, without checking its marker.
+        val cache = LocalNovelFiles.extractedCacheDir(context, id)
+        check(!cache.exists() || cache.deleteRecursively()) { "Could not clear cached EPUB" }
+    }
+
     /** OPDS-only replacement: validate and stage first; never delete the previous book on failure. */
     private fun importStableBook(
         context: Context,
@@ -242,8 +299,7 @@ object BookImporter {
                 check(staged.renameTo(name)) { "Could not finish EPUB import" }
                 committed = true
                 if (backedUp) previous?.delete()
-                // Source timestamps can have low resolution; force a fresh extraction after replacement.
-                File(chimahon.novel.source.LocalNovelFiles.extractedCacheDir(context, id), ".staged").delete()
+                invalidateExtraction(context, id)
             } catch (error: Throwable) {
                 if (!committed && backedUp) previous?.renameTo(name)
                 throw error

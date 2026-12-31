@@ -79,6 +79,69 @@ namespace {
         return env->NewStringUTF(value.c_str());
     }
 
+    struct JniLookupIds {
+        jclass transform_group_cls = nullptr;
+        jmethodID transform_group_ctor = nullptr;
+        jclass glossary_entry_cls = nullptr;
+        jmethodID glossary_entry_ctor = nullptr;
+        jclass frequency_cls = nullptr;
+        jmethodID frequency_ctor = nullptr;
+        jclass frequency_entry_cls = nullptr;
+        jmethodID frequency_entry_ctor = nullptr;
+        jclass pitch_entry_cls = nullptr;
+        jmethodID pitch_entry_ctor = nullptr;
+        jclass term_result_cls = nullptr;
+        jmethodID term_result_ctor = nullptr;
+        jclass lookup_result_cls = nullptr;
+        jmethodID lookup_result_ctor = nullptr;
+        jclass dictionary_style_cls = nullptr;
+        jmethodID dictionary_style_ctor = nullptr;
+    };
+
+    const JniLookupIds &jni_ids(JNIEnv *env) {
+        static std::once_flag once;
+        static JniLookupIds ids;
+        std::call_once(once, [&] {
+            auto load_class = [&](const char *name) -> jclass {
+                jclass local = env->FindClass(name);
+                if (!local) return nullptr;
+                jclass global = static_cast<jclass>(env->NewGlobalRef(local));
+                env->DeleteLocalRef(local);
+                return global;
+            };
+            ids.transform_group_cls = load_class("chimahon/TransformGroup");
+            ids.transform_group_ctor = env->GetMethodID(ids.transform_group_cls, "<init>",
+                                                        "(Ljava/lang/String;Ljava/lang/String;)V");
+            ids.glossary_entry_cls = load_class("chimahon/GlossaryEntry");
+            ids.glossary_entry_ctor = env->GetMethodID(
+                    ids.glossary_entry_cls, "<init>",
+                    "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
+            ids.frequency_cls = load_class("chimahon/Frequency");
+            ids.frequency_ctor = env->GetMethodID(ids.frequency_cls, "<init>",
+                                                  "(ILjava/lang/String;)V");
+            ids.frequency_entry_cls = load_class("chimahon/FrequencyEntry");
+            ids.frequency_entry_ctor = env->GetMethodID(
+                    ids.frequency_entry_cls, "<init>",
+                    "(Ljava/lang/String;[Lchimahon/Frequency;)V");
+            ids.pitch_entry_cls = load_class("chimahon/PitchEntry");
+            ids.pitch_entry_ctor = env->GetMethodID(ids.pitch_entry_cls, "<init>",
+                                                    "(Ljava/lang/String;[I)V");
+            ids.term_result_cls = load_class("chimahon/TermResult");
+            ids.term_result_ctor = env->GetMethodID(
+                    ids.term_result_cls, "<init>",
+                    "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[Lchimahon/GlossaryEntry;[Lchimahon/FrequencyEntry;[Lchimahon/PitchEntry;)V");
+            ids.lookup_result_cls = load_class("chimahon/LookupResult");
+            ids.lookup_result_ctor = env->GetMethodID(
+                    ids.lookup_result_cls, "<init>",
+                    "(Ljava/lang/String;Ljava/lang/String;[Lchimahon/TransformGroup;Lchimahon/TermResult;I)V");
+            ids.dictionary_style_cls = load_class("chimahon/DictionaryStyle");
+            ids.dictionary_style_ctor = env->GetMethodID(
+                    ids.dictionary_style_cls, "<init>",
+                    "(Ljava/lang/String;Ljava/lang/String;)V");
+        });
+        return ids;
+    }
+
     jobject new_import_result(JNIEnv *env, bool success, const std::string &title,
                               jlong term_count, jlong meta_count, jlong freq_count,
                               jlong pitch_count, jlong kanji_count, jlong media_count) {
@@ -92,35 +155,32 @@ namespace {
         return out;
     }
 
-    jobject new_transform_group(JNIEnv *env, jclass cls, jmethodID ctor, const TransformGroup &tg) {
+    jobject new_transform_group(JNIEnv *env, const JniLookupIds &ids, const TransformGroup &tg) {
         jstring name = new_string(env, tg.name);
         jstring desc = new_string(env, tg.description);
-        jobject out = env->NewObject(cls, ctor, name, desc);
+        jobject out = env->NewObject(ids.transform_group_cls, ids.transform_group_ctor, name, desc);
         env->DeleteLocalRef(name);
         env->DeleteLocalRef(desc);
         return out;
     }
 
     jobjectArray
-    new_process_array(JNIEnv *env, const std::vector<TransformGroup> &trace) {
-        jclass cls = env->FindClass("chimahon/TransformGroup");
-        jmethodID ctor = env->GetMethodID(cls, "<init>", "(Ljava/lang/String;Ljava/lang/String;)V");
-        jobjectArray array = env->NewObjectArray(static_cast<jsize>(trace.size()), cls, nullptr);
+    new_process_array(JNIEnv *env, const JniLookupIds &ids, const std::vector<TransformGroup> &trace) {
+        jobjectArray array = env->NewObjectArray(static_cast<jsize>(trace.size()), ids.transform_group_cls, nullptr);
         for (size_t i = 0; i < trace.size(); ++i) {
-            jobject item = new_transform_group(env, cls, ctor, trace[i]);
+            jobject item = new_transform_group(env, ids, trace[i]);
             env->SetObjectArrayElement(array, static_cast<jsize>(i), item);
             env->DeleteLocalRef(item);
         }
-        env->DeleteLocalRef(cls);
         return array;
     }
 
-    jobject new_glossary_entry(JNIEnv *env, jclass cls, jmethodID ctor, const GlossaryEntry &entry) {
+    jobject new_glossary_entry(JNIEnv *env, const JniLookupIds &ids, const GlossaryEntry &entry) {
         jstring dict_name = new_string(env, entry.dict_name);
         jstring glossary = new_string(env, entry.glossary);
         jstring definition_tags = new_string(env, entry.definition_tags);
         jstring term_tags = new_string(env, entry.term_tags);
-        jobject out = env->NewObject(cls, ctor, dict_name, glossary, definition_tags, term_tags);
+        jobject out = env->NewObject(ids.glossary_entry_cls, ids.glossary_entry_ctor, dict_name, glossary, definition_tags, term_tags);
         env->DeleteLocalRef(dict_name);
         env->DeleteLocalRef(glossary);
         env->DeleteLocalRef(definition_tags);
@@ -128,115 +188,104 @@ namespace {
         return out;
     }
 
-    jobjectArray new_glossary_entry_array(JNIEnv *env, const std::vector<GlossaryEntry> &entries) {
-        jclass cls = env->FindClass("chimahon/GlossaryEntry");
-        jmethodID ctor =
-                env->GetMethodID(cls, "<init>",
-                                 "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
-        jobjectArray array = env->NewObjectArray(static_cast<jsize>(entries.size()), cls, nullptr);
+    jobjectArray new_glossary_entry_array(JNIEnv *env, const JniLookupIds &ids, const std::vector<GlossaryEntry> &entries) {
+        jobjectArray array = env->NewObjectArray(static_cast<jsize>(entries.size()), ids.glossary_entry_cls, nullptr);
         for (size_t i = 0; i < entries.size(); ++i) {
-            jobject item = new_glossary_entry(env, cls, ctor, entries[i]);
+            jobject item = new_glossary_entry(env, ids, entries[i]);
             env->SetObjectArrayElement(array, static_cast<jsize>(i), item);
             env->DeleteLocalRef(item);
         }
-        env->DeleteLocalRef(cls);
         return array;
     }
 
-    jobject new_frequency(JNIEnv *env, jclass cls, jmethodID ctor, const Frequency &frequency) {
+    jobject new_frequency(JNIEnv *env, const JniLookupIds &ids, const Frequency &frequency) {
         jstring display_value = new_string(env, frequency.display_value);
-        jobject out = env->NewObject(cls, ctor, static_cast<jint>(frequency.value), display_value);
+        jobject out = env->NewObject(ids.frequency_cls, ids.frequency_ctor, static_cast<jint>(frequency.value), display_value);
         env->DeleteLocalRef(display_value);
         return out;
     }
 
-    jobjectArray new_frequency_array(JNIEnv *env, const std::vector<Frequency> &frequencies) {
-        jclass cls = env->FindClass("chimahon/Frequency");
-        jmethodID ctor = env->GetMethodID(cls, "<init>", "(ILjava/lang/String;)V");
-        jobjectArray array = env->NewObjectArray(static_cast<jsize>(frequencies.size()), cls,
+    jobjectArray new_frequency_array(JNIEnv *env, const JniLookupIds &ids, const std::vector<Frequency> &frequencies) {
+        jobjectArray array = env->NewObjectArray(static_cast<jsize>(frequencies.size()), ids.frequency_cls,
                                                  nullptr);
         for (size_t i = 0; i < frequencies.size(); ++i) {
-            jobject item = new_frequency(env, cls, ctor, frequencies[i]);
+            jobject item = new_frequency(env, ids, frequencies[i]);
             env->SetObjectArrayElement(array, static_cast<jsize>(i), item);
             env->DeleteLocalRef(item);
         }
-        env->DeleteLocalRef(cls);
         return array;
     }
 
-    jobject new_frequency_entry(JNIEnv *env, jclass cls, jmethodID ctor, const FrequencyEntry &entry) {
+    jobject new_frequency_entry(JNIEnv *env, const JniLookupIds &ids, const FrequencyEntry &entry) {
         jstring dict_name = new_string(env, entry.dict_name);
-        jobjectArray frequencies = new_frequency_array(env, entry.frequencies);
-        jobject out = env->NewObject(cls, ctor, dict_name, frequencies);
+        jobjectArray frequencies = new_frequency_array(env, ids, entry.frequencies);
+        jobject out = env->NewObject(ids.frequency_entry_cls, ids.frequency_entry_ctor, dict_name, frequencies);
         env->DeleteLocalRef(dict_name);
         env->DeleteLocalRef(frequencies);
         return out;
     }
 
     jobjectArray
-    new_frequency_entry_array(JNIEnv *env, const std::vector<FrequencyEntry> &entries) {
-        jclass cls = env->FindClass("chimahon/FrequencyEntry");
-        jmethodID ctor = env->GetMethodID(cls, "<init>",
-                                          "(Ljava/lang/String;[Lchimahon/Frequency;)V");
-        jobjectArray array = env->NewObjectArray(static_cast<jsize>(entries.size()), cls, nullptr);
+    new_frequency_entry_array(JNIEnv *env, const JniLookupIds &ids, const std::vector<FrequencyEntry> &entries) {
+        jobjectArray array = env->NewObjectArray(static_cast<jsize>(entries.size()), ids.frequency_entry_cls, nullptr);
         for (size_t i = 0; i < entries.size(); ++i) {
-            jobject item = new_frequency_entry(env, cls, ctor, entries[i]);
+            jobject item = new_frequency_entry(env, ids, entries[i]);
             env->SetObjectArrayElement(array, static_cast<jsize>(i), item);
             env->DeleteLocalRef(item);
         }
-        env->DeleteLocalRef(cls);
         return array;
     }
 
-    jobject new_pitch_entry(JNIEnv *env, jclass cls, jmethodID ctor, const PitchEntry &entry) {
+    jobject new_pitch_entry(JNIEnv *env, const JniLookupIds &ids, const PitchEntry &entry) {
         jstring dict_name = new_string(env, entry.dict_name);
-        std::vector<jint> pos;
-        pos.reserve(entry.pitches.size());
-        for (const auto &pitch : entry.pitches) {
-            pos.push_back(static_cast<jint>(pitch.position));
+        const jsize n = static_cast<jsize>(entry.pitches.size());
+        jintArray positions = env->NewIntArray(n);
+        if (n > 0) {
+            if (n <= 16) {
+                jint stack_pos[16];
+                for (jsize i = 0; i < n; ++i) stack_pos[i] = static_cast<jint>(entry.pitches[i].position);
+                env->SetIntArrayRegion(positions, 0, n, stack_pos);
+            } else {
+                std::vector<jint> pos;
+                pos.reserve(entry.pitches.size());
+                for (const auto &pitch : entry.pitches) {
+                    pos.push_back(static_cast<jint>(pitch.position));
+                }
+                env->SetIntArrayRegion(positions, 0, n, pos.data());
+            }
         }
-        jintArray positions = env->NewIntArray(static_cast<jsize>(pos.size()));
-        if (!pos.empty()) {
-            env->SetIntArrayRegion(positions, 0, static_cast<jsize>(pos.size()), pos.data());
-        }
-        jobject out = env->NewObject(cls, ctor, dict_name, positions);
+        jobject out = env->NewObject(ids.pitch_entry_cls, ids.pitch_entry_ctor, dict_name, positions);
         env->DeleteLocalRef(dict_name);
         env->DeleteLocalRef(positions);
         return out;
     }
 
-    jobjectArray new_pitch_entry_array(JNIEnv *env, const std::vector<PitchEntry> &entries) {
-        jclass cls = env->FindClass("chimahon/PitchEntry");
-        jmethodID ctor = env->GetMethodID(cls, "<init>", "(Ljava/lang/String;[I)V");
+    jobjectArray new_pitch_entry_array(JNIEnv *env, const JniLookupIds &ids, const std::vector<PitchEntry> &entries) {
         jsize count = 0;
         for (const auto &entry : entries) {
             if (!entry.pitches.empty()) {
                 ++count;
             }
         }
-        jobjectArray array = env->NewObjectArray(count, cls, nullptr);
+        jobjectArray array = env->NewObjectArray(count, ids.pitch_entry_cls, nullptr);
         jsize index = 0;
         for (const auto &entry : entries) {
             if (entry.pitches.empty()) continue;
-            jobject item = new_pitch_entry(env, cls, ctor, entry);
+            jobject item = new_pitch_entry(env, ids, entry);
             env->SetObjectArrayElement(array, index++, item);
             env->DeleteLocalRef(item);
         }
-        env->DeleteLocalRef(cls);
         return array;
     }
 
-    jobject new_term_result(JNIEnv *env, const TermResult &term) {
-        jclass cls = env->FindClass("chimahon/TermResult");
-        jmethodID ctor = env->GetMethodID(cls, "<init>",
-                                          "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[Lchimahon/GlossaryEntry;[Lchimahon/FrequencyEntry;[Lchimahon/PitchEntry;)V");
+    jobject new_term_result(JNIEnv *env, const JniLookupIds &ids, const TermResult &term) {
         jstring expression = new_string(env, term.expression);
         jstring reading = new_string(env, term.reading);
         jstring rules = new_string(env, term.rules);
-        jobjectArray glossaries = new_glossary_entry_array(env, term.glossaries);
-        jobjectArray frequencies = new_frequency_entry_array(env, term.frequencies);
-        jobjectArray pitches = new_pitch_entry_array(env, term.pitches);
-        jobject out = env->NewObject(cls, ctor, expression, reading, rules, glossaries, frequencies,
+        jobjectArray glossaries = new_glossary_entry_array(env, ids, term.glossaries);
+        jobjectArray frequencies = new_frequency_entry_array(env, ids, term.frequencies);
+        jobjectArray pitches = new_pitch_entry_array(env, ids, term.pitches);
+        jobject out = env->NewObject(ids.term_result_cls, ids.term_result_ctor, expression, reading, rules, glossaries, frequencies,
                                      pitches);
         env->DeleteLocalRef(expression);
         env->DeleteLocalRef(reading);
@@ -244,16 +293,15 @@ namespace {
         env->DeleteLocalRef(glossaries);
         env->DeleteLocalRef(frequencies);
         env->DeleteLocalRef(pitches);
-        env->DeleteLocalRef(cls);
         return out;
     }
 
-    jobject new_lookup_result(JNIEnv *env, jclass cls, jmethodID ctor, const LookupResult &result) {
+    jobject new_lookup_result(JNIEnv *env, const JniLookupIds &ids, const LookupResult &result) {
         jstring matched = new_string(env, result.matched);
         jstring deinflected = new_string(env, result.deinflected);
-        jobjectArray process = new_process_array(env, result.trace);
-        jobject term = new_term_result(env, result.term);
-        jobject out = env->NewObject(cls, ctor, matched, deinflected, process, term,
+        jobjectArray process = new_process_array(env, ids, result.trace);
+        jobject term = new_term_result(env, ids, result.term);
+        jobject out = env->NewObject(ids.lookup_result_cls, ids.lookup_result_ctor, matched, deinflected, process, term,
                                      static_cast<jint>(result.preprocessor_steps));
         env->DeleteLocalRef(matched);
         env->DeleteLocalRef(deinflected);
@@ -263,23 +311,20 @@ namespace {
     }
 
     jobjectArray new_lookup_result_array(JNIEnv *env, const std::vector<LookupResult> &results) {
-        jclass cls = env->FindClass("chimahon/LookupResult");
-        jmethodID ctor = env->GetMethodID(cls, "<init>",
-                                          "(Ljava/lang/String;Ljava/lang/String;[Lchimahon/TransformGroup;Lchimahon/TermResult;I)V");
-        jobjectArray array = env->NewObjectArray(static_cast<jsize>(results.size()), cls, nullptr);
+        const auto &ids = jni_ids(env);
+        jobjectArray array = env->NewObjectArray(static_cast<jsize>(results.size()), ids.lookup_result_cls, nullptr);
         for (size_t i = 0; i < results.size(); ++i) {
-            jobject item = new_lookup_result(env, cls, ctor, results[i]);
+            jobject item = new_lookup_result(env, ids, results[i]);
             env->SetObjectArrayElement(array, static_cast<jsize>(i), item);
             env->DeleteLocalRef(item);
         }
-        env->DeleteLocalRef(cls);
         return array;
     }
 
-    jobject new_dictionary_style(JNIEnv *env, jclass cls, jmethodID ctor, const DictionaryStyle &style) {
+    jobject new_dictionary_style(JNIEnv *env, const JniLookupIds &ids, const DictionaryStyle &style) {
         jstring dict_name = new_string(env, style.dict_name);
         jstring styles = new_string(env, style.styles);
-        jobject out = env->NewObject(cls, ctor, dict_name, styles);
+        jobject out = env->NewObject(ids.dictionary_style_cls, ids.dictionary_style_ctor, dict_name, styles);
         env->DeleteLocalRef(dict_name);
         env->DeleteLocalRef(styles);
         return out;
@@ -287,15 +332,13 @@ namespace {
 
     jobjectArray
     new_dictionary_style_array(JNIEnv *env, const std::vector<DictionaryStyle> &styles) {
-        jclass cls = env->FindClass("chimahon/DictionaryStyle");
-        jmethodID ctor = env->GetMethodID(cls, "<init>", "(Ljava/lang/String;Ljava/lang/String;)V");
-        jobjectArray array = env->NewObjectArray(static_cast<jsize>(styles.size()), cls, nullptr);
+        const auto &ids = jni_ids(env);
+        jobjectArray array = env->NewObjectArray(static_cast<jsize>(styles.size()), ids.dictionary_style_cls, nullptr);
         for (size_t i = 0; i < styles.size(); ++i) {
-            jobject entry = new_dictionary_style(env, cls, ctor, styles[i]);
+            jobject entry = new_dictionary_style(env, ids, styles[i]);
             env->SetObjectArrayElement(array, static_cast<jsize>(i), entry);
             env->DeleteLocalRef(entry);
         }
-        env->DeleteLocalRef(cls);
         return array;
     }
 
@@ -511,14 +554,13 @@ Java_chimahon_HoshiDicts_query(JNIEnv *env, jobject, jlong session, jstring text
     if (!obj) return nullptr;
     auto text_str = jstring_to_std_string(env, text);
     auto results = obj->query.query(text_str);
-    jclass cls = env->FindClass("chimahon/TermResult");
-    jobjectArray array = env->NewObjectArray(static_cast<jsize>(results.size()), cls, nullptr);
+    const auto &ids = jni_ids(env);
+    jobjectArray array = env->NewObjectArray(static_cast<jsize>(results.size()), ids.term_result_cls, nullptr);
     for (size_t i = 0; i < results.size(); ++i) {
-        jobject item = new_term_result(env, results[i]);
+        jobject item = new_term_result(env, ids, results[i]);
         env->SetObjectArrayElement(array, static_cast<jsize>(i), item);
         env->DeleteLocalRef(item);
     }
-    env->DeleteLocalRef(cls);
     return array;
 }
 

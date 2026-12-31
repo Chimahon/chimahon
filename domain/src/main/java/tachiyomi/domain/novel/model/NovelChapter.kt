@@ -17,6 +17,10 @@ data class NovelChapter(
     val version: Long,
     /** Resume fraction 0.0-1.0 within the chapter (manga `last_page_read` equivalent). */
     val progress: Double,
+    /** Resume spine index within an EPUB volume (0 for single-chapter web novels). */
+    val spineIndex: Int = 0,
+    /** Total reading characters in this volume/chapter (0 when unknown). */
+    val totalCharacters: Long = 0L,
 ) {
     val isRecognizedNumber: Boolean
         get() = chapterNumber >= 0f
@@ -48,6 +52,8 @@ data class NovelChapter(
             lastModifiedAt = 0,
             version = 1,
             progress = 0.0,
+            spineIndex = 0,
+            totalCharacters = 0L,
         )
     }
 }

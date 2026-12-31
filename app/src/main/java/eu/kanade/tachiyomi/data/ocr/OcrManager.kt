@@ -366,29 +366,30 @@ class OcrManager(
         chapters: List<Chapter>,
     ): Set<Long> {
         val readyChapterIds = mutableSetOf<Long>()
-        chapters
-            .filterNot { it.isOcrReady }
-            .forEach { chapter ->
-                val isOnDisk = source.isLocal() || downloadManager.isChapterDownloaded(
-                    chapter.name,
-                    chapter.scanlator,
-                    chapter.url,
-                    manga.ogTitle,
-                    source.id,
+        val changes = mutableListOf<ChapterUpdate>()
+        for (chapter in chapters) {
+            val local = source.isLocal()
+            if (!local && !downloadManager.isChapterDownloaded(
+                    chapter.name, chapter.scanlator, chapter.url, manga.ogTitle, source.id,
                 )
-                if (isOnDisk && ocrCacheManager.hasOcrData(manga, chapter, source)) {
-                    readyChapterIds += chapter.id
+            ) continue
+            val pages = ocrCacheManager.loadChapterOcrBlocks(manga, chapter, source)
+            val complete = if (pages.isEmpty()) {
+                false
+            } else {
+                val provider = if (local) {
+                    getLocalChapterImageProvider(manga, chapter)
+                } else {
+                    getChapterImageProvider(manga, chapter, source)
+                } ?: continue
+                provider.use { images ->
+                    images.pageCount > 0 && (0 until images.pageCount).all { it in pages }
                 }
             }
-
-        if (readyChapterIds.isNotEmpty()) {
-            chapterRepository.updateAll(
-                readyChapterIds.map { chapterId ->
-                    ChapterUpdate(id = chapterId, isOcrReady = true)
-                },
-            )
+            if (complete) readyChapterIds.add(chapter.id)
+            if (complete != chapter.isOcrReady) changes += ChapterUpdate(id = chapter.id, isOcrReady = complete)
         }
-
+        if (changes.isNotEmpty()) chapterRepository.updateAll(changes)
         return readyChapterIds
     }
 

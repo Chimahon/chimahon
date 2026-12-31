@@ -22,15 +22,15 @@ fun ReaderPageIndicator(
     // SY <--
     totalPages: Int,
     modifier: Modifier = Modifier,
+    color: Color = MaterialTheme.colorScheme.primary,
+    showStroke: Boolean = true,
 ) {
     if (currentPage.isEmpty() || totalPages <= 0) return
 
     val text = "$currentPage / $totalPages"
 
     val style = TextStyle(
-        // KMK -->
-        color = MaterialTheme.colorScheme.primary,
-        // KMK <--
+        color = color,
         fontSize = MaterialTheme.typography.bodySmall.fontSize,
         fontWeight = FontWeight.Bold,
         letterSpacing = 1.sp,
@@ -44,10 +44,12 @@ fun ReaderPageIndicator(
         contentAlignment = Alignment.Center,
         modifier = modifier,
     ) {
-        Text(
-            text = text,
-            style = strokeStyle,
-        )
+        if (showStroke) {
+            Text(
+                text = text,
+                style = strokeStyle,
+            )
+        }
         Text(
             text = text,
             style = style,

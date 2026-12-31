@@ -152,7 +152,7 @@ class AnimeDomainModule : InjektModule {
         addFactory { ShouldUpdateDbEpisode() }
         addFactory { ShouldUpdateDbSeason() }
         addFactory { SyncSeasonsWithSource(get(), get(), get(), get(), get()) }
-        addFactory { SyncEpisodesWithSource(get(), get(), get(), get(), get()) }
+        addFactory { SyncEpisodesWithSource(get(), get(), get(), get(), get(), get(), get()) }
         addFactory { FilterEpisodesForDownload(get(), get(), get()) }
         addFactory { GetNextEpisodes(get(), get(), get()) }
 

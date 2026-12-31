@@ -131,6 +131,11 @@ class AnimeDownloadProvider(
         )
     }
 
+    fun isEpisodeDirNameChanged(oldEpisode: Episode, newEpisode: Episode): Boolean {
+        return getEpisodeDirName(oldEpisode.name, oldEpisode.scanlator) !=
+            getEpisodeDirName(newEpisode.name, newEpisode.scanlator)
+    }
+
     internal fun getValidEpisodeDirNames(episodeName: String, episodeScanlator: String?): List<String> {
         val episodeDirName = getEpisodeDirName(episodeName, episodeScanlator)
         return listOf(episodeDirName)

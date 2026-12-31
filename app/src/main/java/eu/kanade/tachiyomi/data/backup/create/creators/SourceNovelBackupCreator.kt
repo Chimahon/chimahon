@@ -3,8 +3,10 @@ package eu.kanade.tachiyomi.data.backup.create.creators
 import eu.kanade.tachiyomi.data.backup.create.BackupOptions
 import eu.kanade.tachiyomi.data.backup.models.BackupSourceNovel
 import eu.kanade.tachiyomi.data.backup.models.toBackupChapter
+import eu.kanade.tachiyomi.data.backup.models.toBackupHighlight
 import tachiyomi.domain.novel.model.Novel
 import tachiyomi.domain.novel.repository.NovelChapterRepository
+import tachiyomi.domain.novel.repository.NovelHighlightRepository
 import tachiyomi.domain.novel.repository.NovelRepository
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
@@ -12,6 +14,7 @@ import uy.kohesive.injekt.api.get
 class SourceNovelBackupCreator(
     private val novelRepository: NovelRepository = Injekt.get(),
     private val novelChapterRepository: NovelChapterRepository = Injekt.get(),
+    private val novelHighlightRepository: NovelHighlightRepository = Injekt.get(),
 ) {
 
     suspend operator fun invoke(options: BackupOptions): List<BackupSourceNovel> {
@@ -27,6 +30,8 @@ class SourceNovelBackupCreator(
                 backupNovel.chapters = novelChapterRepository.getChaptersByNovelId(novel.id)
                     .map { it.toBackupChapter() }
             }
+            backupNovel.highlights = novelHighlightRepository.getByNovelIdIncludingDeleted(novel.id)
+                .map { it.toBackupHighlight() }
         }
     }
 }

@@ -3,6 +3,7 @@ package eu.kanade.tachiyomi.data.animedownload
 import android.content.Context
 import chimahon.player.DownloadedSubtitles
 import com.hippo.unifile.UniFile
+import eu.kanade.tachiyomi.data.download.isDownloadBackup
 import eu.kanade.tachiyomi.animesource.AnimeSource
 import eu.kanade.tachiyomi.data.animedownload.AnimeDownloadProvider.Companion.TMP_DIR_SUFFIX
 import eu.kanade.tachiyomi.data.download.UniFileAsStringSerializer
@@ -288,6 +289,7 @@ class AnimeDownloadCache(
                         val episodeDirs = animeDir.dir?.listFiles().orEmpty()
                             .mapNotNull {
                                 when {
+                                    it.name?.isDownloadBackup() == true -> null
                                     it.name?.endsWith(TMP_DIR_SUFFIX) == true -> null
                                     it.name == DownloadedSubtitles.DIRECTORY_NAME -> null
                                     it.isDirectory -> it.name

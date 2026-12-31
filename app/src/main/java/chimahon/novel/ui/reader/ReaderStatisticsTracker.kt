@@ -97,6 +97,14 @@ class ReaderStatisticsTracker(
         lastTimestampMillis = System.currentTimeMillis()
     }
 
+    /**
+     * Aligns the character baseline to the true cumulative offset without
+     * discarding elapsed reading time since the previous tick.
+     */
+    fun syncBaseline(currentCharacter: Int) {
+        lastCharacterCount = currentCharacter
+    }
+
     fun statisticsForPersistenceOrNull(): List<Statistics>? =
         if (enabled && (hasUpdated || statistics.isNotEmpty())) statisticsForPersistence() else null
 

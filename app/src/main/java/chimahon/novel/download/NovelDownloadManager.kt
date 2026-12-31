@@ -51,6 +51,8 @@ class NovelDownloadManager(
     data class Error(val novelId: Long, val message: String)
     private val _errors = MutableSharedFlow<Error>(extraBufferCapacity = 16)
     val errors = _errors.asSharedFlow()
+    private val _changes = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val changes = _changes.asSharedFlow()
     private val queueMutex = Mutex()
     private val chapterJobs = java.util.concurrent.ConcurrentHashMap<Long, Job>()
     private var workerJob: Job? = null
@@ -75,6 +77,7 @@ class NovelDownloadManager(
     private fun persist() = synchronized(persistLock) {
         try {
             persistFile.writeText(kotlinx.serialization.json.Json.encodeToString(downloadedIds.toSet()))
+            _changes.tryEmit(Unit)
         } catch (_: Exception) {}
     }
 

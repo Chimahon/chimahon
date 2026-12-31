@@ -295,7 +295,6 @@ class LookupReplayActivity : ComponentActivity() {
                 resultsAreOrdered = true,
                 profilingId = job.profilingId,
                 viewportWidthPx = caseJson.getInt("widthPx"),
-                cardPreparation = null,
                 planSlot = job.planSlot,
                 // No-op chrome handlers, as in the reader: the Anki/audio actions are part of the
                 // production card composition and must not change what gets measured.

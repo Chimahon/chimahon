@@ -11,25 +11,37 @@ fun resolveMokuroPage(
     chapterImageFiles: List<ImageFileInfo>,
     pageIndex: Int,
 ): MokuroPage? {
-    if (pageIndex !in chapterImageFiles.indices) return null
-    val imageFile = chapterImageFiles[pageIndex]
+    val indexed = mokuro.pages.getOrNull(pageIndex)
+    val image = chapterImageFiles.getOrNull(pageIndex) ?: return indexed
+    val relativePath = image.relativePath.replace('\\', '/')
 
-    mokuro.pages.forEach { mokuroPage ->
-        val mokuroPath = mokuroPage.imgPath
-        val mokuroBasename = mokuroPath.substringAfterLast('/').substringBeforeLast('.')
+    // Ordered volumes can resolve all pages without a full scan for each image.
+    if (indexed != null && indexed.imgPath.replace('\\', '/').equals(relativePath, ignoreCase = true)) {
+        return indexed
+    }
 
-        if (mokuroPath.endsWith(imageFile.name, ignoreCase = true)) {
-            return mokuroPage
+    var byFolder: MokuroPage? = null
+    var byName: MokuroPage? = null
+    var byBasename: MokuroPage? = null
+    for (page in mokuro.pages) {
+        val path = page.imgPath.replace('\\', '/')
+        if (path.equals(relativePath, ignoreCase = true)) return page
+        val name = path.substringAfterLast('/')
+        if (name.equals(image.name, ignoreCase = true)) {
+            // The CBZ or the sidecar may include an extra volume directory.
+            if (('/' in path && relativePath.endsWith("/$path", ignoreCase = true)) ||
+                ('/' in relativePath && path.endsWith("/$relativePath", ignoreCase = true))
+            ) {
+                byFolder = page
+            }
+            if (byName == null || page === indexed) byName = page
         }
-
-        if (mokuroBasename.equals(imageFile.basename, ignoreCase = true)) {
-            return mokuroPage
+        if (name.substringBeforeLast('.').equals(image.basename, ignoreCase = true) &&
+            (byBasename == null || page === indexed)
+        ) {
+            byBasename = page
         }
     }
 
-    if (pageIndex < mokuro.pages.size) {
-        return mokuro.pages[pageIndex]
-    }
-
-    return null
+    return byFolder ?: byName ?: byBasename ?: indexed
 }

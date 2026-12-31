@@ -271,6 +271,7 @@ enum DeclFlags : uint8_t {
     kDeclImportant = 1 << 4,
     kDeclInherited = 1 << 5,
     kDeclRadius = 1 << 6,
+    kDeclBackground = 1 << 7,
 };
 inline uint8_t classify_decl_flags(std::string_view name, std::string_view value, bool important = false) {
     uint8_t f = 0;
@@ -279,6 +280,8 @@ inline uint8_t classify_decl_flags(std::string_view name, std::string_view value
     if (name == "border" || (name.starts_with("border-") && name.find("radius") == std::string_view::npos)) f |= kDeclBorder;
     if (name.ends_with("-radius") && (name.starts_with("border-") || name == "-webkit-border-radius"))
         f |= kDeclRadius;
+    if (name == "background" || name == "background-color" || name == "background-image")
+        f |= kDeclBackground;
     if (name.starts_with("--")) f |= kDeclCustom;
     else if (value.find("var(") != std::string_view::npos) f |= kDeclHasVar;
     if (important) f |= kDeclImportant;
@@ -520,6 +523,58 @@ void expand_borders(Properties& computed,const DeclarationCollector& collector) 
             sides[i].width=="thin"?"1px":sides[i].width=="medium"?"3px":sides[i].width=="thick"?"5px":sides[i].width;
         computed[prefix+"-style"]=sides[i].style;computed[prefix+"-color"]=sides[i].color;
     }
+}
+void expand_background(Properties& computed, const DeclarationCollector& collector) {
+    struct Entry {
+        std::pair<uint32_t, size_t> rank;
+        std::string_view name;
+        std::string_view raw_value;
+    };
+    std::vector<Entry> ordered;
+    bool has_shorthand = false;
+    for (const auto& [name, decl] : collector.declarations) {
+        if (name == "background" || name == "background-color" || name == "background-image") {
+            ordered.push_back({{decl.specificity, decl.offset}, name, decl.value});
+            if (name == "background") has_shorthand = true;
+        }
+    }
+    if (!has_shorthand || ordered.size() < 2) return;
+    std::sort(ordered.begin(), ordered.end(), [](const Entry& a, const Entry& b) {
+        return a.rank < b.rank;
+    });
+    std::string color = "transparent";
+    std::string image = "none";
+    for (const auto& entry : ordered) {
+        const auto value = property(computed, entry.name);
+        if (value.empty()) {
+            if (entry.raw_value == "initial" || entry.raw_value == "unset") {
+                if (entry.name == "background-color") color = "transparent";
+                else if (entry.name == "background-image") image = "none";
+                else { color = "transparent"; image = "none"; }
+            }
+            continue;
+        }
+        if (entry.name == "background-color") {
+            color = value;
+        } else if (entry.name == "background-image") {
+            image = value;
+        } else {
+            // The background shorthand resets both color and image before applying specified components.
+            color = "transparent";
+            image = "none";
+            for (const auto& token : css_words(value)) {
+                if (token == "none" || token == "transparent") continue;
+                if (token.starts_with("radial-gradient(") || token.starts_with("linear-gradient(") ||
+                    token.starts_with("conic-gradient(") || token.starts_with("url(")) {
+                    image = token;
+                } else if (dictionary_core::css_color(token, 0x01000001u) != 0x01000001u) {
+                    color = token;
+                }
+            }
+        }
+    }
+    computed["background-color"] = color;
+    computed["background-image"] = image;
 }
 std::string resolve_vars(std::string_view input, const Properties& properties, unsigned depth, uint64_t& unresolved) {
     if (depth > 32) { ++unresolved; return std::string(input); }
@@ -2040,6 +2095,7 @@ struct SourceCompiler {
             }
             if (agg_flags & kDeclRadius) expand_radii(computed,collector);
             if (agg_flags & kDeclBorder) expand_borders(computed,collector);
+            if (agg_flags & kDeclBackground) expand_background(computed,collector);
             // Relative font sizes resolve only on the element that specifies them.
             float size = parent_size;
             if (collector.contains("font-size")) size = font_size(property(computed,"font-size"),parent_size,output.base_font_size_px,output.unresolved);
@@ -2250,7 +2306,7 @@ struct SourceCompiler {
                     elements.push_back({dom,parent,op.token,0,std::string(tag_name),false,elements[parent].disclosure_hidden || closed});
                     return id;
                 };
-                const auto link=synthetic("span","gloss-image-link gloss-sc-a",stack.back());
+                const auto link=synthetic("a","gloss-image-link gloss-sc-a",stack.back());
                 copy_attributes(input,op.token,elements[link].dom);
                 const auto data=find(input,op.token,"data");
                 auto field=[&](std::string_view name) {
@@ -2304,8 +2360,9 @@ struct SourceCompiler {
                 elements[image].image_container=container;
                 stack.push_back(image);operation_elements.push_back(image);continue;
             }
-            // Shipping structured links are spans, not anchors. Selectors such as
-            // :has(a) must see the same element names as the WebView renderer.
+            // Emit real <a> elements for structured-content links so dictionary CSS
+            // selectors targeting `a` (e.g. `a:not(:last-child)::after { content: " | "; }`,
+            // `a + a::before`, `:has(a)`, link colors/underlines) match like Yomitan/HoshiReader.
             const bool link=tag=="a";
             if(tag=="table") {
                 auto* wrapper=element(doc,"div");
@@ -2315,7 +2372,7 @@ struct SourceCompiler {
                 elements.push_back({wrapper,stack.back(),op.token,0,"div",false,elements[stack.back()].disclosure_hidden});
                 stack.push_back(wrapper_id);
             }
-            auto* node = element(doc, link?"span":tag);
+            auto* node = element(doc, tag);
             if (!range.card) attribute(node, "class", link?"gloss-link gloss-sc-a":"gloss-sc-" + tag);
             copy_attributes(input,op.token,node);
             auto& parent = elements[stack.back()];
@@ -2754,9 +2811,13 @@ struct SourceCompiler {
             if(elements[i].hidden || elements[i].parent==none)continue;
             if(property(output.computed[elements[i].style],"position")=="absolute")continue;
             const auto display=output.info[elements[i].style].display;
+            const auto pdisp=output.info[elements[elements[i].parent].style].display;
+            const bool parent_row_flex=(pdisp=="flex" || pdisp=="inline-flex") &&
+                property(output.computed[elements[elements[i].parent].style],"flex-direction")!="column" &&
+                property(output.computed[elements[elements[i].parent].style],"flex-direction")!="column-reverse";
             const bool block=display!="inline" && display!="inline-block" && display!="inline-flex" &&
                 display!="flex" && display!="ruby" && display!="ruby-text" && display!="contents";
-            if(block || block_descendants[i])block_descendants[elements[i].parent]=true;
+            if((block && !parent_row_flex) || block_descendants[i])block_descendants[elements[i].parent]=true;
         }
         dc_profile::close(styled_hidden);
         dc_profile::add("styled.hidden", styled_hidden.total);
@@ -2897,6 +2958,13 @@ struct SourceCompiler {
                         merge_barrier=true;
                     }
                 }
+                // Flush inter-element whitespace before opening an inline box so
+                // the leading space stays outside the styled badge rectangle.
+                if (inline_box && pending_space && paragraph != none && output.paragraphs[paragraph].run_count) {
+                    const uint32_t space_style = node.parent != none ? elements[node.parent].style : block_style;
+                    add_text(" ", space_style, 0, true);
+                    pending_space = false;
+                }
                 owners.push_back({cell,row,table,ruby,block_style,marker_owner,checked_index(output.runs.size()),disclosure_owner,disclosure_open,href_offset,href_bytes,block,inline_box});
                 if(inline_box)merge_barrier=true;
                 if (node.tag == "summary" && node.disclosure != none) {
@@ -3019,7 +3087,13 @@ struct SourceCompiler {
                 const auto restore = owners.back(); owners.pop_back();
                 if(node.tag=="table")output.flow.push_back({3,elements[node.parent].style,source,restore.cell});
                 if(restore.inline_box) {
-                    const auto count=checked_index(output.runs.size())-restore.first_run;
+                    auto count=checked_index(output.runs.size())-restore.first_run;
+                    if(!count && property(output.computed[node.style],"position")!="absolute" &&
+                        output.has_box_extra(node.style,output.base_font_size_px)) {
+                        // Preserve empty inline spacers (e.g. Daijirin4's <span style="margin-right:0.5em"></span>).
+                        add_text("\xE2\x80\x8B",node.style,ruby!=none?1:0,true);
+                        count=checked_index(output.runs.size())-restore.first_run;
+                    }
                     if(count) {
                         output.inline_boxes.push_back({restore.first_run,count,node.style});
                         merge_barrier=true;
@@ -3090,7 +3164,7 @@ int dc_stylesheets_create(const dc_css_source* sources,size_t count,dc_styleshee
                 if(parsed) release_parsed(fresh);
                 else {
                     parsed=fresh;
-                    if(entries.size()>=64) {
+                    if(entries.size()>=512) {
                         release_parsed(entries.front().second);
                         entries.erase(entries.begin());
                     }

@@ -279,18 +279,45 @@ class DictionaryPreferences(
 
     fun displayNames() = preferenceStore.getString("pref_display_names", "{}")
 
+    @Volatile
+    private var cachedDisplayNamesRaw: String? = null
+
+    @Volatile
+    private var cachedDisplayNamesMap: Map<String, String> = emptyMap()
+
+    /**
+     * Snapshot map of all custom dictionary display names (parsed once per raw pref change).
+     */
+    fun getDisplayNamesMap(): Map<String, String> {
+        val json = displayNames().get()
+        if (json.isBlank() || json == "{}") {
+            cachedDisplayNamesRaw = json
+            cachedDisplayNamesMap = emptyMap()
+            return emptyMap()
+        }
+        if (json == cachedDisplayNamesRaw) return cachedDisplayNamesMap
+        val parsed = try {
+            val obj = org.json.JSONObject(json)
+            buildMap(obj.length()) {
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val value = obj.optString(key, null)
+                    if (!value.isNullOrEmpty()) put(key, value)
+                }
+            }
+        } catch (_: Exception) {
+            emptyMap()
+        }
+        cachedDisplayNamesMap = parsed
+        cachedDisplayNamesRaw = json
+        return parsed
+    }
+
     /**
      * Get display name for a directory, or null if none is set.
      */
-    fun getDisplayName(dirName: String): String? {
-        val json = displayNames().get()
-        if (json.isBlank() || json == "{}") return null
-        return try {
-            org.json.JSONObject(json).optString(dirName, null)
-        } catch (_: Exception) {
-            null
-        }
-    }
+    fun getDisplayName(dirName: String): String? = getDisplayNamesMap()[dirName]
 
     /**
      * Set display name for a directory. Pass null to remove it.
@@ -309,6 +336,19 @@ class DictionaryPreferences(
             obj.remove(dirName)
         }
         displayNames().set(obj.toString())
+    }
+
+    /**
+     * Migrates a user's custom display name (alias) when a dictionary's folder
+     * is renamed on update (Yomitan alias parity).
+     */
+    fun renameDisplayName(oldName: String, newName: String) {
+        if (oldName.isBlank() || newName.isBlank() || oldName == newName) return
+        val existing = getDisplayName(oldName) ?: return
+        if (getDisplayName(newName) == null) {
+            setDisplayName(newName, existing)
+        }
+        setDisplayName(oldName, null)
     }
 
     /**
@@ -350,6 +390,7 @@ class DictionaryPreferences(
     // Word Audio Preferences (Implementing WordAudioPreferences interface)
     // -------------------------------------------------------------------------
 
+    override fun wordAudioLanguage() = profileStore.getActiveProfile().languageCode
     override fun wordAudioEnabled() = preferenceStore.getBoolean("pref_word_audio_enabled", true)
     override fun wordAudioAutoplay() = preferenceStore.getBoolean("pref_word_audio_autoplay", false)
     

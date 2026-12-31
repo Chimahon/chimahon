@@ -15,6 +15,8 @@ data class NovelChapterUpdate(
     val scanlator: String? = null,
     val version: Long? = null,
     val progress: Double? = null,
+    val spineIndex: Int? = null,
+    val totalCharacters: Long? = null,
 )
 
 fun NovelChapter.toNovelChapterUpdate(): NovelChapterUpdate {
@@ -33,5 +35,7 @@ fun NovelChapter.toNovelChapterUpdate(): NovelChapterUpdate {
         scanlator,
         version,
         progress,
+        spineIndex,
+        totalCharacters,
     )
 }

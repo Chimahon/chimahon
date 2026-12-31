@@ -14,6 +14,8 @@ CREATE TABLE novel_chapters(
     last_modified_at INTEGER NOT NULL DEFAULT 0,
     version INTEGER NOT NULL DEFAULT 0,
     progress REAL NOT NULL DEFAULT 0.0,
+    spine_index INTEGER NOT NULL DEFAULT 0,
+    total_characters INTEGER NOT NULL DEFAULT 0,
     FOREIGN KEY(novel_id) REFERENCES novels(_id) ON DELETE CASCADE
 );
 
@@ -79,8 +81,8 @@ AND novel_id IN :novelIds
 GROUP BY novel_id;
 
 insert:
-INSERT INTO novel_chapters(novel_id, url, name, scanlator, read, bookmark, last_page_read, chapter_number, source_order, date_fetch, date_upload, last_modified_at, version, progress)
-VALUES (:novelId, :url, :name, :scanlator, :read, :bookmark, :lastPageRead, :chapterNumber, :sourceOrder, :dateFetch, :dateUpload, 0, :version, :progress);
+INSERT INTO novel_chapters(novel_id, url, name, scanlator, read, bookmark, last_page_read, chapter_number, source_order, date_fetch, date_upload, last_modified_at, version, progress, spine_index, total_characters)
+VALUES (:novelId, :url, :name, :scanlator, :read, :bookmark, :lastPageRead, :chapterNumber, :sourceOrder, :dateFetch, :dateUpload, 0, :version, :progress, :spineIndex, :totalCharacters);
 
 update:
 UPDATE novel_chapters
@@ -96,7 +98,9 @@ SET novel_id = coalesce(:novelId, novel_id),
     date_fetch = coalesce(:dateFetch, date_fetch),
     date_upload = coalesce(:dateUpload, date_upload),
     version = coalesce(:version, version),
-    progress = coalesce(:progress, progress)
+    progress = coalesce(:progress, progress),
+    spine_index = coalesce(:spineIndex, spine_index),
+    total_characters = coalesce(:totalCharacters, total_characters)
 WHERE _id = :chapterId;
 
 deleteById:

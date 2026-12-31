@@ -14,6 +14,7 @@ import eu.kanade.tachiyomi.data.backup.models.BackupNovelCategory
 import eu.kanade.tachiyomi.data.backup.models.BackupNovelHistory
 import eu.kanade.tachiyomi.data.backup.models.BackupStatEntry
 import eu.kanade.tachiyomi.data.backup.models.toBackupChapter
+import eu.kanade.tachiyomi.data.backup.models.toBackupHighlight
 import tachiyomi.domain.novel.model.Novel
 import tachiyomi.domain.novel.model.toSNNovel
 import java.io.File
@@ -25,6 +26,7 @@ class NovelBackupCreator(
     private val novelRepository: tachiyomi.domain.novel.repository.NovelRepository = Injekt.get(),
     private val novelChapterRepository: tachiyomi.domain.novel.repository.NovelChapterRepository = Injekt.get(),
     private val novelHistoryRepository: tachiyomi.domain.novel.repository.NovelHistoryRepository = Injekt.get(),
+    private val novelHighlightRepository: tachiyomi.domain.novel.repository.NovelHighlightRepository = Injekt.get(),
     private val novelReadingStatsRepository: tachiyomi.domain.novel.repository.NovelReadingStatsRepository = Injekt.get(),
     private val novelCategoryRepository: tachiyomi.domain.novel.repository.NovelCategoryRepository = Injekt.get(),
 ) {
@@ -180,6 +182,7 @@ class NovelBackupCreator(
             lang = metadata.lang,
             chapters = backupChapters(entry),
             history = backupHistory(entry),
+            highlights = backupHighlights(entry),
         )
     }
 
@@ -221,6 +224,16 @@ class NovelBackupCreator(
         }
     }
 
+    private suspend fun backupHighlights(entry: BookEntry): List<eu.kanade.tachiyomi.data.backup.models.BackupHighlight> {
+        return try {
+            val novel = findNovelRow(entry.metadata) ?: return emptyList()
+            novelHighlightRepository.getByNovelIdIncludingDeleted(novel.id)
+                .map { it.toBackupHighlight() }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
     private suspend fun findNovelRow(metadata: BookMetadata): tachiyomi.domain.novel.model.Novel? {
         return runCatching {
             val sourceId = metadata.novelSourceId
@@ -247,7 +260,21 @@ class NovelBackupCreator(
             stats = mergeBackupStats(first.stats + second.stats),
             categoryIds = normalizeCategoryIds(first.categoryIds + second.categoryIds),
             lang = latest.lang ?: fallback.lang,
+            highlights = mergeBackupHighlights(first.highlights, second.highlights),
         )
+    }
+
+    private fun mergeBackupHighlights(
+        first: List<eu.kanade.tachiyomi.data.backup.models.BackupHighlight>,
+        second: List<eu.kanade.tachiyomi.data.backup.models.BackupHighlight>,
+    ): List<eu.kanade.tachiyomi.data.backup.models.BackupHighlight> {
+        fun key(h: eu.kanade.tachiyomi.data.backup.models.BackupHighlight) =
+            listOf(h.chapterUrl, h.spine, h.begin, h.end, h.text.hashCode())
+        return (first + second)
+            .groupBy { key(it) }
+            .map { (_, entries) ->
+                entries.maxByOrNull { it.updatedAt } ?: entries.first()
+            }
     }
 
     private fun mergeBackupStats(stats: List<BackupStatEntry>): List<BackupStatEntry> {

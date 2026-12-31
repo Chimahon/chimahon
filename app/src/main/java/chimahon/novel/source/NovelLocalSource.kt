@@ -67,32 +67,30 @@ class NovelLocalSource(
 
     override suspend fun getNovelDetails(novel: SNNovel): SNNovel = withContext(Dispatchers.IO) {
         val stableId = stableIdOf(novel.url)
-        val dir = bookDir(stableId)
+        val volumes = LocalNovelFiles.listVolumeFiles(context, stableId)
+        val firstVolumeName = volumes.firstOrNull()?.fileName
+        val dir = LocalNovelFiles.ensureReadableDir(context, stableId, firstVolumeName)
+            ?: BookStorage.getBookDirectory(context, stableId)
         val metadata = readMetadata(novel.url)
         val book = runCatching { EpubParser.parse(dir) }.getOrNull()
-        // Row-backed identity when registered; EPUB parse when orphaned —
-        // without this, first-time registration has no title and aborts, so
-        // new imports and manual drops would never get a row (no history,
-        // no resume, no cover).
-        val base = metadata ?: book?.let {
-            BookMetadata(
-                id = stableId,
-                title = it.title,
-                author = it.author,
-                folder = stableId,
-                lang = it.language,
-            )
-        } ?: return@withContext novel
-        // Cover comes from the EPUB itself, not the row: at register time the
-        // row has no thumbnail yet, so deriving from it always yields null
-        // (the importer's parsed cover was discarded with the transient
-        // metadata). Row value survives only as a fallback.
-        val coverUri = book?.coverPath
-            ?.let { java.io.File(dir, it) }
-            ?.takeIf { it.isFile }
-            ?.let { "file://${it.absolutePath}" }
+        // Row-backed identity when registered; for multi-volume folders use the
+        // folder name as series title by default, falling back to first EPUB.
+        val base = metadata ?: BookMetadata(
+            id = stableId,
+            title = if (volumes.size > 1) stableId else (book?.title ?: stableId),
+            author = book?.author,
+            folder = stableId,
+            lang = book?.language,
+        )
+        // Custom folder cover (cover.{jpg,jpeg,png,webp}) wins; otherwise derive
+        // dynamically from the first sorted volume's embedded EPUB cover.
+        val coverUri = LocalNovelFiles.findCustomCoverUri(context, stableId)
+            ?: book?.coverPath
+                ?.let { java.io.File(dir, it) }
+                ?.takeIf { it.isFile }
+                ?.let { "file://${it.absolutePath}" }
             ?: base.cover?.takeIf { it.isNotBlank() }?.let { path ->
-                if (path.startsWith("file://")) path else "file://$path"
+                if (path.startsWith("file://") || path.startsWith("content://")) path else "file://$path"
             }
         toSNNovel(
             base,
@@ -104,30 +102,31 @@ class NovelLocalSource(
     override suspend fun getChapterList(novel: SNNovel): List<SNChapter> =
         withContext(Dispatchers.IO) {
             val stableId = stableIdOf(novel.url)
-            val bookDir = bookDir(stableId)
-            val book = EpubParser.parse(bookDir)
-            val titles = tocTitles(book.tableOfContents)
-            // Image-only spine items (cover, color illustrations) stay in the
-            // list so they remain openable — the reader renders them as image
-            // pages via getChapterContent's image branch. They get TOC titles
-            // when available, otherwise a distinct Illustration label.
-            var illustrationCount = 0
-            List(book.linearSpineItems.size) { index ->
-                val href = book.getChapterHref(index)
-                    ?: throw IllegalStateException("Missing spine entry $index in ${novel.title}")
-                val isImage = book.linearSpineItems[index].type == SpineItemType.IMAGE_ONLY
-                val fallback = if (isImage) {
-                    illustrationCount++
-                    "Illustration $illustrationCount"
-                } else {
-                    "Chapter ${index + 1}"
+            val volumes = LocalNovelFiles.listVolumeFiles(context, stableId)
+            if (volumes.isNotEmpty()) {
+                return@withContext volumes.mapIndexed { index, volume ->
+                    SNChapter(
+                        url = chapterUrl(stableId, volume.fileName),
+                        name = LocalVolumeOrder.stripEpubExtension(volume.fileName),
+                        date_upload = volume.lastModified,
+                        chapter_number = (index + 1).toFloat(),
+                    )
                 }
-                SNChapter(
-                    url = chapterUrl(stableId, href),
-                    name = titleFor(titles, href) ?: fallback,
-                    chapter_number = (index + 1).toFloat(),
+            }
+            // Legacy private extracted-only folder with no .epub file on disk:
+            // surface as a single volume entry so progress and history still work.
+            val dir = BookStorage.getBookDirectory(context, stableId)
+            if (BookStorage.hasImportedBookContent(dir)) {
+                val book = runCatching { EpubParser.parse(dir) }.getOrNull()
+                return@withContext listOf(
+                    SNChapter(
+                        url = chapterUrl(stableId, LocalNovelFiles.LEGACY_EXTRACTED_VOLUME),
+                        name = book?.title?.takeIf { it.isNotBlank() } ?: stableId,
+                        chapter_number = 1f,
+                    ),
                 )
             }
+            emptyList()
         }
 
     override suspend fun getChapterContent(chapter: SNChapter): ChapterContent =
@@ -303,6 +302,11 @@ class NovelLocalSource(
             val cut = rest.indexOf(CHAPTER_SEPARATOR)
             require(cut > 0 && cut < rest.length - 1) { "Malformed local chapter url" }
             return rest.substring(0, cut) to rest.substring(cut + 1)
+        }
+        fun isVolumeChapterUrl(chapterUrl: String): Boolean {
+            if (!chapterUrl.startsWith(LOCAL_URL_PREFIX)) return false
+            val target = runCatching { splitChapterUrl(chapterUrl).second }.getOrNull() ?: return false
+            return target.endsWith(".epub", ignoreCase = true) || target == LocalNovelFiles.LEGACY_EXTRACTED_VOLUME
         }
     }
 }

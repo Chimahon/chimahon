@@ -792,13 +792,34 @@ abstract class SyncService(
             }
         }
         val mergedCategoryIds = normalizeNovelCategoryIds(first.categoryIds + second.categoryIds)
+        val mergedHighlights = mergeHighlights(first.highlights, second.highlights)
         val latest = if (first.lastModified >= second.lastModified) first else second
 
         return latest.copy(
             id = stableNovelId(latest),
             stats = mergedStats,
             categoryIds = mergedCategoryIds,
+            highlights = mergedHighlights,
         )
+    }
+
+    private fun mergeHighlights(
+        first: List<eu.kanade.tachiyomi.data.backup.models.BackupHighlight>,
+        second: List<eu.kanade.tachiyomi.data.backup.models.BackupHighlight>,
+    ): List<eu.kanade.tachiyomi.data.backup.models.BackupHighlight> {
+        if (first.isEmpty()) return second
+        if (second.isEmpty()) return first
+        val merged = linkedMapOf<List<Any>, eu.kanade.tachiyomi.data.backup.models.BackupHighlight>()
+        fun put(h: eu.kanade.tachiyomi.data.backup.models.BackupHighlight) {
+            val key = listOf<Any>(h.chapterUrl, h.spine, h.begin, h.end, h.text)
+            val prev = merged[key]
+            if (prev == null || h.updatedAt > prev.updatedAt) {
+                merged[key] = h
+            }
+        }
+        first.forEach(::put)
+        second.forEach(::put)
+        return merged.values.toList()
     }
 
     /**
@@ -924,6 +945,7 @@ abstract class SyncService(
             totalChapters = max(first.totalChapters, second.totalChapters),
             version = max(first.version, second.version),
             chapters = mergeChapters(first.chapters, second.chapters),
+            highlights = mergeHighlights(first.highlights, second.highlights),
         )
     }
 

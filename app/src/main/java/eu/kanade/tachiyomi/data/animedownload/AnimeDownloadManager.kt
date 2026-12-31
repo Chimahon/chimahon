@@ -265,17 +265,17 @@ class AnimeDownloadManager(
 
     suspend fun renameEpisode(source: AnimeSource, anime: Anime, oldEpisode: Episode, newEpisode: Episode) {
         val oldNames = provider.getValidEpisodeDirNames(oldEpisode.name, oldEpisode.scanlator)
-        val animeDir = provider.getAnimeDir(anime.title, source)
+        val animeDir = provider.findAnimeDir(anime.title, source) ?: return
 
         val oldFolder = oldNames.asSequence()
             .mapNotNull { animeDir.findFile(it) }
-            .firstOrNull()
+            .firstOrNull() ?: return
 
         val newName = provider.getEpisodeDirName(newEpisode.name, newEpisode.scanlator)
 
-        if (oldFolder?.name == newName) return
+        if (oldFolder.name == newName) return
 
-        if (oldFolder?.renameTo(newName) == true) {
+        if (oldFolder.renameTo(newName)) {
             cache.removeEpisode(oldEpisode, anime)
             cache.addEpisode(newName, animeDir, anime)
         } else {

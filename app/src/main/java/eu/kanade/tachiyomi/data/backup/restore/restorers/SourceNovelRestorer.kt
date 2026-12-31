@@ -2,6 +2,8 @@ package eu.kanade.tachiyomi.data.backup.restore.restorers
 
 import eu.kanade.tachiyomi.data.backup.models.BackupSourceNovel
 import eu.kanade.tachiyomi.data.backup.models.toNovelChapter
+import eu.kanade.tachiyomi.data.backup.models.toNovelHighlight
+import tachiyomi.domain.novel.repository.NovelHighlightRepository
 import tachiyomi.domain.novel.model.Novel
 import tachiyomi.domain.novel.model.NovelChapter
 import tachiyomi.domain.novel.model.NovelChapterUpdate
@@ -17,6 +19,7 @@ class SourceNovelRestorer(
     private val isSync: Boolean = false,
     private val novelRepository: NovelRepository = Injekt.get(),
     private val novelChapterRepository: NovelChapterRepository = Injekt.get(),
+    private val novelHighlightRepository: NovelHighlightRepository = Injekt.get(),
 ) {
 
     suspend fun sortByNew(backupNovels: List<BackupSourceNovel>): List<BackupSourceNovel> {
@@ -39,6 +42,31 @@ class SourceNovelRestorer(
             restoreExistingNovel(backupNovel.getNovelImpl(), dbNovel)
         }
         restoreChapters(restoredNovel, backupNovel.chapters)
+        restoreHighlights(restoredNovel, backupNovel.highlights)
+    }
+
+    private suspend fun restoreHighlights(
+        novel: Novel,
+        backupHighlights: List<eu.kanade.tachiyomi.data.backup.models.BackupHighlight>,
+    ) {
+        if (backupHighlights.isEmpty()) return
+        val current = novelHighlightRepository.getByNovelIdIncludingDeleted(novel.id)
+        val byKey = current.associateByTo(mutableMapOf()) {
+            listOf<Any>(it.chapterUrl, it.spine, it.begin, it.end, it.text)
+        }
+        backupHighlights.forEach { backup ->
+            val key = listOf<Any>(backup.chapterUrl, backup.spine, backup.begin, backup.end, backup.text)
+            val existingRow = byKey[key]
+            if (existingRow == null) {
+                val row = backup.toNovelHighlight(novel.id)
+                val insertedId = novelHighlightRepository.insert(row)
+                byKey[key] = row.copy(id = insertedId)
+            } else if (backup.updatedAt > existingRow.updatedAt) {
+                val updated = backup.toNovelHighlight(novel.id).copy(id = existingRow.id)
+                novelHighlightRepository.update(updated)
+                byKey[key] = updated
+            }
+        }
     }
 
     private suspend fun restoreNewNovel(novel: Novel): Novel {

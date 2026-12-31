@@ -274,20 +274,11 @@ data class NovelDetailScreen(
             }
         }
 
-        // Whole-file download feedback (file/download sources only).
-        // Done/Error stay visible in the download card below; only toast once.
-        androidx.compose.runtime.LaunchedEffect(state.fileDownload) {
-            when (val download = state.fileDownload) {
-                is FileDownloadState.Downloading -> {
-                    snackbarHostState.showSnackbar("Downloading book…")
-                }
-                is FileDownloadState.Done -> {
-                    snackbarHostState.showSnackbar("Saved “${download.title}” to Library")
-                }
-                is FileDownloadState.Error -> {
-                    snackbarHostState.showSnackbar(download.message)
-                }
-                FileDownloadState.Idle -> Unit
+        // One-shot feedback events (never re-fired on screen reopen, rotation,
+        // or state restoration of an already-downloaded book).
+        androidx.compose.runtime.LaunchedEffect(screenModel) {
+            screenModel.snackbarEvents.collect { message ->
+                snackbarHostState.showSnackbar(message)
             }
         }
 
@@ -329,6 +320,74 @@ data class NovelDetailScreen(
                 onDismissRequest = screenModel::dismissDialog,
                 onConfirm = screenModel::setNovelDictionaryProfile,
             )
+        }
+
+        eu.kanade.presentation.util.LocalDesktopUiOverrides.current.novelDetailScreen?.let { renderer ->
+            var showDesktopCoverDialog by remember { mutableStateOf(false) }
+            if (showDesktopCoverDialog) {
+                NovelCoverDialog(
+                    imageUrl = state.novel.thumbnail_url,
+                    title = state.novel.title,
+                    onDismiss = { showDesktopCoverDialog = false },
+                )
+            }
+            renderer(
+                eu.kanade.presentation.util.NovelDetailScreenParams(
+                    state = state,
+                    source = source,
+                    isLocalSource = isLocalSource,
+                    screenModel = screenModel,
+                    downloadManager = downloadManager,
+                    visibleChapters = visibleChapters,
+                    snackbarHostState = snackbarHostState,
+                    openingChapter = openingChapter,
+                    navigateUp = navigator::pop,
+                    onOpenChapter = ::openChapterWithFeedback,
+                    onContinueReading = {
+                        scope.launch {
+                            screenModel.getNextUnreadChapter()?.let { openChapterWithFeedback(it) }
+                        }
+                    },
+                    onShowChapterSettings = { showChapterSettings = true },
+                    onShare = { shareNovel(context, state.novel, source) },
+                    onEditCategory = if (state.isFavorite) {
+                        { navigator.push(CategoryScreen(CategoryScreen.Tab.NOVELS)) }
+                    } else {
+                        null
+                    },
+                    onOpenWebView = if (source is HttpNovelSource) {
+                        {
+                            runCatching { source.getNovelUrl(state.novel) }
+                                .getOrNull()
+                                ?.takeIf { it.isNotBlank() }
+                                ?.let { url ->
+                                    navigator.push(
+                                        NovelWebViewScreen(
+                                            url = url,
+                                            initialTitle = state.novel.title,
+                                        ),
+                                    )
+                                }
+                        }
+                    } else {
+                        null
+                    },
+                    onOpenCover = { showDesktopCoverDialog = true },
+                    onTagSearch = { tag ->
+                        navigator.push(
+                            BrowseNovelSourceScreen(
+                                null,
+                                sourceId,
+                                BrowseNovelSourceScreenModel.Listing.Search(tag),
+                            ),
+                        )
+                    },
+                    onCopyTag = { tag ->
+                        if (tag.isNotEmpty()) context.copyToClipboard(tag, tag)
+                    },
+                ),
+            )
+            return
         }
 
         Scaffold(
@@ -408,12 +467,17 @@ data class NovelDetailScreen(
                     }.takeIf { state.dbNovel != null && !isLocalSource && !state.isDownloadSource && selectedItems.fastAny { !downloadManager.isDownloaded(it.id) } },
                     onDeleteClicked = {
                         screenModel.showDialog(Dialog.DeleteChapters)
-                    }.takeIf { state.dbNovel != null && !isLocalSource && !state.isDownloadSource && selectedItems.fastAny { downloadManager.isDownloaded(it.id) } },
+                    }.takeIf {
+                        state.dbNovel != null && !state.isDownloadSource && (
+                            (isLocalSource && selectedItems.isNotEmpty()) ||
+                                (!isLocalSource && selectedItems.fastAny { downloadManager.isDownloaded(it.id) })
+                            )
+                    },
                 )
             },
             floatingActionButton = {
                 val isFABVisible = hasUnread && !isAnySelected && !openingChapter
-                val isReading = remember(chapters) { chapters.fastAny { it.isRead } }
+                val isReading = remember(chapters) { chapters.fastAny { it.isRead || it.lastPageRead > 0L } }
                 SmallExtendedFloatingActionButton(
                     text = {
                         Text(
@@ -580,12 +644,25 @@ data class NovelDetailScreen(
                                             {
                                                 val folder = (state.fileDownload as? FileDownloadState.Done)?.folder
                                                 if (folder != null) {
-                                                    scope.launch(Dispatchers.IO) {
-                                                        val directory = chimahon.novel.source.LocalNovelFiles.ensureReadableDir(context, folder)
-                                                        if (directory != null) withContext(Dispatchers.Main) {
-                                                            NovelReaderActivity.launch(context, directory)
+                                                        scope.launch(Dispatchers.IO) {
+                                                            val directory = chimahon.novel.source.LocalNovelFiles.ensureReadableDir(context, folder)
+                                                            if (directory != null) withContext(Dispatchers.Main) {
+                                                                val volumeChapterId = state.chapters
+                                                                    .firstOrNull { ch ->
+                                                                        chimahon.novel.source.NovelLocalSource.isVolumeChapterUrl(
+                                                                            ch.novelChapter?.url ?: ch.snChapter.url,
+                                                                        )
+                                                                    }
+                                                                    ?.novelChapter
+                                                                    ?.id
+                                                                NovelReaderActivity.launch(
+                                                                    context = context,
+                                                                    bookDir = directory,
+                                                                    novelId = state.dbNovel?.id,
+                                                                    chapterId = volumeChapterId,
+                                                                )
+                                                            }
                                                         }
-                                                    }
                                                 }
                                             }
                                         } else null,
@@ -644,9 +721,17 @@ data class NovelDetailScreen(
                                 items(visibleChapters, key = { "ch_${it.snChapter.url}" }) { item ->
                                     val download = downloadQueue.firstOrNull { it.chapterId == item.id }
                                     val downloadState = download?.state ?: downloadManager.getDownloadState(item.id)
-                                    val readProgressText = if (item.lastPageRead > 0 && !item.isRead) {
-                                        "${item.lastPageRead} chars"
-                                    } else null
+                                    val totalChars = item.novelChapter?.totalCharacters ?: 0L
+                                    val readProgressText = when {
+                                        totalChars > 0L && item.lastPageRead > 0L && !item.isRead -> {
+                                            val pct = ((item.lastPageRead.toDouble() / totalChars) * 100.0)
+                                                .coerceIn(0.0, 99.9).toInt()
+                                            "$pct% · ${formatNovelCharCount(item.lastPageRead)} / ${formatNovelCharCount(totalChars)}"
+                                        }
+                                        totalChars > 0L -> "${formatNovelCharCount(totalChars)} chars"
+                                        item.lastPageRead > 0L && !item.isRead -> "${formatNovelCharCount(item.lastPageRead)} chars"
+                                        else -> null
+                                    }
 
                                     MangaChapterListItem(
                                         title = item.snChapter.name,
@@ -662,12 +747,16 @@ data class NovelDetailScreen(
                                         downloadIndicatorEnabled = !state.selectionMode && !isLocalSource,
                                         supportsOcr = false,
                                         downloadStateProvider = {
-                                            when (downloadState) {
-                                                chimahon.novel.download.NovelDownload.State.DOWNLOADED -> Download.State.DOWNLOADED
-                                                chimahon.novel.download.NovelDownload.State.DOWNLOADING -> Download.State.DOWNLOADING
-                                                chimahon.novel.download.NovelDownload.State.QUEUED -> Download.State.QUEUE
-                                                chimahon.novel.download.NovelDownload.State.ERROR -> Download.State.ERROR
-                                                else -> Download.State.NOT_DOWNLOADED
+                                            if (isLocalSource) {
+                                                Download.State.DOWNLOADED
+                                            } else {
+                                                when (downloadState) {
+                                                    chimahon.novel.download.NovelDownload.State.DOWNLOADED -> Download.State.DOWNLOADED
+                                                    chimahon.novel.download.NovelDownload.State.DOWNLOADING -> Download.State.DOWNLOADING
+                                                    chimahon.novel.download.NovelDownload.State.QUEUED -> Download.State.QUEUE
+                                                    chimahon.novel.download.NovelDownload.State.ERROR -> Download.State.ERROR
+                                                    else -> Download.State.NOT_DOWNLOADED
+                                                }
                                             }
                                         },
                                         downloadProgressProvider = {
@@ -832,15 +921,31 @@ private fun openChapter(
             val chapterIndex = ordered.indexOf(item).takeIf { it >= 0 } ?: 0
             // The reader takes identity + target from the row.
             val openNovelId = screenModel.state.value.dbNovel?.id
-            val bookDir = withContext(Dispatchers.IO) {
-                SourceChapterBookBuilder.ensureBookDir(
-                    context,
-                    SourceChapterBookBuilder.bookId(source, novel),
-                )
-            }
-            // Tapped chapter fills in-reader; fetching here too would only contend on the book lock.
-            withContext(Dispatchers.Main) {
-                NovelReaderActivity.launch(context, bookDir, openNovelId, chapterIndex)
+            val chapterUrl = item.novelChapter?.url ?: item.snChapter.url
+            if (chimahon.novel.source.NovelLocalSource.isVolumeChapterUrl(chapterUrl)) {
+                val (stableId, volumeFileName) = chimahon.novel.source.NovelLocalSource.splitChapterUrl(chapterUrl)
+                val volumeDir = withContext(Dispatchers.IO) {
+                    chimahon.novel.source.LocalNovelFiles.ensureReadableDir(context, stableId, volumeFileName)
+                } ?: throw IllegalStateException("Volume files not found on disk")
+                withContext(Dispatchers.Main) {
+                    NovelReaderActivity.launch(
+                        context = context,
+                        bookDir = volumeDir,
+                        novelId = openNovelId,
+                        chapterId = item.novelChapter?.id,
+                    )
+                }
+            } else {
+                val bookDir = withContext(Dispatchers.IO) {
+                    SourceChapterBookBuilder.ensureBookDir(
+                        context,
+                        SourceChapterBookBuilder.bookId(source, novel),
+                    )
+                }
+                // Tapped chapter fills in-reader; fetching here too would only contend on the book lock.
+                withContext(Dispatchers.Main) {
+                    NovelReaderActivity.launch(context, bookDir, openNovelId, chapterIndex)
+                }
             }
             withContext(Dispatchers.Main) {
                 onDone()
@@ -850,6 +955,14 @@ private fun openChapter(
                 onError(e.message?.takeIf { it.isNotBlank() } ?: "Failed to open chapter")
             }
         }
+    }
+}
+
+private fun formatNovelCharCount(count: Long): String {
+    return when {
+        count >= 1_000_000L -> String.format(java.util.Locale.US, "%.1fM", count / 1_000_000.0)
+        count >= 1_000L -> String.format(java.util.Locale.US, "%.1fk", count / 1_000.0)
+        else -> count.toString()
     }
 }
 

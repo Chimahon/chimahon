@@ -7,6 +7,8 @@ import chimahon.novel.data.NovelCategory
 import eu.kanade.tachiyomi.data.backup.models.BackupNovel
 import eu.kanade.tachiyomi.data.backup.models.BackupNovelCategory
 import eu.kanade.tachiyomi.data.backup.models.toNovelChapter
+import eu.kanade.tachiyomi.data.backup.models.toNovelHighlight
+import tachiyomi.domain.novel.repository.NovelHighlightRepository
 import logcat.LogPriority
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.novel.model.Novel
@@ -68,6 +70,7 @@ class NovelRestorer(
         val novelRepository: NovelRepository = Injekt.get()
         val novelChapterRepository: NovelChapterRepository = Injekt.get()
         val novelHistoryRepository: NovelHistoryRepository = Injekt.get()
+        val novelHighlightRepository: NovelHighlightRepository = Injekt.get()
         val novelReadingStatsRepository: NovelReadingStatsRepository = Injekt.get()
 
         val folder = BookStorage.sanitizeFileName(backupNovel.title.ifBlank { "Unknown" })
@@ -156,15 +159,42 @@ class NovelRestorer(
                 val ordered = novelChapterRepository.getChaptersByNovelId(novelId)
                     .sortedBy { it.chapterNumber }
                 val target = ordered.getOrNull(backupNovel.chapterIndex) ?: return@runCatching
-                if (novelHistoryRepository.getHistoryByChapterId(target.id) == null) {
+                val existingHistory = novelHistoryRepository.getHistoryByChapterId(target.id)
+                if (existingHistory == null || backupNovel.lastModified > existingHistory.lastRead) {
                     novelHistoryRepository.upsertHistory(
                         chapterId = target.id,
                         lastRead = backupNovel.lastModified,
-                        timeRead = 0L,
+                        timeRead = existingHistory?.timeRead ?: 0L,
                     )
                 }
             }.onFailure {
                 logcat(LogPriority.WARN, it) { "Novel restore bookmark failed for ${backupNovel.title}" }
+            }
+        }
+
+        // Highlights: merge by identity key; newer updatedAt wins. Re-restore
+        // must be a no-op (skip rows already present with >= updatedAt).
+        if (backupNovel.highlights.isNotEmpty()) {
+            runCatching {
+                val current = novelHighlightRepository.getByNovelIdIncludingDeleted(novelId)
+                val byKey = current.associateByTo(mutableMapOf()) {
+                    listOf<Any>(it.chapterUrl, it.spine, it.begin, it.end, it.text)
+                }
+                backupNovel.highlights.forEach { backup ->
+                    val key = listOf<Any>(backup.chapterUrl, backup.spine, backup.begin, backup.end, backup.text)
+                    val existingRow = byKey[key]
+                    if (existingRow == null) {
+                        val row = backup.toNovelHighlight(novelId)
+                        val insertedId = novelHighlightRepository.insert(row)
+                        byKey[key] = row.copy(id = insertedId)
+                    } else if (backup.updatedAt > existingRow.updatedAt) {
+                        val updated = backup.toNovelHighlight(novelId).copy(id = existingRow.id)
+                        novelHighlightRepository.update(updated)
+                        byKey[key] = updated
+                    }
+                }
+            }.onFailure {
+                logcat(LogPriority.WARN, it) { "Novel restore highlights failed for ${backupNovel.title}" }
             }
         }
 

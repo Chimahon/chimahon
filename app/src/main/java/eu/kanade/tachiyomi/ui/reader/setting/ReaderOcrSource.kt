@@ -40,6 +40,12 @@ enum class ReaderOcrSource(
     val persistsOcrResults: Boolean
         get() = usesPersistentCache || persistentCacheVariant != null
 
+    // A page with no text is a valid Mokuro result. Only a missing page may fall back.
+    internal inline fun <T : Any> readStoredOcr(mokuro: () -> T?, generated: () -> T?): T? {
+        if (usesMokuro) mokuro()?.let { return it }
+        return if (this == MOKURO) null else generated()
+    }
+
     companion object {
         fun availableSources(localOcrAvailable: Boolean, mokuroAvailable: Boolean): List<ReaderOcrSource> {
             return entries.filter { source ->

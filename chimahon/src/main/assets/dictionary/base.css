@@ -129,7 +129,7 @@ body {
 }
 
 .entry {
-  padding: 10px 0 8px;
+  padding: 4px 0;
 }
 
 .entry + .entry {
@@ -142,7 +142,7 @@ body {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-bottom: 6px;
+  margin-bottom: 4px;
   flex-wrap: nowrap;
   overflow: visible;
 }
@@ -206,6 +206,10 @@ body {
   white-space: nowrap;
 }
 
+.tag-label-paired {
+  border-radius: 3px 0 0 3px;
+}
+
 .tag-body {
   background-color: color-mix(in srgb, var(--tag-color) 80%, black);
   border-radius: 0 3px 3px 0;
@@ -215,10 +219,18 @@ body {
   margin-left: 1px;
 }
 
-.tag[data-category="name"]       { --tag-color: var(--tag-name-background-color); }
-.tag[data-category="popular"]    { --tag-color: var(--tag-popular-background-color); }
-.tag[data-category="dictionary"] { --tag-color: var(--tag-dictionary-background-color); }
-.tag[data-category="frequency"]  { --tag-color: var(--secondary); }
+.tag[data-category="name"]                     { --tag-color: var(--tag-name-background-color); }
+.tag[data-category="expression"]               { --tag-color: var(--tag-expression-background-color); }
+.tag[data-category="popular"]                  { --tag-color: var(--tag-popular-background-color); }
+.tag[data-category="frequent"]                 { --tag-color: var(--tag-frequent-background-color); }
+.tag[data-category="archaism"]                 { --tag-color: var(--tag-archaism-background-color); }
+.tag[data-category="dictionary"]               { --tag-color: var(--tag-dictionary-background-color); }
+.tag[data-category="partOfSpeech"]             { --tag-color: var(--tag-part-of-speech-background-color); }
+.tag[data-category="search"]                   { --tag-color: var(--tag-search-background-color); }
+.tag[data-category="pronunciation_dictionary"] { --tag-color: var(--tag-pronunciation-dictionary-background-color); }
+.tag[data-category="dialect"]                  { --tag-color: var(--tag-dialect-background-color); }
+.tag[data-category="style"]                    { --tag-color: var(--tag-style-background-color); }
+.tag[data-category="frequency"]                { --tag-color: var(--secondary); }
 
 .tag[data-category="frequency"] .tag-label {
   background-color: color-mix(in srgb, var(--secondary) 10%, var(--bg));
@@ -268,12 +280,12 @@ body {
 
 /* ── Collapsible Dictionary Header ───────────────────── */
 .dictionary-group {
-  margin-top: 4px;
-  padding-top: 2px;
+  margin-top: 2px;
+  padding-top: 0;
 }
 
 .dictionary-group:first-of-type {
-  margin-top: 2px;
+  margin-top: 0;
   padding-top: 0;
 }
 
@@ -282,7 +294,7 @@ body {
   align-items: center;
   cursor: pointer;
   user-select: none;
-  padding: 4px 0 4px 8px;
+  padding: 2px 0 2px 8px;
   margin-left: -8px;
   font-size: 0.9em;
   font-weight: 600;
@@ -556,6 +568,8 @@ body {
 }
 
 /* Structured content list compact styling */
+:root[data-compact-glossary="true"] .glossary-list,
+:root[data-glossary-layout-mode^="compact"] .glossary-list,
 :root[data-compact-glossary="true"] .gloss-sc-ul[data-sc-content="glossary"],
 :root[data-compact-glossary="true"] .gloss-sc-ol[data-sc-content="glossary"],
 :root[data-glossary-layout-mode^="compact"] .gloss-sc-ul[data-sc-content="glossary"],
@@ -566,6 +580,8 @@ body {
   margin: 0;
 }
 
+:root[data-compact-glossary="true"] .glossary-list > li,
+:root[data-glossary-layout-mode^="compact"] .glossary-list > li,
 :root[data-compact-glossary="true"] .gloss-sc-ul[data-sc-content="glossary"] > .gloss-sc-li,
 :root[data-compact-glossary="true"] .gloss-sc-ol[data-sc-content="glossary"] > .gloss-sc-li,
 :root[data-glossary-layout-mode^="compact"] .gloss-sc-ul[data-sc-content="glossary"] > .gloss-sc-li,
@@ -573,6 +589,8 @@ body {
   display: inline;
 }
 
+:root[data-compact-glossary="true"] .glossary-list > li:not(:first-child)::before,
+:root[data-glossary-layout-mode^="compact"] .glossary-list > li:not(:first-child)::before,
 :root[data-compact-glossary="true"] .gloss-sc-ul[data-sc-content="glossary"] > .gloss-sc-li:not(:first-child)::before,
 :root[data-compact-glossary="true"] .gloss-sc-ol[data-sc-content="glossary"] > .gloss-sc-li:not(:first-child)::before,
 :root[data-glossary-layout-mode^="compact"] .gloss-sc-ul[data-sc-content="glossary"] > .gloss-sc-li:not(:first-child)::before,
@@ -635,7 +653,7 @@ body {
 }
 
 .pitches-section {
-  margin: 4px 0 8px 0;
+  margin: 2px 0 4px 0;
   color: var(--fg);
 }
 
@@ -743,7 +761,7 @@ table {
   margin: 6px 0;
 }
 
-.gloss-link { color: inherit; }
+:where(.gloss-link) { color: inherit; }
 
 .recursive-lookup-highlight {
   position: absolute;
@@ -1010,6 +1028,15 @@ html[data-chima-eink-mode="true"] .tag-label,
 html[data-chima-eink-mode="true"] .tag-body {
   border-radius: 0 !important;
   border: 1px solid #000 !important;
+}
+
+html[data-chima-eink-mode="true"] .tag[data-category="frequency"] .tag-label-paired {
+  border-right: none !important;
+}
+
+html[data-chima-eink-mode="true"] .gloss-content *,
+html[data-chima-eink-mode="true"] .structured-content * {
+  background-image: none !important;
 }
 
 html[data-chima-eink-mode="true"] .tag-label {

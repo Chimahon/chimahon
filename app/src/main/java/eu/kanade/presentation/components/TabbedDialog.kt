@@ -25,6 +25,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.fastForEachIndexed
 import kotlinx.collections.immutable.ImmutableList
@@ -45,20 +47,25 @@ fun TabbedDialog(
     modifier: Modifier = Modifier,
     tabOverflowMenuContent: (@Composable ColumnScope.(() -> Unit) -> Unit)? = null,
     pagerState: PagerState = rememberPagerState { tabTitles.size },
+    enableSwipeDismiss: Boolean = true,
+    chromeAlpha: Float = 1f,
     content: @Composable (Int) -> Unit,
 ) {
+    val surfaceColor = MaterialTheme.colorScheme.surfaceContainerHigh
     AdaptiveSheet(
         modifier = modifier,
+        enableSwipeDismiss = enableSwipeDismiss,
+        containerColor = surfaceColor.copy(alpha = surfaceColor.alpha * chromeAlpha),
         onDismissRequest = onDismissRequest,
     ) {
         val scope = rememberCoroutineScope()
 
         Column {
-            Row {
+            Row(modifier = Modifier.graphicsLayer { alpha = chromeAlpha }) {
                 PrimaryTabRow(
                     modifier = Modifier.weight(1f),
                     selectedTabIndex = pagerState.currentPage,
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    containerColor = Color.Transparent,
                     divider = {},
                 ) {
                     tabTitles.fastForEachIndexed { index, tab ->
@@ -73,7 +80,7 @@ fun TabbedDialog(
 
                 tabOverflowMenuContent?.let { MoreMenu(it) }
             }
-            HorizontalDivider()
+            HorizontalDivider(modifier = Modifier.graphicsLayer { alpha = chromeAlpha })
 
             HorizontalPager(
                 modifier = Modifier.animateContentSize(),

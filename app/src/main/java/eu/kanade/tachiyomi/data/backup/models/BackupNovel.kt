@@ -20,6 +20,21 @@ data class BackupNovel(
     @ProtoNumber(11) val lang: String? = null,
     @ProtoNumber(12) val chapters: List<BackupChapter> = emptyList(),
     @ProtoNumber(13) val history: List<BackupNovelHistory> = emptyList(),
+    @ProtoNumber(14) val highlights: List<BackupHighlight> = emptyList(),
+)
+
+@Serializable
+data class BackupHighlight(
+    @ProtoNumber(1) val chapterUrl: String,
+    @ProtoNumber(2) val spine: Int = 0,
+    @ProtoNumber(3) val begin: Int = 0,
+    @ProtoNumber(4) val end: Int = 0,
+    @ProtoNumber(5) val text: String,
+    @ProtoNumber(6) val color: Int = 0,
+    @ProtoNumber(7) val createdAt: Long = 0L,
+    @ProtoNumber(8) val updatedAt: Long = 0L,
+    @ProtoNumber(9) val version: Long = 0L,
+    @ProtoNumber(10) val deleted: Boolean = false,
 )
 
 @Serializable
@@ -64,6 +79,7 @@ data class BackupSourceNovel(
     @ProtoNumber(9) var thumbnailUrl: String? = null,
     @ProtoNumber(13) var dateAdded: Long = 0,
     @ProtoNumber(16) var chapters: List<BackupChapter> = emptyList(),
+    @ProtoNumber(17) var highlights: List<BackupHighlight> = emptyList(),
     @ProtoNumber(100) var favorite: Boolean = true,
     @ProtoNumber(101) var totalChapters: Int = 0,
     @ProtoNumber(102) var lastUpdate: Long = 0,
@@ -102,6 +118,36 @@ data class BackupSourceNovel(
         )
     }
 }
+
+fun tachiyomi.domain.novel.model.NovelHighlight.toBackupHighlight(): BackupHighlight =
+    BackupHighlight(
+        chapterUrl = chapterUrl,
+        spine = spine,
+        begin = begin,
+        end = end,
+        text = text,
+        color = color,
+        createdAt = createdAt,
+        updatedAt = updatedAt,
+        version = version,
+        deleted = deleted,
+    )
+
+fun BackupHighlight.toNovelHighlight(novelId: Long): tachiyomi.domain.novel.model.NovelHighlight =
+    tachiyomi.domain.novel.model.NovelHighlight(
+        id = 0L,
+        novelId = novelId,
+        chapterUrl = chapterUrl,
+        spine = spine,
+        begin = begin,
+        end = end,
+        text = text,
+        color = color,
+        createdAt = createdAt,
+        updatedAt = updatedAt,
+        version = version,
+        deleted = deleted,
+    )
 
 fun NovelChapter.toBackupChapter(): BackupChapter {
     return BackupChapter(

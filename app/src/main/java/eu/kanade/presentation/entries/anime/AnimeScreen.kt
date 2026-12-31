@@ -211,6 +211,55 @@ fun AnimeScreen(
         navigator.push(AnimeSourcePreferencesScreen(state.source.id))
     }.takeIf { state.source is ConfigurableAnimeSource }
 
+    eu.kanade.presentation.util.LocalDesktopUiOverrides.current.animeScreen?.let { renderer ->
+        renderer(
+            eu.kanade.presentation.util.AnimeScreenParams(
+                state = state,
+                snackbarHostState = snackbarHostState,
+                nextUpdate = nextUpdate,
+                showNextEpisodeAirTime = showNextEpisodeAirTime,
+                alwaysUseExternalPlayer = alwaysUseExternalPlayer,
+                navigateUp = navigateUp,
+                onEpisodeClicked = onEpisodeClicked,
+                onDownloadEpisode = onDownloadEpisode,
+                onAddToLibraryClicked = onAddToLibraryClicked,
+                onWebViewClicked = onWebViewClicked,
+                onWebViewLongClicked = onWebViewLongClicked,
+                onTrackingClicked = onTrackingClicked,
+                onTagSearch = onTagSearch,
+                onCopyTagToClipboard = onCopyTagToClipboard,
+                onFilterButtonClicked = onFilterButtonClicked,
+                onRefresh = onRefresh,
+                onContinueWatching = onContinueWatching,
+                onSearch = onSearch,
+                onCoverClicked = onCoverClicked,
+                onCoverLoaded = onCoverLoaded,
+                onShareClicked = onShareClicked,
+                onDownloadActionClicked = onDownloadActionClicked,
+                onEditCategoryClicked = onEditCategoryClicked,
+                onEditInfoClicked = onEditInfoClicked,
+                onEditFetchIntervalClicked = onEditFetchIntervalClicked,
+                onMigrateClicked = onMigrateClicked,
+                onSettingsClicked = onSettingsClicked,
+                changeAnimeSkipIntro = changeAnimeSkipIntro,
+                onClickDictionaryProfile = onClickDictionaryProfile,
+                onMultiBookmarkClicked = onMultiBookmarkClicked,
+                onMultiFillermarkClicked = onMultiFillermarkClicked,
+                onMultiMarkAsSeenClicked = onMultiMarkAsSeenClicked,
+                onMarkPreviousAsSeenClicked = onMarkPreviousAsSeenClicked,
+                onMultiDeleteClicked = onMultiDeleteClicked,
+                onEpisodeSelected = onEpisodeSelected,
+                onAllEpisodeSelected = onAllEpisodeSelected,
+                onInvertSelection = onInvertSelection,
+                onSeasonClicked = onSeasonClicked,
+                onContinueWatchingClicked = onContinueWatchingClicked,
+                onRelatedAnimeScreenClick = onRelatedAnimeScreenClick,
+                onRecommendClicked = onRecommendClicked,
+            ),
+        )
+        return
+    }
+
     val sourcePreferences = remember { Injekt.get<SourcePreferences>() }
     val uiPreferences = remember { Injekt.get<UiPreferences>() }
     val relatedMangasEnabled by sourcePreferences.relatedMangas().collectAsState()

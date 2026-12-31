@@ -67,6 +67,8 @@ class NovelChapterRepositoryImpl(
                     dateUpload = chapter.dateUpload,
                     version = chapter.version,
                     progress = chapter.progress,
+                    spineIndex = chapter.spineIndex.toLong(),
+                    totalCharacters = chapter.totalCharacters,
                 )
             }
         }
@@ -122,6 +124,8 @@ class NovelChapterRepositoryImpl(
                     dateUpload = value.dateUpload,
                     version = value.version,
                     progress = value.progress,
+                    spineIndex = value.spineIndex?.toLong(),
+                    totalCharacters = value.totalCharacters,
                 )
             }
         }

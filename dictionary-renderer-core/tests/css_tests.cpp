@@ -1,5 +1,8 @@
 #include "styled_document.h"
+#include "drawing_plan.h"
+#include "../src/css_color.hpp"
 #include <cmath>
+#include <cstdio>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
@@ -21,7 +24,7 @@ struct Document {
     dc_prepared_view view{};
 
     Document(std::string_view css, std::vector<std::string_view> texts, std::vector<float> widths = {},
-             std::vector<const char*> names = {}, bool dark = false) {
+             std::vector<const char*> names = {}, bool dark = false, bool e_ink = false) {
         dc_error error{};
         auto check = [&](int status) { if (status) throw std::runtime_error(error.message); };
         const dc_css_source source{css.data(), css.size()};
@@ -36,6 +39,7 @@ struct Document {
         dc_compile_options options{};
         options.font_size_px = 16;
         options.dark_mode = dark;
+        options.e_ink_mode = e_ink;
         options.dictionary_names = names.data();
         options.dictionary_names_count = names.size();
         dc_prepared_document* result;
@@ -158,6 +162,26 @@ void structure() {
     d.check("nested", "list-style-type", "square");
     d.style("pre");
     d.style("post");
+
+    // Structured-content <a> links must match `a` selectors (e.g. Daijirin4 idiom separators).
+    Document links("a { color: #426cf5; text-decoration: underline; } a:not(:last-child)::after { content: ' | '; }", {
+        R"({"tag":"span","content":[{"tag":"a","href":"?query=one","content":"one"},{"tag":"a","href":"?query=two","content":"two"}]})"
+    });
+    links.check("one", "text-decoration", "underline");
+    links.style(" | ");
+
+    // Top-level array of structured-content wrappers (Daijirin4 句 idioms) lowers to ul.glossary-list > li.
+    Document idiom_list(".glossary-list > li { display: inline; } .glossary-list > li:not(:first-child)::before { content: ' | '; }", {
+        R"([{"type":"structured-content","content":{"tag":"a","href":"?query=a","content":"first_idiom"}},{"type":"structured-content","content":{"tag":"a","href":"?query=b","content":"second_idiom"}}])"
+    });
+    idiom_list.check("first_idiom", "display", "inline");
+    idiom_list.style(" | ");
+
+    // Empty inline spacer spans (Daijirin4 語構成 marginRight: 0.5) must emit an inline box.
+    Document spacer("", {
+        R"({"tag":"span","content":["left",{"tag":"span","style":{"marginRight":0.5}},"right"]})"
+    });
+    if (spacer.view.inline_box_count == 0) throw std::runtime_error("Empty inline spacer dropped");
 }
 
 void images() {
@@ -175,6 +199,162 @@ void images() {
     expect(d.property(style("container-style"), "border-top-width"), "2px", "image border");
     expect(d.property(style("link-style"), "vertical-align"), "middle", "image alignment");
 }
+
+void background_shorthand_cascade() {
+    constexpr auto scoped_css = R"CSS(
+        .gloss-sc-span[data-sc-kind="tag"] { background-color: #8a8a91; color: #fff; }
+        .gloss-sc-span[data-sc-kind="freq"] { background-color: color-mix(in srgb, #000 10%, #fff); color: #000; }
+        .gloss-sc-span[data-sc-kind="hover"] { background-color: rgba(0, 0, 0, 0.04); }
+        .gloss-sc-span[data-sc-kind="grad"] { background: radial-gradient(circle, red, blue); background-color: white; }
+        .gloss-sc-span[data-sc-kind="init"] { background-color: #8a8a91; background: initial !important; }
+        html[data-chima-eink-mode="true"] .gloss-sc-span[data-sc-kind="tag"] { background: #fff !important; color: #000 !important; }
+        html[data-chima-eink-mode="true"] .gloss-sc-span[data-sc-kind="freq"] { background: #fff !important; color: #000 !important; }
+        html[data-chima-eink-mode="true"] .gloss-sc-span[data-sc-kind="hover"] { background: transparent !important; }
+        html[data-theme="dark"][data-chima-eink-mode="true"] .gloss-sc-span[data-sc-kind="freq"] { background: #000 !important; color: #fff !important; }
+    )CSS"sv;
+    const std::vector<std::string_view> nodes = {
+        R"({"tag":"span","data":{"kind":"tag"},"content":"tag"})",
+        R"({"tag":"span","data":{"kind":"freq"},"content":"freq"})",
+        R"({"tag":"span","data":{"kind":"hover"},"content":"hover"})",
+        R"({"tag":"span","data":{"kind":"grad"},"content":"grad"})",
+        R"({"tag":"span","data":{"kind":"init"},"content":"init"})",
+    };
+    Document normal(scoped_css, nodes, {}, {}, false, false);
+    normal.check("tag", "background-color", "#8a8a91");
+    normal.check("freq", "background-color", "color-mix(in srgb, #000 10%, #fff)");
+    normal.check("grad", "background-color", "white");
+    normal.check("grad", "background-image", "radial-gradient(circle, red, blue)");
+    normal.check("init", "background-color", "transparent");
+
+    Document eink_light(scoped_css, nodes, {}, {}, false, true);
+    eink_light.check("tag", "background-color", "#fff");
+    eink_light.check("tag", "background-image", "none");
+    eink_light.check("freq", "background-color", "#fff");
+    eink_light.check("freq", "color", "#000");
+    eink_light.check("hover", "background-color", "transparent");
+
+    Document eink_dark(scoped_css, nodes, {}, {}, true, true);
+    eink_dark.check("freq", "background-color", "#000");
+    eink_dark.check("freq", "color", "#fff");
+}
+
+void inline_box_whitespace() {
+    const auto css = R"CSS(
+        span[data-sc-class="badge"] { border: 1px solid red; padding: 0 2px; }
+    )CSS"sv;
+    const std::vector<std::string_view> nodes = {
+        R"(["label ",{"tag":"span","data":{"class":"badge"},"content":"TAG"}])",
+    };
+    Document doc(css, nodes);
+    const auto& v = doc.view;
+    if (v.inline_box_count != 1)
+        throw std::runtime_error("expected 1 inline box, got " + std::to_string(v.inline_box_count));
+    const auto& box = v.inline_boxes[0];
+    std::string inside;
+    for (uint32_t i = 0; i < box.run_count; ++i) {
+        inside.append(doc.text(v.runs[box.first_run + i]));
+    }
+    expect(inside, "TAG", "badge inline box");
+    std::string full;
+    for (size_t i = 0; i < v.run_count; ++i) full.append(doc.text(v.runs[i]));
+    expect(full, "label TAG", "full paragraph text");
+}
+
+void inline_flex_frequency_pills() {
+    const auto css = R"CSS(
+        span[data-sc-class="pill"] { display: inline-flex; margin-right: 3px; }
+        span[data-sc-class="pill-label"] { border: 1px solid #888; padding: 1px 6px; }
+        span[data-sc-class="pill-body"] { border: 1px solid #888; padding: 1px 6px; }
+    )CSS"sv;
+    const std::vector<std::string_view> nodes = {
+        R"({"tag":"div","content":[{"tag":"span","data":{"class":"pill"},"content":[{"tag":"span","data":{"class":"pill-label"},"content":"JPDBv2"},{"tag":"span","data":{"class":"pill-body"},"content":"29481"}]},{"tag":"span","data":{"class":"pill"},"content":[{"tag":"span","data":{"class":"pill-label"},"content":"Jiten"},{"tag":"span","data":{"class":"pill-body"},"content":"22526"}]}]})",
+    };
+    Document doc(css, nodes);
+    const auto& v = doc.view;
+    if (v.paragraph_count != 1)
+        throw std::runtime_error("expected inline-flex pills in 1 paragraph, got " + std::to_string(v.paragraph_count));
+    if (v.inline_box_count < 4)
+        throw std::runtime_error("expected inline boxes for pills and segments, got " + std::to_string(v.inline_box_count));
+}
+void named_and_hsl_colors() {
+    auto expect_color = [](std::string_view raw, uint32_t expected) {
+        const uint32_t actual = dictionary_core::css_color(raw, 0x01020304u);
+        if (actual != expected) {
+            char buf[128];
+            std::snprintf(buf, sizeof buf, "css_color('%.*s') expected 0x%08X, got 0x%08X",
+                          static_cast<int>(raw.size()), raw.data(), expected, actual);
+            throw std::runtime_error(buf);
+        }
+    };
+    // Exact mixed-case W3C CSS named colors used by Meikyo Japanese-Chinese Dictionary (issue #266).
+    expect_color("OrangeRed", 0xffff4500u);
+    expect_color("DarkRed", 0xff8b0000u);
+    expect_color("DodgerBlue", 0xff1e90ffu);
+    expect_color("darkgreen", 0xff006400u);
+    expect_color("LimeGreen", 0xff32cd32u);
+    expect_color("Indigo", 0xff4b0082u);
+    expect_color("Yellow", 0xffffff00u);
+    expect_color("DarkTurquoise", 0xff00ced1u);
+    expect_color("RebeccaPurple", 0xff663399u);
+    expect_color("TRANSPARENT", 0x00000000u);
+    expect_color("RGB(30, 144, 255)", 0xff1e90ffu);
+    expect_color("hsl(120, 100%, 50%)", 0xff00ff00u);
+    expect_color("hsla(240, 100%, 50%, 0.5)", 0x800000ffu);
+    expect_color("hsl(0.5turn 100% 50%)", 0xff00ffffu);
+
+    // End-to-end Meikyo Japanese-Chinese Dictionary (issue #266): mixed-case named CSS colors
+    // across text, background, and border resolved through lexbor + dc_drawing_begin.
+    constexpr std::string_view meikyo_css = R"CSS(
+        span[data-sc-class="type"] { color: OrangeRed; font-weight: bold; }
+        span[data-sc-class="num"] { color: DarkRed; font-weight: bold; }
+        span[data-sc-class="dfcn"] { color: DodgerBlue; }
+        span[data-sc-class="exjp"] { color: darkgreen; }
+        span[data-sc-class="excn"] { color: LimeGreen; }
+        span[data-sc-class="biaoji"] { color: Yellow; background-color: Indigo; border: 0.1em solid Indigo; }
+    )CSS";
+    constexpr std::string_view meikyo_json =
+        R"({"type":"structured-content","content":{"tag":"div","content":[)"
+        R"({"tag":"span","data":{"class":"type"},"content":"〈他五〉"},)"
+        R"({"tag":"span","data":{"class":"num"},"content":"①"},)"
+        R"({"tag":"span","data":{"class":"dfcn"},"content":"/ 旋转"},)"
+        R"({"tag":"span","data":{"class":"exjp"},"content":"▲ 例"},)"
+        R"({"tag":"span","data":{"class":"excn"},"content":"翻译"},)"
+        R"({"tag":"span","data":{"class":"biaoji"},"content":"表記"}]}})";
+    Document meikyo(meikyo_css, {meikyo_json}, {745.f}, {"明鏡日汉双解辞典"});
+    const float w = 745.f;
+    dc_drawing_plan* plan = nullptr;
+    dc_error err{};
+    if (dc_drawing_begin(meikyo.doc.get(), &w, 1, 0xFF1F1F1Fu, 0xFFE0D0D6u, &plan, &err))
+        throw std::runtime_error(err.message);
+    struct PlanGuard { dc_drawing_plan* p; ~PlanGuard() { dc_drawing_plan_destroy(p); } } guard{plan};
+    const auto dv = dc_drawing_plan_view(plan);
+    auto expect_run_color = [&](std::string_view needle, uint32_t expected_fg, uint32_t expected_bg = 0) {
+        for (size_t i = 0; i < meikyo.view.run_count; ++i) {
+            if (meikyo.text(meikyo.view.runs[i]) != needle) continue;
+            const auto& f = dv.fonts[meikyo.view.runs[i].style];
+            if (f.color != expected_fg) {
+                char buf[128];
+                std::snprintf(buf, sizeof buf, "run '%.*s' fg expected 0x%08X, got 0x%08X",
+                              static_cast<int>(needle.size()), needle.data(), expected_fg, f.color);
+                throw std::runtime_error(buf);
+            }
+            if (expected_bg && f.background != expected_bg) {
+                char buf[128];
+                std::snprintf(buf, sizeof buf, "run '%.*s' bg expected 0x%08X, got 0x%08X",
+                              static_cast<int>(needle.size()), needle.data(), expected_bg, f.background);
+                throw std::runtime_error(buf);
+            }
+            return;
+        }
+        throw std::runtime_error("Missing Meikyo run: " + std::string(needle));
+    };
+    expect_run_color("〈他五〉", 0xFFFF4500u);
+    expect_run_color("①", 0xFF8B0000u);
+    expect_run_color("/ 旋转", 0xFF1E90FFu);
+    expect_run_color("▲ 例", 0xFF006400u);
+    expect_run_color("翻译", 0xFF32CD32u);
+    expect_run_color("表記", 0xFFFFFF00u, 0xFF4B0082u);
+}
 }
 
 int main() try {
@@ -183,6 +363,10 @@ int main() try {
     inheritance();
     structure();
     images();
+    background_shorthand_cascade();
+    inline_box_whitespace();
+    inline_flex_frequency_pills();
+    named_and_hsl_colors();
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
     return 1;

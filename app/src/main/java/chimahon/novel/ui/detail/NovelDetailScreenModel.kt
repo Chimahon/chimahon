@@ -25,6 +25,9 @@ import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -157,6 +160,8 @@ class NovelDetailScreenModel(
     // Online-row favorite state before a file download auto-favorited it
     // (null = no download this session); used for symmetric delete.
     private var onlineFavoriteBeforeDownload: Boolean? = null
+    private val _snackbarEvents = Channel<String>(Channel.BUFFERED)
+    val snackbarEvents: Flow<String> = _snackbarEvents.receiveAsFlow()
 
     init {
         loadDetails()
@@ -176,11 +181,38 @@ class NovelDetailScreenModel(
         try {
             val folder = withContext(Dispatchers.IO) {
                 val dbNovel = novelRepository.getNovelByUrlAndSourceId(novel.url, source.id)
-                val linkedFolder = dbNovel?.id?.let { novelLibraryPreferences.downloadedBookFolder(it).get() }
+                val linkedFolder = dbNovel?.localFolder?.takeIf { it.isNotBlank() }
+                    ?: dbNovel?.id?.let { novelLibraryPreferences.downloadedBookFolder(it).get() }
                 val folder = linkedFolder?.takeIf { it.isNotBlank() }
                     ?: fileSource.downloadFolderId(novel.url)
                     ?: return@withContext null
-                folder.takeIf { BookStorage.hasReadableBookContent(app, it) }
+                val readable = folder.takeIf { BookStorage.hasReadableBookContent(app, it) }
+                    ?: return@withContext null
+                // Migrate any legacy two-row download (extension row + duplicate Local source row)
+                // into the single extension row by attaching localFolder + volume chapter here
+                // and unfavoriting the redundant Local source mirror.
+                if (dbNovel != null && dbNovel.source != Novel.LOCAL_SOURCE_ID) {
+                    if (dbNovel.localFolder.isNullOrBlank()) {
+                        novelRepository.update(NovelUpdate(id = dbNovel.id, localFolder = readable))
+                    }
+                    val existingChapters = novelChapterRepository.getChaptersByNovelId(dbNovel.id)
+                    if (existingChapters.none { chimahon.novel.source.NovelLocalSource.isVolumeChapterUrl(it.url) }) {
+                        val volumeChapters = chimahon.novel.source.NovelLocalSource(app).getChapterList(
+                            SNNovel(url = chimahon.novel.source.NovelLocalSource.novelUrl(readable)),
+                        )
+                        if (volumeChapters.isNotEmpty()) {
+                            syncNovelChapters.await(dbNovel.id, volumeChapters)
+                        }
+                    }
+                    val duplicateLocal = novelRepository.getNovelByUrlAndSourceId(
+                        chimahon.novel.source.NovelLocalSource.novelUrl(readable),
+                        Novel.LOCAL_SOURCE_ID,
+                    )
+                    if (duplicateLocal != null && duplicateLocal.id != dbNovel.id && duplicateLocal.favorite) {
+                        updateNovel.awaitUpdateFavorite(duplicateLocal.id, false)
+                    }
+                }
+                readable
             } ?: return
             mutableState.update {
                 if (it.fileDownload != FileDownloadState.Idle) it else it.copy(
@@ -227,6 +259,19 @@ class NovelDetailScreenModel(
                 cachedDbNovel = dbNovel
                 renderDbNovel(dbNovel, dbChapters)
                 subscribeToDbChapters(dbNovel.id)
+                // Self-heal pre-volume local books that still have leftover
+                // legacy spine rows (e.g. read chapters retained by sync).
+                if ((source.id == Novel.LOCAL_SOURCE_ID || dbNovel.isLocal) &&
+                    dbChapters.any { !chimahon.novel.source.NovelLocalSource.isVolumeChapterUrl(it.url) }
+                ) {
+                    val folder = dbNovel.localFolder?.takeIf { it.isNotBlank() }
+                        ?: chimahon.novel.source.NovelLocalSource.stableIdOf(dbNovel.url)
+                    if (folder.isNotBlank()) {
+                        withContext(Dispatchers.IO) {
+                            runCatching { chimahon.novel.interactor.RegisterLocalNovelHome().register(folder, ensureFavorite = false) }
+                        }
+                    }
+                }
                 return@launch
             }
 
@@ -522,14 +567,17 @@ class NovelDetailScreenModel(
             mutableState.value = mutableState.value.copy(
                 fileDownload = FileDownloadState.Downloading,
             )
+            _snackbarEvents.trySend("Downloading book…")
             var temporary: java.io.File? = null
             try {
                 val novel = mutableState.value.novel
                 val fileUrl = fileSource.getDownloadUrl(novel.url)
                 if (fileUrl.isNullOrBlank()) {
+                    val msg = "No downloadable file for this book"
                     mutableState.value = mutableState.value.copy(
-                        fileDownload = FileDownloadState.Error("No downloadable file for this book"),
+                        fileDownload = FileDownloadState.Error(msg),
                     )
+                    _snackbarEvents.trySend(msg)
                     return@launch
                 }
                 val client = fileSource.downloadClient() ?: Injekt.get<NetworkHelper>().client
@@ -575,38 +623,82 @@ class NovelDetailScreenModel(
                             )
                         }
                     }
-                    // Downloading is acquiring: the online novel joins the
-                    // library too, so leaving and coming back still shows it
-                    // favorited. Remember pre-state for symmetric delete.
+                    // Single-row ownership: keep the extension's own novel row in
+                    // the library (so it shows "In library" inside the extension
+                    // and appears once in the Novel Library) and attach the
+                    // downloaded EPUB folder + volume chapter directly to it,
+                    // instead of spawning a second Local source row.
                     onlineFavoriteBeforeDownload = mutableState.value.isFavorite
                     if (!mutableState.value.isFavorite) {
                         runCatching { addToLibrary() }
                     }
-                    cachedDbNovel?.id?.let { sourceNovelId ->
+                    val sourceNovelId = cachedDbNovel?.id
+                        ?: novelRepository.getNovelByUrlAndSourceId(novel.url, source.id)?.id
+                    if (sourceNovelId != null) {
+                        val currentRow = runCatching { novelRepository.getNovelById(sourceNovelId) }.getOrNull()
+                        val opdsCover = if (source is chimahon.novel.opds.OpdsSource && currentRow?.thumbnailUrl.isNullOrBlank()) {
+                            source.saveDownloadedCover(novel.url)
+                        } else {
+                            null
+                        }
+                        val volumeChapters = chimahon.novel.source.NovelLocalSource(app).getChapterList(
+                            SNNovel(url = chimahon.novel.source.NovelLocalSource.novelUrl(metadata.id)),
+                        )
+                        val syncedChapters = if (volumeChapters.isNotEmpty()) {
+                            syncNovelChapters.await(sourceNovelId, volumeChapters).chapters
+                        } else {
+                            novelChapterRepository.getChaptersByNovelId(sourceNovelId)
+                        }
+                        novelRepository.update(
+                            NovelUpdate(
+                                id = sourceNovelId,
+                                localFolder = metadata.id,
+                                thumbnailUrl = opdsCover,
+                                coverLastModified = if (opdsCover != null) System.currentTimeMillis() else null,
+                                totalChapters = syncedChapters.size,
+                                lang = metadata.lang?.takeIf { it.isNotBlank() && currentRow?.lang.isNullOrBlank() },
+                            ),
+                        )
                         novelLibraryPreferences.downloadedBookFolder(sourceNovelId).set(metadata.id)
-                        if (localNovelId != null) {
-                            val categories = novelCategoryRepository.getByNovelId(sourceNovelId).map { it.id }
-                            setNovelCategoriesInteractor.await(sourceNovelId, categories)
+                        // Clean up any legacy duplicate Local source row for this folder.
+                        val duplicateLocal = novelRepository.getNovelByUrlAndSourceId(
+                            chimahon.novel.source.NovelLocalSource.novelUrl(metadata.id),
+                            Novel.LOCAL_SOURCE_ID,
+                        )
+                        if (duplicateLocal != null && duplicateLocal.id != sourceNovelId && duplicateLocal.favorite) {
+                            updateNovel.awaitUpdateFavorite(duplicateLocal.id, false)
+                        }
+                        val updatedNovel = runCatching { novelRepository.getNovelById(sourceNovelId) }.getOrNull()
+                        if (updatedNovel != null) {
+                            cachedDbNovel = updatedNovel
+                            renderDbNovel(updatedNovel, syncedChapters)
+                            subscribeToDbChapters(updatedNovel.id)
                         }
                     }
+                    val savedTitle = metadata.title ?: novel.title
                     mutableState.value = mutableState.value.copy(
                         fileDownload = FileDownloadState.Done(
-                            title = metadata.title ?: novel.title,
+                            title = savedTitle,
                             bookId = metadata.id,
                             folder = metadata.folder,
                         ),
                     )
+                    _snackbarEvents.trySend("Saved “$savedTitle” to Library")
                 } else {
+                    val msg = result.error ?: "Import failed"
                     mutableState.value = mutableState.value.copy(
-                        fileDownload = FileDownloadState.Error(result.error ?: "Import failed"),
+                        fileDownload = FileDownloadState.Error(msg),
                     )
+                    _snackbarEvents.trySend(msg)
                 }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 if (source !is chimahon.novel.opds.OpdsSource) logcat(LogPriority.WARN, e) { "Book file download failed" }
+                val msg = if (source is chimahon.novel.opds.OpdsSource) "OPDS download failed. Check your connection and catalog permissions." else e.message ?: "Download failed"
                 mutableState.value = mutableState.value.copy(
-                    fileDownload = FileDownloadState.Error(if (source is chimahon.novel.opds.OpdsSource) "OPDS download failed. Check your connection and catalog permissions." else e.message ?: "Download failed"),
+                    fileDownload = FileDownloadState.Error(msg),
                 )
+                _snackbarEvents.trySend(msg)
             } finally {
                 temporary?.delete()
             }
@@ -633,6 +725,14 @@ class NovelDetailScreenModel(
         onlineFavoriteBeforeDownload = null
         screenModelScope.launch(Dispatchers.IO) {
             runCatching { chimahon.novel.data.BookStorage.deleteBook(app, bookId) }
+            cachedDbNovel?.id?.let { sourceNovelId ->
+                runCatching {
+                    novelRepository.update(NovelUpdate(id = sourceNovelId, localFolder = ""))
+                    novelChapterRepository.getChaptersByNovelId(sourceNovelId)
+                        .filter { chimahon.novel.source.NovelLocalSource.isVolumeChapterUrl(it.url) }
+                        .forEach { novelChapterRepository.deleteChapterById(it.id) }
+                }
+            }
             runCatching {
                 val localNovel = novelRepository.getNovelByUrlAndSourceId(
                     "local://$bookId",
@@ -706,6 +806,27 @@ class NovelDetailScreenModel(
                 chapterError = null,
             )
             val currentNovel = mutableState.value.novel
+            if (source.id == Novel.LOCAL_SOURCE_ID || cachedDbNovel?.isLocal == true) {
+                val folder = cachedDbNovel?.localFolder?.takeIf { it.isNotBlank() }
+                    ?: chimahon.novel.source.NovelLocalSource.stableIdOf(currentNovel.url)
+                if (folder.isNotBlank()) {
+                    val refreshedId = withContext(Dispatchers.IO) {
+                        chimahon.novel.interactor.RegisterLocalNovelHome().register(folder, ensureFavorite = false)
+                    } ?: cachedDbNovel?.id
+                    if (refreshedId != null) {
+                        val refreshedNovel = runCatching { novelRepository.getNovelById(refreshedId) }.getOrNull()
+                        val refreshedChapters = runCatching {
+                            novelChapterRepository.getChaptersByNovelId(refreshedId)
+                        }.getOrDefault(emptyList())
+                        if (refreshedNovel != null) {
+                            cachedDbNovel = refreshedNovel
+                            renderDbNovel(refreshedNovel, refreshedChapters)
+                            subscribeToDbChapters(refreshedNovel.id)
+                            return@launch
+                        }
+                    }
+                }
+            }
             val detailsResult = runCatching { source.getNovelDetails(currentNovel) }
             detailsResult.exceptionOrNull()?.let {
                 if (it is CancellationException) throw it
@@ -831,12 +952,60 @@ class NovelDetailScreenModel(
         val dbNovel = cachedDbNovel ?: return
         val selected = mutableState.value.selectedChapters
         screenModelScope.launch {
-            mutableState.value.chapters
+            val targets = mutableState.value.chapters
                 .filter { it.id in selected }
                 .mapNotNull { it.novelChapter }
-                .forEach { dbCh ->
-                    downloadManager.deleteChapter(dbNovel, dbCh, source)
+            if (source.id == Novel.LOCAL_SOURCE_ID || dbNovel.isLocal) {
+                withContext(Dispatchers.IO) {
+                    targets.forEach { dbCh ->
+                        if (chimahon.novel.source.NovelLocalSource.isVolumeChapterUrl(dbCh.url)) {
+                            val (stableId, volumeFileName) = chimahon.novel.source.NovelLocalSource.splitChapterUrl(dbCh.url)
+                            LocalNovelFiles.deleteVolumeFile(app, stableId, volumeFileName)
+                        }
+                        novelChapterRepository.deleteChapterById(dbCh.id)
+                    }
+                    // Re-register so remaining volumes re-index and fallback cover
+                    // re-derives from the new first volume (bumping coverLastModified).
+                    val folder = dbNovel.localFolder
+                    if (!folder.isNullOrBlank()) {
+                        RegisterLocalNovelHome().register(folder)
+                        val refreshed = runCatching { novelRepository.getNovelById(dbNovel.id) }.getOrNull()
+                        if (refreshed != null) {
+                            cachedDbNovel = refreshed
+                            val refreshedChapters = novelChapterRepository.getChaptersByNovelId(refreshed.id)
+                                .sortedBy { it.chapterNumber }
+                            val items = refreshedChapters.mapIndexed { idx, ch ->
+                                NovelChapterItem(
+                                    index = idx,
+                                    snChapter = SNChapter(
+                                        url = ch.url,
+                                        name = ch.name,
+                                        date_upload = ch.dateUpload,
+                                        chapter_number = ch.chapterNumber,
+                                        scanlator = ch.scanlator,
+                                    ),
+                                    novelChapter = ch,
+                                )
+                            }
+                            mutableState.update { s ->
+                                s.copy(
+                                    novel = refreshed.toSNNovel(),
+                                    dbNovel = refreshed,
+                                    chapters = items,
+                                    selectedChapters = emptySet(),
+                                    selectionMode = false,
+                                )
+                            }
+                            return@withContext
+                        }
+                    }
                 }
+                clearSelection()
+                return@launch
+            }
+            targets.forEach { dbCh ->
+                downloadManager.deleteChapter(dbNovel, dbCh, source)
+            }
             clearSelection()
         }
     }

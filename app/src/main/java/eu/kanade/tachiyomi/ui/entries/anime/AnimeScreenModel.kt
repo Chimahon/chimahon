@@ -86,6 +86,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -812,15 +813,13 @@ class AnimeScreenModel(
 
     private fun observeDownloads() {
         screenModelScope.launchIO {
-            animeDownloadManager.queueState
-                .filter { queue -> queue.any { it.anime.id == successState?.anime?.id } }
+            merge(animeDownloadManager.statusFlow(), animeDownloadManager.progressFlow())
+                .filter { it.anime.id == successState?.anime?.id }
                 .catch { error -> logcat(LogPriority.ERROR, error) }
                 .flowWithLifecycle(lifecycle)
-                .collectLatest { queue ->
+                .collect {
                     withUIContext {
-                        queue.forEach { download ->
-                            updateDownloadState(download)
-                        }
+                        updateDownloadState(it)
                     }
                 }
         }

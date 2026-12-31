@@ -65,6 +65,7 @@ fun PlayerPanels(
     episodeId: Long?,
     onSelectSubtitleListTrack: (SubtitleListTrack) -> Unit,
     onSelectSubtitleCue: (Int) -> Unit,
+    onSyncSubtitleCue: (Int) -> Unit,
     onLookupSubtitleCueWord: (SubtitleLookupRequest) -> Unit,
     onSubtitleRegexFiltersChanged: () -> Unit,
     onDismissRequest: () -> Unit,
@@ -96,6 +97,7 @@ fun PlayerPanels(
                     timing = subtitleListTiming,
                     onSelectTrack = onSelectSubtitleListTrack,
                     onSelectCue = onSelectSubtitleCue,
+                    onSyncCue = onSyncSubtitleCue,
                     onLookupWord = onLookupSubtitleCueWord,
                     onDismissRequest = onDismissRequest,
                 )

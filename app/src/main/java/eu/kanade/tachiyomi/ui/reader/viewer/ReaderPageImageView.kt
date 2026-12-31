@@ -796,6 +796,10 @@ open class ReaderPageImageView @JvmOverloads constructor(
         )
     }
 
+    internal val isEInkSelectionMode: Boolean
+        get() = config?.eInkMode == true ||
+            uy.kohesive.injekt.Injekt.get<eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences>().eInkMode().get()
+
     /**
      * Clear all OCR state. Called by [PagerPageHolder] when page is detached.
      */
@@ -982,7 +986,8 @@ open class ReaderPageImageView @JvmOverloads constructor(
 
         ocrPopupLookupString = lookupString
 
-        val anchorBounds = getOcrBlockScreenBounds(block, viewX, viewY, ssiv)
+        val anchorBounds = getTermRect(block, charOffset, 1)
+            ?: getOcrBlockScreenBounds(block, viewX, viewY, ssiv)
 
         onShowOcrPopup?.invoke(
             lookupString, sentenceText, sentenceOffset,

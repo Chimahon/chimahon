@@ -13,6 +13,13 @@ target_sources(dictionary_core PRIVATE dictionary_core_jni.cpp android_dictionar
 target_link_libraries(dictionary_core PRIVATE android jnigraphics dl log)
 
 add_subdirectory(hoshidicts)
+# Keep hoshidicts & zstd optimized even in Debug builds without modifying the upstream library.
+if(TARGET hoshidicts)
+    target_compile_options(hoshidicts PRIVATE -O2)
+endif()
+if(TARGET libzstd_static)
+    target_compile_options(libzstd_static PRIVATE -O2)
+endif()
 
 # One shared library owns both the lookup engine and the renderer, so a native
 # card plan can consume hoshidicts structs without crossing a library boundary
@@ -20,6 +27,33 @@ add_subdirectory(hoshidicts)
 target_sources(dictionary_core PRIVATE hoshidicts_jni.cpp)
 target_include_directories(dictionary_core PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(dictionary_core PRIVATE hoshidicts)
+
+# ─── Native EPUB reader engine ─────────────────────────────────────────────
+# Same pattern as hoshidicts above: sources join dictionary_core so the
+# HarfBuzz/FreeType targets built by dictionary-renderer-core serve both
+# the dictionary renderer and the EPUB engine (no duplicate font stack).
+# stb_image is header-only public domain; zlib is the shared zlibstatic
+# target from portable_renderer.cmake (the vendored subset under
+# native_epub/third_party/zlib is only a fallback reference, not built).
+target_sources(dictionary_core PRIVATE
+    native_epub_jni.cpp
+    native_epub/src/epub.cpp
+    native_epub/src/xhtml.cpp
+    native_epub/src/style.cpp
+    native_epub/src/layout.cpp
+    native_epub/src/fragment.cpp
+    native_epub/src/font_engine.cpp
+    native_epub/src/render.cpp
+    native_epub/src/image.cpp
+)
+target_include_directories(dictionary_core PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/native_epub/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/native_epub/third_party/stb
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../../dictionary-renderer-core/src
+)
+if(TARGET zlibstatic)
+    target_link_libraries(dictionary_core PRIVATE zlibstatic)
+endif()
 
 # ─── SQLite amalgamation as a private static lib ─────────────────────────
 add_library(sqlite_amalgamation STATIC

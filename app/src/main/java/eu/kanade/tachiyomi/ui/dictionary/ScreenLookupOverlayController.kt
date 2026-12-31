@@ -122,7 +122,7 @@ internal class ScreenLookupOverlayController(
 ) {
     private var overlayView: ComposeView? = null
     private var lifecycleOwner: OverlayLifecycleOwner? = null
-    private var cachedProfile: chimahon.anki.AnkiProfile? = null
+    private val activeProfileState = mutableStateOf<chimahon.anki.AnkiProfile?>(null)
     private var overlayBackHandler: (() -> Boolean)? = null
     private var overlayBackCallback: Any? = null
     private val content = mutableStateOf<OverlayContent?>(null)
@@ -161,15 +161,16 @@ internal class ScreenLookupOverlayController(
     ): Boolean = showContent(OverlayContent.HistoryEntry(HistoryPage(image, blocks, label, onSwipe)))
 
     private fun showContent(next: OverlayContent): Boolean {
+        val profile = activeProfile()
+        activeProfileState.value = profile
+        warmUp(profile)
+
         val existing = overlayView
         if (existing != null) {
             overlayBackHandler = null
             content.value = next
             return false
         }
-
-        val profile = activeProfile()
-        warmUp(profile)
 
         val owner = OverlayLifecycleOwner().also {
             it.performCreate()
@@ -197,7 +198,7 @@ internal class ScreenLookupOverlayController(
             setComposeContent {
                 OverlayContentHost(
                     contentState = content,
-                    activeProfile = profile,
+                    activeProfile = activeProfileState.value ?: profile,
                     onClose = { dismiss() },
                     onBack = { overlayBackHandler = it },
                     gridState = historyGridState,
@@ -232,9 +233,7 @@ internal class ScreenLookupOverlayController(
     }
 
     private fun activeProfile(): chimahon.anki.AnkiProfile {
-        return cachedProfile
-            ?: Injekt.get<DictionaryPreferences>().profileStore.getActiveProfile()
-                .also { cachedProfile = it }
+        return Injekt.get<DictionaryPreferences>().profileStore.getActiveProfile()
     }
 
     private fun warmUp(profile: chimahon.anki.AnkiProfile) {
@@ -268,7 +267,7 @@ internal class ScreenLookupOverlayController(
         dismiss(notify = false)
         lookupWarmupJob?.cancel()
         lookupWarmupJob = null
-        cachedProfile = null
+        activeProfileState.value = null
     }
 
     private fun handleBack() {

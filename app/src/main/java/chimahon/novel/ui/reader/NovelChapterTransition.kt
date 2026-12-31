@@ -43,6 +43,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import tachiyomi.i18n.MR
+import tachiyomi.i18n.kmk.KMR
 import tachiyomi.presentation.core.i18n.stringResource
 import kotlin.math.abs
 
@@ -139,14 +140,20 @@ fun NovelChapterTransitionOverlay(
             ) {
                 ProvideTextStyle(MaterialTheme.typography.bodyMedium) {
                     if (transition.fromIndex == transition.toIndex) {
-                        // Initial open, not a turn: a single loading card.
-                        // The old Finished/Next pair showed the same chapter
-                        // twice here.
+                        // Initial open, not a turn: show the loading spinner
+                        // only while actively loading; if loading failed, keep
+                        // just the chapter title above the ErrorCard below.
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            CircularProgressIndicator()
-                            Spacer(Modifier.height(16.dp))
+                            if (transition.isLoading) {
+                                CircularProgressIndicator()
+                                Spacer(Modifier.height(16.dp))
+                            }
                             ChapterText(
-                                header = stringResource(MR.strings.loading),
+                                header = if (transition.isLoading) {
+                                    stringResource(MR.strings.loading)
+                                } else {
+                                    stringResource(MR.strings.transition_current)
+                                },
                                 name = fromTitle,
                                 downloaded = fromDownloaded,
                             )
@@ -155,35 +162,35 @@ fun NovelChapterTransitionOverlay(
                         NovelTurnDirection.PREV -> {
                             if (transition.toIndex != null) {
                                 ChapterText(
-                                    header = "Previous",
+                                    header = stringResource(MR.strings.transition_previous),
                                     name = toTitle,
                                     downloaded = toDownloaded,
                                 )
                                 Spacer(Modifier.height(24.dp))
                             } else {
-                                EndCard(text = "There's no previous chapter")
+                                EndCard(text = stringResource(MR.strings.transition_no_previous))
                             }
                             ChapterText(
-                                header = "Current",
+                                header = stringResource(MR.strings.transition_current),
                                 name = fromTitle,
                                 downloaded = fromDownloaded,
                             )
                         }
                         NovelTurnDirection.NEXT -> {
                             ChapterText(
-                                header = "Finished",
+                                header = stringResource(MR.strings.transition_finished),
                                 name = fromTitle,
                                 downloaded = fromDownloaded,
                             )
                             Spacer(Modifier.height(24.dp))
                             if (transition.toIndex != null) {
                                 ChapterText(
-                                    header = "Next",
+                                    header = stringResource(MR.strings.transition_next),
                                     name = toTitle,
                                     downloaded = toDownloaded,
                                 )
                             } else {
-                                EndCard(text = "There's no next chapter")
+                                EndCard(text = stringResource(MR.strings.transition_no_next))
                             }
                         }
                     }
@@ -255,12 +262,12 @@ private fun ChapterText(
             if (downloaded) {
                 Icon(
                     imageVector = Icons.Filled.CheckCircle,
-                    contentDescription = "Downloaded",
+                    contentDescription = stringResource(MR.strings.label_downloaded),
                     modifier = Modifier.padding(end = 8.dp),
                 )
             }
             Text(
-                text = name?.takeIf { it.isNotBlank() } ?: "Unknown chapter",
+                text = name?.takeIf { it.isNotBlank() } ?: stringResource(KMR.strings.novel_unknown_chapter),
                 fontSize = 20.sp,
                 maxLines = 5,
                 overflow = TextOverflow.Ellipsis,

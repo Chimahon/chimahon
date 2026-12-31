@@ -862,31 +862,37 @@ object ImageUtil {
         val maxHeight = max(height, height2)
 
         val result = createBitmap(width + width2 + centerMargin, max(height, height2))
-        val canvas = Canvas(result)
-        canvas.drawColor(background)
-        val upperPart = Rect(
-            if (isLTR) 0 else width2 + centerMargin,
-            (maxHeight - height) / 2,
-            (if (isLTR) 0 else width2 + centerMargin) + width,
-            height + (maxHeight - height) / 2,
-        )
+        try {
+            val canvas = Canvas(result)
+            canvas.drawColor(background)
+            val upperPart = Rect(
+                if (isLTR) 0 else width2 + centerMargin,
+                (maxHeight - height) / 2,
+                (if (isLTR) 0 else width2 + centerMargin) + width,
+                height + (maxHeight - height) / 2,
+            )
 
-        canvas.drawBitmap(imageBitmap, imageBitmap.rect, upperPart, null)
-        progressCallback?.invoke(98)
-        val bottomPart = Rect(
-            if (!isLTR) 0 else width + centerMargin,
-            (maxHeight - height2) / 2,
-            (if (!isLTR) 0 else width + centerMargin) + width2,
-            height2 + (maxHeight - height2) / 2,
-        )
+            canvas.drawBitmap(imageBitmap, imageBitmap.rect, upperPart, null)
+            progressCallback?.invoke(98)
+            val bottomPart = Rect(
+                if (!isLTR) 0 else width + centerMargin,
+                (maxHeight - height2) / 2,
+                (if (!isLTR) 0 else width + centerMargin) + width2,
+                height2 + (maxHeight - height2) / 2,
+            )
 
-        canvas.drawBitmap(imageBitmap2, imageBitmap2.rect, bottomPart, null)
-        progressCallback?.invoke(99)
+            canvas.drawBitmap(imageBitmap2, imageBitmap2.rect, bottomPart, null)
+            progressCallback?.invoke(99)
 
-        val output = Buffer()
-        result.compress(Bitmap.CompressFormat.JPEG, 100, output.outputStream())
-        progressCallback?.invoke(100)
-        return output
+            val output = Buffer()
+            check(result.compress(Bitmap.CompressFormat.JPEG, 100, output.outputStream())) {
+                "Could not encode the combined pages"
+            }
+            progressCallback?.invoke(100)
+            return output
+        } finally {
+            result.recycle()
+        }
     }
 
     private val Bitmap.rect: Rect

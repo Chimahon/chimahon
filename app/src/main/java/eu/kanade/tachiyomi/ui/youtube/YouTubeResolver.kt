@@ -272,37 +272,44 @@ class YouTubeResolver {
             }
         }
 
-        fun getVideoId(videoUrl: String): String
-        {
-            val videoId = extractVideoId(videoUrl)
-                ?: throw IllegalArgumentException("Could not find YouTube video id")
+        private val HTTP_URL_REGEX = Regex("""https?://\S+""", RegexOption.IGNORE_CASE)
 
-            return videoId
+        fun getVideoId(videoUrl: String): String {
+            val trimmed = videoUrl.trim()
+            if (trimmed.isYouTubeVideoId()) return trimmed
+            return extractVideoId(trimmed)
+                ?: throw IllegalArgumentException("Could not find YouTube video id")
         }
 
-        private fun extractVideoId(input: String): String? {
+        fun extractVideoUrl(input: String): String? {
             val trimmed = input.trim()
-            if (trimmed.isYouTubeVideoId()) return trimmed
+            val videoId = extractVideoId(trimmed) ?: HTTP_URL_REGEX
+                .findAll(trimmed)
+                .firstNotNullOfOrNull { match ->
+                    extractVideoId(match.value.trimEnd('.', ',', ';', ':', '!', '?', ')', ']', '>'))
+                }
+            return videoId?.let { "${YouTubeSource.baseUrl}${YouTubeSource.WATCH_PREFIX}$it" }
+        }
 
-            val uri = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return null
+        fun extractVideoId(url: String): String? {
+            val uri = runCatching { Uri.parse(url.trim()) }.getOrNull() ?: return null
             val host = uri.host.orEmpty().lowercase().removePrefix("www.")
             val pathSegments = uri.pathSegments.orEmpty()
 
-            if (host.contains("youtu.be")) {
-                pathSegments.firstOrNull()?.takeIf { it.isYouTubeVideoId() }?.let { return it }
-            }
-
-            if (host.contains("youtube.com") || host.contains("youtube-nocookie.com")) {
-                when (pathSegments.firstOrNull()) {
-                    "watch" -> uri.getQueryParameter("v")
-                    "embed", "shorts", "live", "v" -> pathSegments.getOrNull(1)
-                    else -> null
+            val videoId = when {
+                host == "youtu.be" -> pathSegments.firstOrNull()
+                host == "youtube.com" || host.endsWith(".youtube.com") ||
+                    host == "youtube-nocookie.com" || host.endsWith(".youtube-nocookie.com") -> {
+                    when (pathSegments.firstOrNull()?.lowercase()) {
+                        "watch" -> uri.getQueryParameter("v")
+                        "embed", "shorts", "live", "v", "e" -> pathSegments.getOrNull(1)
+                        else -> null
+                    }
                 }
-                    ?.takeIf { it.isYouTubeVideoId() }
-                    ?.let { return it }
+                else -> null
             }
 
-            return null
+            return videoId?.takeIf { it.isYouTubeVideoId() }
         }
 
         private fun String.isYouTubeVideoId(): Boolean {

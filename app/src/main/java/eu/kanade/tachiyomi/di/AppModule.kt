@@ -68,6 +68,7 @@ import tachiyomi.data.Database
 import tachiyomi.data.AndroidDatabaseHandler
 import tachiyomi.data.DatabaseHandler
 import tachiyomi.data.novel.NovelChapterRepositoryImpl
+import tachiyomi.data.novel.NovelHighlightRepositoryImpl
 import tachiyomi.data.novel.NovelHistoryRepositoryImpl
 import tachiyomi.data.novel.NovelRepositoryImpl
 import tachiyomi.data.DateColumnAdapter
@@ -298,6 +299,9 @@ class AppModule(val app: Application) : InjektModule {
         addSingletonFactory { chimahon.novel.reader.NovelChapterLoader() }
         addSingletonFactory<NovelRepository> { NovelRepositoryImpl(get()) }
         addSingletonFactory<NovelChapterRepository> { NovelChapterRepositoryImpl(get()) }
+        addSingletonFactory<tachiyomi.domain.novel.repository.NovelHighlightRepository> {
+            NovelHighlightRepositoryImpl(get())
+        }
         addSingletonFactory<NovelHistoryRepository> { NovelHistoryRepositoryImpl(get()) }
         addSingletonFactory<tachiyomi.domain.updates.novel.repository.NovelUpdatesRepository> {
             tachiyomi.data.updates.novel.NovelUpdatesRepositoryImpl(get())
@@ -366,6 +370,22 @@ class AppModule(val app: Application) : InjektModule {
         }
 
         addSingletonFactory { GoogleDriveService(app) }
+        addSingletonFactory<chimahon.sync.drive.DriveTransport> {
+            chimahon.sync.drive.DriveRestClient(app, get<NetworkHelper>().client, get())
+        }
+        addSingletonFactory<chimahon.sync.drive.DriveSyncStore> { chimahon.sync.drive.DriveSyncLocalStore(app, get(), get(), get(), get(), get(), get()) }
+        addSingletonFactory {
+            chimahon.sync.drive.DriveSyncEngine(
+                transport = get(),
+                localStore = get(),
+                syncPreferences = get(),
+                protoBuf = get(),
+                legacyBackupImporter = { legacyBytes, syncSettings ->
+                    eu.kanade.tachiyomi.data.sync.SyncManager(app).importLegacyDriveBackup(legacyBytes, syncSettings)
+                },
+            )
+        }
+        addSingletonFactory { chimahon.sync.drive.DriveSyncDebouncer(get(), get()) }
 
         addSingletonFactory { chimahon.novel.sync.ttu.TtuOAuthManager(app) }
         addSingletonFactory { chimahon.novel.sync.ttu.SyncSettingsRepository(app) }

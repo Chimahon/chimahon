@@ -318,6 +318,30 @@ struct dc_drawing_plan {
             }
             f.stroke=*std::max_element(b.widths.begin(),b.widths.end());
             f.border=b.colors[0];
+            // E-Ink high-contrast guard: when a dictionary paints a filled box whose luminance
+            // collides with the text color (e.g., dark/black bar with black text), clear the fill
+            // to paper and keep a 1px monochrome outline so entries remain legible on E-Ink.
+            const bool e_ink_monochrome = ((fg == 0xFF000000u || fg == 0xFFFFFFFFu) && border == fg);
+            if (e_ink_monochrome && ((f.background >> 24) & 0xFFu) >= 128u) {
+                auto luma = [](uint32_t argb) -> float {
+                    const float r = static_cast<float>((argb >> 16) & 0xFFu) / 255.f;
+                    const float g = static_cast<float>((argb >> 8) & 0xFFu) / 255.f;
+                    const float b = static_cast<float>(argb & 0xFFu) / 255.f;
+                    return 0.2126f * r + 0.7152f * g + 0.0722f * b;
+                };
+                if (std::abs(luma(f.color) - luma(f.background)) < 0.28f) {
+                    f.background = 0;
+                    f.color = fg;
+                    f.border = fg;
+                    if (f.stroke < 1.f) {
+                        f.stroke = 1.f;
+                        for (int side = 0; side < 4; ++side) {
+                            b.widths[side] = 1.f;
+                            b.colors[side] = fg;
+                        }
+                    }
+                }
+            }
             if (prop("clip-path").starts_with("circle("))
                 f.radius = f.size;
             f.padding_left = (f.flags & 512) ? length(prop("padding-left"), i, 0) : 0;
@@ -425,7 +449,12 @@ struct dc_drawing_plan {
         run_nowrap.resize(v.run_count);
         run_atomic_end.resize(v.run_count);
         for (size_t i=0;i<v.inline_box_count;++i) {
-            const auto& b=v.inline_boxes[i];const auto& f=fonts[b.style];
+            const auto& b=v.inline_boxes[i];auto& f=fonts[b.style];
+            if (!(f.flags & 512)) {
+                f.padding_left = length(property(v, b.style, "padding-left"), b.style, 0);
+                f.padding_right = length(property(v, b.style, "padding-right"), b.style, 0);
+                f.flags |= 512;
+            }
             if (b.run_count == 0) {
                 if (b.first_run < v.run_count) {
                     const uint32_t para = v.runs[b.first_run].paragraph;
@@ -1258,6 +1287,8 @@ int dc_drawing_finish(dc_drawing_plan *d, dc_error *error) {
                         if(f.background || f.stroke)
                             d->emit_box({1,s,0,0,0,box.style,bx,by,bw,bh,0,f.background,f.border,f.stroke,f.radius,0});
                     };
+                    const auto box_disp = d->property(d->v, box.style, "display");
+                    const bool is_inline_block = (box_disp == "inline-block" || box_disp == "inline-flex");
                     for(const auto& c:paragraph.commands) {
                         if(c.kind!=0 || c.flags&2)continue;
                         const auto run=d->request_runs[c.resource];
@@ -1268,7 +1299,9 @@ int dc_drawing_finish(dc_drawing_plan *d, dc_error *error) {
                         const float scale=f.size/d->fonts[c.style].size;
                         if(!std::isfinite(baseline)) {
                             baseline=line;left=c.x;right=c.x+c.width;
-                            top=c.baseline+m.ascent*scale;bottom=c.baseline+m.descent*scale;
+                            const float glyph_h = (m.descent - m.ascent) * scale;
+                            const float half_lead = (is_inline_block && f.line_height > glyph_h) ? (f.line_height - glyph_h) * 0.5f : 0.f;
+                            top=c.baseline+m.ascent*scale-half_lead;bottom=c.baseline+m.descent*scale+half_lead;
                         } else {left=std::min(left,c.x);right=std::max(right,c.x+c.width);}
                     }
                     emit();
@@ -1335,6 +1368,8 @@ void dc_drawing_plan_destroy(dc_drawing_plan *d) { delete d; }
 
 float dc_card_place(const float *parts, size_t count, float *rectangles) {
     float y = 0;
+    float pending_after = 0;
+    bool has_prev = false;
     for (size_t i = 0; i < count; ++i) {
         const auto *p = parts + i * 6;
         auto *r = rectangles + i * 4;
@@ -1343,11 +1378,14 @@ float dc_card_place(const float *parts, size_t count, float *rectangles) {
         r[2] = p[1];
         r[3] = 0;
         if (p[5] == 0) continue;
-        y += p[3];
+        y += has_prev ? std::max(pending_after, p[3]) : p[3];
         r[1] = y;
         r[3] = p[0];
-        y += p[0] + p[4];
+        y += p[0];
+        pending_after = p[4];
+        has_prev = true;
     }
+    if (has_prev) y += pending_after;
     return y;
 }
 

@@ -30,6 +30,7 @@ class SubtitlePreferencesTest {
         every { preferenceStore.getAll() } returns mapOf(PRIVATE_JIMAKU_API_KEY to "api-key")
         val backupCreator = PreferenceBackupCreator(
             sourceManager = mockk(),
+            animeSourceManager = mockk(),
             preferenceStore = preferenceStore,
         )
 

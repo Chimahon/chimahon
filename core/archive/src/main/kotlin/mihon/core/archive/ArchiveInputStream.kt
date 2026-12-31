@@ -42,21 +42,13 @@ class ArchiveInputStream(
     private val oneByteBuffer = ByteBuffer.allocateDirect(1)
 
     override fun read(): Int {
-        read(oneByteBuffer)
-        return if (oneByteBuffer.hasRemaining()) oneByteBuffer.get().toUByte().toInt() else -1
+        oneByteBuffer.clear()
+        Archive.readData(archive, oneByteBuffer)
+        return if (oneByteBuffer.position() == 0) -1 else oneByteBuffer.get(0).toInt() and 0xff
     }
 
-    override fun read(b: ByteArray, off: Int, len: Int): Int {
-        val buffer = ByteBuffer.wrap(b, off, len)
-        read(buffer)
-        return if (buffer.hasRemaining()) buffer.remaining() else -1
-    }
-
-    private fun read(buffer: ByteBuffer) {
-        buffer.clear()
-        Archive.readData(archive, buffer)
-        buffer.flip()
-    }
+    override fun read(b: ByteArray, off: Int, len: Int): Int =
+        readArchiveBytes(b, off, len) { Archive.readData(archive, it) }
 
     override fun close() {
         synchronized(lock) {
@@ -83,4 +75,14 @@ class ArchiveInputStream(
             )
         }
     }
+}
+
+// BitmapFactory may ask for a short header using a much larger scratch array.
+// libarchive writes at position up to limit and advances position by the byte count.
+internal inline fun readArchiveBytes(bytes: ByteArray, offset: Int, length: Int, read: (ByteBuffer) -> Unit): Int {
+    val buffer = ByteBuffer.wrap(bytes, offset, length)
+    if (length == 0) return 0
+    read(buffer)
+    val count = buffer.position() - offset
+    return if (count == 0) -1 else count
 }

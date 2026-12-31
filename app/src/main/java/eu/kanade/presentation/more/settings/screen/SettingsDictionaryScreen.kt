@@ -84,6 +84,7 @@ import chimahon.HoshiDicts
 import chimahon.anki.AnkiAppSelection
 import chimahon.anki.AnkiCardCreator
 import chimahon.anki.AnkiDroidBridge
+import chimahon.anki.AnkiFieldOverwriteMode
 import chimahon.anki.AnkiProfile
 import chimahon.anki.AnkiProfileStore
 import chimahon.anki.AnkiScreenshotMode
@@ -219,6 +220,45 @@ private fun dictionaryCategoryDescription(category: DictionaryCategory): String 
     DictionaryCategory.EXCLUDE -> "Excluded from {glossary}, {glossary-first}, and category markers; still available to {selected-glossary} and {single-glossary-...}"
 }
 
+private fun fieldOverwriteModeDescription(mode: AnkiFieldOverwriteMode): String = when (mode) {
+    AnkiFieldOverwriteMode.SKIP -> "Keep existing value untouched"
+    AnkiFieldOverwriteMode.PREPEND -> "Insert new value before existing"
+    AnkiFieldOverwriteMode.APPEND -> "Insert new value after existing"
+    AnkiFieldOverwriteMode.COALESCE -> "Write only if existing field is blank"
+    AnkiFieldOverwriteMode.COALESCE_NEW -> "Replace only if new value is non-empty"
+    AnkiFieldOverwriteMode.OVERWRITE -> "Always replace existing value (default)"
+}
+
+private fun fieldOverwriteSummary(
+    fieldNames: Collection<String>,
+    modes: Map<String, String>,
+): String {
+    if (fieldNames.isEmpty()) return "No mapped fields"
+    val counts = fieldNames
+        .map { AnkiFieldOverwriteMode.fromStorageValue(modes[it]) }
+        .filter { it != AnkiFieldOverwriteMode.DEFAULT }
+        .groupingBy { it }
+        .eachCount()
+    if (counts.isEmpty()) return "All overwrite (default)"
+    return AnkiFieldOverwriteMode.entries
+        .mapNotNull { mode -> counts[mode]?.let { count -> "$count ${mode.label.lowercase()}" } }
+        .joinToString(", ")
+}
+
+private fun updateFieldOverwriteMode(
+    profileStore: AnkiProfileStore,
+    fieldName: String,
+    mode: AnkiFieldOverwriteMode,
+) {
+    val currentProfile = profileStore.getActiveProfile()
+    val updatedModes = if (mode == AnkiFieldOverwriteMode.DEFAULT) {
+        currentProfile.ankiFieldOverwriteModes - fieldName
+    } else {
+        currentProfile.ankiFieldOverwriteModes + (fieldName to mode.storageValue)
+    }
+    profileStore.updateProfile(currentProfile.copy(ankiFieldOverwriteModes = updatedModes))
+}
+
 private fun customCollapseModeDescription(mode: String): String = when (mode) {
     AnkiProfile.DICTIONARY_DISPLAY_ALWAYS_EXPANDED -> "Always starts open in lookup results"
     AnkiProfile.DICTIONARY_DISPLAY_ALWAYS_COLLAPSED -> "Always starts collapsed in lookup results"
@@ -279,6 +319,23 @@ private fun CustomCollapseModeBadge(mode: String, label: String) {
     }
     DictionaryOptionBadge(
         label = label,
+        containerColor = containerColor,
+        contentColor = contentColor,
+    )
+}
+
+@Composable
+private fun AnkiFieldOverwriteBadge(mode: AnkiFieldOverwriteMode) {
+    val (containerColor, contentColor) = when (mode) {
+        AnkiFieldOverwriteMode.OVERWRITE ->
+            MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
+        AnkiFieldOverwriteMode.SKIP ->
+            MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
+        else ->
+            MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
+    }
+    DictionaryOptionBadge(
+        label = mode.label,
         containerColor = containerColor,
         contentColor = contentColor,
     )
@@ -415,6 +472,9 @@ private val markerSections = listOf(
             Marker.URL,
             Marker.MEDIA_NAME,
             Marker.CHAPTER,
+            Marker.PAGE,
+            Marker.PAGE_COUNT,
+            Marker.PROGRESS,
             Marker.MEDIA,
         ),
     ),
@@ -463,6 +523,9 @@ private val markerDisplayLabels: Map<String, String> = Marker.ALL_WITH_TODO.asso
         Marker.SCREENSHOT -> "${prefix}Screenshot"
         Marker.COVER -> "${prefix}Book Cover"
         Marker.MEDIA_NAME -> "${prefix}Media Name"
+        Marker.PAGE -> "${prefix}Page"
+        Marker.PAGE_COUNT -> "${prefix}Page Count"
+        Marker.PROGRESS -> "${prefix}Reading Progress"
         Marker.CHAPTER -> "${prefix}Chapter"
         Marker.MEDIA -> "${prefix}Media"
         Marker.SINGLE_GLOSSARY -> "${prefix}Single Glossary ▸"
@@ -1199,6 +1262,161 @@ object SettingsDictionaryScreen : SearchableSettings {
                                         currentProfile.copy(dictionaryCategories = emptyMap()),
                                     )
                                     categoryFilter = null
+                                },
+                            ),
+                        ),
+                    ),
+                )
+            }
+        }
+    }
+
+    /** Shared by [SettingsAnkiFieldOverwriteScreen] — per-field update behavior when updating existing cards. */
+    @Composable
+    fun fieldOverwritePreferences(): List<Preference> {
+        val dictionaryPreferences = remember { Injekt.get<DictionaryPreferences>() }
+        val rawProfiles by dictionaryPreferences.rawProfiles().collectAsState()
+        val rawActiveProfileId by dictionaryPreferences.rawActiveProfileId().collectAsState()
+        val profileStore = dictionaryPreferences.profileStore
+        val activeProfile = remember(rawProfiles, rawActiveProfileId) { profileStore.getActiveProfile() }
+        val fieldMap = remember(activeProfile.ankiFieldMap) {
+            AnkiCardCreator.parseFieldMap(activeProfile.ankiFieldMap)
+        }
+        val mappedFields = remember(fieldMap) {
+            fieldMap.keys.sorted()
+        }
+        var modeFilter by remember { mutableStateOf<AnkiFieldOverwriteMode?>(null) }
+        var editingField by remember { mutableStateOf<String?>(null) }
+
+        val pickerOptions = remember {
+            AnkiFieldOverwriteMode.entries.map { mode ->
+                DictionaryPickerOption(
+                    value = mode,
+                    label = mode.label,
+                    description = fieldOverwriteModeDescription(mode),
+                )
+            }
+        }
+
+        editingField?.let { fieldName ->
+            DictionaryOptionPickerDialog(
+                title = fieldName,
+                selectedValue = activeProfile.ankiFieldOverwriteMode(fieldName),
+                options = pickerOptions,
+                onSelect = { mode -> updateFieldOverwriteMode(profileStore, fieldName, mode) },
+                onDismiss = { editingField = null },
+            )
+        }
+
+        val countsByMode = remember(mappedFields, activeProfile.ankiFieldOverwriteModes) {
+            mappedFields.groupingBy { activeProfile.ankiFieldOverwriteMode(it) }.eachCount()
+        }
+        val filteredFields = remember(mappedFields, activeProfile.ankiFieldOverwriteModes, modeFilter) {
+            if (modeFilter == null) {
+                mappedFields
+            } else {
+                mappedFields.filter { activeProfile.ankiFieldOverwriteMode(it) == modeFilter }
+            }
+        }
+
+        val fieldItems = buildList<Preference.PreferenceItem<*, *>> {
+            if (mappedFields.isEmpty()) {
+                add(
+                    Preference.PreferenceItem.InfoPreference(
+                        title = "No mapped fields yet. Configure Field mapping first.",
+                    ),
+                )
+            } else {
+                add(
+                    Preference.PreferenceItem.CustomPreference(
+                        title = "Mode filter",
+                        content = {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                FilterChip(
+                                    selected = modeFilter == null,
+                                    onClick = { modeFilter = null },
+                                    label = { Text("All (${mappedFields.size})") },
+                                )
+                                AnkiFieldOverwriteMode.entries.forEach { mode ->
+                                    val count = countsByMode[mode] ?: 0
+                                    if (count > 0) {
+                                        FilterChip(
+                                            selected = modeFilter == mode,
+                                            onClick = {
+                                                modeFilter = if (modeFilter == mode) null else mode
+                                            },
+                                            label = { Text("${mode.label} ($count)") },
+                                        )
+                                    }
+                                }
+                            }
+                        },
+                    ),
+                )
+                filteredFields.forEach { fieldName ->
+                    val mode = activeProfile.ankiFieldOverwriteMode(fieldName)
+                    val template = fieldMap[fieldName].orEmpty()
+                    add(
+                        Preference.PreferenceItem.CustomPreference(
+                            title = fieldName,
+                            content = {
+                                TextPreferenceWidget(
+                                    title = fieldName,
+                                    subtitle = template.ifBlank { null },
+                                    widget = { AnkiFieldOverwriteBadge(mode) },
+                                    onPreferenceClick = { editingField = fieldName },
+                                )
+                            },
+                        ),
+                    )
+                }
+            }
+        }.toPersistentList()
+
+        val hasCustomModes = remember(mappedFields, activeProfile.ankiFieldOverwriteModes) {
+            mappedFields.any { activeProfile.ankiFieldOverwriteMode(it) != AnkiFieldOverwriteMode.DEFAULT }
+        }
+
+        @Suppress("UNCHECKED_CAST")
+        return buildList {
+            add(
+                Preference.PreferenceGroup(
+                    title = stringResource(KMR.strings.pref_anki_field_update_behavior),
+                    preferenceItems = persistentListOf(
+                        Preference.PreferenceItem.InfoPreference(
+                            title = "Choose how each mapped field is merged when updating an existing card. Append and Prepend concatenate directly with no extra separator (so HTML wrappers like Senren or Kiku stay intact).",
+                        ),
+                    ),
+                ),
+            )
+            add(
+                Preference.PreferenceGroup(
+                    title = "Mapped fields",
+                    preferenceItems = fieldItems as kotlinx.collections.immutable.ImmutableList<
+                        Preference.PreferenceItem<out Any, out Any>
+                        >,
+                ),
+            )
+            if (hasCustomModes) {
+                add(
+                    Preference.PreferenceGroup(
+                        title = "Actions",
+                        preferenceItems = persistentListOf(
+                            Preference.PreferenceItem.TextPreference(
+                                title = "Reset all fields to Overwrite",
+                                subtitle = "Restore default behavior for every field",
+                                onClick = {
+                                    val currentProfile = profileStore.getActiveProfile()
+                                    profileStore.updateProfile(
+                                        currentProfile.copy(ankiFieldOverwriteModes = emptyMap()),
+                                    )
+                                    modeFilter = null
                                 },
                             ),
                         ),
@@ -2384,7 +2602,12 @@ object SettingsDictionaryScreen : SearchableSettings {
         val removeCustomField: (String) -> Unit = { fieldName ->
             val updated = fieldMap.toMutableMap()
             updated.remove(fieldName)
-            updateProfile { copy(ankiFieldMap = org.json.JSONObject(updated).toString()) }
+            updateProfile {
+                copy(
+                    ankiFieldMap = org.json.JSONObject(updated).toString(),
+                    ankiFieldOverwriteModes = ankiFieldOverwriteModes - fieldName,
+                )
+            }
         }
 
         // Check AnkiDroid status whenever screen is visible and enabled
@@ -2612,7 +2835,13 @@ object SettingsDictionaryScreen : SearchableSettings {
                             title = stringResource(MR.strings.pref_anki_model),
                             onValueChanged = { newModel ->
                                 if (newModel != selectedModel) {
-                                    updateProfile { copy(ankiModel = newModel, ankiFieldMap = "{}") }
+                                    updateProfile {
+                                        copy(
+                                            ankiModel = newModel,
+                                            ankiFieldMap = "{}",
+                                            ankiFieldOverwriteModes = emptyMap(),
+                                        )
+                                    }
                                 }
                             },
                         ),
@@ -2811,6 +3040,15 @@ object SettingsDictionaryScreen : SearchableSettings {
                             onValueChanged = { updateProfile { copy(ankiDupAction = it) } },
                         ),
                     )
+                    if (dupAction == "overwrite") {
+                        add(
+                            Preference.PreferenceItem.TextPreference(
+                                title = stringResource(KMR.strings.pref_anki_field_update_behavior),
+                                subtitle = fieldOverwriteSummary(fieldMap.keys, activeProfile.ankiFieldOverwriteModes),
+                                onClick = { navigator.push(SettingsAnkiFieldOverwriteScreen) },
+                            ),
+                        )
+                    }
                 }
 
                 add(
@@ -3052,10 +3290,16 @@ object SettingsDictionaryScreen : SearchableSettings {
                                             onClick = { onToggleMarker("{${Marker.SINGLE_GLOSSARY}-all}") },
                                             compact = true,
                                         )
+                                        val pickerContext = LocalContext.current
                                         visibleDictionaryNames.forEach { dictName ->
+                                            val displayTitle = remember(dictName) {
+                                                getDictionaryTitle(pickerContext, dictName)
+                                            }
+                                            // Yomitan parity: single-glossary uses the real dictionary
+                                            // name, while custom display names are purely UI labels.
                                             val markerText = "{${Marker.SINGLE_GLOSSARY}-$dictName}"
                                             MarkerPickerRow(
-                                                label = dictName,
+                                                label = displayTitle,
                                                 markerText = markerText,
                                                 selected = fieldValue.contains(markerText),
                                                 onClick = { onToggleMarker(markerText) },
@@ -3141,7 +3385,9 @@ object SettingsDictionaryScreen : SearchableSettings {
         val localUri by prefs.wordAudioLocalUri().collectAsState()
         val rawSources by prefs.wordAudioSources().collectAsState()
 
-        val sources = remember(rawSources) {
+        val language = prefs.wordAudioLanguage()
+        val sources = remember(rawSources, language, prefs.wordAudioSources().isSet()) {
+            if (!prefs.wordAudioSources().isSet()) return@remember chimahon.audio.PronunciationSources.defaults(language)
             try {
                 json.decodeFromString<List<chimahon.audio.WordAudioSource>>(rawSources)
             } catch (e: Exception) {
@@ -3255,6 +3501,10 @@ object SettingsDictionaryScreen : SearchableSettings {
                         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                             Text("Online Sources", style = MaterialTheme.typography.titleMedium)
 
+                            Text("Playing a word sends it to the enabled providers in order.", style = MaterialTheme.typography.bodySmall)
+                            TextButton(onClick = { prefs.wordAudioSources().delete() }) {
+                                Text("Restore defaults for $language")
+                            }
                             // Sources List
                             sources.forEachIndexed { index, source ->
                                 Row(

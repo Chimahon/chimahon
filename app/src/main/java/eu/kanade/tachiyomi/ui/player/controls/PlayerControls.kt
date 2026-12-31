@@ -786,6 +786,7 @@ fun PlayerControls(
             episodeId = currentEpisode?.id,
             onSelectSubtitleListTrack = viewModel::setSubtitleListTrack,
             onSelectSubtitleCue = viewModel::selectSubtitleCue,
+            onSyncSubtitleCue = viewModel::syncSubtitleCue,
             onLookupSubtitleCueWord = openSubtitleListLookup,
             onSubtitleRegexFiltersChanged = viewModel::refreshSubtitleRegexFilters,
             onDismissRequest = { viewModel.showPanel(Panels.None) },

@@ -16,7 +16,6 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import logcat.LogPriority
-import mihon.core.archive.archiveReader
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.chapter.model.Chapter
 import tachiyomi.domain.manga.model.Manga
@@ -83,11 +82,6 @@ class OcrCacheManager(
             logcat(LogPriority.WARN, e) { "OcrCache: Corrupt or unreadable cache file ${cacheFile.name}, resetting" }
             OcrChapterData(pages = emptyMap(), version = CURRENT_VERSION)
         }
-    }
-
-    private fun hasNormalOcrPages(cacheFile: UniFile?): Boolean {
-        if (cacheFile?.exists() != true) return false
-        return readOcrData(cacheFile).pages.isNotEmpty()
     }
 
     /**
@@ -174,44 +168,18 @@ class OcrCacheManager(
                 }
             } else {
                 null
-            } ?: getInternalCacheFile(manga, chapter, source)
-                .takeIf { it.exists() }
-                ?.let { UniFile.fromFile(it) }
-                ?: return@withLock emptyMap()
-
-            val chapterData = readOcrData(cacheFile)
-            val rawPages = if (cacheVariant == null) {
-                chapterData.pages
-            } else {
-                chapterData.variants[cacheVariant].orEmpty()
             }
-            rawPages.mapValues { (_, pageData) -> pageData.blocks.map { it.toTextBlock() } }
-        }
-    }
-
-    /**
-     * Check if OCR data exists for a chapter.
-     */
-    suspend fun hasOcrData(
-        manga: Manga,
-        chapter: Chapter,
-        source: Source,
-    ): Boolean = withContext(Dispatchers.IO) {
-        mutex.withLock {
-            val chapterLocation = findChapterLocation(manga, chapter, source)
-            val isDownloaded = isChapterDownloaded(manga, chapter, source)
-
-            val downloadCacheFile = if (chapterLocation != null && isDownloaded) {
-                when (chapterLocation) {
-                    is ChapterLocation.Directory -> findDirectoryCacheFile(chapterLocation.dir)
-                    is ChapterLocation.Cbz -> findSidecarFile(chapterLocation.file)
+            val internal = getInternalCacheFile(manga, chapter, source)
+                .takeIf { it.exists() }?.let { UniFile.fromFile(it) }
+            // Match loadOcrBlocks: prefer the downloaded copy for each
+            // individual page and fall back to its pre-download cache.
+            buildMap {
+                for (file in listOfNotNull(internal, cacheFile)) {
+                    val data = readOcrData(file)
+                    val pages = if (cacheVariant == null) data.pages else data.variants[cacheVariant].orEmpty()
+                    pages.forEach { (index, page) -> put(index, page.blocks.map { it.toTextBlock() }) }
                 }
-            } else {
-                null
             }
-
-            hasNormalOcrPages(downloadCacheFile) ||
-                hasNormalOcrPages(UniFile.fromFile(getInternalCacheFile(manga, chapter, source)))
         }
     }
 

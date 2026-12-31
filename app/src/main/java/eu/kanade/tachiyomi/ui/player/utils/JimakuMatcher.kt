@@ -1,5 +1,7 @@
 package eu.kanade.tachiyomi.ui.player.utils
 
+import kotlin.coroutines.cancellation.CancellationException
+
 data class JimakuMediaGuess(
     val title: String,
     val episode: Int?,
@@ -28,6 +30,11 @@ private val jimakuEpisodeRegexes = listOf(
 private val jimakuStandaloneEpisodeRegex = Regex("""(?<![A-Za-z0-9])(\d{1,4})(?![A-Za-z0-9]|p|P)""")
 private val jimakuEpisodeCleanupRegex = Regex(
     """(?i)\bS\s*\d{1,3}\s*[._ -]*(?:E|xE?|x)\s*\d{1,4}\b|\b\d{1,3}\s*x\s*\d{1,4}\b|\b(?:ep|eps|episode|episodes|episodio|episodios|capitulo|capitulos|cap|e)\.?\s*[-_ ]?\d{1,4}(?:v\d+)?\b|[#\uff03]\s*\d{1,4}\b|\u7b2c\s*\d{1,4}\s*[\u8a71\u96c6\u56de]|\d{1,4}\s*[\u8a71\u96c6\u56de]|(?:\uc81c\s*)?\d{1,4}\s*(?:\ud654|\ud68c)""",
+)
+// Japanese drama filenames such as "花より男子２nd ＃01" include the season
+// before the episode marker. Normalize this pair before the SxxExx parser.
+private val jimakuOrdinalSeasonEpisode = Regex(
+    """(?i)(?<![0-9０-９])([0-9０-９]{1,3})(?:st|nd|rd|th)\s*[#＃]\s*(\d{1,4})\b""",
 )
 private val jimakuSeasonRegexes = listOf(
     Regex("""(?i)\bS\s*(\d{1,3})\s*[._ -]*(?:E|xE?|x)\s*\d{1,4}\b"""),
@@ -204,6 +211,9 @@ fun guessJimakuMedia(value: String): JimakuMediaGuess? {
     val withoutExtension = value
         .toJimakuFilename()
         .replace(jimakuKnownExtensionRegex, "")
+        .replace(jimakuOrdinalSeasonEpisode) { match ->
+            " S${match.groupValues[1].toInt()}E${match.groupValues[2]}"
+        }
     val season = jimakuSeasonRegexes.firstNotNullOfOrNull { regex ->
         regex.find(withoutExtension)?.groupValues?.getOrNull(1)?.toIntOrNull()
     }
@@ -212,7 +222,8 @@ fun guessJimakuMedia(value: String): JimakuMediaGuess? {
         .preferredJimakuTitleSeed()
         .cleanJimakuTitleCandidate()
 
-    return title.takeIf { it.isNotBlank() }?.let {
+    // A subtitle named S01E01.srt can still match an episode within an entry.
+    return title.takeIf { it.isNotBlank() || episodeNumbers.primary != null }?.let {
         JimakuMediaGuess(
             title = it,
             episode = episodeNumbers.primary,
@@ -222,36 +233,81 @@ fun guessJimakuMedia(value: String): JimakuMediaGuess? {
     }
 }
 
-fun selectBestJimakuEntry(entries: List<JimakuEntry>, title: String): JimakuEntry? {
-    if (entries.size == 1) return entries.first()
-
+internal fun selectJimakuEntries(entries: List<JimakuEntry>, title: String): List<JimakuEntry> {
     val target = title.normalizedJimakuText()
-    entries.firstOrNull { entry ->
+    if (target.isBlank()) return emptyList()
+    val exact = entries.filter { entry ->
         listOf(entry.name, entry.englishName.orEmpty(), entry.japaneseName.orEmpty())
             .any { it.normalizedJimakuText() == target }
-    }?.let { return it }
-
-    val ranked = entries
-        .map { it to jimakuEntryScore(it, title) }
-        .sortedByDescending { it.second }
-
-    return ranked.firstOrNull()?.first
+    }
+    // A fuzzy search can include sequels and other unrelated titles.
+    return exact.ifEmpty { listOfNotNull(entries.maxByOrNull { jimakuEntryScore(it, title) }) }
 }
 
-fun List<JimakuFile>.matchedSrtFiles(guess: JimakuMediaGuess, episodeFiltered: Boolean): List<JimakuFile> {
-    return filter { file -> file.name.lowercase().endsWith(".srt") }
+internal suspend fun findMatchingJimakuFiles(
+    entries: List<JimakuEntry>,
+    guess: JimakuMediaGuess,
+    getFiles: suspend (JimakuEntry, Int?) -> List<JimakuFile>,
+): List<JimakuFile> {
+    val selected = selectJimakuEntries(entries, guess.title)
+    val files = mutableListOf<JimakuFile>()
+    val urls = mutableSetOf<String>()
+    val names = mutableSetOf<String>()
+    var failure: Exception? = null
+    for (entry in selected) {
+        val matches = try {
+            val filtered = getFiles(entry, guess.episode)
+                .matchedSubtitleFiles(guess, episodeFiltered = guess.episode != null, movie = entry.flags.movie)
+            if (filtered.isEmpty() && guess.episode != null) {
+                getFiles(entry, null).matchedSubtitleFiles(guess, episodeFiltered = false)
+            } else {
+                filtered
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // An unavailable entry should not hide tracks from another adaptation.
+            failure = failure ?: e
+            continue
+        }
+
+        // Track titles are also filenames in the per-episode subtitle cache.
+        val category = if (entry.flags.anime) "Anime" else "Live action"
+        val prefix = if (selected.size > 1) "[$category] " else ""
+        for (file in matches) {
+            if (!urls.add(file.url)) continue
+            val base = (prefix + file.name).toSafeJimakuFileName()
+            var name = base
+            var index = 2
+            while (!names.add(name.lowercase())) {
+                name = "${base.substringBeforeLast('.')} (${index++}).${base.substringAfterLast('.')}"
+            }
+            files += file.copy(name = name)
+        }
+    }
+    if (files.isEmpty() && failure != null) throw failure
+    return files
+}
+
+private val jimakuSubtitleExtensions = setOf("srt", "ass", "ssa", "vtt")
+
+fun List<JimakuFile>.matchedSubtitleFiles(
+    guess: JimakuMediaGuess,
+    episodeFiltered: Boolean,
+    movie: Boolean = false,
+): List<JimakuFile> {
+    return filter { file -> file.name.substringAfterLast('.', "").lowercase() in jimakuSubtitleExtensions }
         .filter { file ->
             val parsed = guessJimakuMedia(file.name)
-            val parsedEpisode = parsed?.episode
             val parsedSeason = parsed?.season
             val seasonMatches = guess.season == null ||
                 parsedSeason == null ||
                 parsedSeason == guess.season
-            seasonMatches && (
-                guess.episode == null ||
-                    parsed?.matchesJimakuEpisode(guess.episode) == true ||
-                    (episodeFiltered && parsed?.hasJimakuEpisodeCandidates() != true && parsedEpisode == null)
-                )
+            if (!seasonMatches) return@filter false
+            // Without an episode the API may return a whole series.
+            if (guess.episode == null) return@filter movie || parsed?.hasJimakuEpisodeCandidates() != true
+            parsed?.matchesJimakuEpisode(guess.episode) == true ||
+                (episodeFiltered && parsed?.hasJimakuEpisodeCandidates() != true)
         }
         .sortedWith(
             compareByDescending<JimakuFile> { jimakuFileScore(it, guess) }
@@ -331,9 +387,9 @@ private fun jimakuFileScore(file: JimakuFile, guess: JimakuMediaGuess): Int {
 }
 
 private fun String.toJimakuFilename(): String {
-    return substringBefore('?')
-        .substringBefore('#')
-        .substringAfterLast('/')
+    // A literal # can be an episode marker in a local filename.
+    val path = if (contains("://")) substringBefore('?').substringBefore('#') else this
+    return path.substringAfterLast('/')
         .substringAfterLast('\\')
         .trim()
 }

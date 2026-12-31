@@ -190,8 +190,8 @@ class DictionaryRepository(
         val usedNativeLookup = analyzed == null && (effectiveLang == "ja" || genericDeinflector == null)
 
         fun nativeLookup() = LookupProfiler.section(requestId, "jni.lookup") {
-            if (requestId != 0L) HoshiDicts.lookupProfiled(activeSession, query, maxResults, 25, requestId).toList()
-            else HoshiDicts.lookup(activeSession, query, maxResults, 25).toList()
+            if (requestId != 0L) HoshiDicts.lookupProfiled(activeSession, query, maxResults, 16, requestId).toList()
+            else HoshiDicts.lookup(activeSession, query, maxResults, 16).toList()
         }
 
         var dictionaryDeinflectionsApplied = false
@@ -384,9 +384,12 @@ class DictionaryRepository(
         }
     }
 
-    fun loadMediaAsync(results: List<LookupResult>): Map<String, String> = readLocked {
+    fun loadMediaAsync(
+        results: List<LookupResult>,
+        filterDictionaries: Set<String>? = null,
+    ): Map<String, String> = readLocked {
         val activeSession = session ?: return emptyMap()
-        buildMediaDataUris(activeSession, results)
+        buildMediaDataUris(activeSession, results, filterDictionaries)
     }
 
     fun queryKanji(char: String): KanjiResult? = readLocked {
@@ -429,11 +432,15 @@ class DictionaryRepository(
     private fun buildMediaDataUris(
         activeSession: Long,
         results: List<LookupResult>,
+        filterDictionaries: Set<String>? = null,
     ): Map<String, String> {
         val requested = linkedSetOf<Pair<String, String>>()
         run loop@{
             results.forEach { lookup ->
                 lookup.term.glossaries.forEach { glossary ->
+                    if (filterDictionaries != null && glossary.dictName !in filterDictionaries) {
+                        return@forEach
+                    }
                     extractImagePaths(glossary.glossary)
                         .forEach { path ->
                             requested += glossary.dictName to path

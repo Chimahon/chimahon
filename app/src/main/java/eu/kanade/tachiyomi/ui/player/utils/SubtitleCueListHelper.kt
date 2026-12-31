@@ -175,6 +175,13 @@ private fun upperBoundCueIndex(cues: List<SubtitleCue>, targetStart: Double): In
     return low
 }
 
+// sub-lines gives raw timestamps. Replace the old delay, including for a second alignment.
+internal fun SubtitleListTiming.delayToAlignCue(rawStart: Double, playback: Double): Double? {
+    if (!playback.isFinite() || playback < 0.0 || !rawStart.isFinite()) return null
+    val scale = speed.takeIf { it.isFinite() && it > 0.0 } ?: 1.0
+    return (playback - rawStart * scale).takeIf { it.isFinite() }
+}
+
 internal fun computeCueSeekTargetSeconds(
     cue: SubtitleCue,
     timing: SubtitleListTiming,

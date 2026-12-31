@@ -2,7 +2,6 @@ package eu.kanade.tachiyomi.ui.youtube
 
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
-import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -127,7 +126,7 @@ class YouTubeBrowserScreen(var listingQuery: String? = null, var targetUrl: Stri
                             var lastPlayerLaunchAt = 0L
 
                             fun openInPlayer(url: String) {
-                                val videoId = getDirectYouTubeVideoId(url) ?: return
+                                val videoId = YouTubeResolver.extractVideoId(url) ?: return
                                 val now = SystemClock.elapsedRealtime()
                                 if (
                                     videoId == lastPlayerLaunchVideoId &&
@@ -190,7 +189,7 @@ class YouTubeBrowserScreen(var listingQuery: String? = null, var targetUrl: Stri
                                     ): Boolean {
                                         if (request?.isForMainFrame == false) return false
                                         val url = request?.url?.toString() ?: return false
-                                        if (getDirectYouTubeVideoId(url) != null) {
+                                        if (YouTubeResolver.extractVideoId(url) != null) {
                                             openInPlayer(url)
                                             return true
                                         }
@@ -200,7 +199,7 @@ class YouTubeBrowserScreen(var listingQuery: String? = null, var targetUrl: Stri
                                     @Deprecated("Deprecated in Java")
                                     override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
                                         val requestUrl = url ?: return false
-                                        if (getDirectYouTubeVideoId(requestUrl) != null) {
+                                        if (YouTubeResolver.extractVideoId(requestUrl) != null) {
                                             openInPlayer(requestUrl)
                                             return true
                                         }
@@ -213,7 +212,7 @@ class YouTubeBrowserScreen(var listingQuery: String? = null, var targetUrl: Stri
                                         isReload: Boolean,
                                     ) {
                                         val requestUrl = url
-                                        if (requestUrl != null && getDirectYouTubeVideoId(requestUrl) != null) {
+                                        if (requestUrl != null && YouTubeResolver.extractVideoId(requestUrl) != null) {
                                             openInPlayer(requestUrl)
                                             view?.stopLoading()
                                             return
@@ -223,7 +222,7 @@ class YouTubeBrowserScreen(var listingQuery: String? = null, var targetUrl: Stri
 
                                     override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                                         val requestUrl = url
-                                        if (requestUrl != null && getDirectYouTubeVideoId(requestUrl) != null) {
+                                        if (requestUrl != null && YouTubeResolver.extractVideoId(requestUrl) != null) {
                                             openInPlayer(requestUrl)
                                             view?.stopLoading()
                                             return
@@ -268,30 +267,6 @@ class YouTubeBrowserScreen(var listingQuery: String? = null, var targetUrl: Stri
                 }
             }
         }
-    }
-
-    private fun getDirectYouTubeVideoId(url: String): String? {
-        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return null
-        val host = uri.host.orEmpty().lowercase().removePrefix("www.")
-        val pathSegments = uri.pathSegments.orEmpty()
-
-        val videoId = when {
-            host.contains("youtu.be") -> pathSegments.firstOrNull()
-            host.contains("youtube.com") || host.contains("youtube-nocookie.com") -> {
-                when (pathSegments.firstOrNull()) {
-                    "watch" -> uri.getQueryParameter("v")
-                    "shorts", "live", "embed", "v" -> pathSegments.getOrNull(1)
-                    else -> null
-                }
-            }
-            else -> null
-        }
-
-        return videoId?.takeIf { it.isYouTubeVideoId() }
-    }
-
-    private fun String.isYouTubeVideoId(): Boolean {
-        return length == 11 && all { it.isLetterOrDigit() || it == '_' || it == '-' }
     }
 
     private fun injectInterceptScript(view: WebView?) {
