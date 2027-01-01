@@ -358,6 +358,10 @@ object SettingsOcrScreen : SearchableSettings {
                             }
                         },
                     ),
+                    Preference.PreferenceItem.SwitchPreference(
+                        preference = dictionaryPreferences.screenLookupRegionSelect(),
+                        title = "Select region before OCR",
+                    ),
                 ),
             ),
 

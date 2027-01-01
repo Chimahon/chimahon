@@ -3,6 +3,7 @@ package eu.kanade.tachiyomi.ui.dictionary
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
+import android.graphics.RectF
 import android.os.Build
 import android.view.Gravity
 import android.view.KeyEvent
@@ -11,6 +12,9 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.OnBackPressedDispatcherOwner
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -23,12 +27,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -68,7 +74,9 @@ import chimahon.ocr.OcrLanguage
 import chimahon.ocr.history.ScreenOcrHistoryEntry
 import chimahon.ocr.history.ScreenOcrHistoryPopup
 import chimahon.ocr.history.ScreenOcrHistorySwipe
+import eu.kanade.presentation.reader.OcrRegionSelector
 import eu.kanade.tachiyomi.data.ocr.recognizePage
+import eu.kanade.tachiyomi.ui.reader.viewer.OcrCoordinateMapper
 import eu.kanade.tachiyomi.ui.reader.viewer.OcrLookupPopup
 import eu.kanade.tachiyomi.ui.reader.viewer.OcrTextBlock
 import eu.kanade.tachiyomi.ui.reader.viewer.extractOcrLookupString
@@ -92,6 +100,13 @@ import kotlin.math.abs
 import tachiyomi.core.common.i18n.stringResource as contextStringResource
 
 private const val HISTORY_SWIPE_THRESHOLD_DP = 48
+
+private data class NormalizedRegion(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
+)
 
 private class HistoryPage(
     val image: Bitmap,
@@ -196,13 +211,15 @@ internal class ScreenLookupOverlayController(
             setViewTreeSavedStateRegistryOwner(owner)
             setViewTreeViewModelStoreOwner(owner)
             setComposeContent {
-                OverlayContentHost(
-                    contentState = content,
-                    activeProfile = activeProfileState.value ?: profile,
-                    onClose = { dismiss() },
-                    onBack = { overlayBackHandler = it },
-                    gridState = historyGridState,
-                )
+                CompositionLocalProvider(LocalOnBackPressedDispatcherOwner provides owner) {
+                    OverlayContentHost(
+                        contentState = content,
+                        activeProfile = activeProfileState.value ?: profile,
+                        onClose = { dismiss() },
+                        onBack = { overlayBackHandler = it },
+                        gridState = historyGridState,
+                    )
+                }
             }
         }
 
@@ -297,7 +314,8 @@ internal class ScreenLookupOverlayController(
 private class OverlayLifecycleOwner :
     LifecycleOwner,
     SavedStateRegistryOwner,
-    ViewModelStoreOwner {
+    ViewModelStoreOwner,
+    OnBackPressedDispatcherOwner {
 
     private val lifecycleRegistry = LifecycleRegistry(this)
     private val savedStateController = SavedStateRegistryController.create(this)
@@ -306,6 +324,7 @@ private class OverlayLifecycleOwner :
     override val lifecycle: Lifecycle = lifecycleRegistry
     override val savedStateRegistry: SavedStateRegistry = savedStateController.savedStateRegistry
     override val viewModelStore: ViewModelStore = store
+    override val onBackPressedDispatcher: OnBackPressedDispatcher = OnBackPressedDispatcher()
 
     fun performCreate() {
         savedStateController.performAttach()
@@ -342,12 +361,16 @@ private fun OverlayContentHost(
             DisposableEffect(content) {
                 onDispose { content.screenshot.recycleIfNeeded() }
             }
+            val regionSelect = remember(content) {
+                Injekt.get<DictionaryPreferences>().screenLookupRegionSelect().get()
+            }
             ScreenLookupOverlay(
                 screenshot = content.screenshot,
                 activeProfile = activeProfile,
                 onClose = onClose,
                 onBack = onBack,
                 onOcrCompleted = content.onOcrCompleted,
+                initialRegionSelect = regionSelect,
             )
         }
         is OverlayContent.History -> {
@@ -393,6 +416,7 @@ internal fun ScreenLookupOverlay(
     historyLabel: String? = null,
     onHistorySwipe: ((ScreenOcrHistorySwipe) -> Unit)? = null,
     onOcrCompleted: ((List<OcrTextBlock>) -> Unit)? = null,
+    initialRegionSelect: Boolean = false,
     type: String = "screen",
     mediaInfo: MediaInfo? = null,
     titleId: String? = null,
@@ -417,6 +441,12 @@ internal fun ScreenLookupOverlay(
     var selection by remember(screenshot) { mutableStateOf<OcrSelection?>(null) }
     var selectionPanel by remember(screenshot) { mutableStateOf<OcrSelectionPanelState?>(null) }
     var lookupNonce by remember(screenshot) { mutableIntStateOf(0) }
+    var awaitingRegion by remember(screenshot, initialBlocks) {
+        mutableStateOf(initialRegionSelect && initialBlocks == null)
+    }
+    var selectedRegion by remember(screenshot, initialBlocks) {
+        mutableStateOf<NormalizedRegion?>(null)
+    }
 
     val canSwipeHistory = displayImage != null && selection == null && selectionPanel == null && onHistorySwipe != null
     val historySwipeThreshold = with(localDensity) { HISTORY_SWIPE_THRESHOLD_DP.dp.toPx() }
@@ -424,6 +454,7 @@ internal fun ScreenLookupOverlay(
     SideEffect {
         onBack?.invoke {
             when {
+                awaitingRegion -> onClose()
                 selectionPanel != null -> selectionPanel = null
                 selection != null -> selection = null
                 else -> onClose()
@@ -432,9 +463,15 @@ internal fun ScreenLookupOverlay(
         }
     }
 
-    LaunchedEffect(screenshot, activeProfile.languageCode, initialBlocks) {
+    LaunchedEffect(screenshot, activeProfile.languageCode, initialBlocks, awaitingRegion, selectedRegion) {
         if (initialBlocks != null) {
             blocks = initialBlocks
+            isLoading = false
+            error = null
+            return@LaunchedEffect
+        }
+
+        if (awaitingRegion) {
             isLoading = false
             error = null
             return@LaunchedEffect
@@ -447,19 +484,57 @@ internal fun ScreenLookupOverlay(
             it.bcp47.equals(activeProfile.languageCode, ignoreCase = true)
         } ?: OcrLanguage.JAPANESE
 
-        runCatching {
-            withContext(Dispatchers.Default) {
-                recognizePage(screenshot, language)
-                    .toScreenLookupBlocks(language.bcp47)
+        val region = selectedRegion
+        val fullWidth = screenshot.width
+        val fullHeight = screenshot.height
+        var cropLeft = 0
+        var cropTop = 0
+        var cropW = fullWidth
+        var cropH = fullHeight
+        val cropped: Bitmap? = if (region != null) {
+            if (screenshot.isRecycled || fullWidth <= 0 || fullHeight <= 0) {
+                return@LaunchedEffect
             }
-        }.onSuccess {
-            blocks = it
-            currentOnOcrCompleted?.invoke(it)
-            if (it.isEmpty()) {
-                error = context.contextStringResource(MR.strings.screen_lookup_no_text)
+            cropLeft = (region.left * fullWidth).toInt().coerceIn(0, fullWidth - 1)
+            cropTop = (region.top * fullHeight).toInt().coerceIn(0, fullHeight - 1)
+            val cropRight = (region.right * fullWidth).toInt().coerceIn(cropLeft + 1, fullWidth)
+            val cropBottom = (region.bottom * fullHeight).toInt().coerceIn(cropTop + 1, fullHeight)
+            cropW = (cropRight - cropLeft).coerceAtLeast(1)
+            cropH = (cropBottom - cropTop).coerceAtLeast(1)
+            Bitmap.createBitmap(screenshot, cropLeft, cropTop, cropW, cropH)
+        } else {
+            null
+        }
+
+        try {
+            runCatching {
+                withContext(Dispatchers.Default) {
+                    if (cropped != null) {
+                        val regionBounds = RectF(
+                            cropLeft.toFloat() / fullWidth,
+                            cropTop.toFloat() / fullHeight,
+                            (cropLeft + cropW).toFloat() / fullWidth,
+                            (cropTop + cropH).toFloat() / fullHeight,
+                        )
+                        val blocks = recognizePage(cropped, language)
+                            .toScreenLookupBlocks(language.bcp47)
+                        OcrCoordinateMapper.blocksFromRegion(blocks, regionBounds)
+                    } else {
+                        recognizePage(screenshot, language)
+                            .toScreenLookupBlocks(language.bcp47)
+                    }
+                }
+            }.onSuccess {
+                blocks = it
+                currentOnOcrCompleted?.invoke(it)
+                if (it.isEmpty()) {
+                    error = context.contextStringResource(MR.strings.screen_lookup_no_text)
+                }
+            }.onFailure {
+                error = it.message ?: context.contextStringResource(MR.strings.screen_lookup_capture_failed)
             }
-        }.onFailure {
-            error = it.message ?: context.contextStringResource(MR.strings.screen_lookup_capture_failed)
+        } finally {
+            if (cropped != null && cropped !== screenshot && !cropped.isRecycled) cropped.recycle()
         }
         isLoading = false
     }
@@ -537,64 +612,96 @@ internal fun ScreenLookupOverlay(
             )
         }
 
-        OcrBlockCanvas(
-            blocks = canvasBlocks,
-            showBoxes = displayImage != null || showOverlay,
-            boxScaleX = boxScaleX,
-            boxScaleY = boxScaleY,
-            activeBlock = selection?.block,
-            activeMatchCount = matchedCharCount,
-            activeMatchOffset = matchOffset,
-            selection = selection,
-            onBlockTapped = { tapped, tapX, tapY ->
-                selectionPanel = null
-                val lineHit = tapped.screenLookupLineHit(tapX, tapY, widthPx, heightPx)
-                val charOffset = tapped.toOrderedOffset(tapped.screenLookupCharOffset(tapX, tapY, widthPx, heightPx))
-                val text = tapped.orderedFullText
-                if (selection?.block == tapped && selection?.sentenceOffset == charOffset) {
-                    selection = null
-                    matchedCharCount = 0
-                    matchOffset = 0
-                } else if (charOffset in text.indices && isLookupStartChar(text[charOffset])) {
-                    val lookupString = extractOcrLookupString(text, charOffset)
-                    if (lookupString.isNotBlank()) {
-                        val anchorGeo = lineHit?.let { tapped.lineGeometries?.getOrNull(it.value) }
-                        val anchorMinX = anchorGeo?.xmin ?: tapped.xmin
-                        val anchorMinY = anchorGeo?.ymin ?: tapped.ymin
-                        val anchorMaxX = anchorGeo?.xmax ?: tapped.xmax
-                        val anchorMaxY = anchorGeo?.ymax ?: tapped.ymax
-                        lookupNonce++
+        if (awaitingRegion || (selectedRegion != null && isLoading)) {
+            OcrRegionSelector(
+                scanning = isLoading,
+                onCancel = onClose,
+                onSelected = { rect ->
+                    if (widthPx > 0f && heightPx > 0f) {
+                        selectedRegion = NormalizedRegion(
+                            left = (rect.left / widthPx).coerceIn(0f, 1f),
+                            top = (rect.top / heightPx).coerceIn(0f, 1f),
+                            right = (rect.right / widthPx).coerceIn(0f, 1f),
+                            bottom = (rect.bottom / heightPx).coerceIn(0f, 1f),
+                        )
+                        awaitingRegion = false
+                    }
+                },
+            )
+        }
+
+        if (awaitingRegion && !isLoading) {
+            FilledTonalButton(
+                onClick = {
+                    selectedRegion = null
+                    awaitingRegion = false
+                },
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 32.dp),
+            ) {
+                Text("Full screen")
+            }
+        }
+
+        if (!awaitingRegion) {
+            OcrBlockCanvas(
+                blocks = canvasBlocks,
+                showBoxes = displayImage != null || showOverlay,
+                boxScaleX = boxScaleX,
+                boxScaleY = boxScaleY,
+                activeBlock = selection?.block,
+                activeMatchCount = matchedCharCount,
+                activeMatchOffset = matchOffset,
+                selection = selection,
+                onBlockTapped = { tapped, tapX, tapY ->
+                    selectionPanel = null
+                    val lineHit = tapped.screenLookupLineHit(tapX, tapY, widthPx, heightPx)
+                    val charOffset = tapped.toOrderedOffset(tapped.screenLookupCharOffset(tapX, tapY, widthPx, heightPx))
+                    val text = tapped.orderedFullText
+                    if (selection?.block == tapped && selection?.sentenceOffset == charOffset) {
+                        selection = null
                         matchedCharCount = 0
                         matchOffset = 0
-                        selection = OcrSelection(
-                            block = tapped,
-                            lookupString = lookupString,
-                            sentence = text,
-                            sentenceOffset = charOffset,
-                            anchorX = anchorMinX * widthPx,
-                            anchorY = anchorMinY * heightPx,
-                            anchorWidth = (anchorMaxX - anchorMinX) * widthPx,
-                            anchorHeight = (anchorMaxY - anchorMinY) * heightPx,
-                        )
+                    } else if (charOffset in text.indices && isLookupStartChar(text[charOffset])) {
+                        val lookupString = extractOcrLookupString(text, charOffset)
+                        if (lookupString.isNotBlank()) {
+                            val anchorGeo = lineHit?.let { tapped.lineGeometries?.getOrNull(it.value) }
+                            val anchorMinX = anchorGeo?.xmin ?: tapped.xmin
+                            val anchorMinY = anchorGeo?.ymin ?: tapped.ymin
+                            val anchorMaxX = anchorGeo?.xmax ?: tapped.xmax
+                            val anchorMaxY = anchorGeo?.ymax ?: tapped.ymax
+                            lookupNonce++
+                            matchedCharCount = 0
+                            matchOffset = 0
+                            selection = OcrSelection(
+                                block = tapped,
+                                lookupString = lookupString,
+                                sentence = text,
+                                sentenceOffset = charOffset,
+                                anchorX = anchorMinX * widthPx,
+                                anchorY = anchorMinY * heightPx,
+                                anchorWidth = (anchorMaxX - anchorMinX) * widthPx,
+                                anchorHeight = (anchorMaxY - anchorMinY) * heightPx,
+                            )
+                        } else {
+                            selection = null
+                        }
                     } else {
                         selection = null
                     }
-                } else {
+                },
+                onEmptyTap = {
                     selection = null
-                }
-            },
-            onEmptyTap = {
-                selection = null
-                selectionPanel = null
-            },
-            onBlockLongPressed = { tapped, ax, ay, aw, ah ->
-                val text = tapped.orderedFullText
-                if (text.isNotBlank()) {
-                    selection = null
-                    selectionPanel = OcrSelectionPanelState(text, ax, ay, aw, ah)
-                }
-            },
-        )
+                    selectionPanel = null
+                },
+                onBlockLongPressed = { tapped, ax, ay, aw, ah ->
+                    val text = tapped.orderedFullText
+                    if (text.isNotBlank()) {
+                        selection = null
+                        selectionPanel = OcrSelectionPanelState(text, ax, ay, aw, ah)
+                    }
+                },
+            )
+        }
 
         selectionPanel?.let { panel ->
             OcrSelectionPanel(
@@ -604,22 +711,26 @@ internal fun ScreenLookupOverlay(
             )
         }
 
-        OcrStatusOverlay(
-            isLoading = isLoading,
-            error = error,
-            loadingText = stringResource(MR.strings.screen_lookup_finding_text),
-            modifier = Modifier.align(Alignment.Center),
-        )
+        if (!awaitingRegion && !(selectedRegion != null && isLoading)) {
+            OcrStatusOverlay(
+                isLoading = isLoading,
+                error = error,
+                loadingText = stringResource(MR.strings.screen_lookup_finding_text),
+                modifier = Modifier.align(Alignment.Center),
+            )
+        }
 
         if (displayImage == null) {
-            FilledTonalIconButton(
-                onClick = { overlayPreference.set(!showOverlay) },
-                modifier = Modifier.align(Alignment.TopEnd).padding(top = 16.dp, end = 16.dp),
-            ) {
-                Icon(
-                    imageVector = if (showOverlay) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                    contentDescription = if (showOverlay) "Hide OCR overlay" else "Show OCR overlay",
-                )
+            if (!awaitingRegion) {
+                FilledTonalIconButton(
+                    onClick = { overlayPreference.set(!showOverlay) },
+                    modifier = Modifier.align(Alignment.TopEnd).padding(top = 16.dp, end = 16.dp),
+                ) {
+                    Icon(
+                        imageVector = if (showOverlay) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                        contentDescription = if (showOverlay) "Hide OCR overlay" else "Show OCR overlay",
+                    )
+                }
             }
         } else if (historyLabel != null) {
             Surface(

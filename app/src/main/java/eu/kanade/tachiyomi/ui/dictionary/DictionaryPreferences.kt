@@ -49,6 +49,9 @@ class DictionaryPreferences(
     /** Floating screen-lookup OCR capture button background color as ARGB int; 0 = theme primary. */
     fun ocrButtonColor() = preferenceStore.getInt("pref_ocr_button_color", 0)
 
+    /** Whether tapping Screen Lookup shows a drag-to-select region overlay before running OCR. */
+    fun screenLookupRegionSelect() = preferenceStore.getBoolean("pref_screen_lookup_region_select", false)
+
     /** Whether Screen OCR keeps recent results in memory for the history popup. */
     fun ocrHistoryEnabled() = preferenceStore.getBoolean("pref_ocr_history_enabled", false)
 
