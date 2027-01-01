@@ -462,6 +462,33 @@ fun ReaderScreen(
                         )
                     }
 
+                    LaunchedEffect(viewModel.chapterTransition) {
+                        if (viewModel.chapterTransition != null) {
+                            selectionAction = null
+                        }
+                    }
+                    viewModel.chapterTransition?.let { transition ->
+                        val settings = viewModel.getReaderSettings(context)
+                        NovelChapterTransitionOverlay(
+                            transition = transition,
+                            fromTitle = viewModel.getChapterTitle(transition.fromIndex),
+                            toTitle = transition.toIndex?.let { viewModel.getChapterTitle(it) },
+                            fromDownloaded = viewModel.isChapterContentCached(transition.fromIndex),
+                            toDownloaded = transition.toIndex?.let { viewModel.isChapterContentCached(it) } ?: false,
+                            continuousMode = viewModel.continuousMode,
+                            verticalWriting = viewModel.verticalWriting,
+                            backgroundColor = Color(settings.backgroundColor),
+                            contentColor = Color(settings.textColor),
+                            onTap = { onShowHudChanged(!showHudNow) },
+                            onContinue = viewModel::confirmTransition,
+                            onRetry = viewModel::retryTransitionLoad,
+                            onDismiss = viewModel::dismissTransition,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .zIndex(15f),
+                        )
+                    }
+
                     if (viewModel.einkRefreshOnPageTurn || viewModel.einkRefreshOnScroll) {
                         EinkRefreshOverlay(
                             hostState = einkRefreshHost,
@@ -753,25 +780,6 @@ fun ReaderScreen(
                         ActiveSheet.Highlights -> HighlightsSheet(viewModel) { activeSheet = null }
                         ActiveSheet.Search -> SearchSheet(viewModel) { activeSheet = null }
                     }
-                }
-                LaunchedEffect(viewModel.chapterTransition) {
-                    if (viewModel.chapterTransition != null) {
-                        selectionAction = null
-                    }
-                }
-                viewModel.chapterTransition?.let { transition ->
-                    NovelChapterTransitionOverlay(
-                        transition = transition,
-                        fromTitle = viewModel.getChapterTitle(transition.fromIndex),
-                        toTitle = transition.toIndex?.let { viewModel.getChapterTitle(it) },
-                        fromDownloaded = viewModel.isChapterContentCached(transition.fromIndex),
-                        toDownloaded = transition.toIndex?.let { viewModel.isChapterContentCached(it) } ?: false,
-                        continuousMode = viewModel.continuousMode,
-                        verticalWriting = viewModel.verticalWriting,
-                        onContinue = viewModel::confirmTransition,
-                        onRetry = viewModel::retryTransitionLoad,
-                        onDismiss = viewModel::dismissTransition,
-                    )
                 }
             }
             else -> {}

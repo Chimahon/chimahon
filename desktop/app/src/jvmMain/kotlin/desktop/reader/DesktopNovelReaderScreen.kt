@@ -522,10 +522,10 @@ fun DesktopNovelReaderScreen(
                 val rtlPaging = if (vm != null) (vm.verticalWriting || vm.rtlReading) else isVerticalWriting
                 val continuous = vm?.continuousMode == true
                 fun step(forward: Boolean) {
-                    if (continuous && desktop.view.DesktopViewHost.scrollActive(if (forward) 1.5f else -1.5f)) {
+                    if (vm?.chapterTransition == null && continuous && desktop.view.DesktopViewHost.scrollActive(if (forward) 1.5f else -1.5f)) {
                         return
                     }
-                    vm?.bridge?.paginate(forward)
+                    vm?.paginate(forward)
                 }
                 when (key) {
                     Key.DirectionLeft -> {
@@ -545,11 +545,11 @@ fun DesktopNovelReaderScreen(
                         true
                     }
                     Key.PageUp -> {
-                        vm?.bridge?.paginate(false)
+                        vm?.paginate(false)
                         true
                     }
                     Key.PageDown, Key.Spacebar -> {
-                        vm?.bridge?.paginate(true)
+                        vm?.paginate(true)
                         true
                     }
                     else -> false
@@ -602,7 +602,7 @@ fun DesktopNovelReaderScreen(
                     val change = event.changes.first()
                     // Continuous mode consumes the event until the end of the chapter.
                     if (event.type == PointerEventType.Scroll && !change.isConsumed && !isPopupActive) {
-                        readerViewModel?.bridge?.paginate(change.scrollDelta.y > 0)
+                        readerViewModel?.paginate(change.scrollDelta.y > 0)
                     }
                 }
             }

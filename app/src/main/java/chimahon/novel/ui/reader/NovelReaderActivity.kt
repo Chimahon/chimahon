@@ -71,7 +71,7 @@ open class NovelReaderActivity : ComponentActivity() {
 
     protected open fun handleVolumeKey(forward: Boolean): Boolean {
         val vm = readerViewModel ?: return false
-        vm.bridge.paginate(forward)
+        vm.paginate(forward)
         return true
     }
 
@@ -103,18 +103,18 @@ open class NovelReaderActivity : ComponentActivity() {
                 if (handleVolumeKey(true)) return true
             }
             android.view.KeyEvent.KEYCODE_DPAD_UP, android.view.KeyEvent.KEYCODE_PAGE_UP -> {
-                readerViewModel?.bridge?.paginate(false)
+                readerViewModel?.paginate(false)
                 return true
             }
             android.view.KeyEvent.KEYCODE_DPAD_DOWN, android.view.KeyEvent.KEYCODE_PAGE_DOWN -> {
-                readerViewModel?.bridge?.paginate(true)
+                readerViewModel?.paginate(true)
                 return true
             }
             android.view.KeyEvent.KEYCODE_DPAD_LEFT -> {
                 if (ctrlPressed) {
                     readerViewModel?.onChapterEdge(NovelTurnDirection.PREV)
                 } else {
-                    readerViewModel?.bridge?.paginate(false)
+                    readerViewModel?.paginate(false)
                 }
                 return true
             }
@@ -122,7 +122,7 @@ open class NovelReaderActivity : ComponentActivity() {
                 if (ctrlPressed) {
                     readerViewModel?.onChapterEdge(NovelTurnDirection.NEXT)
                 } else {
-                    readerViewModel?.bridge?.paginate(true)
+                    readerViewModel?.paginate(true)
                 }
                 return true
             }

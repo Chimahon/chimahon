@@ -53,7 +53,7 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
 
-// â”€â”€â”€ Commands â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Commands ─────────────────────────────────────────────────────────────────
 
 sealed interface ReaderCommand {
     data class LoadChapter(val url: String, val progress: Double) : ReaderCommand
@@ -104,7 +104,7 @@ enum class EinkRefreshColor {
     WHITE_BLACK,
 }
 
-// â”€â”€â”€ Bridge â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Bridge ───────────────────────────────────────────────────────────────────
 
 class ReaderBridge {
     var chapterUrl: String? by mutableStateOf(null)
@@ -120,7 +120,7 @@ class ReaderBridge {
     val pendingCommands = mutableStateListOf<ReaderCommand>()
 
     // Event-driven wakeup for the native reader's command drain. The old
-    // The old WebView consumed commands during composition; the native view used to
+    // WebView consumed commands during composition; the native view used to
     // poll every 33 ms forever, waking the process ~30x/s at idle.
     private val _commandSignal = kotlinx.coroutines.flow.MutableSharedFlow<Unit>(
         replay = 0,
@@ -159,7 +159,7 @@ class ReaderBridge {
     }
 }
 
-// â”€â”€â”€ Loader â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Loader ───────────────────────────────────────────────────────────────────
 
 class ReaderLoaderViewModel(
     context: Context,
@@ -204,7 +204,7 @@ class ReaderLoaderViewModel(
      * chapter rows (same list detail shows), content fills per chapter
      * through the loader. Local books keep the file parse.
      *
-     * Identity is the explicit novel id first â€” the transient [book]
+     * Identity is the explicit novel id first — the transient [book]
      * metadata can lose its source linkage (synthetic/sidecar builds) while
      * the caller still knows the row. URL lookup stays as fallback.
      */
@@ -243,7 +243,7 @@ class ReaderLoaderViewModel(
     }
 }
 
-// â”€â”€â”€ Reader â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Reader ───────────────────────────────────────────────────────────────────
 
 class ReaderViewModel(
     val document: EpubBook,
@@ -495,7 +495,7 @@ class ReaderViewModel(
     var inactiveSinceMillis: Long? = null
     /**
      * When the current chapter visit began. History is written once per
-     * visit with the measured stay â€” never per progress tick.
+     * visit with the measured stay — never per progress tick.
      */
     private var chapterSessionStartMs: Long = 0L
 
@@ -603,7 +603,7 @@ class ReaderViewModel(
                         true
                     })
             // Per-novel direction: stored per-novel value wins; first
-            // open with a known language infers (ja â†’ vertical, else
+            // open with a known language infers (ja → vertical, else
             // horizontal) and stores it; unknown language keeps the global
             // pref.
             novelDirectionKey = openNovel?.let { novel ->
@@ -1170,7 +1170,7 @@ class ReaderViewModel(
 
     fun saveBookmark(progress: Double, updateTracker: Boolean = true, force: Boolean = false) {
         // Unclamped/NaN fractions (JS edge cases) must never reach the sidecar,
-        // stats, or DB â€” the writer side already guards, this guards the reader.
+        // stats, or DB — the writer side already guards, this guards the reader.
         if (!progress.isFinite()) return
         val safeProgress = progress.coerceIn(0.0, 1.0)
         currentProgress = safeProgress
@@ -1192,7 +1192,7 @@ class ReaderViewModel(
             statisticsTracker.update(totalExploredCharCount)
         }
         // Leaving (background/dispose/close): close the chapter visit like a
-        // turn â€” synchronously. On dispose the composition scope is already
+        // turn — synchronously. On dispose the composition scope is already
         // dying, so the fire-and-forget launches used mid-session would die
         // with it; a session with no chapter turn would otherwise save
         // nothing (no history row at all).
@@ -1315,7 +1315,7 @@ class ReaderViewModel(
         }
     }
 
-    /** Chapter content (downloads/cache/network); null standalone â†’ files. */
+    /** Chapter content (downloads/cache/network); null standalone → files. */
     private val chapterLoader by lazy {
         runCatching { Injekt.get<NovelChapterLoader>() }.getOrNull()
     }
@@ -1469,14 +1469,43 @@ class ReaderViewModel(
         }
     }
 
+    /** Routes page turns through the active chapter transition if one is showing. */
+    fun paginate(forward: Boolean) {
+        if (chapterTransition != null) {
+            onChapterEdge(if (forward) NovelTurnDirection.NEXT else NovelTurnDirection.PREV)
+        } else {
+            bridge.paginate(forward)
+        }
+    }
+
     /**
      * User-initiated turn past a chapter edge (swipe, tap zone, keys). Shows
      * the between-chapters transition instead of jumping silently, unless
-     * the shared pref is off â€” then it navigates directly. Local books always
+     * the shared pref is off — then it navigates directly. Local books always
      * navigate directly (content is on disk; no overlay). Programmatic callers
      * (TTS, chapter list, links) keep using next/previous/jump directly.
      */
     fun onChapterEdge(direction: NovelTurnDirection): Boolean {
+        val existing = chapterTransition
+        if (existing != null) {
+            if (existing.isLoading) return false
+            if (existing.isInitialOpen) {
+                if (existing.error != null && direction == existing.direction) {
+                    retryTransitionLoad()
+                }
+                return false
+            }
+            if (existing.direction == direction) {
+                when {
+                    existing.error != null -> retryTransitionLoad()
+                    existing.toIndex != null -> confirmTransition()
+                    else -> dismissTransition()
+                }
+            } else {
+                dismissTransition()
+            }
+            return false
+        }
         val target = if (direction == NovelTurnDirection.NEXT) index + 1 else index - 1
         if (target !in 0 until chapterCount) {
             // The final chapter has no destination to confirm, but paging past
@@ -1645,7 +1674,7 @@ class ReaderViewModel(
 
     /**
      * Manga `last_page_read` parity: no sidecar (wiped cache, fresh restore)
-     * â†’ resume from the DB chapter row and heal the sidecar, instead of
+     * → resume from the DB chapter row and heal the sidecar, instead of
      * restarting at chapter 0. Standalone books have no rows: null. Local
      * homes resolve like source rows. Runs inside init's IO block.
      */
@@ -1684,7 +1713,7 @@ class ReaderViewModel(
             ?.let { java.io.File(it) }
             ?.takeIf { it.isFile && it.length() > 0L }
             ?.let { file ->
-                // Same marker the builder writes (its const is app-private); gone with files in 2c.
+                // Same marker the builder writes (its const is app-private).
                 file.bufferedReader().use { reader ->
                     val buf = CharArray(1024)
                     val read = reader.read(buf, 0, buf.size)
@@ -1696,9 +1725,12 @@ class ReaderViewModel(
     }
 
     fun retryTransitionLoad() {
-        val target = chapterTransition?.toIndex ?: return
-        scope.launch {
-            jumpToChapter(target)
+        val transition = chapterTransition ?: return
+        val target = transition.toIndex ?: return
+        if (transition.isInitialOpen) {
+            loadInitialChapter()
+        } else {
+            loadChapter(target, if (target > index) 0.0 else 1.0)
         }
     }
 
@@ -1822,7 +1854,7 @@ class ReaderViewModel(
     private fun loadChapter(newIndex: Int, progress: Double, fragment: String? = null) {
         // Flush any accumulated session delta to persistent statistics BEFORE we
         // change the index. persistBookmark() calls calculateExploredCharCount()
-        // which uses the current index â€” if we change it first the delta is lost.
+        // which uses the current index — if we change it first the delta is lost.
         persistBookmark(currentProgress)
         if (!trackingLocked && !appBackgrounded) {
             statisticsTracker.update(totalExploredCharCount)
@@ -2022,7 +2054,7 @@ class ReaderViewModel(
         lastSavedCharacterCount = characterCount
 
         // Manga per-page `updateChapter`: mirror position + read flag into the
-        // chapter row (repos absent standalone â†’ sidecar only).
+        // chapter row (repos absent standalone → sidecar only).
         if (novelRepos != null && hasMoved) {
             val chapterIndex = index
             scope.launch(kotlinx.coroutines.Dispatchers.IO) {

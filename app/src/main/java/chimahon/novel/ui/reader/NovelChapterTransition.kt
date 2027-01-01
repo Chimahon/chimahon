@@ -23,6 +23,7 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Warning
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.ProvideTextStyle
@@ -48,16 +49,10 @@ import tachiyomi.presentation.core.i18n.stringResource
 import kotlin.math.abs
 
 /**
- * Between-chapters info page: finished / next (or previous / current) cards,
- * download checkmarks, end cards. The initial open shows a loading card
- * instead (spinner + chapter, never the Finished/Next pair twice). No
- * buttons: it turns like a page — swiping further along the travel direction
- * continues, swiping back returns — with the same forward/back directions as
- * the reader itself per text mode.
- * The overlay locks all input while up (drags consumed, taps swallowed) so
- * scrolling or tapping mid-load does nothing.
- * Surface pairs the text with the reader background (a bare Box would inherit
- * the app theme's content color and go unreadable on dark reader themes).
+ * Between-chapters reader page: finished / next (or previous / current) cards,
+ * download checkmarks, end cards, and inline loading/error status. Renders in
+ * the reader's own theme layer below the HUD and sheets so tapping toggles the
+ * HUD and swiping/paging continues or dismisses just like a normal page.
  */
 @Composable
 fun NovelChapterTransitionOverlay(
@@ -68,27 +63,27 @@ fun NovelChapterTransitionOverlay(
     toDownloaded: Boolean,
     continuousMode: Boolean,
     verticalWriting: Boolean,
+    backgroundColor: Color = MaterialTheme.colorScheme.background,
+    contentColor: Color = MaterialTheme.colorScheme.onBackground,
+    onTap: () -> Unit = {},
     onContinue: () -> Unit,
     onRetry: (() -> Unit)?,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    BackHandler(onBack = onDismiss)
+    BackHandler(enabled = !transition.isInitialOpen, onBack = onDismiss)
     val density = LocalDensity.current
     val thresholdPx = with(density) { 64.dp.toPx() }
     var dragTotal by remember(transition) { mutableStateOf(Offset.Zero) }
-    // Full input lock while up: drags are consumed below, and taps are
-    // swallowed here (a disabled clickable would let them fall through to
-    // the WebView's tap zones and turn the chapter mid-load).
-    val tapSwallower = remember { MutableInteractionSource() }
+    val tapInteraction = remember { MutableInteractionSource() }
     Surface(
         modifier = modifier
             .fillMaxSize()
             .clickable(
                 enabled = true,
                 indication = null,
-                interactionSource = tapSwallower,
-                onClick = {},
+                interactionSource = tapInteraction,
+                onClick = onTap,
             )
             .pointerInput(transition, continuousMode, verticalWriting) {
                 detectDragGestures(
@@ -97,12 +92,8 @@ fun NovelChapterTransitionOverlay(
                         dragTotal += drag
                     },
                     onDragEnd = {
-                        // The continue gesture follows the direction of movement:
-                        // swiping further along the travel direction continues,
-                        // swiping back returns. (NEXT: forward continues, back
-                        // dismisses; PREV: back continues, forward dismisses.)
-                        // The reader's own gesture map is untouched — this only
-                        // mirrors its forward/back directions per text mode.
+                        // Swiping further along the travel direction continues;
+                        // swiping back returns to the current chapter.
                         val continueSwipe = if (transition.direction == NovelTurnDirection.PREV) {
                             Swipe.Back
                         } else {
@@ -110,14 +101,12 @@ fun NovelChapterTransitionOverlay(
                         }
                         when (resolveSwipe(dragTotal, thresholdPx, continuousMode, verticalWriting)) {
                             continueSwipe -> when {
-                                // Loading: hold the spinner, don't dismiss — bailing
-                                // used to cancel the fill and strand the turn.
                                 transition.isLoading -> Unit
                                 transition.error != null -> onRetry?.invoke()
                                 transition.toIndex != null -> onContinue()
                                 else -> onDismiss()
                             }
-                            Swipe.Forward, Swipe.Back -> onDismiss()
+                            Swipe.Forward, Swipe.Back -> if (!transition.isInitialOpen) onDismiss()
                             null -> Unit
                         }
                         dragTotal = Offset.Zero
@@ -125,7 +114,8 @@ fun NovelChapterTransitionOverlay(
                     onDragCancel = { dragTotal = Offset.Zero },
                 )
             },
-        color = MaterialTheme.colorScheme.background,
+        color = backgroundColor,
+        contentColor = contentColor,
     ) {
         Box(
             modifier = Modifier.fillMaxSize(),
@@ -139,25 +129,12 @@ fun NovelChapterTransitionOverlay(
                     .verticalScroll(rememberScrollState()),
             ) {
                 ProvideTextStyle(MaterialTheme.typography.bodyMedium) {
-                    if (transition.fromIndex == transition.toIndex) {
-                        // Initial open, not a turn: show the loading spinner
-                        // only while actively loading; if loading failed, keep
-                        // just the chapter title above the ErrorCard below.
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            if (transition.isLoading) {
-                                CircularProgressIndicator()
-                                Spacer(Modifier.height(16.dp))
-                            }
-                            ChapterText(
-                                header = if (transition.isLoading) {
-                                    stringResource(MR.strings.loading)
-                                } else {
-                                    stringResource(MR.strings.transition_current)
-                                },
-                                name = fromTitle,
-                                downloaded = fromDownloaded,
-                            )
-                        }
+                    if (transition.isInitialOpen) {
+                        ChapterText(
+                            header = stringResource(MR.strings.transition_current),
+                            name = fromTitle,
+                            downloaded = fromDownloaded,
+                        )
                     } else when (transition.direction) {
                         NovelTurnDirection.PREV -> {
                             if (transition.toIndex != null) {
@@ -169,6 +146,7 @@ fun NovelChapterTransitionOverlay(
                                 Spacer(Modifier.height(24.dp))
                             } else {
                                 EndCard(text = stringResource(MR.strings.transition_no_previous))
+                                Spacer(Modifier.height(24.dp))
                             }
                             ChapterText(
                                 header = stringResource(MR.strings.transition_current),
@@ -196,7 +174,7 @@ fun NovelChapterTransitionOverlay(
                     }
                 }
 
-                if (transition.isLoading && transition.fromIndex != transition.toIndex) {
+                if (transition.isLoading) {
                     Spacer(Modifier.height(24.dp))
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -205,15 +183,14 @@ fun NovelChapterTransitionOverlay(
                         CircularProgressIndicator(
                             modifier = Modifier.size(18.dp),
                             strokeWidth = 2.dp,
+                            color = contentColor,
                         )
                         Text(
                             text = stringResource(MR.strings.loading),
                             style = MaterialTheme.typography.bodyMedium,
                         )
                     }
-                }
-
-                if (transition.error != null) {
+                } else if (transition.error != null) {
                     Spacer(Modifier.height(24.dp))
                     ErrorCard(
                         text = transition.error,
@@ -286,7 +263,7 @@ private fun EndCard(
         modifier = modifier,
         colors = androidx.compose.material3.CardDefaults.outlinedCardColors(
             containerColor = Color.Transparent,
-            contentColor = MaterialTheme.colorScheme.onSurface,
+            contentColor = LocalContentColor.current,
         ),
     ) {
         Row(
@@ -317,7 +294,7 @@ private fun ErrorCard(
         modifier = modifier.clickable(enabled = onRetry != null, onClick = { onRetry?.invoke() }),
         colors = androidx.compose.material3.CardDefaults.outlinedCardColors(
             containerColor = Color.Transparent,
-            contentColor = MaterialTheme.colorScheme.onSurface,
+            contentColor = LocalContentColor.current,
         ),
     ) {
         Row(
@@ -350,4 +327,6 @@ data class NovelChapterTransition(
     val direction: NovelTurnDirection,
     val isLoading: Boolean = false,
     val error: String? = null,
-)
+) {
+    val isInitialOpen: Boolean get() = fromIndex == toIndex
+}
