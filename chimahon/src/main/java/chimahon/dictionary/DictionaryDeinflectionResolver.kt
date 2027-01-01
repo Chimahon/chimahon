@@ -192,8 +192,10 @@ internal fun resolveDictionaryDeinflections(
                 }
             }
 
+            // 갔어도 reaches 가다 both as the entry 갔어 + 도 and as 가다 + -았- + -어도: the word's own breakdown says more.
+            val breakdowns = listOfNotNull(existing.breakdown, candidate.breakdown)
             merged[key] = existing.copy(
-                breakdown = existing.breakdown ?: candidate.breakdown,
+                breakdown = breakdowns.firstOrNull { it.lemma == existing.term.expression } ?: breakdowns.firstOrNull(),
                 process = processList.toTypedArray(),
                 term = existing.term.copy(glossaries = glossaryList.toTypedArray()),
             )

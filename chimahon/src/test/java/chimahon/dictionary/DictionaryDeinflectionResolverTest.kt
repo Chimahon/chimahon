@@ -24,4 +24,16 @@ class DictionaryDeinflectionResolverTest {
             assertEquals(breakdown, result.breakdown)
         }
     }
+
+    /** 갔어도 is 가다 + -았- + -어도, and 갔어 + 도 where a dictionary lists the form 갔어. */
+    @Test
+    fun `a word keeps its own breakdown over that of a listed form of it`() {
+        val own = MorphemeBreakdown(lemma = "가다", parts = emptyList(), tags = emptyList())
+        val form = LookupResult("갔어도", "갔어", emptyArray(), term("갔어", """[["가다", ["past"]]]"""), 0, MorphemeBreakdown(lemma = "갔어", parts = emptyList(), tags = emptyList()))
+        val direct = LookupResult("갔어도", "가다", emptyArray(), term("가다", """["to go"]"""), 0, own)
+        val query = { t: String -> if (t == "가다") arrayOf(direct.term) else emptyArray() }
+        for (order in listOf(listOf(form, direct), listOf(direct, form))) {
+            assertEquals(own, resolveDictionaryDeinflections(order, query).results.single().breakdown)
+        }
+    }
 }
