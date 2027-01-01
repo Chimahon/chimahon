@@ -10,8 +10,6 @@ internal data class StemReading(
     val yang: Boolean? = null,
     val honSi: Boolean = false,
     val copLike: Boolean = false,
-    /** Where the class stands among those the stem allows: 0 is the usual one. */
-    val rank: Int = 0,
     /** The stem drops its final consonant (놓다's colloquial 노-: 논다, 노라). */
     val dropsFinal: Boolean = false,
     /** The register of every form this reading makes. */
@@ -47,7 +45,7 @@ internal data class LexicalFacts(
     val alsoRegular: Set<String> = emptySet(),
     /** Spelling contractions across a morpheme boundary: 지요 → 죠, 것을 → 걸. */
     val contractions: List<Contraction> = emptyList(),
-    /** Respellings of an ending: 구 for 고 (가려구, 맛있더라구요). */
+    /** Respellings of an ending or particle: 구 for 고 (가려구, 맛있더라구요), 두 for 도 (나두). */
     val spellings: List<Respelling> = emptyList(),
     /** Words that win over a verb when only particles follow (그는, not 그느다). */
     val beforeParticles: Set<String> = emptySet(),
@@ -110,7 +108,7 @@ internal class StemClasses(private val facts: LexicalFacts) {
         val base = when (lemma) {
             in facts.copula -> listOf(StemReading(StemClass.REGULAR, copLike = true))
             in facts.defective -> listOf(StemReading(StemClass.DEFECTIVE))
-            else -> listed(lemma)?.let { if (lemma in facts.alsoRegular) it + StemReading(StemClass.REGULAR, rank = it.size) else it }
+            else -> listed(lemma)?.let { if (lemma in facts.alsoRegular) it + StemReading(StemClass.REGULAR) else it }
                 ?: withCompoundHarmony(stem, shapeReadings(stem), lexicon)
         }
         return if (isHonSi(lemma)) base.map { it.copy(honSi = true) } else base
@@ -149,7 +147,7 @@ internal class StemClasses(private val facts: LexicalFacts) {
         fun listedReadings(cls: StemClass): List<StemReading> = when (cls) {
             StemClass.NOH -> listOf(
                 StemReading(cls),
-                StemReading(StemClass.NO, rank = 1, dropsFinal = true, register = Register.COLLOQUIAL),
+                StemReading(StemClass.NO, dropsFinal = true, register = Register.COLLOQUIAL),
             )
             else -> listOf(StemReading(cls))
         }
@@ -170,16 +168,18 @@ internal class StemClasses(private val facts: LexicalFacts) {
                 f == 'ㅅ' -> listOf(StemClass.S to null, StemClass.REGULAR to null)
                 f == 'ㅂ' -> listOf(StemClass.B_WU to null, StemClass.REGULAR to null)
                 f == 'ㄼ' -> listOf(StemClass.REGULAR to null, StemClass.B_WU to null)
-                // 빨갛다 → 빨개, 하얗다 → 하얘, 누렇다 → 누레; 좋다 and 넣다 are regular.
-                f == 'ㅎ' && v in "ㅏㅑㅓㅕ" -> listOf(StemClass.H to null, StemClass.REGULAR to null)
+                // 빨갛다 → 빨개, 하얗다 → 하얘, 누렇다 → 누레. 좋다 and 넣다 are regular, and so are the words that end in
+                // one (집어넣다, 맞닿다): none of those last syllables starts like 갛, 렇, 맣 or 얗.
+                f == 'ㅎ' && v in "ㅏㅑㅓㅕ" && stem.length > 1 && Hangul.initial(last) in "ㄱㄹㅁㅇㅎ" ->
+                    listOf(StemClass.H to null, StemClass.REGULAR to null)
                 last == '르' -> listOf(StemClass.REU to null, StemClass.REGULAR to yang, StemClass.REO to null)
                 f == NONE && v == 'ㅡ' -> listOf(StemClass.REGULAR to yang)
                 last == '푸' -> listOf(StemClass.PU to null, StemClass.REGULAR to null)
                 else -> listOf(StemClass.REGULAR to null)
             }
-            val readings = classes.mapIndexed { i, (cls, harmony) -> StemReading(cls, harmony, rank = i) }
+            val readings = classes.map { (cls, harmony) -> StemReading(cls, harmony) }
             val harmonic = stem.length >= 2 && f == NONE && (v == 'ㅡ' || last == '르')
-            return if (harmonic) readings + otherHarmony.copy(rank = readings.size) else readings
+            return if (harmonic) readings + otherHarmony else readings
         }
     }
 }

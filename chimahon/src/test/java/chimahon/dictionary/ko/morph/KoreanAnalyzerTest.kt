@@ -104,6 +104,9 @@ class KoreanAnalyzerTest {
             "얘기 시작해" to "얘기",
             "보러 왔다" to "보다 + -(으)러",
             "떠도는 대기" to "떠돌다 + -는",
+            "그러다 한 번" to "그러다",
+            "보다 한 층 더" to "보다",
+            "가다 해가 졌다" to "가다",
         )
         for ((query, expected) in firstWords) {
             val parses = analyze(query)
@@ -358,5 +361,127 @@ class KoreanAnalyzerTest {
 
         @JvmStatic
         fun rejects() = Fixtures.tsv("ko/rejects.tsv")
+    }
+
+    // ---- dictionaries of a few words -----------------------------------------------------------
+
+    private val verb = setOf(Pos.VERB)
+    private val noun = setOf(Pos.NOUN)
+
+    private fun best(query: String, lexicon: Lexicon) = Fixtures.analyzer.analyze(query, lexicon).firstOrNull()?.summary
+
+    @Test
+    fun `only an ending or particle is respelled, never the word itself`() {
+        val lexicon = FixtureLexicon.of("입고", "고두", "투고", "고역")
+        for (query in listOf("입구에", "구두를", "투구를", "구역")) assertEquals(null, best(query, lexicon), query)
+        // 입구는 is 입고는 only where the dictionary has no 입구.
+        assertEquals("입다 + -고 + 은/는", best("입구는", FixtureLexicon.of("입다")))
+        assertEquals("입구 + 은/는", best("입구는", FixtureLexicon.of("입다", "입구")))
+        // 두 개: a word of its own is no 도.
+        assertEquals("두", best("두 개", FixtureLexicon.of("두")))
+    }
+
+    @Test
+    fun `께 is a particle after a person and a misspelled 게 after a verb`() {
+        val lexicon = FixtureLexicon.of("하다", "할", "어머니")
+        assertEquals("어머니 + 께 + 요", best("어머니께요", lexicon))
+        val readings = Fixtures.analyzer.analyze("할께요", lexicon).filter { it.end == 3 }.map { it.summary }
+        assertEquals("하다 + -(으)ㄹ게 + 요", readings.first())
+        assertTrue("할 + 께 + 요" in readings, readings.toString())
+    }
+
+    @Test
+    fun `게 after 거 and its compounds needs no 것 in the dictionary`() {
+        for ((query, word) in listOf("게" to "거", "이게" to "이거", "그게" to "그거", "저게" to "저거")) {
+            assertEquals("$word + 이/가", best(query, FixtureLexicon.of(word)), query)
+        }
+        assertEquals("이것 + 이/가", best("이게", FixtureLexicon.of("이것")))
+        // 거 and 것 are two words: 이건 is 이거 + ㄴ, whatever 이것 is.
+        assertEquals(null, best("이건", FixtureLexicon.of("이것")))
+        assertEquals(null, best("제게", FixtureLexicon.of("제거")))
+    }
+
+    @Test
+    fun `파란 and 파래 are forms of 파랗다`() {
+        val lexicon = FixtureLexicon.of("파랗다", "퍼렇다")
+        for ((query, lemma) in listOf("파란" to "파랗다", "파래" to "파랗다", "퍼런" to "퍼렇다", "퍼레" to "퍼렇다")) {
+            assertEquals(lemma, Fixtures.analyzer.analyze(query, lexicon).first().lemma, query)
+        }
+    }
+
+    @Test
+    fun `않다 is as much a verb as the word before it`() {
+        for (query in listOf("예쁘지 않다고 했다", "먹고 싶지 않다고 했다", "먹지 않는다고 했다", "예쁘기는 하다고")) {
+            assertEquals(emptySet<Flag>(), analyze(query).first().flags, query)
+        }
+        assertEquals(setOf(Flag.CROSS_CATEGORY), analyze("예쁘지 않는다고 했다").first().flags)
+    }
+
+    @Test
+    fun `a text may start inside an ending`() {
+        val lexicon = FixtureLexicon.of("먹다")
+        val endings = listOf(
+            "았어요" to "-았/었/였- + -아/어/여요",
+            "었습니다" to "-았/었/였- + -(스)ㅂ니다",
+            "습니다" to "-(스)ㅂ니다",
+            "으면" to "-(으)면",
+            "면" to "-(으)면",
+            "을까" to "-(으)ㄹ까",
+            "은데" to "-(으)ㄴ/는데",
+            "은" to "은/는",
+            "을" to "을/를",
+        )
+        for ((query, expected) in endings) assertEquals(expected, best(query, lexicon), query)
+        // A word the dictionary lacks does not start with one.
+        for (query in listOf("아기가", "여전히", "여기", "이상한", "요정이")) assertEquals(null, best(query, lexicon), query)
+    }
+
+    @Test
+    fun `a noun written whole comes before a verb whose stem changed`() {
+        val lexicon = FixtureLexicon.of("발", "길").with("받다" to verb, "긷다" to verb)
+        assertEquals("발 + 을/를", best("발을", lexicon))
+        assertEquals("길 + 은/는", best("길은", lexicon))
+        // ㄹ drops from every stem that ends in it, so 아는 has all of 알다, where the dictionary says it is a verb.
+        assertEquals("알다 + -는", best("아는", FixtureLexicon.of("아").with("알다" to verb)))
+        assertEquals("더 + 은/는", best("더는", FixtureLexicon.of("더", "덜다")))
+    }
+
+    @Test
+    fun `a word the dictionary marks as no noun comes after one it does`() {
+        assertEquals("안 + 에서", best("안에서", FixtureLexicon.of("안에").with("안" to noun)))
+        // A phrase without a part of speech is still the better reading.
+        val lexicon = FixtureLexicon.of("어쩔 수 없다").with("어쩌다" to verb, "하다" to verb)
+        assertEquals("어쩔 수 없다 + -았/었/였- + -(ㄴ/는)다", best("어쩔 수 없었다", lexicon))
+    }
+
+    // ---- frequency lists -----------------------------------------------------------------------
+
+    private fun Lexicon.ranking(vararg lists: List<String>): Lexicon = object : Lexicon by this {
+        override fun frequency(term: String) = lists.map { list -> list.indexOf(term).takeIf { it >= 0 } ?: Lexicon.UNLISTED }
+    }
+
+    @Test
+    fun `frequency lists choose between verbs, and between nouns`() {
+        val lexicon = FixtureLexicon.of("물다", "묻다", "사다", "살다", "전", "전이")
+        assertEquals("물다", Fixtures.analyzer.analyze("물었다", lexicon).first().lemma)
+        val ranked = lexicon.ranking(listOf("묻다", "물다", "살다", "전"))
+        for ((query, lemma) in listOf("물었다" to "묻다", "사는" to "살다", "전이나" to "전")) {
+            val parses = Fixtures.analyzer.analyze(query, ranked)
+            assertEquals(lemma, parses.first().lemma, query)
+            // Nothing is lost, only moved.
+            assertEquals(Fixtures.analyzer.analyze(query, lexicon).map { it.summary }.sorted(), parses.map { it.summary }.sorted())
+        }
+        // The first list that tells the words apart decides.
+        assertEquals("물다", Fixtures.analyzer.analyze("물었다", lexicon.ranking(listOf("밥"), listOf("물다"), listOf("묻다"))).first().lemma)
+    }
+
+    @Test
+    fun `frequency lists never choose between a noun and a verb, nor over a better reading`() {
+        // A list that counts words as written has 해 and 가 far above 하다 and 가다.
+        val lexicon = Fixtures.lexiconA.with("해" to noun, "가" to noun)
+        val ranked = lexicon.ranking(listOf("해", "가", "그러다", "높다"))
+        for (query in listOf("해도", "가는", "높아지셨더군요", "그래서")) {
+            assertEquals(best(query, lexicon), best(query, ranked), query)
+        }
     }
 }

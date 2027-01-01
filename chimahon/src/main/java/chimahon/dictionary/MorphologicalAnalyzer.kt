@@ -18,6 +18,15 @@ interface MorphologicalAnalyzer {
     /** Drops anything cached from the dictionaries; called whenever the session changes or closes. */
     fun invalidate()
 
-    /** The entries for the start of [query], best first, at most [maxResults]. */
-    fun lookup(session: Long, query: String, maxResults: Int, profilingId: Long = 0): List<LookupResult>
+    /**
+     * The entries for the start of [query], best first, at most [maxResults]. [frequencyLists] are the
+     * session's, in the user's order.
+     */
+    fun lookup(
+        session: Long,
+        query: String,
+        maxResults: Int,
+        frequencyLists: List<FrequencyList> = emptyList(),
+        profilingId: Long = 0,
+    ): List<LookupResult>
 }

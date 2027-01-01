@@ -432,7 +432,7 @@ class ReaderActivity : BaseActivity() {
                 )
                 val dictPaths = eu.kanade.tachiyomi.ui.dictionary.getDictionaryPaths(this@ReaderActivity, profile)
                 lookupCoordinator.seed(profile, dictPaths)
-                dictionaryRepository.warmUp(dictPaths, profile.id)
+                dictionaryRepository.warmUp(dictPaths, profile.id, profile.languageCode)
                 DictionaryNativeWarmup.warm(this@ReaderActivity)
             }
 
@@ -1204,7 +1204,7 @@ class ReaderActivity : BaseActivity() {
                 )
                 val dictPaths = eu.kanade.tachiyomi.ui.dictionary.getDictionaryPaths(this@ReaderActivity, profile)
                 lookupCoordinator.seed(profile, dictPaths)
-                dictionaryRepository.warmUp(dictPaths, profile.id)
+                dictionaryRepository.warmUp(dictPaths, profile.id, profile.languageCode)
             }
         }
         when (val viewer = viewModel.state.value.viewer) {

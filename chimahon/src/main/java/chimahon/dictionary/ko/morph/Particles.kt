@@ -96,7 +96,6 @@ internal val particles = listOf(
     Particle("ㄹ랑", "as for (after a vowel)", AUX),
     Particle("인즉", "as for; speaking of: 말인즉", AUX, onlyAfterConsonant = true, otherForms = setOf("인즉슨")),
     Particle("ㄴ즉", "as for; speaking of (after a vowel): 얘긴즉", AUX, otherForms = setOf("ㄴ즉슨")),
-    Particle("두", "also (colloquial 도: 나두)", AUX, register = COLLOQUIAL),
 
     Particle("요", "polite", YO),
     Particle("이요", "polite (after a consonant: 물이요)", YO, onlyAfterConsonant = true),

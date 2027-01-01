@@ -97,9 +97,11 @@ internal val lexicalFacts = LexicalFacts(
         Contraction("말이야", "말야"),
     ),
 
-    // How any ending or particle may be written in speech-like text, standard then written: 가려구, 먹구 싶어. Tried
-    // only when no standard reading reaches as far, so 가구 stays the noun.
+    // How any ending or particle may be written in speech-like text, standard then written: 먹구 싶어, 간다구요, 나두요,
+    // 진짜루. Tried only when no standard reading reaches as far, so 가구 stays the noun.
     spellings = listOf(
         Respelling("고", "구", Register.COLLOQUIAL),
+        Respelling("도", "두", Register.COLLOQUIAL),
+        Respelling("로", "루", Register.COLLOQUIAL),
     ),
 )

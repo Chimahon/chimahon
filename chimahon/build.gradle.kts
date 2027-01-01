@@ -119,8 +119,13 @@ dependencies {
 }
 
 tasks.withType<Test>().configureEach {
+    // The opt-in Korean tests read these; without them as inputs a second run would be skipped as up to date.
     val why = providers.environmentVariable("KO_WHY")
     inputs.property("KO_WHY", why).optional(true)
+    inputs.property("KO_PERF", providers.environmentVariable("KO_PERF")).optional(true)
+    for (name in listOf("KO_CORPUS", "KO_DICT", "KO_PROBE", "KO_AUDIT")) {
+        inputs.files(providers.environmentVariable(name).map(::listOf).orElse(emptyList())).withPropertyName(name)
+    }
     testLogging {
         // A mistake in the Korean endings is explained by the exception's message.
         exceptionFormat = TestExceptionFormat.FULL

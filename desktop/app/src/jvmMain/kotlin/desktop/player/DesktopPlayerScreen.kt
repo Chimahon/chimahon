@@ -2722,7 +2722,7 @@ fun DesktopPlayerScreen(
                         DictionaryNativeWarmup.warm(context)
                         withContext(Dispatchers.IO) {
                             runCatching {
-                                dictionaryRepository.warmUp(getDictionaryPaths(context, activeProfile), activeProfile.id)
+                                dictionaryRepository.warmUp(getDictionaryPaths(context, activeProfile), activeProfile.id, activeProfile.languageCode)
                             }
                         }
                     }

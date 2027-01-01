@@ -23,7 +23,6 @@ class StemClassTest {
         assertEquals(listOf(StemClass.REGULAR), classesOf("좋다"))
         assertEquals(StemClass.REU, classesOf("모르다").first())
         assertTrue(StemClass.REO in classesOf("이르다"))
-        assertEquals(listOf(0, 1), classes.readings("묻다", bare).map { it.rank })
     }
 
     @Test
@@ -38,7 +37,7 @@ class StemClassTest {
     }
 
     @Test
-    fun `classes no shape predicts come from lexicon kg`() {
+    fun `classes no shape predicts come from the lexical facts`() {
         // ㅂ → 오 only in 돕다, 곱다 and the words that end in them; a listed word takes its class
         // alone (돕아 is no word), unless it has a regular homonym (곱다 "numb": 곱아).
         assertEquals(listOf(StemClass.B_O), classesOf("돕다"))
@@ -61,11 +60,10 @@ class StemClassTest {
     }
 
     @Test
-    fun `a rarer class ranks lower but is not flagged`() {
+    fun `a class the stem's shape only allows is not flagged`() {
         val georeo = Fixtures.analyzer.analyze("걸어서", FixtureLexicon.of("걷다")).first()
         assertEquals("걷다", georeo.lemma)
         assertTrue(georeo.flags.isEmpty(), georeo.summary)
-        assertEquals(1, georeo.rarer)
     }
 
     @Test
@@ -81,12 +79,27 @@ class StemClassTest {
     }
 
     @Test
-    fun `a real word ranks before another lemma's other class`() {
-        val lexicon = FixtureLexicon.of("놀라다", "노르다", "나다", "낳다", "푸다")
-        for ((text, lemmas) in listOf("놀라서" to listOf("놀라다", "노르다"), "나네" to listOf("나다", "낳다"))) {
-            val found = KoreanAnalyzer.group(Fixtures.analyzer.analyze(text, lexicon)).map { it.lemma }
-            assertEquals(lemmas, found.filter { it in lemmas }, "$text: $found")
+    fun `ㅎ drops from 파랗다 and its like, never from 낳다 or a word that ends in such a verb`() {
+        for (lemma in listOf("빨갛다", "벌겋다", "파랗다", "퍼렇다", "까맣다", "거멓다", "하얗다", "뿌옇다")) {
+            assertEquals(listOf(StemClass.H, StemClass.REGULAR), classesOf(lemma), lemma)
         }
+        for (lemma in listOf("낳다", "넣다", "닿다", "쌓다", "땋다", "빻다", "집어넣다", "맞닿다", "둘러쌓다")) {
+            assertEquals(listOf(StemClass.REGULAR), classesOf(lemma), lemma)
+        }
+        val lexicon = FixtureLexicon.of("나다", "낳다", "넣다", "맞대다", "맞닿다")
+        for ((text, lemmas) in listOf("난" to listOf("나다"), "나네" to listOf("나다"), "내" to emptyList(), "네" to emptyList(), "맞대" to listOf("맞대다"))) {
+            // 네 is the ending -네 too, which has no lemma.
+            assertEquals(lemmas, KoreanAnalyzer.group(Fixtures.analyzer.analyze(text, lexicon)).map { it.lemma }.filter { it.isNotEmpty() }, text)
+        }
+        for ((text, lemma) in listOf("낳은" to "낳다", "넣어서" to "넣다", "낳네" to "낳다", "맞닿아" to "맞닿다")) {
+            assertEquals(lemma, Fixtures.analyzer.analyze(text, lexicon).first().lemma, text)
+        }
+    }
+
+    @Test
+    fun `a real word ranks before another lemma's other class`() {
+        val lexicon = FixtureLexicon.of("놀라다", "노르다", "푸다")
+        assertEquals(listOf("놀라다", "노르다"), KoreanAnalyzer.group(Fixtures.analyzer.analyze("놀라서", lexicon)).map { it.lemma })
         // With no class data, a form of the shape's other class is read too.
         assertTrue(Fixtures.analyzer.analyze("푸어서", lexicon).any { it.lemma == "푸다" })
     }

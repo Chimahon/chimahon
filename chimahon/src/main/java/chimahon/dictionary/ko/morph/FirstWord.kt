@@ -18,6 +18,7 @@ internal class FirstWord(
     private val end = text.indexOf(' ').let { if (it < 0) text.length else it }
     private val whole = parses.filter { it.end == end && it.penalty == 0 }
     private val isHeadword = whole.any { it.exact }
+    private val marksNouns = parses.any { it.root == RootType.NOUN && it.posConfirmed }
     private val nouns = whole.filter { it.isNounWithParticles }
 
     /** [parse] with its [KoreanParse.standing], and with [KoreanParse.span] cut to the first word if that word speaks against it. */
@@ -25,7 +26,9 @@ internal class FirstWord(
         parse.copy(
             endsSentence = endsSentence(parse.end),
             glued = parse.parts.any { it.line !is Quotative && !it.joinsFreely && isGlued(it) },
-            unmarked = marksVerbs && !parse.posConfirmed && (parse.root == RootType.PREDICATE || isWithTheCopula(parse)),
+            // A phrase (어쩔 수 없다) is often listed without one.
+            unmarked = marksVerbs && !parse.posConfirmed && ' ' !in parse.lemma && (parse.root == RootType.PREDICATE || isWithTheCopula(parse)),
+            unmarkedNoun = marksNouns && !parse.posConfirmed && parse.root == RootType.NOUN,
             unasked = (parse.parts.lastOrNull()?.line as? Final)?.asks == true && query.getOrNull(parse.end) != '?',
         ),
     )
@@ -39,12 +42,13 @@ internal class FirstWord(
         else -> parse
     }
 
-    /** 그는, 때도: a word of [LexicalFacts.beforeParticles] with only particles after it. */
+    /** 그는, 때도, 나도요: a word of [LexicalFacts.beforeParticles] with only particles after it, not 요 alone. */
     private fun isListedNoun(parse: KoreanParse): Boolean {
         if (parse.lemma !in facts.beforeParticles || !parse.isNounWithParticles) return false
-        if (parse.parts.any { it.line?.particleCat !in LISTED_NOUN_PARTICLES }) return false
-        // 땐 is 때 + ㄴ, but 전부터 is not 저 + ㄴ + 부터.
-        if (parse.penalty > 0 && parse.parts.last().line?.shortFor == null) return false
+        val particles = parse.parts.dropLastWhile { it.line?.particleCat == ParticleCat.YO }
+        if (particles.isEmpty() || particles.any { it.line?.particleCat !in LISTED_NOUN_PARTICLES }) return false
+        // 땐 is 때 + ㄴ, and 나두 나 + 도, but 전부터 is not 저 + ㄴ + 부터.
+        if (particles.dropLast(1).any { it.line?.shortFor != null }) return false
         // 그만둔 is 그만두다, 나서야 is 나서다.
         if ((parse.penalty > 0 || parse.parts.any { it.label == "서" }) && isStartOfVerb(parse)) return false
         // 그들은 is 그들 + 은.
@@ -153,6 +157,8 @@ internal class FirstWord(
             isGlued(link) && nouns.isNotEmpty() -> true
             // 절대 먹지: not 절다 + -다고 하다 + -아/어/여 먹다.
             isHeadword && before.any { it.line is Quotative } && !link.label.startsWith("-는") -> true
+            // 그러다 한 번: not 그러다 + -(ㄴ/는)다고 하다 + -(으)ㄴ, which is 그런다고 한.
+            isHeadword && Flag.CROSS_CATEGORY in parse.flags && (link.line is Quotative || !link.line?.usedWith.isNullOrEmpty()) -> true
             // 여기까지 하자: not 여다 + -기까지 하다. 하기야 한 번: not 하다 + -기야 하다.
             link.label.startsWith("-기") && (whole.any(::isListedNoun) || (isHeadword && link.label.startsWith("-기야"))) -> true
             // 얘기 시작해: not 얘 + -이- + -기 시작하다. An ending only the copula takes proves it (뭐라고 하다).

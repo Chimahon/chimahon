@@ -90,7 +90,7 @@ internal data class Host(
 internal object Phonology {
 
     fun join(host: Host, piece: Piece): List<Joined> {
-        if (host.text.isEmpty()) return listOf(Joined(standalone(piece)))
+        if (host.text.isEmpty()) return standalone(piece).map(::Joined)
         val raw = when (host.cls) {
             StemClass.COPULA -> joinCopula(host, piece)
             StemClass.FUSED_HA -> joinFusedHa(host, piece)
@@ -155,10 +155,20 @@ internal object Phonology {
         }
     }
 
-    /** A piece with nothing before it (a query that starts with an ending). */
-    private fun standalone(piece: Piece): String = when (piece.lead) {
-        Lead.VOWEL -> Hangul.syllable('ㅇ', 'ㅓ', piece.jong) + piece.body
-        else -> piece.body
+    /** The ways a piece may be written with nothing before it (a query that starts with an ending). */
+    private fun standalone(piece: Piece): List<String> {
+        val jamo = piece.body.firstOrNull()?.takeIf(Hangul::isJamo)
+        return when (piece.lead) {
+            Lead.VOWEL -> "ㅓㅏㅕ".map { Hangul.syllable('ㅇ', it, piece.jong) + piece.body }
+            // 으면 and 면, 을까. 은 and 을 alone are particles.
+            Lead.EPEN -> when {
+                jamo == null -> listOf(piece.body, "으" + piece.body)
+                piece.body.length > 1 -> listOf(Hangul.syllable('ㅇ', 'ㅡ', jamo) + piece.body.drop(1))
+                else -> emptyList()
+            }
+            Lead.SEU -> listOf("습" + piece.body.drop(1))
+            else -> listOf(piece.body)
+        }
     }
 
     // ---- nouns (particles attach) ---------------------------------------------------------------

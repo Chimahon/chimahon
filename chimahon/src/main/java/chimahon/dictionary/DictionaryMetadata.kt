@@ -12,6 +12,14 @@ data class DictionaryIndex(
     val isUpdatable: Boolean = false,
     val indexUrl: String? = null,
     val downloadUrl: String? = null,
+    val frequencyMode: String? = null,
+)
+
+/** An installed frequency list, by the name its [chimahon.FrequencyEntry]s carry. */
+data class FrequencyList(
+    val name: String,
+    /** Its numbers count occurrences, so a higher one is more common; else they are ranks. */
+    val counts: Boolean,
 )
 
 data class DictionaryUpdateInfo(
@@ -39,4 +47,8 @@ fun readDictionaryIndex(dictDir: File): DictionaryIndex? {
     } catch (_: Exception) {
         null
     }
+}
+
+fun readFrequencyList(dictDir: File): FrequencyList? = readDictionaryIndex(dictDir)?.let { index ->
+    FrequencyList(index.title.ifEmpty { dictDir.nameWithoutExtension }, counts = index.frequencyMode == "occurrence-based")
 }

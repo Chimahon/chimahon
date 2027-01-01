@@ -171,6 +171,8 @@ internal data class Construction(
     override val colloquialAfter: Set<String> = emptySet(),
     /** What the endings on its verb start with, if it takes only a few: 해 달라, 해 다오. */
     val takesOnly: Set<String> = emptySet(),
+    /** Its verb is an adjective after an adjective: 예쁘지 않다고, but 먹지 않는다고. */
+    val sameCategory: Boolean = false,
     override val contractsHa: Boolean = false,
     override val register: Register? = null,
     override val otherForms: Set<String> = emptySet(),

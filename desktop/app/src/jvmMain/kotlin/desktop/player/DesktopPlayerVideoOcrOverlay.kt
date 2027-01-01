@@ -87,7 +87,7 @@ internal fun DesktopPlayerVideoOcrOverlay(
         DictionaryNativeWarmup.warm(context)
         withContext(Dispatchers.IO) {
             runCatching {
-                repository.warmUp(getDictionaryPaths(context, activeProfile), activeProfile.id)
+                repository.warmUp(getDictionaryPaths(context, activeProfile), activeProfile.id, activeProfile.languageCode)
             }
         }
     }

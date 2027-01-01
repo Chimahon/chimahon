@@ -6,11 +6,14 @@ import chimahon.anki.AnkiProfile
 import chimahon.dictionary.AnalyzerRegistry
 import chimahon.dictionary.DICTIONARY_TYPES_MARKER
 import chimahon.dictionary.DictionaryCommitter
+import chimahon.dictionary.DictionaryDeinflectionResolution
 import chimahon.dictionary.DictionaryType
+import chimahon.dictionary.FrequencyList
 import chimahon.dictionary.MorphologicalAnalyzer
 import chimahon.dictionary.ParserMode
 import chimahon.dictionary.probeDictionaryTypes
 import chimahon.dictionary.readDictionaryTypes
+import chimahon.dictionary.readFrequencyList
 import chimahon.dictionary.resolveDictionaryDeinflections
 import chimahon.dictionary.touchDictionariesDir
 import chimahon.dictionary.writeDictionaryTypes
@@ -33,6 +36,7 @@ class DictionaryRepository(
     val lookupSession: Long? get() = session
     private var configuredPaths: DictionaryPaths = DictionaryPaths()
     private var cachedStyles: List<DictionaryStyle> = emptyList()
+    private var frequencyLists: List<FrequencyList> = emptyList()
     /** ID of the profile that was last used to call [warmUp].  Prevents redundant engine rebuilds. */
     private var lastWarmedProfileId: String = ""
 
@@ -95,15 +99,13 @@ class DictionaryRepository(
      * from the last warmed state, so calling this at every reader-open is safe.
      *
      * @param profileId optional profile ID for dedup tracking (empty = legacy callers)
+     * @param languageCode the language to be looked up, whose analyzer is loaded too
      */
-    fun warmUp(paths: DictionaryPaths, profileId: String = "", profilingId: Long = 0) {
-        for (analyzer in AnalyzerRegistry.all) {
-            if (parserMode(analyzer.languageCode) != ParserMode.Analyzer) continue
-            try {
-                analyzer.warmUp()
-            } catch (e: Exception) {
-                Log.e("DictionaryRepo", "${analyzer.languageCode} analyzer failed to load", e)
-            }
+    fun warmUp(paths: DictionaryPaths, profileId: String = "", languageCode: String = "", profilingId: Long = 0) {
+        try {
+            analyzerFor(languageCode.lowercase())?.warmUp()
+        } catch (e: Exception) {
+            Log.e("DictionaryRepo", "$languageCode analyzer failed to load", e)
         }
         // Cheap check first, under the read lock, so the common "nothing changed" case never
         // contends with concurrent lookups. rebuildQuery + getStyles are the expensive part and
@@ -134,6 +136,7 @@ class DictionaryRepository(
                 kanjiPaths = paths.kanjiPaths.toTypedArray(),
             ) }
             cachedStyles = LookupProfiler.section(profilingId, "engine.styles") { HoshiDicts.getStyles(activeSession).toList() }
+            frequencyLists = paths.freqPaths.mapNotNull { readFrequencyList(File(it)) }
             invalidateAnalyzers()
             configuredPaths = paths
             if (profileId.isNotEmpty()) lastWarmedProfileId = profileId
@@ -155,7 +158,7 @@ class DictionaryRepository(
         // Warm up BEFORE taking the read lock. `ReentrantReadWriteLock` cannot upgrade a held read
         // lock to a write lock, so calling warmUp from inside readLocked would deadlock whenever a
         // rebuild turned out to be needed - which is exactly the case warmUp exists for.
-        LookupProfiler.section(requestId, "repo.warmup") { warmUp(paths, profilingId = requestId) }
+        LookupProfiler.section(requestId, "repo.warmup") { warmUp(paths, languageCode = languageCode, profilingId = requestId) }
 
         return LookupProfiler.section(requestId, "repo.lookup") { readLocked(requestId) {
             // warmUp above always creates the session (it treats session == null as "needs
@@ -173,11 +176,21 @@ class DictionaryRepository(
 
         val effectiveLang = languageCode.lowercase()
 
+        fun resolve(rawResults: List<LookupResult>): DictionaryDeinflectionResolution = resolveDictionaryDeinflections(
+            rawResults = rawResults,
+            queryTerms = { candidate ->
+                LookupProfiler.section(requestId, "jni.query") { HoshiDicts.query(activeSession, candidate) }
+            },
+            preProcess = null,
+            maxResults = maxResults,
+        )
+
         // The language's morphological analyzer, when it is switched on: one card per lemma, each
-        // with its breakdown. If it fails or finds nothing, the lookup goes on as in Legacy mode.
+        // with its breakdown. If it fails or finds nothing to show (an entry may only redirect to a
+        // word no dictionary has), the lookup goes on as in Legacy mode.
         val analyzed = analyzerFor(effectiveLang)?.let { analyzer ->
             try {
-                analyzer.lookup(activeSession, query, maxResults, requestId).ifEmpty { null }
+                resolve(analyzer.lookup(activeSession, query, maxResults, frequencyLists, requestId)).takeIf { it.results.isNotEmpty() }
             } catch (e: Exception) {
                 Log.e("DictionaryRepo", "$effectiveLang analyzer failed", e)
                 null
@@ -196,15 +209,7 @@ class DictionaryRepository(
 
         var dictionaryDeinflectionsApplied = false
         val results = if (analyzed != null || usedNativeLookup) {
-            val rawResults = analyzed ?: nativeLookup()
-            val resolution = resolveDictionaryDeinflections(
-                rawResults = rawResults,
-                queryTerms = { candidate ->
-                    LookupProfiler.section(requestId, "jni.query") { HoshiDicts.query(activeSession, candidate) }
-                },
-                preProcess = null,
-                maxResults = maxResults,
-            )
+            val resolution = analyzed ?: resolve(nativeLookup())
             dictionaryDeinflectionsApplied = resolution.modified
             resolution.results
         } else {

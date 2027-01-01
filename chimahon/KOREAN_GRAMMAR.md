@@ -50,6 +50,8 @@ What an ending may follow is written on its own line and nowhere else.
 - Prefer `notAfter` to `onlyAfter`: the first rules out only what it names, the second rules out
   everything else, including archaic and dialect forms nobody thought of.
 - `usedWith` forbids nothing: with another kind of word the ending is flagged and ranked lower.
+- `sameCategory` is for a construction whose verb is an adjective after an adjective: 예쁘지 않다고, but
+  먹지 않는다고.
 - A few lines say what they take instead: `takesOnly` on -아/어/여 달다 (해 달라고, 해 다오), `takesCopula`
   on a suffix that 이다 does not follow, `endsWord` on a particle that nothing follows ((이)란), and
   `onlyAfterSentence` on one that follows only a finished sentence (그려).
@@ -137,6 +139,21 @@ ending is spelled the same (가면 is -(으)면, not -(으)며 + 는).
 
 A construction follows the writing too: 하는 게 아니다 shows -는 게 아니다.
 
+거 and 것 are two words. Each of these needs 거 (이거, 그거 …) in the dictionary, and 것 does not stand in for it;
+only 게, which is 것이 too, falls back to 이것 + 이/가.
+
+## Spellings
+
+`spellings` in `LexicalFacts.kt` lists how any ending or particle may be written in speech-like text: 구 for
+고 (먹구, 간다구요), 두 for 도 (나두요), 루 for 로 (진짜루). They are tried only where no standard reading reaches as
+far, and never inside the word itself: 입구에 is not 입고 + 에, though 입구는 is 입다 + -고 + 은/는 where the dictionary
+has no 입구. The breakdown shows the standard form and notes the spelling.
+
+## Text that starts inside an ending
+
+Where no word is found, the text may start inside one (았어요, 으면, 습니다). That reading must reach the
+end of the written word, so a word the dictionary lacks (여전히) is not read as an ending.
+
 ## Phrases
 
 A headword may be a phrase (정신을 차리다, 눈에 띄다). It inflects as its last word does, so 정신을
@@ -149,21 +166,42 @@ may not, because 말 가지고 is no 마 + ㄹ.
 
 ## Ranking
 
-Parses are kept only if they reproduce the input. They are then ordered by: longer match; exact
-headword; what the first word says (below); fewest penalties (cross-category 1; vocative 1;
-colloquial / North Korean 2; derived 2; a derivation whose preferred form is missing 2; archaic 3;
-nonstandard 4); any other reading before a noun with only particles and 요 (가세요); for a word with
-no part of speech, a predicate before a noun when it is shaped like one (있다, 아프다, 착하다; not
-바다); a plain reading before a humble one (-(으)오-); a construction written with its spaces before
-one without; a verb the dictionary marks as one before a word it does not, if it marks any (거 + 이다
-before 거다 in 거라고); fewer morphemes, so a compound comes before its parts (높아지다 before 높다 +
--아/어/여지다); confirmed part of speech; an ending that only asks (-니) last where no question mark
-follows; more of the lemma written, then less of the stem rewritten by its own sound change (들다
-before 듣다 in 들어); the stem shape's usual class before a rarer one; fewer 하게체 and 하오체 endings
-(먹게 is the connective first); a predicate before a noun with an unwritten copula, then before any
-noun; a final where the sentence ends, a connective where it goes on; a stem written as is before one
-whose vowel fused; then the lemma, the breakdown and the kinds of its parts, so the order never
-depends on the search.
+Parses are kept only if they reproduce the input. They are then ordered by:
+
+1. longer match;
+2. exact headword;
+3. what the first word says (below);
+4. any other reading before a noun with only particles and 요 (가세요, and the misspelled 할께요; 어머니께요
+   has no other);
+5. fewest penalties: cross-category 1, vocative 1, colloquial / North Korean 2, derived 2, a derivation
+   whose preferred form is missing 2, archaic 3, nonstandard 4;
+6. for a word with no part of speech, a predicate before a noun when it is shaped like one (있다,
+   아프다, 착하다; not 바다);
+7. a plain reading before a humble one (-(으)오-);
+8. a construction written with its spaces before one without;
+9. a verb the dictionary marks as one before a word it does not, if it marks any (거 + 이다 before 거다
+   in 거라고); a phrase (어쩔 수 없다) needs no mark;
+10. fewer morphemes, so a compound comes before its parts (높아지다 before 높다 + -아/어/여지다).
+
+Readings that are still equal explain the text equally well, and which one is meant depends on how
+common the words are. **The installed frequency lists decide that**, in the user's order: 묻다 before 물다 in
+물었다, 살다 before 사다 in 사는. They choose only between verbs (and adjectives), or between nouns: many lists
+count words as written, so they have 해 and 가 far above 하다 and 가다. A list whose `index.json` says
+`"frequencyMode": "occurrence-based"` counts up; any other is taken as ranks.
+
+Without a list, or where it has neither word, the order is:
+
+1. a noun the dictionary marks as one before a word it does not, if it marks any (안 + 에서 before 안에 + 서);
+2. an ending that only asks (-니) last where no question mark follows;
+3. more of the lemma written (들어서다 before 들다 in 들어서). A stem written whole counts one more, for its 다,
+   and so does a marked verb that only lost its ㄹ (알다 in 아는);
+4. a predicate before a noun;
+5. less of the stem rewritten by its own sound change (들다 before 듣다 in 들어);
+6. fewer 하게체 and 하오체 endings (먹게 is the connective first);
+7. a final where the sentence ends, a connective where it goes on;
+8. the lemma, the breakdown and the kinds of its parts, so the order never depends on the search.
+
+The popup keeps this order. The order of the dictionaries only sorts the entries of one word.
 
 A reading that needs the next word can be an accident of spelling, so the first word is also read by
 itself (`FirstWord.kt`). These readings rank as if they covered the first word only, after the others
@@ -179,6 +217,7 @@ that do:
 | 보러 왔다 | 보르다 + -아/어/여 오다 | 보러 is nonstandard for 보르다, standard for 보다 |
 | 절대 먹지 | 절다 + -(ㄴ/는)다고 하다 + -아/어/여 먹다 | the quotation is contracted, and 절대 is a word |
 | 여기까지 하자 | 여다 + -기까지 하다 | 여기까지 is 여기 + 까지 |
+| 그러다 한 번 | 그러다 + -(ㄴ/는)다고 하다 + -(으)ㄴ | 그러다 is a word, and the quotation would be 그런다고 한 |
 
 A contraction marked `preferred` in `LexicalFacts.kt` ranks first when the text starts with it, before a headword too:
 겁니다 is 거 + -이- + -(스)ㅂ니다, then 걸다 + -(스)ㅂ니다; 건지 is 거 + -이- + -(으)ㄴ/는지, then the noun 건지.
@@ -197,8 +236,9 @@ same length:
 | 하오니 | 하오 + -이- + -(으)니 | 하다 + -(으)오- + -(으)니 |
 
 The installed dictionaries are asked only whether a word exists and, through the standard Yomitan
-`rules` field (`v`, `adj`, `n`), what part of speech it is. Nothing else in them is read, so every
-conjugation class a stem's shape allows is tried: 물어 is both 물다 and 묻다.
+`rules` field (`v`, `adj`, `n`), what part of speech it is; the frequency lists only how common a word
+is. Nothing else in them is read, so every conjugation class a stem's shape allows is tried: 물어 is both 물다 and 묻다. The shape rules some out: ㅎ drops
+only from a longer stem whose last syllable starts like 갛, 렇, 맣 or 얗 (파랗다 → 파란, 파래), so 내 is no form of 낳다.
 
 A stem in ㅡ takes 아 after ㅏ or ㅗ (아파, 고파) whatever else the dictionary holds. The other vowel
 (아퍼, 손써) is read too, and is nonstandard unless the stem ends in a one-syllable verb the dictionary
