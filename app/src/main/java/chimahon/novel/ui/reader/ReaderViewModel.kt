@@ -1,6 +1,7 @@
 package chimahon.novel.ui.reader
 
 import android.content.Context
+import android.graphics.RectF
 import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
@@ -9,6 +10,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import chimahon.nativeepub.NativeEpub
+import chimahon.novel.audio.ReaderAudioText
 import chimahon.novel.data.BookMetadata
 import chimahon.novel.data.BookStorage
 import chimahon.novel.data.Bookmark
@@ -67,7 +69,7 @@ sealed interface ReaderCommand {
     data class SeekPage(val pageIndex: Int) : ReaderCommand
     data object ClearSelection : ReaderCommand
     data class HighlightSelection(val charCount: Int) : ReaderCommand
-    data class GetSelectionRects(val charCount: Int, val startOffset: Int = 0) : ReaderCommand
+    data class GetSelectionBounds(val charCount: Int, val startOffset: Int, val onResult: (RectF?) -> Unit) : ReaderCommand
     data class AddHighlight(val spine: Int, val begin: Int, val end: Int, val text: String, val color: Int) : ReaderCommand
     data class DeleteHighlight(val id: Long) : ReaderCommand
     data class SetHighlights(val highlights: List<tachiyomi.domain.novel.model.NovelHighlight>) : ReaderCommand
@@ -92,6 +94,7 @@ data class ReaderSettings(
     val avoidPageBreak: Boolean = true,
     val hideFurigana: Boolean = false,
     val layoutAdvanced: Boolean = false,
+    val eInkMode: Boolean = false,
     val tapZonePercent: Int = 20,
     val tapHudZone: chimahon.novel.data.NovelTapHudZone = chimahon.novel.data.NovelTapHudZone.EDGES,
     val invertTapZones: Boolean = false,
@@ -107,6 +110,7 @@ enum class EinkRefreshColor {
 // ─── Bridge ───────────────────────────────────────────────────────────────────
 
 class ReaderBridge {
+    internal val listening = chimahon.novel.audio.ListeningBridge()
     var chapterUrl: String? by mutableStateOf(null)
         private set
     var chapterTitle: String? by mutableStateOf(null)
@@ -500,6 +504,7 @@ class ReaderViewModel(
     private var chapterSessionStartMs: Long = 0L
 
     val bridge = ReaderBridge()
+    internal val audioText by lazy { ReaderAudioText(this) }
     val chapterCount = document.spine().items.size
 
     /** DB identity for this book (null when unregistered); resolved once at open. */
@@ -1825,11 +1830,13 @@ class ReaderViewModel(
      * file books resolve to their real path, virtual books to the stable
      * package-shaped URL the view, dedupe and link matching all share.
      */
-    private fun chapterFileUrl(spineIndex: Int): String? {
+    internal fun chapterFileUrl(spineIndex: Int): String? {
         val href = document.getChapterHref(spineIndex) ?: return null
         val baseDir = document.extractedDir ?: rootUrl
         return "file://${File(baseDir, href).absolutePath.replace("\\", "/")}"
     }
+
+    internal fun cachedChapterHtml(index: Int): String? = document.contentOverride[index] ?: readPackageFile(index)
 
     private fun sendChapter(html: String) {
         // Throw (don't silently drop): callers map failure to the error card,

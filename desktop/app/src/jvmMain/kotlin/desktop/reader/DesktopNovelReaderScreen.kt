@@ -4,7 +4,6 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.util.Log
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,7 +19,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -33,9 +31,6 @@ import chimahon.novel.sync.ttu.ReaderLifecycleAutoSyncEvent
 import chimahon.novel.sync.ttu.readerLifecycleAutoSyncPlan
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -54,6 +49,7 @@ import chimahon.novel.data.NovelReaderSettings
 import chimahon.novel.manager.NovelSourceManager
 import chimahon.novel.ui.reader.NovelTurnDirection
 import chimahon.novel.ui.reader.ReaderCommand
+import chimahon.novel.ui.reader.ReaderLookup
 import chimahon.novel.ui.reader.ReaderScreen
 import chimahon.novel.ui.reader.ReaderViewModel
 import chimahon.ocr.OcrLanguage
@@ -77,7 +73,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.core.common.util.system.UrlUtils
 import tachiyomi.domain.novel.model.Novel
@@ -98,13 +93,6 @@ private data class NovelLookupState(
     val activeProfile: AnkiProfile,
     val screenshot: Bitmap? = null,
     val sentenceOffset: Int = 0,
-)
-
-private data class NovelSelectionRect(
-    val x: Float,
-    val y: Float,
-    val width: Float,
-    val height: Float,
 )
 
 /**
@@ -140,11 +128,7 @@ fun DesktopNovelReaderScreen(
     var isVerticalWriting by remember { mutableStateOf(true) }
     var lookupState by remember { mutableStateOf<NovelLookupState?>(null) }
     var lookupDeferred by remember { mutableStateOf<Deferred<DictionaryRepository.LookupResult2>?>(null) }
-    var pendingShowByRects by remember { mutableStateOf(false) }
     var popupNativeNavigate by remember { mutableStateOf<((Int) -> Unit)?>(null) }
-
-    val selectionRects = remember { mutableStateListOf<NovelSelectionRect>() }
-    val pendingLookupRects = remember { mutableStateListOf<NovelSelectionRect>() }
 
     fun sourceLangOf(sourceId: Long): String {
         if (sourceId == 0L) return ""
@@ -179,38 +163,26 @@ fun DesktopNovelReaderScreen(
     fun dismissPopup(clearReaderSelection: Boolean = true) {
         lookupDeferred?.cancel()
         lookupDeferred = null
-        pendingShowByRects = false
         popupVisible = false
         isPopupActive = false
-        selectionRects.clear()
-        pendingLookupRects.clear()
         if (clearReaderSelection) {
             readerViewModel?.bridge?.send(ReaderCommand.ClearSelection)
         }
     }
 
-    fun startLookup(
-        word: String,
-        sentence: String,
-        x: Float,
-        y: Float,
-        w: Float,
-        h: Float,
-        vertical: Boolean,
-        screenshot: Bitmap?,
-        resolveAnchorFromText: Boolean,
-        sentenceOffset: Int = sentence.indexOf(word).coerceAtLeast(0),
-    ) {
+    fun startLookup(lookup: ReaderLookup) {
+        val word = lookup.lookupText
         val (profile, termPaths) = getOrRefreshLookupPaths()
         lookupDeferred?.cancel()
-        pendingShowByRects = false
-        selectionRects.clear()
-        pendingLookupRects.clear()
         val deferred = scope.async(Dispatchers.Default) {
             dictRepo.lookupWithSearchResolution(word, termPaths, profile)
         }
         lookupDeferred = deferred
-        lookupState = NovelLookupState(word, sentence, x, y, w, h, vertical, profile, screenshot, sentenceOffset)
+        lookupState = NovelLookupState(
+            word, lookup.sentence, lookup.x, lookup.y, lookup.width, lookup.height,
+            if (lookup.fromReader) isVerticalWriting else lookup.vertical,
+            profile, lookup.screenshot, lookup.sentenceOffset,
+        )
 
         scope.launch(Dispatchers.Default) {
             val result = try {
@@ -224,61 +196,31 @@ fun DesktopNovelReaderScreen(
                 if (firstMatched != null) {
                     lookupState = lookupState?.copy(word = firstMatched)
                 }
-                if (firstMatched != null && resolveAnchorFromText) {
+                if (firstMatched != null && lookup.fromReader) {
                     val matchOffset = word.indexOf(firstMatched).coerceAtLeast(0)
                     val charCount = firstMatched.codePointCount(0, firstMatched.length)
-                    pendingShowByRects = true
-                    readerViewModel?.bridge?.send(ReaderCommand.GetSelectionRects(charCount, matchOffset))
-                } else if (resolveAnchorFromText) {
+                    readerViewModel?.bridge?.send(
+                        ReaderCommand.GetSelectionBounds(charCount, matchOffset) { bounds ->
+                            if (lookupDeferred === deferred) {
+                                if (bounds != null) {
+                                    lookupState = lookupState?.copy(
+                                        anchorX = bounds.left, anchorY = bounds.top,
+                                        anchorWidth = bounds.width(), anchorHeight = bounds.height(),
+                                    )
+                                }
+                                popupVisible = true
+                                isPopupActive = true
+                            }
+                        },
+                    )
+                } else if (lookup.fromReader) {
                     lookupState = null
                     dismissPopup(clearReaderSelection = true)
                 } else {
-                    lookupState = lookupState?.copy(anchorX = x, anchorY = y, anchorWidth = w, anchorHeight = h)
                     popupVisible = true
                     isPopupActive = true
                 }
             }
-        }
-    }
-
-    fun handleSelectionRects(json: String) {
-        pendingLookupRects.clear()
-        var minX = Double.MAX_VALUE
-        var minY = Double.MAX_VALUE
-        var maxR = Double.MIN_VALUE
-        var maxB = Double.MIN_VALUE
-        try {
-            val arr = JSONArray(json)
-            for (i in 0 until arr.length()) {
-                val obj = arr.getJSONObject(i)
-                val x = obj.getDouble("x")
-                val y = obj.getDouble("y")
-                val w = obj.getDouble("width")
-                val h = obj.getDouble("height")
-                pendingLookupRects.add(NovelSelectionRect(x.toFloat(), y.toFloat(), w.toFloat(), h.toFloat()))
-                val r = x + w
-                val b = y + h
-                if (x < minX) minX = x
-                if (y < minY) minY = y
-                if (r > maxR) maxR = r
-                if (b > maxB) maxB = b
-            }
-            if (arr.length() > 0) {
-                lookupState = lookupState?.copy(
-                    anchorX = minX.toFloat(),
-                    anchorY = minY.toFloat(),
-                    anchorWidth = (maxR - minX).toFloat(),
-                    anchorHeight = (maxB - minY).toFloat(),
-                )
-            }
-        } catch (_: Exception) {
-        }
-        if (pendingShowByRects) {
-            pendingShowByRects = false
-            lookupDeferred?.cancel()
-            lookupDeferred = null
-            popupVisible = true
-            isPopupActive = true
         }
     }
 
@@ -615,9 +557,7 @@ fun DesktopNovelReaderScreen(
             showHud = showHud,
             onBack = onBack,
             onShowHudChanged = { visible -> showHud = visible },
-            onLookupRequested = { word, sentence, x, y, w, h ->
-                startLookup(word, sentence, x, y, w, h, isVerticalWriting, screenshot = null, resolveAnchorFromText = true)
-            },
+            onLookupRequested = ::startLookup,
             onSentenceReady = { sentence ->
                 val cur = lookupState
                 if (cur != null && cur.sentence.isBlank() && sentence.isNotBlank()) {
@@ -628,7 +568,6 @@ fun DesktopNovelReaderScreen(
             isPopupActive = isPopupActive,
             onViewModelReady = { vm -> readerViewModel = vm },
             settingsNamespace = activeNamespace,
-            onSelectionRectsReceived = ::handleSelectionRects,
             recognizeImage = { bitmap, language ->
                 val profileLanguage = getOrRefreshLookupPaths().first.languageCode
                 val resolvedLanguage = OcrLanguage.entries.firstOrNull {
@@ -637,34 +576,7 @@ fun DesktopNovelReaderScreen(
                 } ?: language
                 recognizePage(bitmap, resolvedLanguage)
             },
-            onImageOcrLookupRequested = { word, sentence, sentenceOffset, x, y, w, h, vertical, bitmap ->
-                startLookup(
-                    word = word,
-                    sentence = sentence,
-                    x = x,
-                    y = y,
-                    w = w,
-                    h = h,
-                    vertical = vertical,
-                    screenshot = bitmap,
-                    resolveAnchorFromText = false,
-                    sentenceOffset = sentenceOffset,
-                )
-            },
         )
-
-        if (selectionRects.isNotEmpty()) {
-            val rects = selectionRects.toList()
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                for (rect in rects) {
-                    drawRect(
-                        color = Color(0x66A0A0A0),
-                        topLeft = Offset(rect.x, rect.y),
-                        size = Size(rect.width, rect.height),
-                    )
-                }
-            }
-        }
 
         val state = lookupState
         if (state != null || popupVisible) {
@@ -682,6 +594,7 @@ fun DesktopNovelReaderScreen(
                 charOffset = popupState.sentenceOffset,
                 onDismiss = { dismissPopup(clearReaderSelection = false) },
                 repository = dictRepo,
+                initialLookupDeferred = if (popupVisible) lookupDeferred else null,
                 anchorX = popupState.anchorX,
                 anchorY = popupState.anchorY,
                 anchorWidth = popupState.anchorWidth,
@@ -703,13 +616,6 @@ fun DesktopNovelReaderScreen(
                 onCropTriggered = null,
                 usePopup = false,
                 onTermMatched = null,
-                onContentReadyChange = { ready ->
-                    if (ready && pendingLookupRects.isNotEmpty()) {
-                        selectionRects.clear()
-                        selectionRects.addAll(pendingLookupRects)
-                        pendingLookupRects.clear()
-                    }
-                },
                 dismissOnOutsideTap = false,
                 onNativeNavigateReady = { popupNativeNavigate = it },
                 modifier = Modifier,

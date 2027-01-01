@@ -14,6 +14,10 @@ public class Notification {
     public static final int FLAG_ONGOING_EVENT = 0x00000002;
     public static final AudioAttributes AUDIO_ATTRIBUTES_DEFAULT = new AudioAttributes.Builder().build();
 
+    // Declare the nested types so Kotlin can resolve grafted SDK methods.
+    public abstract static class Style {}
+    public static class MediaStyle extends Style {}
+
     public static class Action {
         public int icon;
         public CharSequence title;

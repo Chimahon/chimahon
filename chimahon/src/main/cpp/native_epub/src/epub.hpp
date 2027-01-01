@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -46,6 +47,9 @@ bool split_reference(const std::string& base_file, const std::string& reference,
 // parsed before the error; neither throws.
 std::vector<TocEntry> parse_nav_document(const std::string& xhtml, const std::string& nav_href);
 std::vector<TocEntry> parse_ncx_document(const std::string& xml, const std::string& ncx_href);
+
+// Searchable base text with optional original XHTML byte offsets, including collapsed word boundaries.
+void stream_search_text(std::string_view xhtml, std::string& text, std::vector<std::size_t>* sources);
 
 // One match inside a spine document. offset is a source byte offset, so the
 // reader can restore the page the way it restores a progress anchor. Matching

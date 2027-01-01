@@ -10,6 +10,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -78,6 +79,9 @@ fun NovelReaderAppBars(
     onToggleContinuousMode: () -> Unit,
     onToggleVerticalWriting: () -> Unit,
     modifier: Modifier = Modifier,
+    listeningActive: Boolean = false,
+    listeningToggle: @Composable (Color) -> Unit = {},
+    transport: @Composable () -> Unit = {},
 ) {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val backgroundColor = MaterialTheme.colorScheme
@@ -128,6 +132,15 @@ fun NovelReaderAppBars(
 
         Spacer(modifier = Modifier.weight(1f))
 
+        if (listeningActive) {
+            Box(
+                modifier = Modifier.fillMaxWidth()
+                    .windowInsetsPadding(if (visible) WindowInsets(0, 0, 0, 0) else WindowInsets.navigationBars),
+            ) {
+                transport()
+            }
+        }
+
         AnimatedVisibility(
             visible = visible,
             enter = slideInVertically(initialOffsetY = { it }, animationSpec = novelBarsSlideSpec) +
@@ -136,18 +149,20 @@ fun NovelReaderAppBars(
                 fadeOut(animationSpec = novelBarsFadeSpec),
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.padding.small)) {
-                ChapterNavigator(
-                    isRtl = verticalWriting,
-                    isVerticalSlider = false,
-                    onNextChapter = onNextChapter,
-                    enabledNext = enabledNext,
-                    onPreviousChapter = onPreviousChapter,
-                    enabledPrevious = enabledPrevious,
-                    currentPage = safeCurrentPage,
-                    currentPageText = safeCurrentPage.toString(),
-                    totalPages = safeTotalPages,
-                    onPageIndexChange = onSeekPage,
-                )
+                if (!listeningActive) {
+                    ChapterNavigator(
+                        isRtl = verticalWriting,
+                        isVerticalSlider = false,
+                        onNextChapter = onNextChapter,
+                        enabledNext = enabledNext,
+                        onPreviousChapter = onPreviousChapter,
+                        enabledPrevious = enabledPrevious,
+                        currentPage = safeCurrentPage,
+                        currentPageText = safeCurrentPage.toString(),
+                        totalPages = safeTotalPages,
+                        onPageIndexChange = onSeekPage,
+                    )
+                }
 
                 Row(
                     modifier = Modifier
@@ -162,6 +177,7 @@ fun NovelReaderAppBars(
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    listeningToggle(iconColor)
                     IconButton(onClick = onOpenChapters) {
                         Icon(
                             imageVector = Icons.Outlined.FormatListNumbered,

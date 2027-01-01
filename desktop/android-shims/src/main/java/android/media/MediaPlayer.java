@@ -26,6 +26,10 @@ import java.nio.file.Files;
  * javax.sound.sampled plus pure-Java MP3, Ogg Vorbis, and Ogg Opus codecs.
  */
 public class MediaPlayer {
+    public interface OnSeekCompleteListener {
+        void onSeekComplete(MediaPlayer mp);
+    }
+
     public interface OnPreparedListener {
         void onPrepared(MediaPlayer mp);
     }

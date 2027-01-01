@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.*
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import chimahon.novel.audio.BookListening
 import chimahon.novel.data.BookImporter
 import chimahon.novel.data.BookMetadata
 import chimahon.novel.data.Statistics
@@ -36,6 +37,7 @@ import chimahon.novel.sync.ttu.TtuBookRef
 import chimahon.novel.sync.ttu.TtuSyncManager
 import chimahon.ocr.OcrLanguage
 import chimahon.ocr.OcrResult
+import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import eu.kanade.tachiyomi.util.system.toast
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -55,7 +57,7 @@ private sealed interface ReaderLoadState {
 }
 
 enum class ActiveSheet {
-    Appearance, Chapters, Statistics, Highlights, Search
+    Appearance, Chapters, Statistics, Highlights, Search, Listening
 }
 
 private data class SelectionActionState(
@@ -70,7 +72,7 @@ private data class SelectionActionState(
 )
 
 @Composable
-fun ReaderScreen(
+internal fun ReaderScreen(
     book: BookMetadata,
     novelId: Long? = null,
     chapterIndex: Int? = null,
@@ -80,23 +82,24 @@ fun ReaderScreen(
     showHud: Boolean = false,
     onShowHudChanged: (Boolean) -> Unit = {},
     onThemeChanged: (backgroundColor: Int) -> Unit = {},
-    onLookupRequested: (String, String, Float, Float, Float, Float) -> Unit = { _, _, _, _, _, _ -> },
+    onLookupRequested: (ReaderLookup) -> Unit = {},
     onSentenceReady: (sentence: String) -> Unit = {},
     onDismissPopupRequested: () -> Unit = {},
     isPopupActive: Boolean = false,
     onViewModelReady: (ReaderViewModel?) -> Unit = {},
     additionalSettings: @Composable ColumnScope.() -> Unit = {},
     settingsNamespace: String? = null,
-    onSelectionRectsReceived: ((String) -> Unit)? = null,
     scanWholeWord: Boolean = false,
     recognizeImage: suspend (Bitmap, OcrLanguage) -> List<OcrResult> = { _, _ -> emptyList() },
-    onImageOcrLookupRequested: (String, String, Int, Float, Float, Float, Float, Boolean, Bitmap) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
+    listening: BookListening? = null,
 ) {
     val context = LocalContext.current
 
     var focusMode by remember { mutableStateOf(false) }
     // Live value for captured callbacks.
     val showHudNow by rememberUpdatedState(showHud)
+    // The native selection listener is attached when the view is created, before audio restoration.
+    val currentListening by rememberUpdatedState(listening)
     var activeSheet by remember { mutableStateOf<ActiveSheet?>(null) }
     var isSliderPreviewing by remember { mutableStateOf(false) }
     var isAdjustingTapZone by remember { mutableStateOf(false) }
@@ -368,6 +371,16 @@ fun ReaderScreen(
                     // image-only chapters show their page image. There is no
                     // WebView fallback anymore.
                     if (viewModel.isCurrentChapterImageOnly) {
+                        val audioBridge = viewModel.bridge.listening
+                        val url = viewModel.bridge.chapterUrl
+                        LaunchedEffect(audioBridge.find, audioBridge.cue, url) {
+                            audioBridge.find?.let { audioBridge.found(it, null) }
+                            audioBridge.cue?.let {
+                                if (it.targetUrl == null || it.targetUrl == url) {
+                                    audioBridge.followed(it, url, it.navigation == chimahon.novel.audio.ListeningBridge.CueNavigation.REVEAL)
+                                }
+                            }
+                        }
                         // Drain hardware/volume paginate commands on image-only chapters
                         // so volume/DPAD keys still turn chapters and never queue stale commands.
                         LaunchedEffect(viewModel.bridge) {
@@ -385,6 +398,7 @@ fun ReaderScreen(
                                         )
                                     }
                                 }
+                                viewModel.bridge.awaitCommandSignal()
                             }
                         }
                         NativeImageChapterView(
@@ -411,11 +425,13 @@ fun ReaderScreen(
                             onDismissPopupRequested = onDismissPopupRequested,
                         )
                     } else {
+                        val eInkMode by remember { Injekt.get<ReaderPreferences>().eInkMode() }.collectAsState()
                         NativeReaderView(
                             modifier = Modifier.fillMaxWidth(),
                             bridge = viewModel.bridge,
+                            wordPlayback = listening?.wordPlayback,
                             viewModel = viewModel,
-                            readerSettings = viewModel.getReaderSettings(context),
+                            readerSettings = currentSettings.copy(eInkMode = eInkMode),
                             onNextChapter = {
                                 selectionAction = null
                                 viewModel.onChapterEdge(NovelTurnDirection.NEXT)
@@ -435,9 +451,9 @@ fun ReaderScreen(
                             tapZonePercent = viewModel.tapZonePercent,
                             isPopupActive = isPopupActive,
                             hudVisible = showHud,
-                            onTextSelected = { word, sentence, x, y, w, h ->
+                            onTextSelected = { lookup ->
                                 selectionAction = null
-                                onLookupRequested(word, sentence, x, y, w, h)
+                                onLookupRequested(currentListening?.withAudio(lookup) ?: lookup)
                             },
                             onSelectionActionsRequested = { begin, end, text, x, y, w, h, preferBelow ->
                                 selectionAction = SelectionActionState(begin, end, text, x, y, w, h, preferBelow)
@@ -446,7 +462,6 @@ fun ReaderScreen(
                             onSentenceReady = onSentenceReady,
                             onDismissPopupRequested = onDismissPopupRequested,
                             onInternalLinkClicked = { viewModel.jumpToUrl(it) },
-                            onSelectionRectsReceived = onSelectionRectsReceived,
                             scanWholeWord = scanWholeWord,
                             onPageTurned = {
                                 selectionAction = null
@@ -488,6 +503,7 @@ fun ReaderScreen(
                                 .zIndex(15f),
                         )
                     }
+                    listening?.Content(viewModel, showHud)
 
                     if (viewModel.einkRefreshOnPageTurn || viewModel.einkRefreshOnScroll) {
                         EinkRefreshOverlay(
@@ -547,7 +563,7 @@ fun ReaderScreen(
 
             ReaderFooterOverlay(
                 viewModel = readyVm,
-                showHud = showHud,
+                showHud = showHud || listening?.barPinned == true,
                 isSliderPreviewing = isSliderPreviewing,
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
@@ -562,6 +578,9 @@ fun ReaderScreen(
                 onOpenChapters = { activeSheet = ActiveSheet.Chapters },
                 onOpenHighlights = { activeSheet = ActiveSheet.Highlights },
                 onOpenStatistics = { activeSheet = ActiveSheet.Statistics },
+                listening = listening,
+                showTransport = !isSliderPreviewing && (showHud || listening?.barPinned == true),
+                onOpenListening = { activeSheet = ActiveSheet.Listening },
                 onOpenSettings = { activeSheet = ActiveSheet.Appearance },
                 modifier = Modifier.align(Alignment.TopCenter),
             )
@@ -754,9 +773,9 @@ fun ReaderScreen(
             is ReaderLoadState.Ready -> {
                 val viewModel = state.viewModel
                 // Pause tracking while any sheet is open, resume when dismissed
-                LaunchedEffect(activeSheet) {
-                    viewModel.setTrackingLocked(activeSheet != null)
-                    if (activeSheet != null) {
+                LaunchedEffect(activeSheet, listening?.choosingFiles) {
+                    viewModel.setTrackingLocked(activeSheet != null || listening?.choosingFiles == true)
+                    if (activeSheet != null || listening?.choosingFiles == true) {
                         selectionAction = null
                     }
                     if (activeSheet != ActiveSheet.Appearance) {
@@ -775,6 +794,7 @@ fun ReaderScreen(
                             },
                             onDismiss = { activeSheet = null },
                         )
+                        ActiveSheet.Listening -> listening?.Settings { activeSheet = null }
                         ActiveSheet.Chapters -> ChapterListSheet(viewModel) { activeSheet = null }
                         ActiveSheet.Statistics -> StatisticsSheet(viewModel) { activeSheet = null }
                         ActiveSheet.Highlights -> HighlightsSheet(viewModel) { activeSheet = null }
@@ -795,7 +815,7 @@ fun ReaderScreen(
                         book.lang?.startsWith("${it.bcp47}-", ignoreCase = true) == true
                 } ?: OcrLanguage.JAPANESE,
                 recognizeImage = recognizeImage,
-                onOcrLookupRequested = onImageOcrLookupRequested,
+                onOcrLookupRequested = onLookupRequested,
                 isPopupActive = isPopupActive,
                 onDismissPopupRequested = onDismissPopupRequested,
                 onDismiss = { tappedImageUri = null },
@@ -937,6 +957,9 @@ private fun ReaderAppBarsOverlay(
     onOpenChapters: () -> Unit,
     onOpenHighlights: () -> Unit,
     onOpenStatistics: () -> Unit,
+    listening: BookListening?,
+    showTransport: Boolean,
+    onOpenListening: () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -968,6 +991,9 @@ private fun ReaderAppBarsOverlay(
         onOpenChapters = onOpenChapters,
         onOpenHighlights = onOpenHighlights,
         onOpenStatistics = onOpenStatistics,
+        listeningActive = listening?.active == true,
+        listeningToggle = { listening?.ListeningToggle(it) },
+        transport = { if (showTransport) listening?.Transport(viewModel, onOpenListening) },
         onOpenSettings = onOpenSettings,
         onToggleContinuousMode = { viewModel.updateContinuousMode(!viewModel.continuousMode) },
         onToggleVerticalWriting = { viewModel.updateVerticalWriting(!viewModel.verticalWriting) },

@@ -24,6 +24,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
+import chimahon.novel.audio.AudioController
+import chimahon.novel.audio.ListeningBridge
+import chimahon.novel.audio.ListeningChapter
+import chimahon.novel.audio.listeningScrollOffset
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -42,10 +46,14 @@ import androidx.compose.ui.viewinterop.AndroidView
 import chimahon.nativeepub.LongPressGate
 import chimahon.nativeepub.NativeEpub
 import chimahon.novel.data.epub.EpubBook
+import eu.kanade.tachiyomi.util.system.toast
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import tachiyomi.i18n.MR
 import java.io.File
 import java.nio.ByteBuffer
 import kotlin.math.abs
@@ -60,9 +68,10 @@ import kotlin.math.abs
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun NativeReaderView(
+internal fun NativeReaderView(
     modifier: Modifier = Modifier,
     bridge: ReaderBridge,
+    wordPlayback: AudioController?,
     viewModel: ReaderViewModel,
     readerSettings: ReaderSettings,
     onNextChapter: () -> Boolean,
@@ -75,13 +84,12 @@ fun NativeReaderView(
     tapZonePercent: Int = 20,
     isPopupActive: Boolean = false,
     hudVisible: Boolean = false,
-    onTextSelected: (word: String, sentence: String, x: Float, y: Float, w: Float, h: Float) -> Unit = { _, _, _, _, _, _ -> },
+    onTextSelected: (ReaderLookup) -> Unit = {},
     onSelectionActionsRequested: (begin: Int, end: Int, text: String, x: Float, y: Float, w: Float, h: Float, preferBelow: Boolean) -> Unit = { _, _, _, _, _, _, _, _ -> },
     onSelectionCleared: () -> Unit = {},
     onSentenceReady: (sentence: String) -> Unit = {},
     onDismissPopupRequested: () -> Unit = {},
     onInternalLinkClicked: (url: String) -> Unit = {},
-    onSelectionRectsReceived: ((String) -> Unit)? = null,
     scanWholeWord: Boolean = false,
     onPageTurned: () -> Unit = {},
     onScrollMoved: () -> Unit = {},
@@ -89,7 +97,7 @@ fun NativeReaderView(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val session = remember { NativeReaderSession(context.applicationContext) }
+    val session = remember { NativeReaderSession(context.applicationContext, scope) }
     val dictionaryPreferences = remember {
         uy.kohesive.injekt.Injekt.get<eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences>()
     }
@@ -160,17 +168,43 @@ fun NativeReaderView(
                     is ReaderCommand.ChangeMode -> Unit // continuous handled by ReaderScreen choice
                     is ReaderCommand.UpdateTextColor -> Unit
                     is ReaderCommand.HighlightSelection -> session.highlightSelection(cmd.charCount)
-                    is ReaderCommand.GetSelectionRects -> {
-                        withContext(Dispatchers.IO) {
-                            val json = session.selectionRectsJson(cmd.charCount, cmd.startOffset)
-                            onSelectionRectsReceived?.invoke(json)
-                        }
+                    is ReaderCommand.GetSelectionBounds -> {
+                        cmd.onResult(withContext(Dispatchers.IO) { session.selectionBounds(cmd.charCount, cmd.startOffset) })
                     }
                     is ReaderCommand.AddHighlight ->
                         viewModel.addHighlight(cmd.spine, cmd.begin, cmd.end, cmd.text, cmd.color)
                     is ReaderCommand.DeleteHighlight -> viewModel.deleteHighlight(cmd.id)
                     is ReaderCommand.SetHighlights -> session.setHighlights(cmd.highlights)
                     is ReaderCommand.JumpToOffset -> session.jumpToOffset(cmd.spine, cmd.offset)
+                }
+            }
+        }
+    }
+
+    val audio = bridge.listening
+    val find = audio.find
+    val cue = audio.cue
+    if (cue != null || audio.awaitingNextCue) {
+        DisposableEffect(session) { onDispose { session.clearAudioLine() } }
+    }
+    if (find != null || cue != null) {
+        val layout = session.installedLayout
+        val chapter = viewModel.index
+        LaunchedEffect(find, layout, chapter) {
+            if (find != null && session.hasLayout(chapter)) {
+                val match = session.findAudioLine(find)
+                if (session.installedLayout == layout && session.hasLayout(chapter)) audio.found(find, match)
+            }
+        }
+        LaunchedEffect(cue, layout, chapter) {
+            if (cue == null) return@LaunchedEffect
+            val url = viewModel.chapterFileUrl(chapter)
+            if (cue.targetUrl != null && cue.targetUrl != url) {
+                session.clearAudioLine()
+            } else if (session.hasLayout(chapter)) {
+                val needsChapter = session.followAudioLine(cue)
+                if (session.installedLayout == layout && session.hasLayout(chapter)) {
+                    audio.followed(cue, url, needsChapter, matched = session.hasListeningHighlight)
                 }
             }
         }
@@ -205,6 +239,7 @@ fun NativeReaderView(
                 }
             },
             update = { view ->
+                session.wordPlayback = wordPlayback
                 view.pagedView.setSelectionStyle(eInkMode, readerSettings.textColor)
                 view.continuousView.setSelectionStyle(eInkMode, readerSettings.textColor)
                 session.updateSettings(viewModel, readerSettings, isPopupActive, hudVisible, swipeThresholdPx, scanWholeWord)
@@ -215,7 +250,10 @@ fun NativeReaderView(
 
 // â”€â”€â”€ Session: book handle + per-chapter document, all native work off-main â”€
 
-private class NativeReaderSession(private val appContext: Context) {
+private class NativeReaderSession(private val appContext: Context, private val scope: CoroutineScope) {
+    var wordPlayback: AudioController? = null
+    private var wordSeek: Job? = null
+
     // Serializes native handle access: layout/render run on IO, gestures on
     // main, close from disposal â€” all touch the same document handle.
     private val lock = Any()
@@ -254,7 +292,7 @@ private class NativeReaderSession(private val appContext: Context) {
     private var tapZonePercent = 20
     private var popupActive = false
     private var hudVisible = false
-    private var onTextSelected: (String, String, Float, Float, Float, Float) -> Unit = { _, _, _, _, _, _ -> }
+    private var onTextSelected: (ReaderLookup) -> Unit = {}
     private var storedHighlights: List<tachiyomi.domain.novel.model.NovelHighlight> = emptyList()
     private var onSelectionActionsRequested: (begin: Int, end: Int, text: String, x: Float, y: Float, w: Float, h: Float, preferBelow: Boolean) -> Unit = { _, _, _, _, _, _, _, _ -> }
     private var onSelectionCleared: () -> Unit = {}
@@ -332,7 +370,7 @@ private class NativeReaderSession(private val appContext: Context) {
         swipeThresholdPx: Int,
         tapZonePercent: Int,
         isPopupActive: Boolean,
-        onTextSelected: (String, String, Float, Float, Float, Float) -> Unit,
+        onTextSelected: (ReaderLookup) -> Unit,
         onSentenceReady: (String) -> Unit,
         onDismissPopupRequested: () -> Unit,
         onInternalLinkClicked: (String) -> Unit,
@@ -381,6 +419,7 @@ private class NativeReaderSession(private val appContext: Context) {
         page.pagedView.flingThresholdPx = swipeThresholdPx
         page.pagedView.tapListener = object : NativePageView.TapListener {
             override fun onTap(x: Float, y: Float) = handleTap(x, y)
+            override fun wordAction(x: Float, y: Float) = wordActionAt(pageIndex, x - marginX, y - marginY)
             override fun onSwipeForward() = turnForward()
             override fun onSwipeBackward() = turnBackward()
         }
@@ -394,6 +433,7 @@ private class NativeReaderSession(private val appContext: Context) {
                     selectionEndContinuous(fromLookup = false)
                 }
             }
+            override fun wordAction(stripX: Float, stripY: Float) = wordActionAt(-1, stripX, stripY)
             override fun onTap(viewX: Float, viewY: Float, stripX: Float, stripY: Float) =
                 handleContinuousTap(viewX, viewY, stripX, stripY)
             override fun onEdgeSwipeForward() {
@@ -764,6 +804,7 @@ private class NativeReaderSession(private val appContext: Context) {
             }
             documentHandle = doc
             loadedSpine = spine
+            installedLayout = token
             docContinuous = requestedContinuous
             vertical = NativeEpub.isVertical(doc)
             pageCount = NativeEpub.pageCount(doc).coerceAtLeast(1)
@@ -1944,6 +1985,43 @@ private class NativeReaderSession(private val appContext: Context) {
     }
 
     /** Tap lookup: forward phrase, strict hit. */
+    // Only defer dictionary taps on rendered text. Use the first glyph's source offset:
+    // wordAt returns the rest of the sentence, which may contain several subtitle lines.
+    private fun wordActionAt(page: Int, x: Float, y: Float): (() -> Unit)? {
+        val audio = wordPlayback ?: return null
+        val layout = installedLayout
+        val hit = synchronized(lock) {
+            if (documentHandle == 0L) return null
+            NativeEpub.wordAt(documentHandle, page, x, y, 1)
+        }
+        if (hit == -1L) return null
+        val start = (hit shr 32).toInt()
+        val source = audio.lines
+        return {
+            wordSeek?.cancel()
+            wordSeek = scope.launch {
+                fun valid() = audio === wordPlayback && audio.lines === source && installedLayout == layout &&
+                    hasLayout(viewModel?.index ?: -1)
+                if (!valid()) return@launch
+                clearSelection()
+                onDismissPopupRequested()
+                val chapter = chapterForListening() ?: return@launch
+                val cues = audio.cues
+                val active = audio.activeIndex
+                val match = withContext(Dispatchers.Default) {
+                    chapter.find(cues, active, start..start, ahead = false, tapped = true)
+                }
+                if (!valid()) return@launch
+                if (match == null) {
+                    appContext.toast(MR.strings.listening_no_word_match)
+                    return@launch
+                }
+                audioCursor = match
+                audio.playFromWord(match.line)
+            }
+        }
+    }
+
     private fun tryTapLookup(x: Float, y: Float): Boolean {
         if (documentHandle == 0L) return false
         val mode = if (scanWholeWord) 2 else 1
@@ -2132,7 +2210,7 @@ private class NativeReaderSession(private val appContext: Context) {
                     val y = loc[1] + (anchor?.let { cv.stripToViewY(it[1]) } ?: 0f)
                     val w = anchor?.getOrElse(2) { 0f } ?: 0f
                     val h = anchor?.getOrElse(3) { 0f } ?: 0f
-                    onTextSelected(word, sentence, x, y, w, h)
+                    onTextSelected(ReaderLookup(word, sentence, obj?.optInt("offset") ?: 0, x, y, w, h, fromReader = true))
                 } else if (word.isNotBlank() && vw > 0f && vh > 0f) {
                     val winLoc = IntArray(2)
                     cv.getLocationInWindow(winLoc)
@@ -2407,7 +2485,7 @@ private class NativeReaderSession(private val appContext: Context) {
                     val ay = loc[1] + (anchor?.getOrElse(1) { 0f } ?: 0f) + marginY
                     val aw = anchor?.getOrElse(2) { 0f } ?: 0f
                     val ah = anchor?.getOrElse(3) { 0f } ?: 0f
-                    onTextSelected(word, sentence, ax, ay, aw, ah)
+                    onTextSelected(ReaderLookup(word, sentence, obj?.optInt("offset") ?: 0, ax, ay, aw, ah, fromReader = true))
                 } else if (word.isNotBlank()) {
                     val winLoc = IntArray(2)
                     view.getLocationInWindow(winLoc)
@@ -2431,6 +2509,123 @@ private class NativeReaderSession(private val appContext: Context) {
                     onSelectionActionsRequested(begin, end, word, bx, by, bw, bh, anchorAtEnd)
                 }
             }
+        }
+    }
+
+    var installedLayout by androidx.compose.runtime.mutableLongStateOf(0L)
+        private set
+    private var listeningLayout = -1L
+    private var listeningChapter: ListeningChapter? = null
+    private var listeningSpine = -1
+    private var audioCursor: ListeningChapter.Match? = null
+    var hasListeningHighlight by mutableStateOf(false)
+        private set
+
+    fun hasLayout(spine: Int) = documentHandle != 0L && loadedSpine == spine
+
+    private suspend fun chapterForListening(): ListeningChapter? {
+        if (listeningLayout == installedLayout) return listeningChapter
+        val layout = installedLayout
+        val doc = documentHandle
+        val chapter = withContext(Dispatchers.Default) {
+            val glyphs = synchronized(lock) {
+                if (doc == 0L || doc != documentHandle) return@withContext null
+                NativeEpub.listeningText(doc)
+            }
+            ListeningChapter(glyphs)
+        } ?: return null
+        if (doc != documentHandle || layout != installedLayout) return null
+        if (listeningSpine != loadedSpine) clearAudioLine()
+        listeningLayout = layout
+        listeningSpine = loadedSpine
+        listeningChapter = chapter
+        return chapter
+    }
+
+    /** Intersect the actual scrolling viewport with each visible native page, in reading order. */
+    private fun visibleAudioBounds(): IntRange = synchronized(lock) {
+        val doc = documentHandle
+        if (doc == 0L) return@synchronized IntRange.EMPTY
+        val cv = continuousView.takeIf { continuous && docContinuous }
+        val bounds = NativeEpub.visibleTextBounds(
+            doc,
+            if (cv != null) -1 else pageIndex,
+            cv?.viewToStripX(0f)?.toInt() ?: -marginX,
+            cv?.viewToStripY(0f)?.toInt() ?: -marginY,
+            viewportWidth,
+            viewportHeight,
+        )
+        if (bounds >= 0) return@synchronized (bounds ushr 32).toInt() until bounds.toInt()
+        val center = cv?.centerPageIndex() ?: pageIndex
+        // An image can fill the viewport. Look forward from the next page containing text.
+        for (pg in center + 1 until pageCount) {
+            val next = NativeEpub.pageAnchor(doc, pg)
+            if (next >= 0) return@synchronized next until next
+        }
+        Int.MAX_VALUE until Int.MAX_VALUE
+    }
+
+    suspend fun findAudioLine(request: ListeningBridge.FindVisibleAudioLine): Int? {
+        val chapter = chapterForListening() ?: return null
+        val visible = visibleAudioBounds()
+        if (visible.isEmpty() && !request.ahead) return null
+        val found = withContext(Dispatchers.Default) { chapter.find(request.cues, request.active, visible, request.ahead) }
+        if (found != null) audioCursor = found
+        return found?.line
+    }
+
+    suspend fun followAudioLine(request: ListeningBridge.FollowCue): Boolean {
+        val chapter = chapterForListening() ?: return false
+        val visible = visibleAudioBounds()
+        fun isVisible(range: IntRange) = !visible.isEmpty() && range.first <= visible.last && range.last >= visible.first
+        val previous = audioCursor
+        val advancing = request.navigation == ListeningBridge.CueNavigation.ADVANCE && previous != null &&
+            previous.canAdvanceTo(request.index, visible)
+        val match = withContext(Dispatchers.Default) {
+            chapter.locate(request.index, request.text.orEmpty(), request.before, request.after, previous, advancing)
+        }
+        // An omitted or unvoiced line clears the paint but leaves a visible forward anchor.
+        audioCursor = match ?: previous.takeIf { advancing }
+        hasListeningHighlight = match != null
+        refreshHighlightVisuals()
+        val reveal = request.navigation == ListeningBridge.CueNavigation.REVEAL
+        if (match == null) return reveal || (advancing && chapter.lastSource in visible)
+        if (reveal || (advancing && match.at > previous.at && !isVisible(match.source))) {
+            revealAudioLine(match.source)
+        }
+        return false
+    }
+
+    private fun revealAudioLine(source: IntRange) {
+        if (!continuous) {
+            jumpToOffset(loadedSpine, source.first)
+            return
+        }
+        val readOffset = synchronized(lock) {
+            val doc = documentHandle
+            if (doc == 0L || !docContinuous || listeningSpine != loadedSpine) return
+            NativeEpub.continuousOffsetForSource(doc, source.first)
+        }
+        if (readOffset < 0f) {
+            jumpToOffset(loadedSpine, source.first)
+            return
+        }
+        val token = ++jumpToken
+        val layout = installedLayout
+        pendingJump = null
+        container?.post {
+            if (token != jumpToken || layout != installedLayout || !continuous || !hasListeningHighlight || audioCursor?.source != source) return@post
+            val margin = if (vertical) marginX else marginY
+            val viewport = if (vertical) viewportWidth else viewportHeight
+            scrollToReadOffset(listeningScrollOffset(readOffset, margin, viewport, vertical))
+        }
+    }
+
+    fun clearAudioLine() {
+        audioCursor = null
+        if (hasListeningHighlight) {
+            hasListeningHighlight = false
+            refreshHighlightVisuals()
         }
     }
 
@@ -2496,20 +2691,12 @@ private class NativeReaderSession(private val appContext: Context) {
 
     /** Caller must hold [lock]. */
     private fun highlightRectsForLocked(doc: Long, page: Int, applyMargin: Boolean): List<HighlightRect> {
-        val highlights = storedHighlights
-        if (highlights.isEmpty()) return emptyList()
-        if (page >= 0 && page >= pageCount) return emptyList()
+        if (storedHighlights.isEmpty() && !hasListeningHighlight) return emptyList()
         val out = ArrayList<HighlightRect>()
         val mx = if (applyMargin) marginX.toFloat() else 0f
         val my = if (applyMargin) marginY.toFloat() else 0f
-        for (h in highlights) {
-            if (h.spine != loadedSpine || h.end <= h.begin) continue
-            val stored = when (h.color) {
-                0, 0xFFFFFF00.toInt() -> 0xFFFFC107.toInt()
-                else -> h.color
-            }
-            val argb = androidx.core.graphics.ColorUtils.setAlphaComponent(stored, 0x66)
-            val flat = NativeEpub.selectionRects(doc, page, h.begin, h.end)
+        fun addRange(begin: Int, end: Int, argb: Int) {
+            val flat = NativeEpub.selectionRects(doc, page, begin, end)
             var i = 0
             while (i + 3 < flat.size) {
                 out += HighlightRect(
@@ -2518,6 +2705,19 @@ private class NativeReaderSession(private val appContext: Context) {
                 )
                 i += 4
             }
+        }
+        if (hasListeningHighlight && listeningSpine == loadedSpine) {
+            val color = if (settings.eInkMode) 0x7FA0A0A0 else 0x66FFE082
+            audioCursor?.source?.let { addRange(it.first, it.last + 1, color) }
+        }
+        for (h in storedHighlights) {
+            if (h.spine != loadedSpine || h.end <= h.begin) continue
+            val stored = when (h.color) {
+                0, 0xFFFFFF00.toInt() -> 0xFFFFC107.toInt()
+                else -> h.color
+            }
+            val argb = androidx.core.graphics.ColorUtils.setAlphaComponent(stored, 0x66)
+            addRange(h.begin, h.end, argb)
         }
         return out
     }
@@ -2550,15 +2750,15 @@ private class NativeReaderSession(private val appContext: Context) {
         if (continuous) refreshScrollSelectionVisuals() else refreshSelectionRects()
     }
 
-    fun selectionRectsJson(charCount: Int, startOffset: Int): String {
+    fun selectionBounds(charCount: Int, startOffset: Int): RectF? {
         val oldBegin = selBegin
         val oldEnd = selEnd
-        if (oldBegin < 0 || oldEnd <= oldBegin) return "[]"
+        if (oldBegin < 0 || oldEnd <= oldBegin) return null
         val useContinuous = continuous && docContinuous
         val pg = if (useContinuous) -1 else pageIndex
         val (rectBegin, rectEnd, rects) = synchronized(lock) {
             val doc = documentHandle
-            if (doc == 0L) return "[]"
+            if (doc == 0L) return null
             val packed = NativeEpub.selectionTrim(
                 doc, pg, oldBegin, oldEnd, startOffset.coerceAtLeast(0), charCount,
             )
@@ -2579,20 +2779,13 @@ private class NativeReaderSession(private val appContext: Context) {
         val cv = if (useContinuous) continuousView else null
         val anchorView: View? = cv ?: page
         anchorView?.getLocationOnScreen(loc)
-        val sb = StringBuilder("[")
-        var i = 0
-        while (i + 3 <= rects.lastIndex) {
-            if (i > 0) sb.append(',')
-            val sx = if (cv != null) loc[0] + cv.stripToViewX(rects[i]) else loc[0] + rects[i] + marginX
-            val sy = if (cv != null) loc[1] + cv.stripToViewY(rects[i + 1]) else loc[1] + rects[i + 1] + marginY
-            sb.append("{\"x\":").append(sx)
-                .append(",\"y\":").append(sy)
-                .append(",\"width\":").append(rects[i + 2])
-                .append(",\"height\":").append(rects[i + 3])
-                .append('}')
-            i += 4
+        val bounds = RectF()
+        for (i in 0..rects.size - 4 step 4) {
+            val x = loc[0] + (cv?.stripToViewX(rects[i]) ?: (rects[i] + marginX))
+            val y = loc[1] + (cv?.stripToViewY(rects[i + 1]) ?: (rects[i + 1] + marginY))
+            bounds.union(x, y, x + rects[i + 2], y + rects[i + 3])
         }
-        return sb.append(']').toString()
+        return bounds.takeUnless { it.isEmpty }
     }
 
     private fun selectionRects(begin: Int, end: Int): List<FloatArray> {
@@ -2636,6 +2829,7 @@ private class NativePageView(context: Context) : View(context) {
 
     interface TapListener {
         fun onTap(x: Float, y: Float)
+        fun wordAction(x: Float, y: Float): (() -> Unit)?
         fun onSwipeForward()
         fun onSwipeBackward()
     }
@@ -2692,12 +2886,10 @@ private class NativePageView(context: Context) : View(context) {
     /** Fling distance floor in px, from Chimahon's chapterSwipeDistance. */
     var flingThresholdPx: Int = 96
 
-    private val detector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
-        override fun onDown(e: MotionEvent): Boolean = true
-        override fun onSingleTapUp(e: MotionEvent): Boolean {
-            tapListener?.onTap(e.x, e.y)
-            performClick()
-            return true
+    private val detector = GestureDetector(context, object : ReaderTapListener(this) {
+        override fun wordAction(x: Float, y: Float) = tapListener?.wordAction(x, y)
+        override fun singleTap(x: Float, y: Float) {
+            tapListener?.onTap(x, y)
         }
 
         // WebView parity: a fling (not a slow drag) turns the page, with a

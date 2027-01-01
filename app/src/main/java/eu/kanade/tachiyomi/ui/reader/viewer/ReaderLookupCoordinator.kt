@@ -56,6 +56,7 @@ internal data class DirectSessionPayload(
     val profile: AnkiProfile,
     val layout: PopupLayoutResult?,
     val screenshot: Bitmap?,
+    val mediaRequest: chimahon.anki.AnkiMediaRequest?,
 )
 
 /**
@@ -228,6 +229,7 @@ internal class ReaderLookupCoordinator(
         anchorHeight: Float = 0f,
         isVertical: Boolean = false,
         screenshot: Bitmap? = null,
+        mediaRequest: chimahon.anki.AnkiMediaRequest? = null,
         onDirectReveal: ((generation: Long, profilingId: Long) -> Unit)? = null,
         onResult: (suspend (generation: Long, result: DictionaryRepository.LookupResult2?) -> Unit)? = null,
     ): StartedLookup {
@@ -305,6 +307,7 @@ internal class ReaderLookupCoordinator(
                             profile = profile,
                             layout = incomingLayout,
                             screenshot = screenshot,
+                            mediaRequest = mediaRequest,
                         )
                         fun pushDirect(plan: RenderPlan, isPartial: Boolean) {
                             if (generationCounter.get() != generation) return

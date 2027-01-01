@@ -96,16 +96,20 @@ public class RectF {
                 && a.top < b.bottom && b.top < a.bottom;
     }
 
-    public void union(RectF other) {
-        if (other == null) return;
+    public void union(float left, float top, float right, float bottom) {
+        if (left >= right || top >= bottom) return;
         if (isEmpty()) {
-            set(other);
-        } else if (!other.isEmpty()) {
-            if (left > other.left) left = other.left;
-            if (top > other.top) top = other.top;
-            if (right < other.right) right = other.right;
-            if (bottom < other.bottom) bottom = other.bottom;
+            set(left, top, right, bottom);
+        } else {
+            this.left = Math.min(this.left, left);
+            this.top = Math.min(this.top, top);
+            this.right = Math.max(this.right, right);
+            this.bottom = Math.max(this.bottom, bottom);
         }
+    }
+
+    public void union(RectF other) {
+        if (other != null) union(other.left, other.top, other.right, other.bottom);
     }
 
     @Override public int hashCode() {

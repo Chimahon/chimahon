@@ -149,6 +149,8 @@ kotlin {
                 desktopJarImpl(desktopLibs.ioCoilKtCoil3CoilSvgAndroid, "aar")
 
                 implementation(kotlinx.coroutines.core)
+                // ListeningPlayer uses Handler on Android. Keep Swing as the desktop dispatcher.
+                compileOnly(kotlinx.coroutines.android)
                 implementation(desktopLibs.coroutinesSwing)
                 implementation(kotlinx.serialization.json)
                 implementation(kotlinx.serialization.protobuf)
