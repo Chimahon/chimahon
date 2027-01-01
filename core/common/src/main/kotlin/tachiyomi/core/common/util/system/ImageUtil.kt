@@ -13,6 +13,7 @@ import android.graphics.Rect
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.util.Size
 import androidx.annotation.ColorInt
 import androidx.core.graphics.alpha
 import androidx.core.graphics.applyCanvas
@@ -22,16 +23,19 @@ import androidx.core.graphics.drawable.toDrawable
 import androidx.core.graphics.get
 import androidx.core.graphics.green
 import androidx.core.graphics.red
-import java.io.ByteArrayInputStream
 import androidx.exifinterface.media.ExifInterface
 import com.hippo.unifile.UniFile
 import eu.kanade.tachiyomi.util.system.GLUtil
 import logcat.LogPriority
 import okio.Buffer
 import okio.BufferedSource
+import okio.buffer
+import okio.source
 import tachiyomi.decoder.Format
 import tachiyomi.decoder.ImageDecoder
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.EOFException
 import java.io.File
 import java.io.InputStream
 import java.security.SecureRandom
@@ -95,8 +99,10 @@ object ImageUtil {
         }
     }
 
+    private const val IMAGE_HEADER_SIZE = 32
+
     private fun getImageType(stream: InputStream): tachiyomi.decoder.ImageType? {
-        val bytes = ByteArray(32)
+        val bytes = ByteArray(IMAGE_HEADER_SIZE)
 
         val length = if (stream.markSupported()) {
             stream.mark(bytes.size)
@@ -120,6 +126,59 @@ object ImageUtil {
         JXL("image/jxl", "jxl"),
         PNG("image/png", "png"),
         WEBP("image/webp", "webp"),
+        ;
+
+        internal fun needsCustomDecoder(source: BufferedSource): Boolean = when (this) {
+            AVIF, HEIF -> {
+                // libheif can abort on a file containing only the ftyp box. Require the next box header.
+                source.peek().use { header ->
+                    val size = header.readInt().toLong() and 0xffffffffL
+                    header.skip(4)
+                    val ftypSize = if (size == 1L) header.readLong() else size
+                    if (ftypSize < 16 || ftypSize > Long.MAX_VALUE - 8) throw EOFException("Invalid HEIF header")
+                    source.require(ftypSize + 8)
+                }
+                true
+            }
+            JXL -> true
+            else -> false
+        }
+    }
+
+    // Older Android releases may stall in the platform HEIF codec even for a bounds-only probe.
+    fun needsCustomDecoder(source: BufferedSource): Boolean {
+        source.request(IMAGE_HEADER_SIZE.toLong())
+        val type = source.peek().use { findImageType(it.inputStream()) }
+        return type?.needsCustomDecoder(source) == true
+    }
+
+    private inline fun <T> withImageDecoder(source: BufferedSource, block: (ImageDecoder) -> T): T? {
+        val decoder = ImageDecoder.newInstance(source.peek().inputStream()) ?: return null
+        return try {
+            block(decoder)
+        } finally {
+            decoder.recycle()
+        }
+    }
+
+    /** Decode a copy of the stream so the reader can still display the original. */
+    fun decodeBitmap(source: BufferedSource, options: BitmapFactory.Options = BitmapFactory.Options()): Bitmap? {
+        if (!needsCustomDecoder(source)) {
+            return source.peek().use { BitmapFactory.decodeStream(it.inputStream(), null, options) }
+        }
+        options.outWidth = -1
+        options.outHeight = -1
+        return withImageDecoder(source) { decoder ->
+            options.outWidth = decoder.width
+            options.outHeight = decoder.height
+            if (options.inJustDecodeBounds) null else decoder.decode(sampleSize = options.inSampleSize.coerceAtLeast(1))
+        }
+    }
+
+    fun getImageSize(source: BufferedSource): Size {
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        decodeBitmap(source, options)
+        return Size(options.outWidth, options.outHeight)
     }
 
     /**
@@ -128,15 +187,15 @@ object ImageUtil {
      * @return true if the width is greater than the height
      */
     fun isWideImage(imageSource: BufferedSource): Boolean {
-        val options = extractImageOptions(imageSource)
-        return options.outWidth > options.outHeight
+        val size = getImageSize(imageSource)
+        return size.width > size.height
     }
 
     /**
      * Extract the 'side' part from [BufferedSource] and return it as [BufferedSource].
      */
     fun splitInHalf(imageSource: BufferedSource, side: Side, sidePadding: Int): BufferedSource {
-        val imageBitmap = BitmapFactory.decodeStream(imageSource.inputStream())
+        val imageBitmap = checkNotNull(decodeBitmap(imageSource))
         val height = imageBitmap.height
         val width = imageBitmap.width
 
@@ -157,7 +216,7 @@ object ImageUtil {
     }
 
     fun rotateImage(imageSource: BufferedSource, degrees: Float): BufferedSource {
-        val imageBitmap = BitmapFactory.decodeStream(imageSource.inputStream())
+        val imageBitmap = checkNotNull(decodeBitmap(imageSource))
         val rotated = rotateBitMap(imageBitmap, degrees)
 
         val output = Buffer()
@@ -176,7 +235,7 @@ object ImageUtil {
      * new vertically-aligned image.
      */
     fun splitAndMerge(imageSource: BufferedSource, upperSide: Side): BufferedSource {
-        val imageBitmap = BitmapFactory.decodeStream(imageSource.inputStream())
+        val imageBitmap = checkNotNull(decodeBitmap(imageSource))
         val height = imageBitmap.height
         val width = imageBitmap.width
 
@@ -219,7 +278,7 @@ object ImageUtil {
         viewHeight: Int,
         backgroundContext: Context,
     ): BufferedSource {
-        val imageBitmap = ImageDecoder.newInstance(imageSource.inputStream())?.decode()!!
+        val imageBitmap = checkNotNull(decodeBitmap(imageSource))
         val height = imageBitmap.height
         val width = imageBitmap.width
 
@@ -230,7 +289,7 @@ object ImageUtil {
         val leftTargetPart = Rect(0, 0, width / 2, height)
         val rightTargetPart = Rect(width / 2 + centerPadding, 0, width + centerPadding, height)
 
-        val bgColor = chooseBackground(backgroundContext, imageSource)
+        val bgColor = chooseBackground(backgroundContext, imageBitmap)
         bgColor.setBounds(width / 2, 0, width / 2 + centerPadding, height)
         val result = createBitmap(width + centerPadding, height)
 
@@ -247,17 +306,6 @@ object ImageUtil {
     // SY <--
 
     /**
-     * Check whether the image is considered a tall image.
-     *
-     * @return true if the height:width ratio is greater than 3.
-     */
-    private fun isTallImage(imageSource: BufferedSource): Boolean {
-        val options = extractImageOptions(imageSource)
-
-        return (options.outHeight / options.outWidth) > 3
-    }
-
-    /**
      * Splits tall images to improve performance of reader
      */
     fun splitTallImage(
@@ -265,23 +313,38 @@ object ImageUtil {
         imageFile: UniFile,
         filenamePrefix: String,
     ): Boolean {
-        val imageSource = imageFile.openInputStream().use { Buffer().readFrom(it) }
-        if (isAnimatedAndSupported(imageSource) || !isTallImage(imageSource)) {
-            return true
+        val source = imageFile.openInputStream().use { Buffer().readFrom(it) }
+        if (isAnimatedAndSupported(source)) return true
+
+        if (needsCustomDecoder(source)) {
+            return withImageDecoder(source) { decoder ->
+                val size = Size(decoder.width, decoder.height)
+                if (!size.isTall) return true
+                splitRegions(tmpDir, imageFile, filenamePrefix, size) { decoder.decode(it) }
+            } ?: false
         }
 
-        val bitmapRegionDecoder = getBitmapRegionDecoder(imageSource.peek().inputStream())
-        if (bitmapRegionDecoder == null) {
-            logcat { "Failed to create new instance of BitmapRegionDecoder" }
-            return false
+        val size = getImageSize(source)
+        if (!size.isTall) return true
+        val decoder = getBitmapRegionDecoder(source.inputStream()) ?: return false
+        return try {
+            splitRegions(tmpDir, imageFile, filenamePrefix, size) { decoder.decodeRegion(it, null) }
+        } finally {
+            decoder.recycle()
         }
+    }
 
-        val options = extractImageOptions(imageSource).apply {
-            inJustDecodeBounds = false
-        }
+    private val Size.isTall: Boolean
+        get() = width > 0 && height / width > 3
 
-        val splitDataList = options.splitData
-
+    private inline fun splitRegions(
+        tmpDir: UniFile,
+        imageFile: UniFile,
+        filenamePrefix: String,
+        size: Size,
+        decodeRegion: (Rect) -> Bitmap?,
+    ): Boolean {
+        val splitDataList = size.splitData
         return try {
             splitDataList.forEach { splitData ->
                 val splitImageName = splitImageName(filenamePrefix, splitData.index)
@@ -293,9 +356,12 @@ object ImageUtil {
                 val region = Rect(0, splitData.topOffset, splitData.splitWidth, splitData.bottomOffset)
 
                 splitFile.openOutputStream().use { outputStream ->
-                    val splitBitmap = bitmapRegionDecoder.decodeRegion(region, options)
-                    splitBitmap.compress(Bitmap.CompressFormat.JPEG, 100, outputStream)
-                    splitBitmap.recycle()
+                    val splitBitmap = checkNotNull(decodeRegion(region))
+                    try {
+                        check(splitBitmap.compress(Bitmap.CompressFormat.JPEG, 100, outputStream))
+                    } finally {
+                        splitBitmap.recycle()
+                    }
                 }
                 logcat {
                     "Success: Split #${splitData.index + 1} with topOffset=${splitData.topOffset} " +
@@ -311,8 +377,6 @@ object ImageUtil {
                 .forEach { tmpDir.findFile(it)?.delete() }
             logcat(LogPriority.ERROR, e)
             false
-        } finally {
-            bitmapRegionDecoder.recycle()
         }
     }
 
@@ -321,10 +385,10 @@ object ImageUtil {
         index + 1,
     )}.jpg"
 
-    private val BitmapFactory.Options.splitData
+    private val Size.splitData
         get(): List<SplitData> {
-            val imageHeight = outHeight
-            val imageWidth = outWidth
+            val imageHeight = height
+            val imageWidth = width
 
             // -1 so it doesn't try to split when imageHeight = optimalImageHeight
             val partCount = (imageHeight - 1) / optimalImageHeight + 1
@@ -367,16 +431,14 @@ object ImageUtil {
         return canUseHardwareBitmap(bitmap.width, bitmap.height)
     }
 
-    fun canUseHardwareBitmap(imageSource: BufferedSource): Boolean {
-        return with(extractImageOptions(imageSource)) {
-            canUseHardwareBitmap(outWidth, outHeight)
-        }
+    fun canUseHardwareBitmap(size: Size): Boolean {
+        return canUseHardwareBitmap(size.width, size.height)
     }
 
     var hardwareBitmapThreshold: Int = GLUtil.SAFE_TEXTURE_LIMIT
 
     private fun canUseHardwareBitmap(width: Int, height: Int): Boolean {
-        if (HARDWARE_BITMAP_UNSUPPORTED) return false
+        if (HARDWARE_BITMAP_UNSUPPORTED || width <= 0 || height <= 0) return false
         return maxOf(width, height) <= hardwareBitmapThreshold
     }
 
@@ -384,12 +446,16 @@ object ImageUtil {
      * Algorithm for determining what background to accompany a comic/manga page
      */
     fun chooseBackground(context: Context, imageSource: BufferedSource): Drawable {
-        val decoder = ImageDecoder.newInstance(imageSource.inputStream())
-        val image = decoder?.decode()
-        decoder?.recycle()
+        val image = decodeBitmap(imageSource) ?: return Color.WHITE.toDrawable()
+        return try {
+            chooseBackground(context, image)
+        } finally {
+            image.recycle()
+        }
+    }
 
+    private fun chooseBackground(context: Context, image: Bitmap): Drawable {
         val whiteColor = Color.WHITE
-        if (image == null) return whiteColor.toDrawable()
         if (image.width < 50 || image.height < 50) {
             return whiteColor.toDrawable()
         }
@@ -608,15 +674,6 @@ object ImageUtil {
         red + blue + green > 740
 
     /**
-     * Used to check an image's dimensions without loading it in the memory.
-     */
-    private fun extractImageOptions(imageSource: BufferedSource): BitmapFactory.Options {
-        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeStream(imageSource.peek().inputStream(), null, options)
-        return options
-    }
-
-    /**
      * Creates random exif metadata used as padding to make
      * the size of files inside  CBZ archives unique
      */
@@ -765,9 +822,11 @@ object ImageUtil {
      * Returns the pixel height of an image without fully decoding it.
      */
     fun getImageHeight(bytes: ByteArray): Int {
-        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-        return opts.outHeight
+        return try {
+            bytes.inputStream().source().buffer().use { getImageSize(it).height }
+        } catch (_: EOFException) {
+            -1
+        }
     }
 
     /**

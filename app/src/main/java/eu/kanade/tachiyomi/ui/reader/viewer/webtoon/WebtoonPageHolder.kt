@@ -19,6 +19,7 @@ import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
 import eu.kanade.tachiyomi.ui.reader.viewer.OcrCoordinateMapper
 import eu.kanade.tachiyomi.ui.reader.viewer.OcrPageRegion
+import eu.kanade.tachiyomi.ui.reader.viewer.ReaderImage
 import eu.kanade.tachiyomi.ui.reader.viewer.ReaderPageImageView
 import eu.kanade.tachiyomi.ui.reader.viewer.ReaderProgressIndicator
 import eu.kanade.tachiyomi.ui.webview.WebViewActivity
@@ -31,7 +32,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import logcat.LogPriority
 import okio.Buffer
-import okio.BufferedSource
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.core.common.util.lang.launchIO
 import tachiyomi.core.common.util.lang.withIOContext
@@ -222,23 +222,23 @@ class WebtoonPageHolder(
         val streamFn = page?.stream ?: return
 
         try {
-            val (source, isAnimated, cropRect) = withIOContext {
-                val source = streamFn().use { process(Buffer().readFrom(it)) }
-                val isAnimated = ImageUtil.isAnimatedAndSupported(source)
+            val (image, cropRect) = withIOContext {
+                val image = streamFn().use { process(ReaderImage(Buffer().readFrom(it))) }
 
                 val cropBorders = (viewer.config.imageCropBorders && viewer.isContinuous) ||
                     (viewer.config.continuousCropBorders && !viewer.isContinuous)
-                val cropRect = if (!isAnimated && cropBorders) {
-                    OcrCoordinateMapper.detectCropRect(source)
-                } else null
+                val cropRect = if (!image.isAnimated && cropBorders) {
+                    OcrCoordinateMapper.detectCropRect(image.source)
+                } else {
+                    null
+                }
 
-                Triple(source, isAnimated, cropRect)
+                image to cropRect
             }
             withUIContext {
                 pageCropRect = cropRect
                 frame.setImage(
-                    source,
-                    isAnimated,
+                    image,
                     ReaderPageImageView.Config(
                         zoomDuration = viewer.config.doubleTapAnimDuration,
                         minimumScaleType = SubsamplingScaleImageView.SCALE_TYPE_FIT_WIDTH,
@@ -258,31 +258,19 @@ class WebtoonPageHolder(
         }
     }
 
-    private fun process(imageSource: BufferedSource): BufferedSource {
-        ocrOriginalIsWide = ImageUtil.isWideImage(imageSource)
+    private fun process(image: ReaderImage): ReaderImage {
+        ocrOriginalIsWide = image.isWide
+        if (!image.isWide) return image
+
         if (viewer.config.dualPageRotateToFit) {
-            return rotateDualPage(imageSource)
-        }
-
-        if (viewer.config.dualPageSplit) {
-            val isDoublePage = ImageUtil.isWideImage(imageSource)
-            if (isDoublePage) {
-                val upperSide = if (viewer.config.dualPageInvert) ImageUtil.Side.LEFT else ImageUtil.Side.RIGHT
-                return ImageUtil.splitAndMerge(imageSource, upperSide)
-            }
-        }
-
-        return imageSource
-    }
-
-    private fun rotateDualPage(imageSource: BufferedSource): BufferedSource {
-        val isDoublePage = ImageUtil.isWideImage(imageSource)
-        return if (isDoublePage) {
             val rotation = if (viewer.config.dualPageRotateToFitInvert) -90f else 90f
-            ImageUtil.rotateImage(imageSource, rotation)
-        } else {
-            imageSource
+            return ReaderImage(ImageUtil.rotateImage(image.source, rotation))
         }
+        if (viewer.config.dualPageSplit) {
+            val upperSide = if (viewer.config.dualPageInvert) ImageUtil.Side.LEFT else ImageUtil.Side.RIGHT
+            return ReaderImage(ImageUtil.splitAndMerge(image.source, upperSide))
+        }
+        return image
     }
 
     /**

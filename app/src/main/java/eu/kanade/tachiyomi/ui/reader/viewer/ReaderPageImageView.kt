@@ -53,7 +53,6 @@ import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences.LandscapeZoomScal
 import eu.kanade.tachiyomi.util.system.animatorDurationScale
 import eu.kanade.tachiyomi.util.view.isVisibleOnScreen
 import logcat.LogPriority
-import okio.BufferedSource
 import tachiyomi.core.common.util.system.ImageUtil
 import tachiyomi.core.common.util.system.Panel
 import tachiyomi.core.common.util.system.flattenToString
@@ -419,14 +418,14 @@ open class ReaderPageImageView @JvmOverloads constructor(
         }
     }
 
-    fun setImage(source: BufferedSource, isAnimated: Boolean, config: Config) {
+    internal fun setImage(image: ReaderImage, config: Config) {
         this.config = config
-        if (isAnimated) {
+        if (image.isAnimated) {
             prepareAnimatedImageView()
-            setAnimatedImage(source, config)
+            setAnimatedImage(image.source, config)
         } else {
             prepareNonAnimatedImageView()
-            setNonAnimatedImage(source, config)
+            setNonAnimatedImage(image, config)
         }
     }
 
@@ -644,16 +643,16 @@ open class ReaderPageImageView @JvmOverloads constructor(
                 setImage(ImageSource.bitmap(data.bitmap))
                 isVisible = true
             }
-            is BufferedSource -> {
+            is ReaderImage -> {
                 if (!isWebtoon || alwaysDecodeLongStripWithSSIV) {
-                    setHardwareConfig(ImageUtil.canUseHardwareBitmap(data))
-                    setImage(ImageSource.inputStream(data.inputStream()))
+                    setHardwareConfig(data.canUseHardwareBitmap)
+                    setImage(ImageSource.inputStream(data.source.inputStream()))
                     isVisible = true
                     return@apply
                 }
 
                 ImageRequest.Builder(context)
-                    .data(data)
+                    .data(data.source)
                     .memoryCachePolicy(CachePolicy.DISABLED)
                     .diskCachePolicy(CachePolicy.DISABLED)
                     .target(

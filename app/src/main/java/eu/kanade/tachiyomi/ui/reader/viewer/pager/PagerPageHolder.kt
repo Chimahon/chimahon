@@ -13,14 +13,15 @@ import androidx.core.view.isVisible
 import chimahon.DictionaryRepository
 import chimahon.MediaInfo
 import eu.kanade.presentation.util.formattedMessage
-import eu.kanade.tachiyomi.databinding.ReaderErrorBinding
 import eu.kanade.tachiyomi.data.panel.PanelModelDownloader
+import eu.kanade.tachiyomi.databinding.ReaderErrorBinding
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.ui.reader.model.InsertPage
 import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
 import eu.kanade.tachiyomi.ui.reader.viewer.OcrCoordinateMapper
-import eu.kanade.tachiyomi.ui.reader.viewer.OcrTextBlock
 import eu.kanade.tachiyomi.ui.reader.viewer.OcrPageRegion
+import eu.kanade.tachiyomi.ui.reader.viewer.OcrTextBlock
+import eu.kanade.tachiyomi.ui.reader.viewer.ReaderImage
 import eu.kanade.tachiyomi.ui.reader.viewer.ReaderPageImageView
 import eu.kanade.tachiyomi.ui.reader.viewer.ReaderProgressIndicator
 import eu.kanade.tachiyomi.ui.webview.WebViewActivity
@@ -53,7 +54,6 @@ import tachiyomi.core.common.util.system.Panel
 import tachiyomi.core.common.util.system.ReadingDirection
 import tachiyomi.core.common.util.system.flattenToString
 import tachiyomi.core.common.util.system.logcat
-import tachiyomi.decoder.ImageDecoder
 import tachiyomi.i18n.MR
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
@@ -249,33 +249,33 @@ class PagerPageHolder(
                     } else {
                         null
                     }.use { source2 ->
-                        val original = Buffer().readFrom(source)
-                        ocrOriginalIsWide = ImageUtil.isWideImage(original)
-                        val itemSource = if (viewer.config.dualPageSplit) {
+                        val original = ReaderImage(Buffer().readFrom(source))
+                        ocrOriginalIsWide = original.isWide
+                        val image = if (viewer.config.dualPageSplit) {
                             process(item.first, original)
                         } else {
                             mergePages(original, source2?.let { Buffer().readFrom(it) })
                         }
                         // SY <--
-                        val isAnimated = ImageUtil.isAnimatedAndSupported(itemSource)
-                        val background = if (!isAnimated && viewer.config.automaticBackground) {
-                            ImageUtil.chooseBackground(context, itemSource.peek())
+                        val background = if (!image.isAnimated && viewer.config.automaticBackground) {
+                            ImageUtil.chooseBackground(context, image.source)
                         } else {
                             null
                         }
 
-                        val cropRect = if (!isAnimated && viewer.config.imageCropBorders) {
-                            OcrCoordinateMapper.detectCropRect(itemSource)
-                        } else null
-                        pageCropRect = cropRect
-
-                        val panelBitmap = if (!isAnimated && viewer.config.panelNavigation) {
-                            decodePanelBitmap(itemSource)
+                        pageCropRect = if (!image.isAnimated && viewer.config.imageCropBorders) {
+                            OcrCoordinateMapper.detectCropRect(image.source)
                         } else {
                             null
                         }
 
-                        LoadResult(itemSource, isAnimated, background, panelBitmap)
+                        val panelBitmap = if (!image.isAnimated && viewer.config.panelNavigation) {
+                            decodePanelBitmap(image)
+                        } else {
+                            null
+                        }
+
+                        LoadResult(image, background, panelBitmap)
                     }
                 }
             }
@@ -286,8 +286,7 @@ class PagerPageHolder(
             }
             withUIContext {
                 setImage(
-                    loadResult.source,
-                    loadResult.isAnimated,
+                    loadResult.image,
                     Config(
                         zoomDuration = viewer.config.doubleTapAnimDuration,
                         minimumScaleType = viewer.config.imageScaleType,
@@ -302,7 +301,7 @@ class PagerPageHolder(
                         eInkMode = viewer.config.eInkMode,
                     ),
                 )
-                if (!loadResult.isAnimated) {
+                if (!loadResult.image.isAnimated) {
                     pageBackground = loadResult.background
                 }
                 removeErrorLayout()
@@ -319,10 +318,10 @@ class PagerPageHolder(
     }
 
     private fun maybeStartPanelDetection(loadResult: LoadResult) {
-        if (!viewer.config.panelNavigation || loadResult.isAnimated) {
+        if (!viewer.config.panelNavigation || loadResult.image.isAnimated) {
             loadResult.panelBitmap?.bitmap?.recycle()
             logcat(LogPriority.VERBOSE) {
-                "Panel nav detection skipped index=${page.index} enabled=${viewer.config.panelNavigation} animated=${loadResult.isAnimated}"
+                "Panel nav detection skipped index=${page.index} enabled=${viewer.config.panelNavigation} animated=${loadResult.image.isAnimated}"
             }
             return
         }
@@ -376,15 +375,9 @@ class PagerPageHolder(
         }
     }
 
-    private fun decodePanelBitmap(source: BufferedSource): DecodedPanelBitmap? {
-        val options = BitmapFactory.Options().apply {
-            inJustDecodeBounds = true
-        }
-        source.peek().inputStream().use {
-            BitmapFactory.decodeStream(it, null, options)
-        }
-
-        val largestDimension = maxOf(options.outWidth, options.outHeight)
+    private fun decodePanelBitmap(image: ReaderImage): DecodedPanelBitmap? {
+        val size = image.size
+        val largestDimension = maxOf(size.width, size.height)
         if (largestDimension <= 0) {
             logcat(LogPriority.VERBOSE) { "Panel nav decodeBitmap failed: dimensions <= 0" }
             return null
@@ -393,13 +386,7 @@ class PagerPageHolder(
         val sampleSize = generateSequence(1) { it * 2 }
             .first { largestDimension / it <= 800 }
 
-        val bitmap = source.peek().inputStream().use {
-            BitmapFactory.decodeStream(
-                it,
-                null,
-                BitmapFactory.Options().apply { inSampleSize = sampleSize },
-            )
-        }
+        val bitmap = decodeImage(image.source, sampleSize)
 
         if (bitmap == null) {
             logcat(LogPriority.VERBOSE) {
@@ -411,14 +398,14 @@ class PagerPageHolder(
         logcat(LogPriority.VERBOSE) {
             "Panel nav decodeBitmap success sampleSize=$sampleSize " +
                 "bitmapSize=${bitmap.width}x${bitmap.height} " +
-                "originalSize=${options.outWidth}x${options.outHeight} " +
+                "originalSize=${size.width}x${size.height} " +
                 "config=${bitmap.config}"
         }
 
         return DecodedPanelBitmap(
             bitmap = bitmap,
-            originalWidth = options.outWidth,
-            originalHeight = options.outHeight,
+            originalWidth = size.width,
+            originalHeight = size.height,
         )
     }
 
@@ -518,88 +505,60 @@ class PagerPageHolder(
         }
     }
 
-    private fun process(page: ReaderPage, imageSource: BufferedSource): BufferedSource {
+    private fun process(page: ReaderPage, image: ReaderImage): ReaderImage {
         if (viewer.config.dualPageRotateToFit) {
-            return rotateDualPage(imageSource)
-        }
-
-        if (!viewer.config.dualPageSplit) {
-            return imageSource
-        }
-
-        if (page is InsertPage) {
-            return splitInHalf(imageSource)
-        }
-
-        val isDoublePage = ImageUtil.isWideImage(imageSource)
-        if (!isDoublePage) {
-            return imageSource
-        }
-
-        onPageSplit(page)
-
-        return splitInHalf(imageSource)
-    }
-
-    private fun rotateDualPage(imageSource: BufferedSource): BufferedSource {
-        val isDoublePage = ImageUtil.isWideImage(imageSource)
-        return if (isDoublePage) {
+            if (!image.isWide) return image
             val rotation = if (viewer.config.dualPageRotateToFitInvert) -90f else 90f
-            ImageUtil.rotateImage(imageSource, rotation)
-        } else {
-            imageSource
+            return ReaderImage(ImageUtil.rotateImage(image.source, rotation))
         }
+
+        if (page !is InsertPage) {
+            if (!image.isWide) return image
+            onPageSplit(page)
+        }
+        return ReaderImage(splitInHalf(image.source))
     }
 
-    private fun mergePages(imageSource: BufferedSource, imageSource2: BufferedSource?): BufferedSource {
-        // Handle adding a center margin to wide images if requested
-        if (imageSource2 == null) {
-            return handleWideImage(imageSource)
-        }
+    private val ReaderImage.canMerge: Boolean
+        get() = !isAnimated && size.width > 0 && size.height > 0 && !isWide
 
-        if (page.fullPage) return imageSource
-        if (ImageUtil.isAnimatedAndSupported(imageSource)) {
+    private fun mergePages(image: ReaderImage, imageSource2: BufferedSource?): ReaderImage {
+        if (imageSource2 == null) return handleWideImage(image)
+        if (page.fullPage) return image
+        if (!image.canMerge) {
             page.fullPage = true
             splitDoublePages()
-            return imageSource
-        } else if (ImageUtil.isAnimatedAndSupported(imageSource2)) {
+            return image
+        }
+
+        val second = ReaderImage(imageSource2)
+        if (!second.canMerge) {
             page.isolatedPage = true
             extraPage?.fullPage = true
             splitDoublePages()
-            return imageSource
+            return image
         }
 
-        fun bounds(source: BufferedSource) = BitmapFactory.Options().apply {
-            inJustDecodeBounds = true
-            BitmapFactory.decodeStream(source.peek().inputStream(), null, this)
-        }
-        val first = bounds(imageSource)
-        val second = bounds(imageSource2)
-        val sample = if (minOf(first.outWidth, first.outHeight, second.outWidth, second.outHeight) > 0) {
-            spreadSampleSize(
-                first.outWidth, first.outHeight, second.outWidth, second.outHeight, Runtime.getRuntime().maxMemory(),
-            )
-        } else {
-            null // The native decoder supports formats Android cannot probe.
-        }
-        val imageBitmap = decodeImage(imageSource, sample)
+        val firstSize = image.size
+        val secondSize = second.size
+        val sample = spreadSampleSize(
+            firstSize.width,
+            firstSize.height,
+            secondSize.width,
+            secondSize.height,
+            Runtime.getRuntime().maxMemory(),
+        )
+        val imageBitmap = decodeImage(image.source, sample)
         if (imageBitmap == null) {
             imageSource2.close()
             page.fullPage = true
             splitDoublePages()
             logcat(LogPriority.ERROR) { "Cannot combine pages" }
-            return imageSource
+            return image
         }
 
         try {
             scope.launch { progressIndicator?.setProgress(96) }
-            if (imageBitmap.height < imageBitmap.width) {
-                imageSource2.close()
-                page.fullPage = true
-                splitDoublePages()
-                return imageSource
-            }
-
             val imageBitmap2 = decodeImage(imageSource2, sample)
             if (imageBitmap2 == null) {
                 imageSource2.close()
@@ -607,19 +566,11 @@ class PagerPageHolder(
                 page.isolatedPage = true
                 splitDoublePages()
                 logcat(LogPriority.ERROR) { "Cannot combine pages" }
-                return imageSource
+                return image
             }
 
             try {
                 scope.launch { progressIndicator?.setProgress(97) }
-                if (imageBitmap2.height < imageBitmap2.width) {
-                    imageSource2.close()
-                    extraPage?.fullPage = true
-                    page.isolatedPage = true
-                    splitDoublePages()
-                    return imageSource
-                }
-
                 val isLTR = (viewer !is R2LPagerViewer) xor viewer.config.invertDoublePages
                 val centerMargin = calculateCenterMargin(imageBitmap.height, imageBitmap2.height)
 
@@ -631,12 +582,18 @@ class PagerPageHolder(
                 mergedCenterMargin = centerMargin
                 mergedIsLTR = isLTR
 
-                imageSource.close()
+                image.source.close()
                 imageSource2.close()
 
-                return ImageUtil.mergeBitmaps(imageBitmap, imageBitmap2, isLTR, centerMargin, viewer.config.pageCanvasColor) {
-                    updateProgress(it)
-                }
+                val merged = ImageUtil.mergeBitmaps(
+                    imageBitmap,
+                    imageBitmap2,
+                    isLTR,
+                    centerMargin,
+                    viewer.config.pageCanvasColor,
+                    ::updateProgress,
+                )
+                return ReaderImage(merged)
             } finally {
                 imageBitmap2.recycle()
             }
@@ -645,37 +602,23 @@ class PagerPageHolder(
         }
     }
 
-    private fun handleWideImage(imageSource: BufferedSource): BufferedSource {
-        // Read image dimensions for the center-margin computation.
-        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeStream(imageSource.peek().inputStream(), null, opts)
-        wideImageWidth = opts.outWidth
-
+    private fun handleWideImage(image: ReaderImage): ReaderImage {
+        wideImageWidth = image.size.width
         if (
-            !ImageUtil.isAnimatedAndSupported(imageSource) &&
-            wideImageWidth > opts.outHeight &&
+            !image.isAnimated && image.isWide &&
             viewer.config.centerMarginType and PagerConfig.CenterMarginType.WIDE_PAGE_CENTER_MARGIN > 0 &&
             !viewer.config.imageCropBorders
         ) {
-            wideCenterPadding = 96 / (max(1, height) / opts.outHeight.coerceAtLeast(1)).coerceAtLeast(1)
-            return ImageUtil.addHorizontalCenterMargin(imageSource, height, context)
+            wideCenterPadding = 96 / (max(1, height) / image.size.height.coerceAtLeast(1)).coerceAtLeast(1)
+            return ReaderImage(ImageUtil.addHorizontalCenterMargin(image.source, height, context))
         }
         wideCenterPadding = 0
-        return imageSource
+        return image
     }
 
-    private fun decodeImage(imageSource: BufferedSource, sample: Int?): Bitmap? {
+    private fun decodeImage(imageSource: BufferedSource, sample: Int): Bitmap? {
         return try {
-            // Leave the original readable if a wide page requires a single-page fallback.
-            val decoder = ImageDecoder.newInstance(imageSource.peek().inputStream()) ?: return null
-            try {
-                val size = sample ?: spreadSampleSize(
-                    decoder.width, decoder.height, decoder.width, decoder.height, Runtime.getRuntime().maxMemory(),
-                )
-                decoder.decode(sampleSize = size)
-            } finally {
-                decoder.recycle()
-            }
+            ImageUtil.decodeBitmap(imageSource, BitmapFactory.Options().apply { inSampleSize = sample })
         } catch (e: Exception) {
             logcat(LogPriority.ERROR, e) { "Cannot decode image" }
             null
@@ -1047,8 +990,7 @@ class PagerPageHolder(
 }
 
 private data class LoadResult(
-    val source: BufferedSource,
-    val isAnimated: Boolean,
+    val image: ReaderImage,
     val background: Drawable?,
     val panelBitmap: DecodedPanelBitmap?,
 )
