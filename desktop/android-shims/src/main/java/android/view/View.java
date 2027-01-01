@@ -233,6 +233,9 @@ public class View {
     }
 
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+        setMeasuredDimension(
+                getDefaultSize(getSuggestedMinimumWidth(), widthMeasureSpec),
+                getDefaultSize(getSuggestedMinimumHeight(), heightMeasureSpec));
     }
 
     protected void onLayout(boolean changed, int left, int top, int right, int bottom) {

@@ -87,6 +87,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import eu.kanade.tachiyomi.ui.player.VideoAspect
+import eu.kanade.tachiyomi.ui.player.settings.GesturePreferences
 import eu.kanade.tachiyomi.ui.player.settings.PlayerPreferences
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -145,6 +146,7 @@ import chimahon.player.DownloadedSubtitles
 import desktop.input.DesktopReaderInput
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import eu.kanade.domain.entries.anime.interactor.SetAnimeViewerFlags
 import eu.kanade.domain.source.anime.interactor.GetAnimeIncognitoState
 import eu.kanade.presentation.util.Screen
 import eu.kanade.tachiyomi.animesource.AnimeSource
@@ -158,7 +160,6 @@ import eu.kanade.tachiyomi.data.cache.AnimeCoverCache
 import eu.kanade.tachiyomi.data.track.TrackerManager
 import eu.kanade.tachiyomi.data.track.anilist.Anilist
 import eu.kanade.tachiyomi.data.track.myanimelist.MyAnimeList
-import eu.kanade.tachiyomi.network.NetworkHelper
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryNativeWarmup
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.dictionary.getDictionaryPaths
@@ -268,6 +269,7 @@ import javax.swing.JFileChooser
 import javax.swing.JFrame
 import javax.swing.SwingUtilities
 import javax.swing.filechooser.FileNameExtensionFilter
+import kotlin.concurrent.thread
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
@@ -587,6 +589,8 @@ class DesktopPlayerVoyagerScreen(
     @Composable
     override fun Content() {
         val navigator = LocalNavigator.currentOrThrow
+        // The native video window can't fade out with the screen.
+        if (navigator.lastItem !== this) return
         DesktopPlayerScreen(
             animeId = animeId,
             episodeId = episodeId,
@@ -621,14 +625,14 @@ fun DesktopPlayerScreen(
     val scope = rememberCoroutineScope()
 
     val getAnime = remember { Injekt.get<GetAnime>() }
+    val setAnimeViewerFlags = remember { Injekt.get<SetAnimeViewerFlags>() }
+    val gesturePreferences = remember { Injekt.get<GesturePreferences>() }
     val getEpisode = remember { Injekt.get<GetEpisode>() }
     val getEpisodesByAnimeId = remember { Injekt.get<GetEpisodesByAnimeId>() }
     val updateEpisode = remember { Injekt.get<UpdateEpisode>() }
     val upsertAnimeHistory = remember { Injekt.get<UpsertAnimeHistory>() }
     val getAnimeIncognitoState = remember { Injekt.get<GetAnimeIncognitoState>() }
     val sourceManager = remember { Injekt.get<AnimeSourceManager>() }
-    val networkHelper = remember { Injekt.get<NetworkHelper>() }
-    val streamProxy = remember { MpvStreamProxy(networkHelper.client) }
     val subtitlePreferences = remember { Injekt.get<SubtitlePreferences>() }
     val dictionaryPreferences = remember { Injekt.get<DictionaryPreferences>() }
     val dictionaryRepository = remember { Injekt.get<DictionaryRepository>() }
@@ -659,6 +663,7 @@ fun DesktopPlayerScreen(
     var activeSecondarySid by remember { mutableIntStateOf(-1) }
 
     var playerWindow by remember { mutableStateOf<JFrame?>(null) }
+    var videoCanvas by remember { mutableStateOf<Canvas?>(null) }
     var sheetShown by remember { mutableStateOf(Sheets.None) }
     var panelShown by remember { mutableStateOf(Panels.None) }
     var dialogShown by remember { mutableStateOf<Dialogs>(Dialogs.None) }
@@ -1603,6 +1608,25 @@ fun DesktopPlayerScreen(
         }
     }
 
+    fun skipIntroLength(): Int {
+        val default = gesturePreferences.defaultIntroLength().get()
+        val current = anime ?: return default
+        return when {
+            current.skipIntroDisable -> 0
+            current.skipIntroLength <= 0 -> default
+            else -> current.skipIntroLength
+        }
+    }
+
+    fun setSkipIntroLength(length: Long) {
+        val current = anime?.takeIf { it.favorite } ?: return
+        if (length == skipIntroLength().toLong()) return
+        scope.launch(Dispatchers.IO) {
+            setAnimeViewerFlags.awaitSetSkipIntroLength(current.id, length)
+            anime = getAnime.await(current.id)
+        }
+    }
+
     fun handleLuaInvocation(property: String, value: String) {
         val data = value.removePrefix("\"").removeSuffix("\"").ifEmpty { return }
         when (property.substringAfterLast("/")) {
@@ -1695,6 +1719,8 @@ fun DesktopPlayerScreen(
                 }
             }
         }
+        // Otherwise the same value again isn't a change.
+        MPVLib.setPropertyString(property, "")
     }
 
     BackHandler { dismissActiveOverlayOrExit() }
@@ -1702,14 +1728,8 @@ fun DesktopPlayerScreen(
     // Initialize libmpv once and attach event observer.
     DisposableEffect(mpvView) {
         val observer = object : MPVLib.EventObserver {
-            private fun addTrack(command: String, track: Track, playback: ResolvedPlayback, flag: String = "auto") {
-                val useProxy = System.getProperty("os.name").lowercase().contains("win")
-                val target = if (useProxy && track.url.startsWith("https://", true)) {
-                    streamProxy.wrap(track.url, playback.headers)
-                } else {
-                    track.url
-                }
-                MPVLib.command(arrayOf(command, target, flag, track.lang))
+            private fun addTrack(command: String, track: Track, flag: String = "auto") {
+                MPVLib.command(arrayOf(command, track.url, flag, track.lang))
             }
 
             override fun eventProperty(property: String) {
@@ -1724,6 +1744,7 @@ fun DesktopPlayerScreen(
                     when (property) {
                         "duration" -> duration = value.toDouble().coerceAtLeast(0.0)
                         "volume" -> volume = value.toInt().coerceIn(0, 200)
+                        "user-data/current-anime/intro-length" -> setSkipIntroLength(value)
                     }
                 }
             }
@@ -1780,8 +1801,8 @@ fun DesktopPlayerScreen(
                     val separateAudio = !loaded?.externalAudio.isNullOrEmpty() &&
                         MPVLib.getPropertyString("aid")?.toIntOrNull() == null
                     if (loaded != null) {
-                        if (separateAudio) addTrack("audio-add", loaded.externalAudio.first(), loaded, "select")
-                        loaded.externalSubs.forEach { addTrack("sub-add", it, loaded) }
+                        if (separateAudio) addTrack("audio-add", loaded.externalAudio.first(), "select")
+                        loaded.externalSubs.forEach { addTrack("sub-add", it) }
                         loaded.localSubs.forEach { sub ->
                             MPVLib.command(arrayOf("sub-add", sub.path, "auto", sub.title))
                         }
@@ -1814,7 +1835,7 @@ fun DesktopPlayerScreen(
                         currentDecoder = getDecoderFromValue(MPVLib.getPropertyString("hwdec-current").orEmpty())
                     }
                     loaded?.externalAudio?.drop(if (separateAudio) 1 else 0)
-                        ?.forEach { addTrack("audio-add", it, loaded) }
+                        ?.forEach { addTrack("audio-add", it) }
                 } else if (eventId == MPVLib.mpvEventId.MPV_EVENT_END_FILE) {
                     SwingUtilities.invokeLater {
                         persistProgress()
@@ -1844,23 +1865,6 @@ fun DesktopPlayerScreen(
             MPVLib.observeProperty("sub-text", MPVLib.mpvFormat.MPV_FORMAT_STRING)
             MPVLib.observeProperty("chapter-list", MPVLib.mpvFormat.MPV_FORMAT_NONE)
             MPVLib.observeProperty("hwdec-current", MPVLib.mpvFormat.MPV_FORMAT_STRING)
-            listOf(
-                "user-data/aniyomi/show_text",
-                "user-data/aniyomi/toggle_ui",
-                "user-data/aniyomi/show_panel",
-                "user-data/aniyomi/set_button_title",
-                "user-data/aniyomi/reset_button_title",
-                "user-data/aniyomi/toggle_button",
-                "user-data/aniyomi/switch_episode",
-                "user-data/aniyomi/pause",
-                "user-data/aniyomi/seek_by",
-                "user-data/aniyomi/seek_to",
-                "user-data/aniyomi/seek_by_with_text",
-                "user-data/aniyomi/seek_to_with_text",
-                "user-data/aniyomi/launch_int_picker",
-            ).forEach { prop ->
-                MPVLib.observeProperty(prop, MPVLib.mpvFormat.MPV_FORMAT_STRING)
-            }
             // Apply saved audio channels preference on init.
             audioPreferences?.audioChannels()?.get()?.let { channels ->
                 if (channels == AudioChannels.ReverseStereo) {
@@ -1882,11 +1886,18 @@ fun DesktopPlayerScreen(
 
         onDispose {
             persistProgress()
-            streamProxy.close()
             if (ok) {
                 MPVLib.removeObserver(observer)
                 runCatching {
                     mpvView.isExiting = true
+                    // The canvas is white between mpv closing its window and the next repaint.
+                    val clearCanvas = { videoCanvas?.run { graphics?.clearRect(0, 0, width, height) } }
+                    clearCanvas()
+                    val closing = thread { MPVLib.setPropertyString("vo", "null") }
+                    while (closing.isAlive) {
+                        closing.join(10)
+                        clearCanvas()
+                    }
                     mpvView.dispatchSurfaceDestroyed()
                     mpvView.destroyPlayer()
                 }.onFailure { err ->
@@ -2298,6 +2309,7 @@ fun DesktopPlayerScreen(
         }
 
         resolved.onSuccess { playback ->
+            MPVLib.setPropertyInt("user-data/current-anime/intro-length", skipIntroLength())
             displayTitle = playback.title
             displaySubtitle = playback.subtitle
             currentPlayback = playback
@@ -2315,18 +2327,10 @@ fun DesktopPlayerScreen(
         if (!mpvInitialized || !canvasReady) return@LaunchedEffect
         pendingPlayback = null
 
-        val isWindows = System.getProperty("os.name").lowercase().contains("win")
-        val targetUrl = if (isWindows && playback.url.startsWith("https://", ignoreCase = true)) {
-            streamProxy.clearSession()
-            MPVLib.setOptionString("http-header-fields", "")
-            streamProxy.wrap(playback.url, playback.headers)
-        } else {
-            val headerLines = playback.headers.joinToString(",") { (k, v) -> "$k: $v" }
-            MPVLib.setOptionString("http-header-fields", headerLines)
-            playback.url
-        }
+        val headerLines = playback.headers.joinToString(",") { (k, v) -> "$k: ${v.replace(",", "\\,")}" }
+        MPVLib.setOptionString("http-header-fields", headerLines)
         loadingMessage = "Buffering..."
-        mpvView.loadFileWhenSurfaceReady(targetUrl)
+        mpvView.loadFileWhenSurfaceReady(playback.url)
     }
 
     val audioTracks = remember(tracks) {
@@ -2455,6 +2459,7 @@ fun DesktopPlayerScreen(
                     onDoubleTap = { _, _, _, _ -> onToggleFullscreen() },
                     onWheel = { delta -> adjustVolume(delta * 5) },
                 ).also { canvas ->
+                    videoCanvas = canvas
                     canvas.addHierarchyListener {
                         playerWindow = SwingUtilities.getWindowAncestor(canvas) as? JFrame
                     }
