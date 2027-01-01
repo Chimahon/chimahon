@@ -10,6 +10,7 @@
 #include "jni_strings.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
@@ -172,6 +173,11 @@ DEFINE_WV2_HANDLER_2(GetCookiesCompletedHandler,
     HRESULT, ICoreWebView2CookieList *,
     0x5a4f5069, 0x5c15, 0x47c3, 0x86, 0x46, 0xf4, 0xde, 0x1c, 0x11, 0x66, 0x70)
 
+DEFINE_WV2_HANDLER_2(WebResourceResponseReceivedHandler,
+    ICoreWebView2WebResourceResponseReceivedEventHandler,
+    ICoreWebView2 *, ICoreWebView2WebResourceResponseReceivedEventArgs *,
+    0x7de9898a, 0x24f5, 0x40c3, 0xa2, 0xde, 0xd4, 0xf4, 0x58, 0xe6, 0x98, 0x28)
+
 using CreateEnvInternalFn = HRESULT(STDAPICALLTYPE *)(
     bool checkRunningInstance,
     int runtimeType,
@@ -315,6 +321,7 @@ struct StaState {
     std::mutex mutex;
     std::condition_variable cv;
     std::thread thread;
+    std::atomic<DWORD> threadId{0};
     HWND msgHwnd = nullptr;
     bool started = false;
     bool ready = false;
@@ -331,13 +338,15 @@ struct StaState {
 
 StaState g_sta;
 
-void postToSta(std::function<void()> fn) {
+bool postToSta(std::function<void()> fn) {
+    HWND target = nullptr;
     {
         std::lock_guard<std::mutex> lock(g_sta.mutex);
-        if (!g_sta.msgHwnd) return;
+        if (!g_sta.msgHwnd) return false;
+        target = g_sta.msgHwnd;
         g_sta.tasks.push(std::move(fn));
     }
-    PostMessageW(g_sta.msgHwnd, WM_RUN_TASK, 0, 0);
+    return PostMessageW(target, WM_RUN_TASK, 0, 0) != FALSE;
 }
 
 void runOnStaSync(std::function<void()> fn) {
@@ -377,9 +386,15 @@ LRESULT CALLBACK staWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
+bool isHttpUrl(const std::wstring &url) {
+    return _wcsnicmp(url.c_str(), L"http://", 7) == 0 ||
+           _wcsnicmp(url.c_str(), L"https://", 8) == 0;
+}
+
 void syncCookiesForUrlOnSta(ICoreWebView2CookieManager *cm, const std::wstring &url,
                             std::function<void()> done = [] {}) {
     if (!cm) return done();
+    if (!url.empty() && !isHttpUrl(url)) return done();
     HRESULT started = cm->GetCookies(url.empty() ? nullptr : url.c_str(),
         makeGetCookiesCompletedHandler([done](HRESULT hr, ICoreWebView2CookieList *list) -> HRESULT {
             if (FAILED(hr) || !list) {
@@ -703,9 +718,44 @@ void attachEventsOnSta(const std::shared_ptr<WebViewInstance> &inst) {
             jni.env->DeleteLocalRef(respArr);
             return S_OK;
         }), &tok);
+
+    if (inst->webview2) {
+        inst->webview2->add_WebResourceResponseReceived(makeWebResourceResponseReceivedHandler(
+            [weak](ICoreWebView2 *, ICoreWebView2WebResourceResponseReceivedEventArgs *args) -> HRESULT {
+                auto locked = weak.lock();
+                if (!locked || locked->destroyed || !locked->webview2 || !args) return S_OK;
+                ICoreWebView2WebResourceResponseView *resp = nullptr;
+                if (FAILED(args->get_Response(&resp)) || !resp) return S_OK;
+                ICoreWebView2HttpResponseHeaders *hdrs = nullptr;
+                BOOL hasSetCookie = FALSE;
+                if (SUCCEEDED(resp->get_Headers(&hdrs)) && hdrs) {
+                    hdrs->Contains(L"Set-Cookie", &hasSetCookie);
+                    hdrs->Release();
+                }
+                resp->Release();
+                if (!hasSetCookie) return S_OK;
+
+                ICoreWebView2WebResourceRequest *req = nullptr;
+                std::wstring uriWide;
+                if (SUCCEEDED(args->get_Request(&req)) && req) {
+                    LPWSTR uriW = nullptr;
+                    req->get_Uri(&uriW);
+                    uriWide = takeCoTaskString(uriW);
+                    req->Release();
+                }
+                if (!isHttpUrl(uriWide)) return S_OK;
+                ICoreWebView2CookieManager *cookies = nullptr;
+                if (SUCCEEDED(locked->webview2->get_CookieManager(&cookies)) && cookies) {
+                    syncCookiesForUrlOnSta(cookies, uriWide);
+                    cookies->Release();
+                }
+                return S_OK;
+            }), &tok);
+    }
 }
 
 void staThreadMain() {
+    g_sta.threadId.store(GetCurrentThreadId(), std::memory_order_release);
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
     WNDCLASSW wc{};
@@ -878,6 +928,10 @@ JNIEXPORT jboolean JNICALL Java_desktopand_webkit_NativeWebViewBridge_nativeCrea
                         inst->webview2->get_CookieManager(&g_sta.cookieManager);
                         for (auto &cookie : g_sta.pendingCookies) cookie();
                         g_sta.pendingCookies.clear();
+                        if (g_sta.cookieManager) {
+                            // Import cookies persisted in WebView2's profile from earlier sessions.
+                            syncCookiesForUrlOnSta(g_sta.cookieManager, L"");
+                        }
                     }
                     attachEventsOnSta(inst);
                 }
@@ -1036,13 +1090,39 @@ JNIEXPORT void JNICALL Java_desktopand_webkit_NativeWebViewBridge_nativeDestroy(
         inst->destroyed = true;
         inst->pendingActions.clear();
         if (inst->controller) {
-            inst->controller->Close();
-            inst->controller->Release();
-            inst->controller = nullptr;
+            inst->controller->put_IsVisible(FALSE);
+            if (g_sta.msgHwnd) inst->controller->put_ParentWindow(g_sta.msgHwnd);
         }
-        if (inst->webview2) { inst->webview2->Release(); inst->webview2 = nullptr; }
-        if (inst->webview) { inst->webview->Release(); inst->webview = nullptr; }
-        g_sta.instances.erase(it);
+        auto cleanup = [id, inst]() {
+            if (inst->controller) {
+                inst->controller->Close();
+                inst->controller->Release();
+                inst->controller = nullptr;
+            }
+            if (inst->webview2) { inst->webview2->Release(); inst->webview2 = nullptr; }
+            if (inst->webview) { inst->webview->Release(); inst->webview = nullptr; }
+            g_sta.instances.erase(id);
+        };
+        std::wstring uriWide;
+        if (inst->webview) {
+            LPWSTR uriW = nullptr;
+            inst->webview->get_Source(&uriW);
+            uriWide = takeCoTaskString(uriW);
+        }
+        ICoreWebView2CookieManager *cookies = nullptr;
+        if (isHttpUrl(uriWide)) {
+            if (inst->webview2) inst->webview2->get_CookieManager(&cookies);
+            if (!cookies && g_sta.cookieManager) {
+                cookies = g_sta.cookieManager;
+                cookies->AddRef();
+            }
+        }
+        if (cookies) {
+            syncCookiesForUrlOnSta(cookies, uriWide, cleanup);
+            cookies->Release();
+        } else {
+            cleanup();
+        }
     });
 }
 
@@ -1073,8 +1153,46 @@ JNIEXPORT void JNICALL Java_desktopand_webkit_NativeWebViewBridge_nativeSetCooki
 JNIEXPORT void JNICALL Java_desktopand_webkit_NativeWebViewBridge_nativeSyncCookies(
     JNIEnv *env, jclass, jstring jUrl) {
     std::wstring urlW = jUrl ? utf8ToWide(jni_strings::to_utf8(env, jUrl)) : L"";
-    postToSta([urlW]() {
+    if (!urlW.empty() && !isHttpUrl(urlW)) return;
+
+    if (GetCurrentThreadId() == g_sta.threadId.load(std::memory_order_acquire)) {
         if (g_sta.cookieManager) syncCookiesForUrlOnSta(g_sta.cookieManager, urlW);
+        return;
+    }
+
+    auto state = std::make_shared<std::pair<std::mutex, std::condition_variable>>();
+    auto done = std::make_shared<std::atomic<bool>>(false);
+    auto finish = [state, done]() {
+        {
+            std::lock_guard<std::mutex> lock(state->first);
+            done->store(true, std::memory_order_release);
+        }
+        state->second.notify_all();
+    };
+
+    bool posted = postToSta([urlW, finish]() {
+        ICoreWebView2CookieManager *cookies = nullptr;
+        for (const auto &[_, inst] : g_sta.instances) {
+            if (!inst->destroyed && inst->webview2) {
+                if (SUCCEEDED(inst->webview2->get_CookieManager(&cookies)) && cookies) break;
+            }
+        }
+        if (!cookies && g_sta.cookieManager) {
+            cookies = g_sta.cookieManager;
+            cookies->AddRef();
+        }
+        if (cookies) {
+            syncCookiesForUrlOnSta(cookies, urlW, finish);
+            cookies->Release();
+        } else {
+            finish();
+        }
+    });
+    if (!posted) return;
+
+    std::unique_lock<std::mutex> lock(state->first);
+    state->second.wait_for(lock, std::chrono::milliseconds(500), [&]() {
+        return done->load(std::memory_order_acquire);
     });
 }
 

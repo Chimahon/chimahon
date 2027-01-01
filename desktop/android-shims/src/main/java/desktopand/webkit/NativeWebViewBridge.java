@@ -29,6 +29,7 @@ public final class NativeWebViewBridge {
     private static final String TAG = "NativeWebView";
     private static final AtomicBoolean LOAD_ATTEMPTED = new AtomicBoolean(false);
     private static volatile boolean AVAILABLE = false;
+    private static final AtomicBoolean PENDING_COOKIE_SYNC = new AtomicBoolean(false);
     private static final AtomicLong NEXT_ID = new AtomicLong(1L);
     private static final AtomicLong NEXT_EVAL_ID = new AtomicLong(1L);
     private static final Map<Long, WebView> INSTANCES = new ConcurrentHashMap<>();
@@ -131,7 +132,10 @@ public final class NativeWebViewBridge {
 
     public static void destroy(long id) {
         INSTANCES.remove(id);
-        if (id > 0 && AVAILABLE) nativeDestroy(id);
+        if (id > 0 && AVAILABLE) {
+            PENDING_COOKIE_SYNC.set(true);
+            nativeDestroy(id);
+        }
     }
 
     /** Deletes the cookie if the value is null. */
@@ -141,6 +145,21 @@ public final class NativeWebViewBridge {
 
     public static void syncCookies(String url) {
         if (AVAILABLE) nativeSyncCookies(url == null ? "" : url);
+    }
+
+    /**
+     * Ensures cookies updated in a recently closed WebView have finished syncing into
+     * CookieManager before background HTTP requests read them. Skips blocking on AWT EDT.
+     */
+    public static void syncIfPending(String url) {
+        if (!AVAILABLE || url == null || url.isEmpty()) return;
+        if (!PENDING_COOKIE_SYNC.get()) return;
+        try {
+            if (java.awt.EventQueue.isDispatchThread()) return;
+        } catch (Throwable ignored) {}
+        if (PENDING_COOKIE_SYNC.compareAndSet(true, false)) {
+            nativeSyncCookies(url);
+        }
     }
 
     public static void removeAllCookies() {
@@ -195,14 +214,11 @@ public final class NativeWebViewBridge {
                 String domain = c.optString("domain", "");
                 String path = c.optString("path", "/");
                 if (name.isEmpty() || domain.isEmpty()) continue;
-                StringBuilder header = new StringBuilder();
-                header.append(name).append('=').append(value)
-                      .append("; Domain=").append(domain)
-                      .append("; Path=").append(path);
-                if (c.optBoolean("secure", false)) header.append("; Secure");
-                if (c.optBoolean("httpOnly", false)) header.append("; HttpOnly");
-                String host = domain.startsWith(".") ? domain.substring(1) : domain;
-                cm.importFromNative("https://" + host + path, header.toString());
+                boolean secure = c.optBoolean("secure", false);
+                boolean httpOnly = c.optBoolean("httpOnly", false);
+                boolean isSession = c.optBoolean("session", true);
+                long expires = c.optLong("expires", -1L);
+                cm.importFromNative(name, value, domain, path, secure, httpOnly, expires, isSession);
             }
         } catch (Throwable t) {
             Log.w(TAG, "Failed to sync cookies snapshot: " + t.getMessage());

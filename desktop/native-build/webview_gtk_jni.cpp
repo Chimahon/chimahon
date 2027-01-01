@@ -404,10 +404,23 @@ BRIDGE(void, nativeStopLoading)(JNIEnv *, jclass, jlong id) {
 
 BRIDGE(void, nativeDestroy)(JNIEnv *, jclass, jlong id) {
     withInstance(id, [id](Instance &inst) {
-        g_signal_handlers_disconnect_by_data(inst.view, &inst);
-        g_signal_handlers_disconnect_by_data(webkit_web_view_get_back_forward_list(inst.view), &inst);
-        gtk_widget_destroy(inst.window);
-        g_instances.erase(id);
+        const char *current = webkit_web_view_get_uri(inst.view);
+        std::string uri = current ? current : "";
+        auto cleanup = [id]() {
+            if (auto it = g_instances.find(id); it != g_instances.end()) {
+                Instance &target = *it->second;
+                g_signal_handlers_disconnect_by_data(target.view, &target);
+                g_signal_handlers_disconnect_by_data(webkit_web_view_get_back_forward_list(target.view), &target);
+                gtk_widget_destroy(target.window);
+                g_instances.erase(it);
+            }
+        };
+        if (uri.rfind("http://", 0) == 0 || uri.rfind("https://", 0) == 0) {
+            gtk_widget_hide(inst.window);
+            importCookies(uri, cleanup);
+        } else {
+            cleanup();
+        }
     });
 }
 
@@ -425,7 +438,17 @@ BRIDGE(void, nativeSetCookie)(JNIEnv *env, jclass, jstring jName, jstring jValue
 }
 
 BRIDGE(void, nativeSyncCookies)(JNIEnv *env, jclass, jstring jUrl) {
-    post([url = string(env, jUrl)] { importCookies(url); });
+    std::string url = string(env, jUrl);
+    if (std::this_thread::get_id() == g_thread.get_id()) {
+        importCookies(url);
+        return;
+    }
+    auto done = std::make_shared<std::promise<void>>();
+    auto fut = done->get_future();
+    post([url = std::move(url), done]() {
+        importCookies(url, [done]() { done->set_value(); });
+    });
+    fut.wait_for(std::chrono::milliseconds(500));
 }
 
 BRIDGE(void, nativeRemoveAllCookies)(JNIEnv *, jclass) {

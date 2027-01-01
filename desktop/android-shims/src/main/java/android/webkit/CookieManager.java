@@ -10,12 +10,8 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Desktop Android runtime leaf: an in-process cookie store with the
- * android.webkit.CookieManager surface Chimahon's AndroidCookieJar uses.
- * Cookies are keyed by domain/path like a browser cookie jar.
- *
- * Production replacement: a persistent desktop cookie store wired to the
- * desktop WebView/browser, or the app's own CookieJar implementation.
+ * Desktop shim for {@code android.webkit.CookieManager} backed by an in-process
+ * domain/path store synchronized with {@link NativeWebViewBridge}.
  */
 public final class CookieManager {
 
@@ -57,12 +53,41 @@ public final class CookieManager {
         if (callback != null) callback.onReceiveValue(ok);
     }
 
-    /** Called by NativeWebViewBridge when importing cookies from WebView2 without looping back. */
-    public void importFromNative(String url, String value) {
-        putLocalCookie(url, value, false);
+    /**
+     * Direct structured import from native WebView cookie snapshots without string round-tripping
+     * through HttpCookie.parse (which splits on commas/semicolons and can reject special values).
+     */
+    public void importFromNative(
+            String name,
+            String value,
+            String domain,
+            String path,
+            boolean secure,
+            boolean httpOnly,
+            long expiresEpochSeconds,
+            boolean isSession) {
+        if (!acceptCookies || name == null || name.isEmpty() || domain == null || domain.isEmpty()) {
+            return;
+        }
+        try {
+            HttpCookie cookie = new HttpCookie(name, value == null ? "" : value);
+            cookie.setVersion(0);
+            cookie.setDomain(domain);
+            cookie.setPath(path == null || path.isEmpty() ? "/" : path);
+            cookie.setSecure(secure);
+            cookie.setHttpOnly(httpOnly);
+            if (!isSession && expiresEpochSeconds > 0) {
+                long maxAge = expiresEpochSeconds - (System.currentTimeMillis() / 1000L);
+                cookie.setMaxAge(maxAge <= 0 ? 0L : maxAge);
+            } else {
+                cookie.setMaxAge(-1L);
+            }
+            storeCookie(cookie, false);
+        } catch (RuntimeException ignored) {
+        }
     }
 
-    /** Called by NativeWebViewBridge once WebView2 runs, for the cookies set before that. */
+    /** Called by NativeWebViewBridge once the native WebView initializes, for cookies set before that. */
     public void exportToNative() {
         for (List<HttpCookie> list : cookies.values()) {
             synchronized (list) {
@@ -91,19 +116,9 @@ public final class CookieManager {
                     HttpCookie cookie = parsed.get(0);
                     if (cookie.getDomain() == null) cookie.setDomain(uri.getHost());
                     if (cookie.getPath() == null) {
-                        String path = uri.getPath();
-                        cookie.setPath(path == null || path.isEmpty() ? "/" : path);
+                        cookie.setPath(defaultPath(uri.getPath()));
                     }
-                    String key = key(cookie);
-                    List<HttpCookie> list = cookies.computeIfAbsent(key, k -> new ArrayList<>());
-                    synchronized (list) {
-                        list.removeIf(c -> c.getName().equals(cookie.getName())
-                            && eq(c.getPath(), cookie.getPath()));
-                        if (cookie.getMaxAge() != 0) list.add(cookie);
-                    }
-                    if (pushToNative && cookie.getDomain() != null) {
-                        exportToNative(cookie);
-                    }
+                    storeCookie(cookie, pushToNative);
                     ok = true;
                 }
             }
@@ -112,14 +127,36 @@ public final class CookieManager {
         return ok;
     }
 
+    private void storeCookie(HttpCookie cookie, boolean pushToNative) {
+        String key = key(cookie);
+        List<HttpCookie> list = cookies.computeIfAbsent(key, k -> new ArrayList<>());
+        synchronized (list) {
+            list.removeIf(c -> c.getName().equals(cookie.getName())
+                && eq(c.getPath(), cookie.getPath()));
+            if (!cookie.hasExpired()) list.add(cookie);
+        }
+        if (pushToNative && cookie.getDomain() != null) {
+            exportToNative(cookie);
+        }
+    }
+
+    private static String defaultPath(String requestPath) {
+        if (requestPath == null || requestPath.isEmpty() || !requestPath.startsWith("/")) {
+            return "/";
+        }
+        int lastSlash = requestPath.lastIndexOf('/');
+        return lastSlash <= 0 ? "/" : requestPath.substring(0, lastSlash);
+    }
+
     public String getCookie(String url) {
         if (!acceptCookies || url == null) return null;
+        NativeWebViewBridge.syncIfPending(url);
         try {
             URI uri = URI.create(url);
             String host = uri.getHost();
             String path = uri.getPath();
             if (path == null || path.isEmpty()) path = "/";
-            List<String> pairs = new ArrayList<>();
+            List<HttpCookie> matched = new ArrayList<>();
             for (Map.Entry<String, List<HttpCookie>> entry : cookies.entrySet()) {
                 List<HttpCookie> list = entry.getValue();
                 synchronized (list) {
@@ -131,12 +168,25 @@ public final class CookieManager {
                             continue;
                         }
                         if (domainMatches(host, cookie.getDomain()) && pathMatches(path, cookie.getPath())) {
-                            pairs.add(cookie.getName() + "=" + cookie.getValue());
+                            matched.add(cookie);
                         }
                     }
                 }
             }
-            return pairs.isEmpty() ? null : String.join("; ", pairs);
+            if (matched.isEmpty()) return null;
+            matched.sort((a, b) -> {
+                int pa = a.getPath() == null ? 0 : a.getPath().length();
+                int pb = b.getPath() == null ? 0 : b.getPath().length();
+                if (pa != pb) return Integer.compare(pb, pa);
+                int da = normalizeDomain(a.getDomain()).length();
+                int db = normalizeDomain(b.getDomain()).length();
+                return Integer.compare(db, da);
+            });
+            List<String> pairs = new ArrayList<>(matched.size());
+            for (HttpCookie cookie : matched) {
+                pairs.add(cookie.getName() + "=" + cookie.getValue());
+            }
+            return String.join("; ", pairs);
         } catch (RuntimeException e) {
             return null;
         }
@@ -170,8 +220,14 @@ public final class CookieManager {
         return false;
     }
 
+    private static String normalizeDomain(String domain) {
+        if (domain == null) return "";
+        String d = domain.toLowerCase();
+        return d.startsWith(".") ? d.substring(1) : d;
+    }
+
     private static String key(HttpCookie cookie) {
-        return (cookie.getDomain() == null ? "" : cookie.getDomain().toLowerCase())
+        return normalizeDomain(cookie.getDomain())
             + "|" + (cookie.getPath() == null ? "/" : cookie.getPath());
     }
 
