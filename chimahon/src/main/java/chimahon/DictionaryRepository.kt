@@ -8,12 +8,10 @@ import chimahon.dictionary.DICTIONARY_TYPES_MARKER
 import chimahon.dictionary.DictionaryCommitter
 import chimahon.dictionary.DictionaryDeinflectionResolution
 import chimahon.dictionary.DictionaryType
-import chimahon.dictionary.FrequencyList
 import chimahon.dictionary.MorphologicalAnalyzer
 import chimahon.dictionary.ParserMode
 import chimahon.dictionary.probeDictionaryTypes
 import chimahon.dictionary.readDictionaryTypes
-import chimahon.dictionary.readFrequencyList
 import chimahon.dictionary.resolveDictionaryDeinflections
 import chimahon.dictionary.touchDictionariesDir
 import chimahon.dictionary.writeDictionaryTypes
@@ -36,7 +34,6 @@ class DictionaryRepository(
     val lookupSession: Long? get() = session
     private var configuredPaths: DictionaryPaths = DictionaryPaths()
     private var cachedStyles: List<DictionaryStyle> = emptyList()
-    private var frequencyLists: List<FrequencyList> = emptyList()
     /** ID of the profile that was last used to call [warmUp].  Prevents redundant engine rebuilds. */
     private var lastWarmedProfileId: String = ""
 
@@ -136,7 +133,6 @@ class DictionaryRepository(
                 kanjiPaths = paths.kanjiPaths.toTypedArray(),
             ) }
             cachedStyles = LookupProfiler.section(profilingId, "engine.styles") { HoshiDicts.getStyles(activeSession).toList() }
-            frequencyLists = paths.freqPaths.mapNotNull { readFrequencyList(File(it)) }
             invalidateAnalyzers()
             configuredPaths = paths
             if (profileId.isNotEmpty()) lastWarmedProfileId = profileId
@@ -190,7 +186,7 @@ class DictionaryRepository(
         // word no dictionary has), the lookup goes on as in Legacy mode.
         val analyzed = analyzerFor(effectiveLang)?.let { analyzer ->
             try {
-                resolve(analyzer.lookup(activeSession, query, maxResults, frequencyLists, requestId)).takeIf { it.results.isNotEmpty() }
+                resolve(analyzer.lookup(activeSession, query, maxResults, requestId)).takeIf { it.results.isNotEmpty() }
             } catch (e: Exception) {
                 Log.e("DictionaryRepo", "$effectiveLang analyzer failed", e)
                 null

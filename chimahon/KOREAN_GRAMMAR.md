@@ -181,25 +181,16 @@ Parses are kept only if they reproduce the input. They are then ordered by:
 8. a construction written with its spaces before one without;
 9. a verb the dictionary marks as one before a word it does not, if it marks any (거 + 이다 before 거다
    in 거라고); a phrase (어쩔 수 없다) needs no mark;
-10. fewer morphemes, so a compound comes before its parts (높아지다 before 높다 + -아/어/여지다).
-
-Readings that are still equal explain the text equally well, and which one is meant depends on how
-common the words are. **The installed frequency lists decide that**, in the user's order: 묻다 before 물다 in
-물었다, 살다 before 사다 in 사는. They choose only between verbs (and adjectives), or between nouns: many lists
-count words as written, so they have 해 and 가 far above 하다 and 가다. A list whose `index.json` says
-`"frequencyMode": "occurrence-based"` counts up; any other is taken as ranks.
-
-Without a list, or where it has neither word, the order is:
-
-1. a noun the dictionary marks as one before a word it does not, if it marks any (안 + 에서 before 안에 + 서);
-2. an ending that only asks (-니) last where no question mark follows;
-3. more of the lemma written (들어서다 before 들다 in 들어서). A stem written whole counts one more, for its 다,
-   and so does a marked verb that only lost its ㄹ (알다 in 아는);
-4. a predicate before a noun;
-5. less of the stem rewritten by its own sound change (들다 before 듣다 in 들어);
-6. fewer 하게체 and 하오체 endings (먹게 is the connective first);
-7. a final where the sentence ends, a connective where it goes on;
-8. the lemma, the breakdown and the kinds of its parts, so the order never depends on the search.
+10. fewer morphemes, so a compound comes before its parts (높아지다 before 높다 + -아/어/여지다);
+11. a noun the dictionary marks as one before a word it does not, if it marks any (안 + 에서 before 안에 + 서);
+12. an ending that only asks (-니) last where no question mark follows;
+13. more of the lemma written (들어서다 before 들다 in 들어서). A stem written whole counts one more, for its 다,
+    and so does a marked verb that only lost its ㄹ (알다 in 아는);
+14. a predicate before a noun;
+15. less of the stem rewritten by its own sound change (들다 before 듣다 in 들어);
+16. fewer 하게체 and 하오체 endings (먹게 is the connective first);
+17. a final where the sentence ends, a connective where it goes on;
+18. the lemma, the breakdown and the kinds of its parts, so the order never depends on the search.
 
 The popup keeps this order. The order of the dictionaries only sorts the entries of one word.
 
@@ -236,9 +227,10 @@ same length:
 | 하오니 | 하오 + -이- + -(으)니 | 하다 + -(으)오- + -(으)니 |
 
 The installed dictionaries are asked only whether a word exists and, through the standard Yomitan
-`rules` field (`v`, `adj`, `n`), what part of speech it is; the frequency lists only how common a word
-is. Nothing else in them is read, so every conjugation class a stem's shape allows is tried: 물어 is both 물다 and 묻다. The shape rules some out: ㅎ drops
-only from a longer stem whose last syllable starts like 갛, 렇, 맣 or 얗 (파랗다 → 파란, 파래), so 내 is no form of 낳다.
+`rules` field (`v`, `adj`, `n`), what part of speech it is. Nothing else in them is read, frequency lists
+included, so every conjugation class a stem's shape allows is tried: 물어 is both 물다 and 묻다. The shape rules
+some out: ㅎ drops only from a longer stem whose last syllable starts like 갛, 렇, 맣 or 얗 (파랗다 → 파란, 파래),
+so 내 is no form of 낳다.
 
 A stem in ㅡ takes 아 after ㅏ or ㅗ (아파, 고파) whatever else the dictionary holds. The other vowel
 (아퍼, 손써) is read too, and is nonstandard unless the stem ends in a one-syllable verb the dictionary

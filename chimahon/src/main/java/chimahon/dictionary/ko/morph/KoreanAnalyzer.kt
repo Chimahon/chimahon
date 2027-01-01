@@ -163,7 +163,7 @@ internal class KoreanAnalyzer(private val grammar: Grammar = Grammar.default) {
         val kept = whole.filterNot { it.penalty > 1 && splitsWord(query, it.end) }.ifEmpty { whole }
         val marksVerbs = Pos.VERB in lexicon.pos("하다")
         val firstWord = FirstWord(text, query, kept, grammar.facts, marksVerbs)
-        return byFrequency(kept.map(firstWord::weigh).sortedWith(RANK), lexicon)
+        return kept.map(firstWord::weigh).sortedWith(RANK)
     }
 
     private fun splitsWord(query: String, at: Int): Boolean =
@@ -371,8 +371,11 @@ internal class KoreanAnalyzer(private val grammar: Grammar = Grammar.default) {
         /** The pre-finals of humble speech, which read much like 오다. */
         val HUMBLE = setOf("-(으)오-", "-사오-", "-(으)옵-", "-사옵-", "-(으)옵시-")
 
-        /** How well a reading explains the text, best first; `KOREAN_GRAMMAR.md` explains the order. */
-        private val FIT: Comparator<KoreanParse> = compareBy(
+        /**
+         * Best first; `KOREAN_GRAMMAR.md` explains the order. The last four keys only break ties, so
+         * the order never depends on the search.
+         */
+        val RANK: Comparator<KoreanParse> = compareBy(
             { -it.span },
             { if (it.exact || it.standing == Standing.PREFERRED) 0 else 1 },
             { it.standing },
@@ -390,13 +393,6 @@ internal class KoreanAnalyzer(private val grammar: Grammar = Grammar.default) {
             { if (it.unmarked) 1 else 0 },
             // 높아지다 before 높다 + -아/어/여지다.
             { it.parts.size },
-        )
-
-        /**
-         * Which of the readings that explain it equally well comes first, where no frequency list tells. The last
-         * four keys only break ties, so the order never depends on the search.
-         */
-        val RANK: Comparator<KoreanParse> = FIT.thenComparing(compareBy(
             // 안 + 에서 before 안에 + 서.
             { if (it.unmarkedNoun) 1 else 0 },
             // 테니 is -(으)니 before the question -니.
@@ -414,31 +410,7 @@ internal class KoreanAnalyzer(private val grammar: Grammar = Grammar.default) {
             { it.parts.count { p -> p.form != null && p.form != p.label && "(는)" !in p.label && "(느/으)" !in p.label } },
             { it.summary },
             { it.parts.joinToString(",") { p -> (p.kind?.ordinal ?: Kind.entries.size).toString() } },
-        ))
-
-        /**
-         * [ranked], with the more common word first where two verbs, or two nouns, explain the text equally well. A
-         * noun and a verb are never compared: a list that counts words as written has 해 and hardly 하다.
-         */
-        fun byFrequency(ranked: List<KoreanParse>, lexicon: Lexicon): List<KoreanParse> {
-            val out = ranked.toMutableList()
-            var start = 0
-            while (start < ranked.size) {
-                var end = start + 1
-                while (end < ranked.size && FIT.compare(ranked[start], ranked[end]) == 0) end++
-                for (type in listOf(RootType.PREDICATE, RootType.NOUN)) {
-                    val places = (start until end).filter { ranked[it].root == type }
-                    val frequency = places.map { ranked[it].lemma }.distinct().takeIf { it.size > 1 }?.associateWith(lexicon::frequency) ?: continue
-                    val sorted = places.map(ranked::get).sortedWith { a, b -> compare(frequency.getValue(a.lemma), frequency.getValue(b.lemma)) }
-                    places.forEachIndexed { i, place -> out[place] = sorted[i] }
-                }
-                start = end
-            }
-            return out
-        }
-
-        /** By the first list that tells them apart. */
-        private fun compare(a: List<Int>, b: List<Int>): Int = a.indices.firstNotNullOfOrNull { i -> a[i].compareTo(b[i]).takeIf { it != 0 } } ?: 0
+        )
 
         /** A final before more words, or a connective at the end of the sentence. An indirect question (할지) may end one. */
         private fun isOutOfPlace(parse: KoreanParse): Boolean {

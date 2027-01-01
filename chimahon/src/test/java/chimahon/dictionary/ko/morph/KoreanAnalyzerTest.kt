@@ -453,35 +453,4 @@ class KoreanAnalyzerTest {
         val lexicon = FixtureLexicon.of("어쩔 수 없다").with("어쩌다" to verb, "하다" to verb)
         assertEquals("어쩔 수 없다 + -았/었/였- + -(ㄴ/는)다", best("어쩔 수 없었다", lexicon))
     }
-
-    // ---- frequency lists -----------------------------------------------------------------------
-
-    private fun Lexicon.ranking(vararg lists: List<String>): Lexicon = object : Lexicon by this {
-        override fun frequency(term: String) = lists.map { list -> list.indexOf(term).takeIf { it >= 0 } ?: Lexicon.UNLISTED }
-    }
-
-    @Test
-    fun `frequency lists choose between verbs, and between nouns`() {
-        val lexicon = FixtureLexicon.of("물다", "묻다", "사다", "살다", "전", "전이")
-        assertEquals("물다", Fixtures.analyzer.analyze("물었다", lexicon).first().lemma)
-        val ranked = lexicon.ranking(listOf("묻다", "물다", "살다", "전"))
-        for ((query, lemma) in listOf("물었다" to "묻다", "사는" to "살다", "전이나" to "전")) {
-            val parses = Fixtures.analyzer.analyze(query, ranked)
-            assertEquals(lemma, parses.first().lemma, query)
-            // Nothing is lost, only moved.
-            assertEquals(Fixtures.analyzer.analyze(query, lexicon).map { it.summary }.sorted(), parses.map { it.summary }.sorted())
-        }
-        // The first list that tells the words apart decides.
-        assertEquals("물다", Fixtures.analyzer.analyze("물었다", lexicon.ranking(listOf("밥"), listOf("물다"), listOf("묻다"))).first().lemma)
-    }
-
-    @Test
-    fun `frequency lists never choose between a noun and a verb, nor over a better reading`() {
-        // A list that counts words as written has 해 and 가 far above 하다 and 가다.
-        val lexicon = Fixtures.lexiconA.with("해" to noun, "가" to noun)
-        val ranked = lexicon.ranking(listOf("해", "가", "그러다", "높다"))
-        for (query in listOf("해도", "가는", "높아지셨더군요", "그래서")) {
-            assertEquals(best(query, lexicon), best(query, ranked), query)
-        }
-    }
 }

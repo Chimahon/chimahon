@@ -7,7 +7,6 @@ import chimahon.MorphemePart
 import chimahon.MorphemeTag
 import chimahon.TermResult
 import chimahon.diagnostics.LookupProfiler
-import chimahon.dictionary.FrequencyList
 import chimahon.dictionary.MorphologicalAnalyzer
 import chimahon.dictionary.morph.Lexicon
 import chimahon.dictionary.morph.Pos
@@ -44,17 +43,11 @@ internal object KoreanMorphologyLookup : MorphologicalAnalyzer {
 
     override fun invalidate() = lexicons.invalidate()
 
-    override fun lookup(
-        session: Long,
-        query: String,
-        maxResults: Int,
-        frequencyLists: List<FrequencyList>,
-        profilingId: Long,
-    ): List<LookupResult> {
+    override fun lookup(session: Long, query: String, maxResults: Int, profilingId: Long): List<LookupResult> {
         val input = Normalized.of(query)
         if (input.text.isEmpty()) return emptyList()
         val analyzer = loaded.getOrNull() ?: return emptyList()
-        val lexicon = lexicons.of(session, frequencyLists)
+        val lexicon = lexicons.of(session)
         val groups = LookupProfiler.section(profilingId, "analyzer.parse") { KoreanAnalyzer.group(analyzer.analyze(input.text, lexicon)) }
         return LookupProfiler.section(profilingId, "analyzer.entries") {
             results(groups, input, query, lexicon, maxResults, lexicon::query)
