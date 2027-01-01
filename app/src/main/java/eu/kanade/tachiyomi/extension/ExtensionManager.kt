@@ -32,6 +32,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import logcat.LogPriority
 import tachiyomi.core.common.util.lang.withUIContext
 import tachiyomi.core.common.util.system.logcat
@@ -254,7 +255,8 @@ class ExtensionManager(
      * @param availableExtensions The list of extensions given by the [api].
      */
     private fun updatedInstalledExtensionsStatuses(availableExtensions: List<Extension.Available>) {
-        val installedExtensionsMap = installedExtensionMapFlow.value.toMutableMap()
+        val previousExtensionsMap = installedExtensionMapFlow.value
+        val installedExtensionsMap = previousExtensionsMap.toMutableMap()
         var changed = false
         for ((pkgName, extension) in installedExtensionsMap) {
             val availableExt = availableExtensions.find {
@@ -295,8 +297,9 @@ class ExtensionManager(
                 changed = true
             }
         }
-        if (changed) {
-            installedExtensionMapFlow.value = installedExtensionsMap
+        if (changed && !installedExtensionMapFlow.compareAndSet(previousExtensionsMap, installedExtensionsMap)) {
+            // An extension was installed or removed in the meantime
+            return updatedInstalledExtensionsStatuses(availableExtensions)
         }
         updatePendingUpdatesCount()
     }
@@ -371,7 +374,7 @@ class ExtensionManager(
 
         trustExtension.trust(extension.pkgName, extension.versionCode, extension.signatureHash)
 
-        untrustedExtensionMapFlow.value -= extension.pkgName
+        untrustedExtensionMapFlow.update { it - extension.pkgName }
 
         ExtensionLoader.loadExtensionFromPkgName(context, extension.pkgName)
             .let { it as? LoadResult.Success }
@@ -391,7 +394,7 @@ class ExtensionManager(
         }
         // SY <--
 
-        installedExtensionMapFlow.value += extension
+        installedExtensionMapFlow.update { it + extension }
     }
 
     /**
@@ -408,7 +411,7 @@ class ExtensionManager(
         }
         // SY <--
 
-        installedExtensionMapFlow.value += extension
+        installedExtensionMapFlow.update { it + extension }
     }
 
     /**
@@ -418,8 +421,8 @@ class ExtensionManager(
      * @param pkgName The package name of the uninstalled application.
      */
     private fun unregisterExtension(pkgName: String) {
-        installedExtensionMapFlow.value -= pkgName
-        untrustedExtensionMapFlow.value -= pkgName
+        installedExtensionMapFlow.update { it - pkgName }
+        untrustedExtensionMapFlow.update { it - pkgName }
     }
 
     /**
@@ -438,8 +441,8 @@ class ExtensionManager(
         }
 
         override fun onExtensionUntrusted(extension: Extension.Untrusted) {
-            installedExtensionMapFlow.value -= extension.pkgName
-            untrustedExtensionMapFlow.value += extension
+            installedExtensionMapFlow.update { it - extension.pkgName }
+            untrustedExtensionMapFlow.update { it + extension }
             updatePendingUpdatesCount()
         }
 
