@@ -69,7 +69,8 @@ LayoutResult layout_shaped_document(const Node& root, double viewport_width,
                                     bool snap_pages = false,
                                     const FamilyFontLookup& font_for_family = {},
                                     double css_px_scale = 0.0,
-                                    const FallbackFontLookup& fallback_font = {});
+                                    const FallbackFontLookup& fallback_font = {},
+                                    bool has_text_color = false);
 
 // Splits a continuous shaped flow into page/column fragmentainers without
 // cutting a line box (horizontal) or a column (vertical). The returned pages

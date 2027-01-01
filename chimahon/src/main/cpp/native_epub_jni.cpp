@@ -1282,7 +1282,8 @@ Java_chimahon_nativeepub_NativeEpub_openDocument(JNIEnv* env, jclass, jlong hand
                                               font_scale, to_rgba(text_color), false,
                                               doc->family_lookup,
                                               book_handle->display_density,
-                                              doc->fallback_lookup);
+                                              doc->fallback_lookup,
+                                              true);
     doc->continuous = (continuous == JNI_TRUE);
     if (doc->continuous) {
       double origin_min = std::numeric_limits<double>::max();

@@ -2,6 +2,7 @@ package chimahon.novel.data
 
 import android.content.Context
 import android.graphics.Color
+import android.net.Uri
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -10,8 +11,12 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 
 val Context.novelReaderDataStore: DataStore<Preferences> by preferencesDataStore(name = "novel_reader_settings")
 
@@ -45,6 +50,56 @@ enum class NovelTapHudZone {
 enum class NovelProgressFormat {
     PAGES,
     CHARACTERS,
+}
+
+internal const val MAX_SAVED_WALLPAPERS = 24
+
+private const val WALLPAPER_LIST_SEPARATOR = "|"
+
+data class WallpaperListState(
+    val names: List<String>,
+    val active: String,
+)
+
+internal fun encodeWallpaperList(fileNames: List<String>): String =
+    fileNames.asSequence()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .distinct()
+        .take(MAX_SAVED_WALLPAPERS)
+        .joinToString(WALLPAPER_LIST_SEPARATOR)
+
+internal fun decodeWallpaperList(value: String?): List<String> {
+    if (value.isNullOrBlank()) return emptyList()
+    return value.split(WALLPAPER_LIST_SEPARATOR)
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .distinct()
+        .take(MAX_SAVED_WALLPAPERS)
+}
+
+internal fun resolveSavedWallpaperList(storedList: String?, active: String?): List<String> {
+    val decoded = decodeWallpaperList(storedList)
+    if (decoded.isNotEmpty()) return decoded
+    val legacy = active?.trim().orEmpty()
+    if (legacy.isEmpty()) return emptyList()
+    return listOf(legacy).take(MAX_SAVED_WALLPAPERS)
+}
+
+internal fun addSavedWallpaper(existing: List<String>, fileName: String): List<String> {
+    val name = fileName.trim()
+    if (name.isEmpty() || name in existing || existing.size >= MAX_SAVED_WALLPAPERS) return existing
+    return existing + name
+}
+
+internal fun removeSavedWallpaper(existing: List<String>, fileName: String): List<String> =
+    existing.filterNot { it == fileName }
+
+internal fun applyWallpaperRemoval(storedList: String?, active: String?, fileName: String): WallpaperListState {
+    val normalizedActive = active?.takeIf { it.isNotBlank() }?.trim().orEmpty()
+    val next = removeSavedWallpaper(resolveSavedWallpaperList(storedList, active), fileName)
+    val nextActive = if (normalizedActive == fileName) "" else normalizedActive
+    return WallpaperListState(next, nextActive)
 }
 
 class NovelReaderSettings(private val context: Context, private val namespace: String? = null) {
@@ -123,6 +178,272 @@ class NovelReaderSettings(private val context: Context, private val namespace: S
         prefs[keys.SYSTEM_LIGHT_SEPIA] ?: false
     }
 
+
+    val wallpaper = dataStore.data.map { prefs ->
+        ReaderWallpaperStore.uriFor(context, prefs[keys.WALLPAPER])
+    }
+    val wallpaperName: Flow<String> = dataStore.data.map { prefs ->
+        prefs[keys.WALLPAPER].orEmpty()
+    }
+    val wallpapers: Flow<List<String>> = dataStore.data.map { prefs ->
+        resolveSavedWallpaperList(prefs[keys.WALLPAPERS], prefs[keys.WALLPAPER])
+    }
+    val wallpaperOpacity = dataStore.data.map { prefs ->
+        (prefs[keys.WALLPAPER_OPACITY] ?: 30).coerceIn(0, 100)
+    }
+
+    suspend fun importWallpaper(uri: Uri): WallpaperImportResult {
+        val result = ReaderWallpaperStore.import(context, namespace, uri)
+        if (result !is WallpaperImportResult.Success) return result
+        var stored = false
+        var limitReached = false
+        var cancellation: CancellationException? = null
+        try {
+            dataStore.edit { prefs ->
+                val existing = resolveSavedWallpaperList(prefs[keys.WALLPAPERS], prefs[keys.WALLPAPER])
+                if (result.fileName !in existing && existing.size >= MAX_SAVED_WALLPAPERS) {
+                    limitReached = true
+                    return@edit
+                }
+                val next = addSavedWallpaper(existing, result.fileName)
+                prefs[keys.WALLPAPERS] = encodeWallpaperList(next)
+                prefs[keys.WALLPAPER] = result.fileName
+            }
+            stored = !limitReached
+        } catch (e: CancellationException) {
+            cancellation = e
+        } catch (_: Exception) {
+            // The edit itself may have committed before the failure surfaced;
+            // reconcile against the stored values before deleting anything.
+        }
+        withContext(NonCancellable) {
+            if (!stored) {
+                if (limitReached) {
+                    // The newly imported file was never persisted; drop just it.
+                    ReaderWallpaperStore.delete(context, result.fileName)
+                } else {
+                    val current = runCatching { dataStore.data.first() }
+                    if (current.isSuccess) {
+                        val prefs = current.getOrThrow()
+                        val persisted = resolveSavedWallpaperList(
+                            prefs[keys.WALLPAPERS],
+                            prefs[keys.WALLPAPER],
+                        ).contains(result.fileName)
+                        if (persisted) {
+                            stored = true
+                        } else {
+                            ReaderWallpaperStore.delete(context, result.fileName)
+                        }
+                    }
+                }
+            }
+        }
+        cancellation?.let { throw it }
+        if (limitReached) return WallpaperImportResult.LimitReached
+        return if (stored) result else WallpaperImportResult.Failed
+    }
+
+    suspend fun importWallpapers(uris: List<Uri>): WallpaperBatchImportResult {
+        if (uris.isEmpty()) return WallpaperBatchImportResult()
+
+        var tooLarge = 0
+        var invalid = 0
+        var limitReached = 0
+        var failed = 0
+        val importedNames = mutableListOf<String>()
+
+        val remainingSlots: Int? = try {
+            val prefs = dataStore.data.first()
+            val savedCount = resolveSavedWallpaperList(prefs[keys.WALLPAPERS], prefs[keys.WALLPAPER]).size
+            (MAX_SAVED_WALLPAPERS - savedCount).coerceAtLeast(0)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Fall back safely and let the atomic edit enforce the limit.
+            null
+        }
+
+        try {
+            for (uri in uris) {
+                if (remainingSlots != null && importedNames.size >= remainingSlots) {
+                    limitReached++
+                    continue
+                }
+                val result = try {
+                    ReaderWallpaperStore.import(context, namespace, uri)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    WallpaperImportResult.Failed
+                }
+                when (result) {
+                    is WallpaperImportResult.Success -> importedNames += result.fileName
+                    WallpaperImportResult.TooLarge -> tooLarge++
+                    WallpaperImportResult.InvalidImage -> invalid++
+                    WallpaperImportResult.LimitReached -> limitReached++
+                    WallpaperImportResult.Failed -> failed++
+                }
+            }
+        } catch (e: CancellationException) {
+            // Copies completed before cancellation have not been persisted yet.
+            withContext(NonCancellable) {
+                importedNames.forEach { ReaderWallpaperStore.delete(context, it) }
+            }
+            throw e
+        }
+
+        if (importedNames.isEmpty()) {
+            return WallpaperBatchImportResult(
+                tooLargeCount = tooLarge,
+                invalidCount = invalid,
+                limitReachedCount = limitReached,
+                failureCount = failed,
+            )
+        }
+
+        var acceptedNames: List<String> = emptyList()
+        var rejectedCount = 0
+        var persisted = false
+        var cancellation: CancellationException? = null
+        try {
+            dataStore.edit { prefs ->
+                val existing = resolveSavedWallpaperList(prefs[keys.WALLPAPERS], prefs[keys.WALLPAPER])
+                var next = existing
+                val accepted = mutableListOf<String>()
+                var rejected = 0
+                for (fileName in importedNames) {
+                    val updated = addSavedWallpaper(next, fileName)
+                    if (updated.size == next.size) {
+                        rejected++
+                    } else {
+                        next = updated
+                        accepted += fileName
+                    }
+                }
+                prefs[keys.WALLPAPERS] = encodeWallpaperList(next)
+                if (accepted.isNotEmpty()) {
+                    prefs[keys.WALLPAPER] = accepted.last()
+                }
+                acceptedNames = accepted
+                rejectedCount = rejected
+            }
+            persisted = true
+        } catch (e: CancellationException) {
+            cancellation = e
+        } catch (_: Exception) {
+            // The edit itself may have committed before the failure surfaced;
+            // reconcile against storage below before deleting anything.
+        }
+
+        var importedCount = 0
+        withContext(NonCancellable) {
+            if (persisted) {
+                importedCount = acceptedNames.size
+                limitReached += rejectedCount
+                val persistedNames = acceptedNames.toHashSet()
+                importedNames.forEach { fileName ->
+                    if (fileName !in persistedNames) {
+                        ReaderWallpaperStore.delete(context, fileName)
+                    }
+                }
+            } else {
+                val current = runCatching { dataStore.data.first() }
+                if (current.isSuccess) {
+                    val prefs = current.getOrThrow()
+                    val saved = resolveSavedWallpaperList(
+                        prefs[keys.WALLPAPERS],
+                        prefs[keys.WALLPAPER],
+                    ).toHashSet()
+                    val persistedNames = importedNames.filter { it in saved }.toHashSet()
+                    if (persistedNames.isNotEmpty()) {
+                        importedCount = persistedNames.size
+                        val unpersistedNames = importedNames.filter { it !in persistedNames }
+                        val acceptedSet = acceptedNames.toHashSet()
+                        val rejectedUnpersisted = if (acceptedNames.isNotEmpty()) {
+                            unpersistedNames.count { it !in acceptedSet }.coerceAtMost(rejectedCount)
+                        } else {
+                            0
+                        }
+                        limitReached += rejectedUnpersisted
+                        failed += unpersistedNames.size - rejectedUnpersisted
+                        unpersistedNames.forEach { fileName ->
+                            ReaderWallpaperStore.delete(context, fileName)
+                        }
+                    } else if (acceptedNames.isEmpty() && rejectedCount == importedNames.size) {
+                        // Every new copy hit the saved-wallpaper limit.
+                        limitReached += rejectedCount
+                        importedNames.forEach { ReaderWallpaperStore.delete(context, it) }
+                    } else {
+                        // The edit did not commit; none of the new copies are referenced.
+                        failed += importedNames.size
+                        importedNames.forEach { ReaderWallpaperStore.delete(context, it) }
+                    }
+                } else {
+                    // Cannot tell whether the edit committed; leave files in place
+                    // rather than risk deleting a saved wallpaper.
+                    failed += importedNames.size
+                }
+            }
+        }
+
+        cancellation?.let { throw it }
+        return WallpaperBatchImportResult(
+            importedCount = importedCount,
+            tooLargeCount = tooLarge,
+            invalidCount = invalid,
+            limitReachedCount = limitReached,
+            failureCount = failed,
+        )
+    }
+
+    suspend fun setActiveWallpaper(fileName: String) {
+        val selected = fileName.trim()
+        dataStore.edit { prefs ->
+            val existing = resolveSavedWallpaperList(prefs[keys.WALLPAPERS], prefs[keys.WALLPAPER])
+            if (selected.isNotEmpty() && selected !in existing) return@edit
+            prefs[keys.WALLPAPERS] = encodeWallpaperList(existing)
+            prefs[keys.WALLPAPER] = selected
+        }
+    }
+
+    suspend fun removeWallpaper(fileName: String) {
+        if (fileName.isBlank()) return
+        var removed = false
+        var failure: Exception? = null
+        var cancellation: CancellationException? = null
+        try {
+            dataStore.edit { prefs ->
+                val state = applyWallpaperRemoval(prefs[keys.WALLPAPERS], prefs[keys.WALLPAPER], fileName)
+                prefs[keys.WALLPAPERS] = encodeWallpaperList(state.names)
+                prefs[keys.WALLPAPER] = state.active
+            }
+            removed = true
+        } catch (e: CancellationException) {
+            cancellation = e
+        } catch (e: Exception) {
+            // Check whether the edit still committed before cleaning up.
+            failure = e
+        }
+        withContext(NonCancellable) {
+            if (!removed) {
+                val current = runCatching { dataStore.data.first() }
+                if (current.isSuccess) {
+                    val prefs = current.getOrThrow()
+                    val names = resolveSavedWallpaperList(prefs[keys.WALLPAPERS], prefs[keys.WALLPAPER])
+                    removed = fileName !in names && prefs[keys.WALLPAPER] != fileName
+                }
+            }
+            if (removed) {
+                ReaderWallpaperStore.delete(context, fileName)
+            }
+        }
+        cancellation?.let { throw it }
+        if (!removed) throw failure ?: IllegalStateException("Failed to remove wallpaper")
+    }
+
+    suspend fun setWallpaperOpacity(percent: Int) {
+        dataStore.edit { it[keys.WALLPAPER_OPACITY] = percent.coerceIn(0, 100) }
+    }
 
     val customBackgroundColor: Flow<Int> = dataStore.data.map { prefs ->
         prefs[keys.CUSTOM_BACKGROUND_COLOR] ?: 0xFFF2E2C9.toInt()
@@ -624,6 +945,9 @@ class NovelReaderSettings(private val context: Context, private val namespace: S
     private inner class PreferencesKeys {
         val THEME = stringKey("theme")
         val SYSTEM_LIGHT_SEPIA = booleanKey("system_light_sepia")
+        val WALLPAPER = stringKey("reader_wallpaper")
+        val WALLPAPERS = stringKey("reader_wallpapers")
+        val WALLPAPER_OPACITY = intKey("reader_wallpaper_opacity")
         val CUSTOM_BACKGROUND_COLOR = intKey("custom_background_color")
         val CUSTOM_TEXT_COLOR = intKey("custom_text_color")
         val customThemes = stringKey("custom_themes")

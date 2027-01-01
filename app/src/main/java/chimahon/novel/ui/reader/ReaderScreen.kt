@@ -47,6 +47,7 @@ import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.util.collectAsState
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
+import kotlin.math.roundToInt
 
 private sealed interface ReaderLoadState {
     data object Loading : ReaderLoadState
@@ -100,6 +101,8 @@ fun ReaderScreen(
     var activeSheet by remember { mutableStateOf<ActiveSheet?>(null) }
     var isSliderPreviewing by remember { mutableStateOf(false) }
     var isAdjustingTapZone by remember { mutableStateOf(false) }
+    var wallpaperOpacityPreview by remember { mutableStateOf<Float?>(null) }
+    var wallpaperImporting by remember { mutableStateOf(false) }
     var tappedImageUri by remember { mutableStateOf<String?>(null) }
     var selectionAction by remember {
         mutableStateOf<SelectionActionState?>(null)
@@ -305,19 +308,62 @@ fun ReaderScreen(
         initialSettings
     }
 
-    LaunchedEffect(currentSettings.backgroundColor) {
-        onThemeChanged(currentSettings.backgroundColor)
-    }
-
     val bgColor = Color(currentSettings.backgroundColor)
+    // A translucent custom background must not blend with the Activity window
+    // theme (which can change with system light/dark). Composite it once over
+    // a deterministic base derived from its own brightness instead.
+    val opaqueBgColor = remember(bgColor) { opaqueReaderBackground(bgColor) }
+    val wallpaper by settings.wallpaper.collectAsState(initial = "")
+    val opacity by settings.wallpaperOpacity.collectAsState(initial = 30)
+    var wallpaperFailed by remember(wallpaper) { mutableStateOf(false) }
+    val hasWallpaper = wallpaper.isNotBlank() && !wallpaperFailed
+    val wallpaperUri = remember(wallpaper) {
+        if (wallpaper.isNotBlank()) android.net.Uri.parse(wallpaper) else null
+    }
+    val wallpaperAlpha = ((wallpaperOpacityPreview ?: opacity.toFloat()) / 100f).coerceIn(0f, 1f)
+    val showWallpaper = hasWallpaper && wallpaperAlpha > 0f
+    // Drop the transient drag preview once the persisted opacity catches up.
+    LaunchedEffect(opacity, wallpaperOpacityPreview, isSliderPreviewing) {
+        val preview = wallpaperOpacityPreview
+        if (!isSliderPreviewing && preview != null && preview.roundToInt().coerceIn(0, 100) == opacity) {
+            wallpaperOpacityPreview = null
+        }
+    }
+    LaunchedEffect(wallpaper) {
+        if (wallpaper.isBlank()) wallpaperOpacityPreview = null
+    }
+    // Paint the background once, below both paged and scrolling native surfaces.
+    val pageBackground = if (showWallpaper || bgColor.alpha < 1f) 0 else currentSettings.backgroundColor
 
     ReaderThemedArea(currentSettings) {
+        // System bar icons sit over the HUD app bars when visible, so drive
+        // their polarity from the actual bar surface composited onto the
+        // reader background rather than raw (possibly translucent) theme RGB.
+        val appBarSurface = MaterialTheme.colorScheme.surfaceColorAtElevation(3.dp)
+        val systemBarBackground = appBarSurface
+            .copy(alpha = if (appBarSurface.luminance() < 0.5f) 0.9f else 0.95f)
+            .compositeOver(opaqueBgColor)
+            .toArgb()
+        LaunchedEffect(systemBarBackground) {
+            onThemeChanged(systemBarBackground)
+        }
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .onGloballyPositioned { rootPosInWindow = it.positionInWindow() }
-                .background(bgColor),
+                .background(opaqueBgColor),
         ) {
+            if (showWallpaper) {
+                coil3.compose.AsyncImage(
+                    model = wallpaperUri,
+                    contentDescription = null,
+                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { alpha = wallpaperAlpha },
+                    onError = { wallpaperFailed = true },
+                )
+            }
             Log.d("ReaderScreen", "BoxWithConstraints: maxHeight=$maxHeight, maxWidth=$maxWidth")
 
             // The native reader sizes itself from the viewport; no fixed-height
@@ -390,7 +436,7 @@ fun ReaderScreen(
                         NativeImageChapterView(
                             modifier = Modifier.fillMaxWidth(),
                             imageUrl = viewModel.currentImageUrl,
-                            backgroundColor = viewModel.getReaderSettings(context).backgroundColor,
+                            backgroundColor = pageBackground,
                             verticalWriting = viewModel.verticalWriting,
                             swipeThresholdPx = chapterSwipeDistance,
                             tapZonePercent = viewModel.tapZonePercent,
@@ -415,7 +461,7 @@ fun ReaderScreen(
                             modifier = Modifier.fillMaxWidth(),
                             bridge = viewModel.bridge,
                             viewModel = viewModel,
-                            readerSettings = viewModel.getReaderSettings(context),
+                            readerSettings = currentSettings.copy(backgroundColor = pageBackground),
                             onNextChapter = {
                                 selectionAction = null
                                 viewModel.onChapterEdge(NovelTurnDirection.NEXT)
@@ -762,6 +808,7 @@ fun ReaderScreen(
                     if (activeSheet != ActiveSheet.Appearance) {
                         isSliderPreviewing = false
                         isAdjustingTapZone = false
+                        wallpaperOpacityPreview = null
                     }
                 }
                 activeSheet?.let { sheet ->
@@ -773,7 +820,12 @@ fun ReaderScreen(
                                 isSliderPreviewing = hideHud
                                 isAdjustingTapZone = showTapZones
                             },
+                            onWallpaperOpacityPreview = { wallpaperOpacityPreview = it },
                             onDismiss = { activeSheet = null },
+                            wallpaperFailed = wallpaperFailed,
+                            wallpaperImporting = wallpaperImporting,
+                            onWallpaperImportingChange = { wallpaperImporting = it },
+                            wallpaperImportScope = scope,
                         )
                         ActiveSheet.Chapters -> ChapterListSheet(viewModel) { activeSheet = null }
                         ActiveSheet.Statistics -> StatisticsSheet(viewModel) { activeSheet = null }
@@ -820,6 +872,12 @@ private fun ReaderMessage(
         Spacer(modifier = Modifier.padding(8.dp))
         Text(text, style = MaterialTheme.typography.bodyLarge)
     }
+}
+
+internal fun opaqueReaderBackground(color: Color): Color {
+    if (color.alpha >= 1f) return color
+    val base = if (color.luminance() >= 0.5f) Color.White else Color.Black
+    return color.compositeOver(base)
 }
 
 @Composable
