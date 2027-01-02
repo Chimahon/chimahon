@@ -1,0 +1,9 @@
+Bundled 16 kHz Silero VAD v6.3 float32 weights for audio-only subtitle sync.
+
+Source: https://github.com/snakers4/silero-vad
+Model file: src/silero_vad/data/silero_vad.onnx
+Upstream SHA-256: f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31
+License: MIT, included verbatim in LICENSE.
+
+Reproduce or verify silero_vad_16k.bin from silero_vad.onnx:
+  python3 app/scripts/extract_silero_vad.py --verify <path/to/silero_vad.onnx> app/src/main/assets/vad/silero_vad_16k.bin

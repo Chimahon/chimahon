@@ -320,17 +320,6 @@ internal class SentenceAudioCaptureService(
     }
 }
 
-/** Defer a resource release until FFmpegKit reports that its native work is no longer using it. */
-private class NativeCleanup(private val action: () -> Unit) {
-    private val lock = Any()
-    private var nativeFinished = false
-    private var releaseRequested = false
-    private var released = false
-    fun nativeFinished() = synchronized(lock) { nativeFinished = true; releaseIfReady() }
-    fun release() = synchronized(lock) { releaseRequested = true; releaseIfReady() }
-    private fun releaseIfReady() { if (nativeFinished && releaseRequested && !released) { released = true; action() } }
-}
-
 internal class AndroidSentenceAudioInputAcquirer(
     context: Context,
 ) : SentenceAudioInputAcquirer {

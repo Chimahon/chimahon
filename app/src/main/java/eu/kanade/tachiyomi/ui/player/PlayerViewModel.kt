@@ -86,6 +86,8 @@ import eu.kanade.tachiyomi.ui.player.mining.SentenceAudioMpvSnapshotReader
 import eu.kanade.tachiyomi.ui.player.settings.GesturePreferences
 import eu.kanade.tachiyomi.ui.player.settings.PlayerPreferences
 import eu.kanade.tachiyomi.ui.player.settings.SubtitlePreferences
+import eu.kanade.tachiyomi.ui.player.sync.SubtitleAutoSync
+import eu.kanade.tachiyomi.ui.player.sync.SubtitleSyncMode
 import eu.kanade.tachiyomi.ui.youtube.YouTubePreferences
 import eu.kanade.tachiyomi.ui.youtube.YouTubeResolver
 import eu.kanade.tachiyomi.ui.youtube.allowsExternalSubtitleLookup
@@ -291,6 +293,7 @@ class PlayerViewModel @JvmOverloads constructor(
     private var maxSubtitleCueDurationSeconds: Double = 0.0
     private var secondaryLiveCues: List<SubtitleCue> = emptyList()
     private var secondaryLiveSid: Int = -1
+    internal val subtitleSync = SubtitleAutoSync(activity, viewModelScope)
     private var lastAutoJimakuKey: String? = null
     private var lastWatchTickMs: Long = 0L
     private var pendingWatchTimeMs: Long = 0L
@@ -688,6 +691,7 @@ class PlayerViewModel @JvmOverloads constructor(
         val path = (if (isContentUri) uri.openContentFd(activity) else url)
             ?: return
         val name = if (isContentUri) uri.getFileName(activity) else null
+        subtitleSync.rememberUri(path, uri)
         val title = name ?: url.substringAfterLast('/')
         rememberAddedAudioForCurrentEpisode(
             AddedAudioTrack(
@@ -713,12 +717,33 @@ class PlayerViewModel @JvmOverloads constructor(
         _selectedAudio.update { id }
     }
 
+    fun hasSubtitleSyncReference(): Boolean = subtitleSync.hasReference(_subtitleListTrack.value, currentVideo.value)
+
+    fun autoSyncSubtitle(mode: SubtitleSyncMode = SubtitleSyncMode.Auto) {
+        startSubtitleSync(_subtitleListTrack.value, mode = mode)
+    }
+
+    fun cancelSubtitleSync() {
+        subtitleSync.cancel()
+    }
+
+    private fun startSubtitleSync(
+        slot: SubtitleListTrack,
+        jimakuPath: String? = null,
+        mode: SubtitleSyncMode = SubtitleSyncMode.Auto,
+    ) {
+        val video = currentVideo.value
+        val headers = if (video?.headers == null) (currentSource.value as? AnimeHttpSource)?.headers else null
+        subtitleSync.start(slot, video, headers?.toList().orEmpty(), jimakuPath, mode)
+    }
+
     fun addSubtitle(uri: Uri) {
         val url = uri.toString()
         val isContentUri = url.startsWith("content://")
         val path = (if (isContentUri) uri.openContentFd(activity) else url)
             ?: return
         val name = if (isContentUri) uri.getFileName(activity) else null
+        subtitleSync.rememberUri(path, uri)
         val title = name ?: uri.lastPathSegment ?: File(path).name
         rememberAddedSubtitleForCurrentEpisode(
             AddedSubtitleTrack(
@@ -885,7 +910,7 @@ class PlayerViewModel @JvmOverloads constructor(
         } else {
             File(activity.cacheDir, "jimaku_subtitles")
         }
-        val added = mutableListOf<JimakuFile>()
+        val added = mutableListOf<File>()
         var failure: Exception? = null
         try {
             files.forEach { file ->
@@ -910,7 +935,7 @@ class PlayerViewModel @JvmOverloads constructor(
                             rememberSelection = true,
                         )
                         MPVLib.command(arrayOf("sub-add", subtitleFile.absolutePath, "cached", file.name))
-                        added += file
+                        added += subtitleFile
                     }
                 }
             }
@@ -922,8 +947,11 @@ class PlayerViewModel @JvmOverloads constructor(
                     return@withUIContext
                 }
                 if (added.isEmpty()) failure?.let { throw it }
-                selectFirstJimakuSubtitle(added)
+                val selectedPath = selectFirstJimakuSubtitle(added)
                 loadTracks()
+                if (selectedPath != null && subtitlePreferences.autoSyncJimaku().get()) {
+                    startSubtitleSync(SubtitleListTrack.Primary, selectedPath)
+                }
                 _jimakuState.update { JimakuState.Idle }
                 if (showFeedback) {
                     activity.toast(
@@ -945,18 +973,20 @@ class PlayerViewModel @JvmOverloads constructor(
         }
     }
 
-    private fun selectFirstJimakuSubtitle(files: List<JimakuFile>) {
-        val fileNames = files.map { it.name }.toSet()
+    private fun selectFirstJimakuSubtitle(files: List<File>): String? {
+        val paths = files.map { it.absolutePath }.toSet()
         runCatching {
             val tracksCount = MPVLib.getPropertyInt("track-list/count") ?: 0
             for (i in 0..<tracksCount) {
                 if (getTrackType(i) != "sub") continue
-                if (getTrackTitle(i) in fileNames) {
+                val path = getTrackExternalFilename(i) ?: continue
+                if (path in paths) {
                     activity.player.sid = getTrackMPVId(i)
-                    return
+                    return path
                 }
             }
         }.onFailure { logcat(LogPriority.ERROR, it) }
+        return null
     }
 
     private fun updateJimakuFailure(message: String, showFeedback: Boolean) {
@@ -1852,6 +1882,7 @@ class PlayerViewModel @JvmOverloads constructor(
     }
 
     override fun onCleared() {
+        subtitleSync.reset()
         flushAnimeWatchStats()
         if (currentEpisode.value != null) {
             saveWatchingProgress(currentEpisode.value!!)
@@ -2252,6 +2283,7 @@ class PlayerViewModel @JvmOverloads constructor(
                 track.path
             } ?: return@forEach
 
+            if (track.isContentUri) subtitleSync.rememberUri(path, Uri.parse(track.uriString))
             if (track.title == null) {
                 MPVLib.command(arrayOf("sub-add", path, "cached"))
             } else {
@@ -2329,6 +2361,7 @@ class PlayerViewModel @JvmOverloads constructor(
                 track.path
             } ?: return@forEach
 
+            if (track.isContentUri) subtitleSync.rememberUri(path, Uri.parse(track.uriString))
             if (track.title == null) {
                 MPVLib.command(arrayOf("audio-add", path, "cached"))
             } else {
