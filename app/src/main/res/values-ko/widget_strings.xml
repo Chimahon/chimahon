@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_description_recent_history">최근 기록</string>
+    <string name="widget_description_novel_progress">소설 진행률</string>
+    <string name="widget_description_continue_reading">이어서 읽기</string>
+    <string name="widget_description_reading_stats">독서 통계</string>
+    <string name="widget_description_screen_lookup">시스템 사전 검색</string>
+    <string name="widget_description_search">검색</string>
+    <string name="widget_no_recent_history">최근 기록이 없습니다</string>
+    <string name="widget_no_recent_novels">최근 읽은 소설이 없습니다</string>
+    <string name="widget_current_novel">현재 읽는 소설</string>
+    <string name="widget_unknown_title">알 수 없는 제목</string>
+    <string name="widget_chapter_unknown">챕터 -</string>
+    <string name="widget_search_dictionary_hint">사전 검색...</string>
+    <string name="widget_system_lookup">시스템 사전 검색</string>
+    <string name="widget_stat_characters">읽은 글자 수</string>
+    <string name="widget_stat_reading_time">읽은 시간</string>
+    <string name="widget_stat_speed">평균 속도</string>
+    <string name="widget_stat_mined_cards">추가된 카드</string>
+    <string name="widget_continue_reading_title">이어서 읽기</string>
+    <string name="widget_preview_chapter">12화</string>
+    <string name="widget_preview_chapter_long">챕터 12</string>
+    <string name="widget_preview_stat_time">1시간 23분</string>
+    <string name="widget_preview_resume">계속하기</string>
+    <string name="widget_preview_updates">업데이트</string>
+    <string name="widget_preview_history">기록</string>
+</resources>

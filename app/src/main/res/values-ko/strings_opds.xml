@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="opds_catalogs">카탈로그</string>
+    <string name="opds_add_catalog">카탈로그 추가</string>
+    <string name="opds_catalog_name">카탈로그 이름</string>
+    <string name="opds_catalog_url">OPDS 피드 URL</string>
+    <string name="opds_username">사용자 이름 (선택)</string>
+    <string name="opds_password">비밀번호 (선택)</string>
+    <string name="opds_kavita_setup_help">Kavita의 경우 설정 → 3rd Party Clients에서 OPDS URL을 복사해 전체 주소를 그대로 붙여 넣어 주세요. 인증 키가 포함되어 있으므로 사용자 이름과 비밀번호는 비워 두세요. 다른 카탈로그는 사용자 이름과 비밀번호가 필요할 수 있습니다.</string>
+    <string name="opds_remove_catalog">카탈로그 제거</string>
+    <string name="opds_remove_catalog_summary">다운로드된 책은 계속 이용할 수 있습니다.</string>
+    <string name="opds_invalid_url">올바른 HTTP 또는 HTTPS 피드 URL과 카탈로그 이름을 입력해 주세요.</string>
+    <string name="opds_empty">책을 둘러보려면 소스 설정에서 OPDS 카탈로그를 추가해 주세요.</string>
+    <string name="opds_search_unavailable">이 카탈로그는 검색을 지원하지 않습니다.</string>
+    <string name="opds_settings">소스 설정</string>
+    <string name="opds_load_more">더 불러오기</string>
+</resources>

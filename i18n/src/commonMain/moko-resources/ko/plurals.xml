@@ -69,4 +69,31 @@
     <plurals name="notification_update_error">
         <item quantity="other">%1$d개 업데이트 실패</item>
     </plurals>
+    <plurals name="anime_num_episodes">
+        <item quantity="other">총 %1$s화</item>
+    </plurals>
+    <plurals name="anime_num_seasons">
+        <item quantity="other">총 %1$s시즌</item>
+    </plurals>
+    <plurals name="download_amount_episodes">
+        <item quantity="other">다음 %d화</item>
+    </plurals>
+    <plurals name="missing_items">
+        <item quantity="other">누락된 항목 %1$d개</item>
+    </plurals>
+    <plurals name="notification_new_episodes_summary">
+        <item quantity="other">%d개의 항목</item>
+    </plurals>
+    <plurals name="notification_episodes_generic">
+        <item quantity="other">%1$d개의 새 에피소드</item>
+    </plurals>
+    <plurals name="notification_episodes_multiple_and_more">
+        <item quantity="other">%1$s화 외 %2$d화</item>
+    </plurals>
+    <plurals name="hoster_video_count">
+        <item quantity="other">동영상 %d개</item>
+    </plurals>
+    <plurals name="seconds">
+        <item quantity="other">%d초</item>
+    </plurals>
 </resources>
