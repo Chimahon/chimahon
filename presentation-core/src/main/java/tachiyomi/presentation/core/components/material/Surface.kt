@@ -51,6 +51,7 @@ fun Surface(
     interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
     content: @Composable () -> Unit,
 ) {
+    val eInkMode = tachiyomi.presentation.core.theme.LocalEInkMode.current
     val absoluteElevation = LocalAbsoluteTonalElevation.current + tonalElevation
     CompositionLocalProvider(
         LocalContentColor provides contentColor,
@@ -66,11 +67,11 @@ fun Surface(
                         elevation = absoluteElevation,
                     ),
                     border = border,
-                    shadowElevation = shadowElevation,
+                    shadowElevation = if (eInkMode) 0.dp else shadowElevation,
                 )
                 .combinedClickable(
                     interactionSource = interactionSource,
-                    indication = ripple(),
+                    indication = if (eInkMode) null else ripple(),
                     enabled = enabled,
                     role = Role.Button,
                     onLongClick = onLongClick,

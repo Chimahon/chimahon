@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.CastConnected
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
@@ -29,6 +30,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import eu.kanade.presentation.theme.TachiyomiTheme
 import eu.kanade.tachiyomi.ui.player.CastManager
@@ -36,6 +38,9 @@ import eu.kanade.tachiyomi.ui.player.PlayerViewModel
 import kotlinx.coroutines.delay
 import tachiyomi.i18n.ank.AMR
 import tachiyomi.presentation.core.i18n.stringResource
+import tachiyomi.presentation.core.theme.DisableEInkDialogDim
+import tachiyomi.presentation.core.theme.LocalEInkMode
+import tachiyomi.presentation.core.theme.eInkOutline
 
 @SuppressLint("StateFlowValueCalledInComposition")
 @Composable
@@ -62,10 +67,17 @@ fun CastSheet(
         }
     }
 
+    val eInkMode = LocalEInkMode.current
+    val sheetShape = BottomSheetDefaults.ExpandedShape
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
+        shape = sheetShape,
+        tonalElevation = if (eInkMode) 0.dp else BottomSheetDefaults.Elevation,
+        scrimColor = if (eInkMode) Color.Transparent else BottomSheetDefaults.ScrimColor,
+        modifier = Modifier.eInkOutline(sheetShape),
     ) {
         TachiyomiTheme {
+            DisableEInkDialogDim()
             Column(
                 modifier = Modifier
                     .fillMaxWidth()

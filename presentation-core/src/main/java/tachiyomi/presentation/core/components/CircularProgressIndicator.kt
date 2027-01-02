@@ -30,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.tooling.preview.Preview
+import tachiyomi.presentation.core.theme.LocalEInkMode
 
 /**
  * A combined [CircularProgressIndicator] that always rotates.
@@ -41,6 +42,25 @@ fun CombinedCircularProgressIndicator(
     progress: () -> Float,
     modifier: Modifier = Modifier,
 ) {
+    val eInkMode = LocalEInkMode.current
+    if (eInkMode) {
+        val currentProgress = progress().coerceIn(0f, 1f)
+        if (currentProgress == 0f) {
+            Text(
+                text = "…",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = modifier,
+            )
+        } else {
+            CircularProgressIndicator(
+                progress = { currentProgress },
+                trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f),
+                modifier = modifier,
+            )
+        }
+        return
+    }
     AnimatedContent(
         targetState = progress() == 0f,
         transitionSpec = { fadeIn() togetherWith fadeOut() },

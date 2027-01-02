@@ -3,9 +3,12 @@ package tachiyomi.presentation.core.screens
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import tachiyomi.presentation.core.theme.LocalEInkMode
 
 @Composable
 fun LoadingScreen(modifier: Modifier = Modifier) {
@@ -13,6 +16,14 @@ fun LoadingScreen(modifier: Modifier = Modifier) {
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.Center,
     ) {
-        CircularProgressIndicator()
+        if (LocalEInkMode.current) {
+            Text(
+                text = "…",
+                style = MaterialTheme.typography.headlineMedium,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+        } else {
+            CircularProgressIndicator()
+        }
     }
 }

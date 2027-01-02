@@ -32,6 +32,7 @@ import coil3.size.Size
 import com.davemorrissey.labs.subscaleview.ImageSource
 import com.davemorrissey.labs.subscaleview.SubsamplingScaleImageView
 import com.davemorrissey.labs.subscaleview.SubsamplingScaleImageView.SCALE_TYPE_CENTER_INSIDE
+import uy.kohesive.injekt.api.get
 import kotlin.math.abs
 
 /**
@@ -129,7 +130,17 @@ fun NativeImageChapterView(
             )
         }
         if (loading) {
-            CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+            if (tachiyomi.presentation.core.theme.LocalEInkMode.current) {
+                androidx.compose.material3.Text(
+                    text = "…",
+                    color = Color(backgroundColor).let {
+                        if ((it.red * 0.299 + it.green * 0.587 + it.blue * 0.114) > 0.5) Color.Black else Color.White
+                    },
+                    modifier = Modifier.align(Alignment.Center),
+                )
+            } else {
+                CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+            }
         } else if (loadFailed) {
             androidx.compose.material3.Text(
                 text = "Couldn't load image",
@@ -143,10 +154,13 @@ fun NativeImageChapterView(
 }
 
 private class ImageChapterView(context: Context) : FrameLayout(context) {
+    private val eInkMode: Boolean
+        get() = uy.kohesive.injekt.Injekt.get<eu.kanade.domain.ui.UiPreferences>().eInkMode().get()
+
     private val ssiv = SubsamplingScaleImageView(context).apply {
         setMinimumScaleType(SCALE_TYPE_CENTER_INSIDE)
         setMinimumDpi(1)
-        setDoubleTapZoomDuration(300)
+        setDoubleTapZoomDuration(if (eInkMode) 1 else 300)
         setPanLimit(SubsamplingScaleImageView.PAN_LIMIT_INSIDE)
         setZoomEnabled(true)
     }
@@ -182,7 +196,8 @@ private class ImageChapterView(context: Context) : FrameLayout(context) {
             // Horizontal swipe turns chapters (WebView parity: right -> forward
             // in vertical-rl, left -> forward in horizontal-ltr).
             if (abs(dx) < abs(dy)) return false
-            if (abs(dx) < flingThresholdPx || abs(velocityX) < 400f) return false
+            val minVelocity = if (eInkMode) 150f else 400f
+            if (abs(dx) < flingThresholdPx || abs(velocityX) < minVelocity) return false
             val forward = if (verticalWriting) dx > 0f else dx < 0f
             onSwipe?.invoke(forward)
             return true

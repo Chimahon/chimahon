@@ -50,6 +50,10 @@ class WebtoonRecyclerView @JvmOverloads constructor(
     var doubleTapZoom = true
 
     var eInkMode = false
+        set(value) {
+            field = value
+            overScrollMode = if (value) OVER_SCROLL_NEVER else OVER_SCROLL_IF_CONTENT_SCROLLS
+        }
 
     // KMK -->
     var pinchToZoom = true

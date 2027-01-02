@@ -6,9 +6,9 @@
     <color name="monochrome_onPrimaryContainer">#FFFFFF</color>
     <color name="monochrome_secondary">#000000</color>
     <color name="monochrome_onSecondary">#FFFFFF</color>
-    <color name="monochrome_secondaryContainer">#888888</color>
+    <color name="monochrome_secondaryContainer">#000000</color>
     <color name="monochrome_onSecondaryContainer">#FFFFFF</color>
-    <color name="monochrome_tertiary">#888888</color>
+    <color name="monochrome_tertiary">#000000</color>
     <color name="monochrome_onTertiary">#FFFFFF</color>
     <color name="monochrome_tertiaryContainer">#000000</color>
     <color name="monochrome_onTertiaryContainer">#FFFFFF</color>
@@ -28,7 +28,7 @@
     <color name="monochrome_inverseSurface">#000000</color>
     <color name="monochrome_inverseOnSurface">#FFFFFF</color>
     <color name="monochrome_inversePrimary">#FFFFFF</color>
-    <color name="monochrome_surfaceDim">#000000</color>
+    <color name="monochrome_surfaceDim">#FFFFFF</color>
     <color name="monochrome_surfaceBright">#FFFFFF</color>
     <color name="monochrome_surfaceContainerLowest">#FFFFFF</color>
     <color name="monochrome_surfaceContainerLow">#FFFFFF</color>

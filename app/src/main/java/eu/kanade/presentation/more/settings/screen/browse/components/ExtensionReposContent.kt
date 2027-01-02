@@ -12,7 +12,10 @@ import androidx.compose.material.icons.automirrored.outlined.Label
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
+import tachiyomi.presentation.core.theme.eInkElevatedCardElevation
+import tachiyomi.presentation.core.theme.eInkOutline
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -66,7 +69,8 @@ private fun ExtensionRepoListItem(
     val context = LocalContext.current
 
     ElevatedCard(
-        modifier = modifier,
+        modifier = modifier.eInkOutline(CardDefaults.elevatedShape),
+        elevation = eInkElevatedCardElevation(),
     ) {
         Row(
             modifier = Modifier

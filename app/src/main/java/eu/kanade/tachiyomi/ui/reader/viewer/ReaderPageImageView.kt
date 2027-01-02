@@ -278,14 +278,18 @@ open class ReaderPageImageView @JvmOverloads constructor(
             return false
         }
 
-        view.animateScaleAndCenter(
-            clampedScale,
-            targetCenter,
-        )!!
-            .withDuration(400)
-            .withEasing(EASE_IN_OUT_QUAD)
-            .withInterruptible(true)
-            .start()
+        if (config?.eInkMode == true) {
+            view.setScaleAndCenter(clampedScale, targetCenter)
+        } else {
+            view.animateScaleAndCenter(
+                clampedScale,
+                targetCenter,
+            )!!
+                .withDuration(400)
+                .withEasing(EASE_IN_OUT_QUAD)
+                .withInterruptible(true)
+                .start()
+        }
 
         return true
     }
@@ -798,6 +802,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
 
     internal val isEInkSelectionMode: Boolean
         get() = config?.eInkMode == true ||
+            uy.kohesive.injekt.Injekt.get<eu.kanade.domain.ui.UiPreferences>().eInkMode().get() ||
             uy.kohesive.injekt.Injekt.get<eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences>().eInkMode().get()
 
     /**

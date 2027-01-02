@@ -11,6 +11,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import tachiyomi.presentation.core.theme.LocalEInkMode
 
 /**
  * @param refreshing Whether the layout is currently refreshing
@@ -29,6 +30,7 @@ fun PullRefresh(
     content: @Composable () -> Unit,
 ) {
     val state = rememberPullToRefreshState()
+    val eInkMode = LocalEInkMode.current
     Box(
         modifier = modifier
             .pullToRefresh(
@@ -46,8 +48,16 @@ fun PullRefresh(
                 .padding(indicatorPadding),
             isRefreshing = refreshing,
             state = state,
-            containerColor = MaterialTheme.colorScheme.surfaceVariant,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            containerColor = if (eInkMode) {
+                MaterialTheme.colorScheme.inverseSurface
+            } else {
+                MaterialTheme.colorScheme.surfaceVariant
+            },
+            color = if (eInkMode) {
+                MaterialTheme.colorScheme.inverseOnSurface
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
         )
     }
 }

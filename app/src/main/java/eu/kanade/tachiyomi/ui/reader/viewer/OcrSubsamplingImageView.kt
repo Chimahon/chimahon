@@ -98,7 +98,7 @@ class OcrSubsamplingImageView(
 
     private val eInkHighlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 1.5f * context.resources.displayMetrics.density
+        strokeWidth = 1.25f * context.resources.displayMetrics.density
         color = Color.BLACK
     }
 
@@ -471,12 +471,12 @@ class OcrSubsamplingImageView(
                 val startIdx = matchedStart.coerceIn(0, text.length)
                 val endIdx = matchedEnd.coerceIn(0, text.length)
                 if (endIdx > startIdx) {
-                    val halfStroke = eInkHighlightPaint.strokeWidth * 0.5f
+                    val outset = eInkHighlightPaint.strokeWidth * 0.5f + context.resources.displayMetrics.density * 1f
                     canvas.drawRect(
-                        x - columnWidth / 2f + halfStroke,
-                        contentTop + rowStep * startIdx + halfStroke,
-                        x + columnWidth / 2f - halfStroke,
-                        contentTop + rowStep * endIdx - halfStroke,
+                        x - columnWidth / 2f - outset,
+                        contentTop + rowStep * startIdx - outset,
+                        x + columnWidth / 2f + outset,
+                        contentTop + rowStep * endIdx + outset,
                         eInkHighlightPaint,
                     )
                 }

@@ -50,7 +50,8 @@ open class Pager(
     private var defaultMinimumVelocity: Int? = null
     private var defaultFlingDistance: Int? = null
 
-    var eInkMode = Injekt.get<ReaderPreferences>().eInkMode().get()
+    var eInkMode = Injekt.get<eu.kanade.domain.ui.UiPreferences>().eInkMode().get() ||
+        Injekt.get<ReaderPreferences>().eInkMode().get()
         set(value) {
             if (field == value) return
             field = value
@@ -118,6 +119,7 @@ open class Pager(
     }
 
     private fun applyEInkMode() {
+        overScrollMode = if (eInkMode) OVER_SCROLL_NEVER else OVER_SCROLL_ALWAYS
         updateSwipeThresholds(eInkMode)
         updatePageScroller(eInkMode)
     }

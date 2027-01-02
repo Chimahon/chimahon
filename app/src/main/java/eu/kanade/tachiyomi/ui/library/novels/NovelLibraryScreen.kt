@@ -388,13 +388,15 @@ fun Screen.NovelLibraryScreen(
             )
         },
         floatingActionButton = {
+            val eInkMode = tachiyomi.presentation.core.theme.LocalEInkMode.current
             androidx.compose.animation.AnimatedVisibility(
                 visible = !state.selectionMode,
-                enter = androidx.compose.animation.fadeIn(),
-                exit = androidx.compose.animation.fadeOut(),
+                enter = if (eInkMode) androidx.compose.animation.EnterTransition.None else androidx.compose.animation.fadeIn(),
+                exit = if (eInkMode) androidx.compose.animation.ExitTransition.None else androidx.compose.animation.fadeOut(),
             ) {
                 FloatingActionButton(
                     onClick = { epubPicker.launch(arrayOf("application/epub+zip", "text/plain")) },
+                    elevation = tachiyomi.presentation.core.theme.eInkFabElevation(),
                 ) {
                     Icon(
                         imageVector = Icons.Default.Add,

@@ -1,6 +1,8 @@
 package eu.kanade.presentation.components
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -17,6 +19,8 @@ import cafe.adriel.voyager.core.screen.Screen
 import cafe.adriel.voyager.navigator.Navigator
 import eu.kanade.presentation.util.ScreenTransition
 import eu.kanade.presentation.util.isTabletUi
+import tachiyomi.presentation.core.theme.DisableEInkDialogDim
+import tachiyomi.presentation.core.theme.LocalEInkMode
 import tachiyomi.presentation.core.components.AdaptiveSheet as AdaptiveSheetImpl
 
 @OptIn(InternalVoyagerApi::class)
@@ -26,6 +30,7 @@ fun NavigatorAdaptiveSheet(
     enableSwipeDismiss: (Navigator) -> Boolean = { true },
     onDismissRequest: () -> Unit,
 ) {
+    val eInkMode = LocalEInkMode.current
     Navigator(
         screen = screen,
         content = { sheetNavigator ->
@@ -36,8 +41,12 @@ fun NavigatorAdaptiveSheet(
                 ScreenTransition(
                     navigator = sheetNavigator,
                     transition = {
-                        fadeIn(animationSpec = tween(220, delayMillis = 90)) togetherWith
-                            fadeOut(animationSpec = tween(90))
+                        if (eInkMode) {
+                            EnterTransition.None togetherWith ExitTransition.None
+                        } else {
+                            fadeIn(animationSpec = tween(220, delayMillis = 90)) togetherWith
+                                fadeOut(animationSpec = tween(90))
+                        }
                     },
                 )
 
@@ -81,6 +90,7 @@ fun AdaptiveSheet(
         onDismissRequest = onDismissRequest,
         properties = dialogProperties,
     ) {
+        DisableEInkDialogDim()
         AdaptiveSheetImpl(
             modifier = modifier,
             isTabletUi = isTabletUi,

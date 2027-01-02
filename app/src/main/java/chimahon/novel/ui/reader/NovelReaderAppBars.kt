@@ -1,6 +1,8 @@
 package chimahon.novel.ui.reader
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -29,6 +31,7 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.ViewColumn
 import androidx.compose.material.icons.outlined.ViewDay
 import androidx.compose.material.icons.outlined.ViewStream
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -49,6 +52,7 @@ import tachiyomi.i18n.MR
 import tachiyomi.i18n.kmk.KMR
 import tachiyomi.presentation.core.components.material.padding
 import tachiyomi.presentation.core.i18n.stringResource
+import tachiyomi.presentation.core.theme.LocalEInkMode
 
 private val novelBarsSlideSpec = tween<IntOffset>(200)
 private val novelBarsFadeSpec = tween<Float>(150)
@@ -79,10 +83,15 @@ fun NovelReaderAppBars(
     onToggleVerticalWriting: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val eInkMode = LocalEInkMode.current
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val backgroundColor = MaterialTheme.colorScheme
-        .surfaceColorAtElevation(3.dp)
-        .copy(alpha = if (isDark) 0.9f else 0.95f)
+    val backgroundColor = if (eInkMode) {
+        MaterialTheme.colorScheme.surface
+    } else {
+        MaterialTheme.colorScheme
+            .surfaceColorAtElevation(3.dp)
+            .copy(alpha = if (isDark) 0.9f else 0.95f)
+    }
     val iconColor = MaterialTheme.colorScheme.primary
     val safeTotalPages = pageCount.coerceAtLeast(1)
     val safeCurrentPage = (pageIndex + 1).coerceIn(1, safeTotalPages)
@@ -91,49 +100,70 @@ fun NovelReaderAppBars(
     Column(modifier = modifier.fillMaxHeight()) {
         AnimatedVisibility(
             visible = visible,
-            enter = slideInVertically(initialOffsetY = { -it }, animationSpec = novelBarsSlideSpec) +
-                fadeIn(animationSpec = novelBarsFadeSpec),
-            exit = slideOutVertically(targetOffsetY = { -it }, animationSpec = novelBarsSlideSpec) +
-                fadeOut(animationSpec = novelBarsFadeSpec),
+            enter = if (eInkMode) {
+                EnterTransition.None
+            } else {
+                slideInVertically(initialOffsetY = { -it }, animationSpec = novelBarsSlideSpec) +
+                    fadeIn(animationSpec = novelBarsFadeSpec)
+            },
+            exit = if (eInkMode) {
+                ExitTransition.None
+            } else {
+                slideOutVertically(targetOffsetY = { -it }, animationSpec = novelBarsSlideSpec) +
+                    fadeOut(animationSpec = novelBarsFadeSpec)
+            },
         ) {
-            AppBar(
-                modifier = Modifier
-                    .background(backgroundColor)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                    ) { onToggleHud() },
-                backgroundColor = Color.Transparent,
-                title = bookTitle,
-                subtitle = chapterTitle?.takeIf { it.isNotBlank() } ?: progressPercent,
-                navigateUp = onBack,
-                actions = {
-                    AppBarActions(
-                        actions = persistentListOf(
-                            AppBar.Action(
-                                title = stringResource(MR.strings.action_search),
-                                icon = Icons.Outlined.Search,
-                                onClick = onOpenSearch,
+            Column {
+                AppBar(
+                    modifier = Modifier
+                        .background(backgroundColor)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) { onToggleHud() },
+                    backgroundColor = Color.Transparent,
+                    title = bookTitle,
+                    subtitle = chapterTitle?.takeIf { it.isNotBlank() } ?: progressPercent,
+                    navigateUp = onBack,
+                    actions = {
+                        AppBarActions(
+                            actions = persistentListOf(
+                                AppBar.Action(
+                                    title = stringResource(MR.strings.action_search),
+                                    icon = Icons.Outlined.Search,
+                                    onClick = onOpenSearch,
+                                ),
+                                AppBar.Action(
+                                    title = stringResource(KMR.strings.novel_highlights),
+                                    icon = Icons.Outlined.Highlight,
+                                    onClick = onOpenHighlights,
+                                ),
                             ),
-                            AppBar.Action(
-                                title = stringResource(KMR.strings.novel_highlights),
-                                icon = Icons.Outlined.Highlight,
-                                onClick = onOpenHighlights,
-                            ),
-                        ),
-                    )
-                },
-            )
+                        )
+                    },
+                )
+                if (eInkMode) {
+                    HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline)
+                }
+            }
         }
 
         Spacer(modifier = Modifier.weight(1f))
 
         AnimatedVisibility(
             visible = visible,
-            enter = slideInVertically(initialOffsetY = { it }, animationSpec = novelBarsSlideSpec) +
-                fadeIn(animationSpec = novelBarsFadeSpec),
-            exit = slideOutVertically(targetOffsetY = { it }, animationSpec = novelBarsSlideSpec) +
-                fadeOut(animationSpec = novelBarsFadeSpec),
+            enter = if (eInkMode) {
+                EnterTransition.None
+            } else {
+                slideInVertically(initialOffsetY = { it }, animationSpec = novelBarsSlideSpec) +
+                    fadeIn(animationSpec = novelBarsFadeSpec)
+            },
+            exit = if (eInkMode) {
+                ExitTransition.None
+            } else {
+                slideOutVertically(targetOffsetY = { it }, animationSpec = novelBarsSlideSpec) +
+                    fadeOut(animationSpec = novelBarsFadeSpec)
+            },
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.padding.small)) {
                 ChapterNavigator(
@@ -149,19 +179,23 @@ fun NovelReaderAppBars(
                     onPageIndexChange = onSeekPage,
                 )
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(backgroundColor)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                        ) { onToggleHud() }
-                        .padding(horizontal = MaterialTheme.padding.small)
-                        .windowInsetsPadding(WindowInsets.navigationBars),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    if (eInkMode) {
+                        HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(backgroundColor)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                            ) { onToggleHud() }
+                            .padding(horizontal = MaterialTheme.padding.small)
+                            .windowInsetsPadding(WindowInsets.navigationBars),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                     IconButton(onClick = onOpenChapters) {
                         Icon(
                             imageVector = Icons.Outlined.FormatListNumbered,
@@ -200,6 +234,7 @@ fun NovelReaderAppBars(
                             contentDescription = stringResource(MR.strings.action_settings),
                             tint = iconColor,
                         )
+                    }
                     }
                 }
             }

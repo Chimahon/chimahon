@@ -136,12 +136,23 @@ private fun ChapterRow(
     showCharCount: Boolean,
     onClick: (() -> Unit)?,
 ) {
+    val eInkMode = tachiyomi.presentation.core.theme.LocalEInkMode.current
+    val rowBg = when {
+        !isCurrent -> null
+        eInkMode -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+    }
+    val titleColor = when {
+        !isCurrent -> MaterialTheme.colorScheme.onSurface
+        eInkMode -> MaterialTheme.colorScheme.onPrimary
+        else -> MaterialTheme.colorScheme.primary
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .then(
-                if (isCurrent) {
-                    Modifier.background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f))
+                if (rowBg != null) {
+                    Modifier.background(rowBg)
                 } else {
                     Modifier
                 },
@@ -160,7 +171,7 @@ private fun ChapterRow(
             } else {
                 MaterialTheme.typography.bodyLarge
             },
-            color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+            color = titleColor,
             modifier = Modifier.weight(1f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

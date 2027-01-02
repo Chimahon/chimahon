@@ -326,7 +326,9 @@ fun OcrLookupPopup(
     val popupFontSizePref by dictionaryPreferences.fontSize().collectAsState()
     val compactGlossary by dictionaryPreferences.compactGlossary().collectAsState()
     val compactTags by dictionaryPreferences.compactTags().collectAsState()
-    val eInkMode by dictionaryPreferences.eInkMode().collectAsState()
+    val dictEInkMode by dictionaryPreferences.eInkMode().collectAsState()
+    val appEInkMode by remember { Injekt.get<UiPreferences>().eInkMode() }.collectAsState()
+    val eInkMode = appEInkMode || dictEInkMode
     val popupSwipeToDismissPref by dictionaryPreferences.popupSwipeToDismiss().collectAsState()
     val popupSwipeThresholdPref by dictionaryPreferences.popupSwipeThreshold().collectAsState()
 
@@ -394,8 +396,12 @@ fun OcrLookupPopup(
             getDictionaryColorScheme(isDark, isAmoled, seedColor)
         }
     }
-    val BgColor = remember(isDark, isAmoled, seedColor, colorScheme) {
-        if (isAmoled && isDark) Color.Black else colorScheme.surface
+    val BgColor = remember(isDark, isAmoled, seedColor, colorScheme, eInkMode) {
+        when {
+            eInkMode -> if (isDark) Color.Black else Color.White
+            isAmoled && isDark -> Color.Black
+            else -> colorScheme.surface
+        }
     }
 
     /**
@@ -1705,10 +1711,36 @@ fun OcrLookupPopup(
                     PopupCloseChrome()
                 }
                 activeSelectionController?.let { selCtrl ->
+                    val selBarColor = if (eInkMode) {
+                        if (isDark) Color.Black else Color.White
+                    } else {
+                        colorScheme.surfaceVariant.copy(alpha = 0.94f)
+                    }
+                    val selBarTextColor = if (eInkMode) {
+                        if (isDark) Color.White else Color.Black
+                    } else {
+                        colorScheme.onSurfaceVariant
+                    }
                     Surface(
-                        color = colorScheme.surfaceVariant.copy(alpha = 0.94f),
-                        contentColor = colorScheme.onSurfaceVariant,
-                        modifier = Modifier.fillMaxWidth(),
+                        color = selBarColor,
+                        contentColor = selBarTextColor,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (eInkMode) {
+                                    Modifier.drawBehind {
+                                        val stroke = 1.dp.toPx()
+                                        drawLine(
+                                            color = selBarTextColor,
+                                            start = androidx.compose.ui.geometry.Offset(0f, size.height - stroke / 2f),
+                                            end = androidx.compose.ui.geometry.Offset(size.width, size.height - stroke / 2f),
+                                            strokeWidth = stroke,
+                                        )
+                                    }
+                                } else {
+                                    Modifier
+                                },
+                            ),
                     ) {
                         Row(
                             modifier = Modifier

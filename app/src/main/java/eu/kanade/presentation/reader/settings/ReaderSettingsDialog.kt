@@ -1,5 +1,6 @@
 package eu.kanade.presentation.reader.settings
 
+import android.view.WindowManager
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.heightIn
@@ -18,6 +19,7 @@ import eu.kanade.tachiyomi.ui.reader.setting.ReaderSettingsScreenModel
 import kotlinx.collections.immutable.persistentListOf
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.i18n.stringResource
+import tachiyomi.presentation.core.theme.LocalEInkMode
 
 @Composable
 fun ReaderSettingsDialog(
@@ -43,14 +45,23 @@ fun ReaderSettingsDialog(
             tabTitles = tabTitles,
             pagerState = pagerState,
         ) { page ->
+            val eInkMode = LocalEInkMode.current
             val window = (LocalView.current.parent as? DialogWindowProvider)?.window
 
-            LaunchedEffect(pagerState.currentPage) {
+            LaunchedEffect(pagerState.currentPage, eInkMode) {
                 if (pagerState.currentPage == 2) {
                     window?.setDimAmount(0f)
+                    if (eInkMode) {
+                        window?.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                    }
                     onHideMenus()
                 } else {
-                    window?.setDimAmount(0.5f)
+                    if (eInkMode) {
+                        window?.setDimAmount(0f)
+                        window?.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                    } else {
+                        window?.setDimAmount(0.5f)
+                    }
                     onShowMenus()
                 }
             }

@@ -75,12 +75,12 @@ object OcrTextOverlayPainter {
             val end = (highlightRange.last + 1).coerceIn(0, text.length)
             if (end > start) {
                 val (sFrac, eFrac) = OcrHitTester.rangeSpan(text, start, end, vertical = false, charSpans = charSpans)
-                val halfStroke = highlightPaint!!.strokeWidth * 0.5f
+                val outset = highlightPaint.strokeWidth * 0.5f + density * 1f
                 canvas.drawRect(
-                    rect.left + lineW * sFrac + halfStroke,
-                    rect.top + halfStroke,
-                    rect.left + lineW * eFrac - halfStroke,
-                    rect.bottom - halfStroke,
+                    rect.left + lineW * sFrac - outset,
+                    rect.top - outset,
+                    rect.left + lineW * eFrac + outset,
+                    rect.bottom + outset,
                     highlightPaint,
                 )
             }
@@ -138,12 +138,12 @@ object OcrTextOverlayPainter {
             val end = (highlightRange.last + 1).coerceIn(0, text.length)
             if (end > start) {
                 val (sFrac, eFrac) = OcrHitTester.rangeSpan(text, start, end, vertical = true, charSpans = charSpans)
-                val halfStroke = highlightPaint!!.strokeWidth * 0.5f
+                val outset = highlightPaint.strokeWidth * 0.5f + density * 1f
                 canvas.drawRect(
-                    rect.left + halfStroke,
-                    rect.top + lineH * sFrac + halfStroke,
-                    rect.right - halfStroke,
-                    rect.top + lineH * eFrac - halfStroke,
+                    rect.left - outset,
+                    rect.top + lineH * sFrac - outset,
+                    rect.right + outset,
+                    rect.top + lineH * eFrac + outset,
                     highlightPaint,
                 )
             }

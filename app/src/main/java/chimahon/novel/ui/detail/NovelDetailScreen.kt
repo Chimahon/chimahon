@@ -491,6 +491,7 @@ data class NovelDetailScreen(
                         }
                     },
                     expanded = chapterListState.shouldExpandFAB(),
+                    elevation = tachiyomi.presentation.core.theme.eInkFabElevation(),
                     modifier = Modifier.animateFloatingActionButton(
                         visible = isFABVisible,
                         alignment = Alignment.BottomEnd,

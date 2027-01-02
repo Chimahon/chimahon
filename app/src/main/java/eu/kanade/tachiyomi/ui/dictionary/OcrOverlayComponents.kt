@@ -43,6 +43,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import tachiyomi.presentation.core.theme.LocalEInkMode
+import tachiyomi.presentation.core.theme.eInkBorder
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
@@ -374,15 +376,17 @@ fun BoxScope.OcrSelectionPanel(
                 ),
         )
 
+        val eInkMode = tachiyomi.presentation.core.theme.LocalEInkMode.current
         Surface(
             modifier = Modifier
                 .offset(x = panelX, y = panelY)
                 .width(panelWidth)
                 .heightIn(max = panelMaxHeight),
             shape = MaterialTheme.shapes.small,
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.98f),
+            color = if (eInkMode) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surface.copy(alpha = 0.98f),
             contentColor = MaterialTheme.colorScheme.onSurface,
-            shadowElevation = 8.dp,
+            shadowElevation = if (eInkMode) 0.dp else 8.dp,
+            border = tachiyomi.presentation.core.theme.eInkBorder(),
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 val context = LocalContext.current
@@ -515,11 +519,13 @@ fun OcrStatusOverlay(
     modifier: Modifier = Modifier,
 ) {
     if (!isLoading && error == null) return
+    val eInkMode = LocalEInkMode.current
     Surface(
         modifier = modifier,
         shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
-        tonalElevation = 3.dp,
+        color = if (eInkMode) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+        border = eInkBorder(),
+        tonalElevation = if (eInkMode) 0.dp else 3.dp,
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
@@ -527,7 +533,9 @@ fun OcrStatusOverlay(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (isLoading) {
-                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                if (!eInkMode) {
+                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                }
                 Text(loadingText)
             } else {
                 Text(error.orEmpty())

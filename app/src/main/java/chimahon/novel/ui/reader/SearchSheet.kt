@@ -95,7 +95,7 @@ fun SearchSheet(
             )
 
             Spacer(modifier = Modifier.height(12.dp))
-            if (searching) {
+            if (searching && !tachiyomi.presentation.core.theme.LocalEInkMode.current) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             } else {
                 HorizontalDivider()

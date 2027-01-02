@@ -213,14 +213,19 @@ private fun Modifier.drawScrollbar(
         }
     }
 
+    val eInkMode = tachiyomi.presentation.core.theme.LocalEInkMode.current
     val alpha = remember { Animatable(0f) }
-    LaunchedEffect(scrolled, alpha) {
+    LaunchedEffect(scrolled, alpha, eInkMode) {
         scrolled
             .sample(100)
             .collectLatest {
                 alpha.snapTo(1f)
                 delay(ScrollBarVisibilityDurationMillis)
-                alpha.animateTo(0f, animationSpec = ImmediateFadeOutAnimationSpec)
+                if (eInkMode) {
+                    alpha.snapTo(0f)
+                } else {
+                    alpha.animateTo(0f, animationSpec = ImmediateFadeOutAnimationSpec)
+                }
             }
     }
 
@@ -234,7 +239,11 @@ private fun Modifier.drawScrollbar(
 
     val context = LocalContext.current
     val thickness = remember { ViewConfiguration.get(context).scaledScrollBarSize.toFloat() }
-    val color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.364f)
+    val color = if (eInkMode) {
+        MaterialTheme.colorScheme.onSurface
+    } else {
+        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.364f)
+    }
 
     return this
         .nestedScroll(nestedScrollConnection)

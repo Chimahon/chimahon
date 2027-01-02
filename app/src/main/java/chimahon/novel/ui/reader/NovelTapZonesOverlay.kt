@@ -1,10 +1,13 @@
 package chimahon.novel.ui.reader
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -61,10 +64,11 @@ fun NovelTapZonesOverlay(
         }
     }
 
+    val eInkMode = tachiyomi.presentation.core.theme.LocalEInkMode.current
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(tween(180)),
-        exit = fadeOut(tween(500)),
+        enter = if (eInkMode) EnterTransition.None else fadeIn(tween(180)),
+        exit = if (eInkMode) ExitTransition.None else fadeOut(tween(500)),
         modifier = modifier,
     ) {
         val leftIsNext = if (verticalWriting) !invertTapZones else invertTapZones
@@ -137,6 +141,22 @@ private fun TapZoneBox(
     region: NavigationRegion,
     modifier: Modifier = Modifier,
 ) {
+    val eInkMode = tachiyomi.presentation.core.theme.LocalEInkMode.current
+    if (eInkMode) {
+        Box(
+            modifier = modifier
+                .background(MaterialTheme.colorScheme.surface)
+                .border(1.dp, MaterialTheme.colorScheme.outline),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = stringResource(region.nameRes),
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+        }
+        return
+    }
     Box(
         modifier = modifier.background(Color(region.color).copy(alpha = 0.45f)),
         contentAlignment = Alignment.Center,

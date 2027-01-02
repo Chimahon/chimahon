@@ -1750,11 +1750,21 @@ object SettingsDictionaryScreen : SearchableSettings {
                             navigator.push(AppCustomThemeColorPickerScreen(isDictionary = true))
                         },
                     ),
-                    Preference.PreferenceItem.SwitchPreference(
-                        preference = dictionaryPreferences.eInkMode(),
-                        title = "E-Ink mode",
-                        subtitle = "Removes animations, shadows, and rounded corners for better readability on e-ink displays",
-                    ),
+                    run {
+                        val globalEInk by remember {
+                            Injekt.get<eu.kanade.domain.ui.UiPreferences>().eInkMode()
+                        }.collectAsState()
+                        Preference.PreferenceItem.SwitchPreference(
+                            preference = dictionaryPreferences.eInkMode(),
+                            title = "E-Ink mode",
+                            subtitle = if (globalEInk) {
+                                stringResource(KMR.strings.pref_eink_mode_enabled_globally)
+                            } else {
+                                "Removes animations, shadows, and rounded corners for better readability on e-ink displays"
+                            },
+                            enabled = !globalEInk,
+                        )
+                    },
                     Preference.PreferenceItem.SwitchPreference(
                         preference = dictionaryPreferences.paginatedScrolling(),
                         title = "Paginated scrolling",

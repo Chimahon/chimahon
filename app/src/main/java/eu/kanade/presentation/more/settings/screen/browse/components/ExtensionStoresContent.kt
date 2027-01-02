@@ -16,7 +16,10 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
+import tachiyomi.presentation.core.theme.eInkElevatedCardElevation
+import tachiyomi.presentation.core.theme.eInkOutline
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
@@ -100,7 +103,8 @@ private fun ExtensionStoresListItem(
     // KMK <--
 ) {
     ElevatedCard(
-        modifier = modifier,
+        modifier = modifier.eInkOutline(CardDefaults.elevatedShape),
+        elevation = eInkElevatedCardElevation(),
     ) {
         // KMK -->
         Row(

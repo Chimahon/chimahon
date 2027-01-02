@@ -10,7 +10,10 @@ import androidx.compose.material.icons.outlined.DragHandle
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
+import tachiyomi.presentation.core.theme.eInkElevatedCardElevation
+import tachiyomi.presentation.core.theme.eInkOutline
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
@@ -37,7 +40,10 @@ fun ReorderableCollectionItemScope.CategoryListItem(
     // KMK <--
     modifier: Modifier = Modifier,
 ) {
-    ElevatedCard(modifier = modifier) {
+    ElevatedCard(
+        modifier = modifier.eInkOutline(CardDefaults.elevatedShape),
+        elevation = eInkElevatedCardElevation(),
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()

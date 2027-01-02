@@ -23,6 +23,7 @@ fun CategoryFloatingActionButton(
         icon = { Icon(imageVector = Icons.Outlined.Add, contentDescription = null) },
         onClick = onCreate,
         expanded = lazyListState.shouldExpandFAB(),
+        elevation = tachiyomi.presentation.core.theme.eInkFabElevation(),
         modifier = modifier,
     )
 }

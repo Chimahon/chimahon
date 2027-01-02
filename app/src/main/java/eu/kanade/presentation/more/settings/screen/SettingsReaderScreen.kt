@@ -179,6 +179,12 @@ object SettingsReaderScreen : SearchableSettings {
     @Composable
     private fun getEInkGroup(readerPreferences: ReaderPreferences): Preference.PreferenceGroup {
         val flashPageState by readerPreferences.flashOnPageChange().collectAsState()
+        val flashScrollState by readerPreferences.flashOnScroll().collectAsState()
+        val flashAnyEnabled = flashPageState || flashScrollState
+
+        val globalEInk by remember {
+            Injekt.get<eu.kanade.domain.ui.UiPreferences>().eInkMode()
+        }.collectAsState()
 
         val flashMillisPref = readerPreferences.flashDurationMillis()
         val flashMillis by flashMillisPref.collectAsState()
@@ -199,12 +205,16 @@ object SettingsReaderScreen : SearchableSettings {
                     title = stringResource(MR.strings.pref_flash_page),
                     subtitle = stringResource(MR.strings.pref_flash_page_summ),
                 ),
+                Preference.PreferenceItem.SwitchPreference(
+                    preference = readerPreferences.flashOnScroll(),
+                    title = stringResource(MR.strings.pref_flash_on_scroll),
+                ),
                 Preference.PreferenceItem.SliderPreference(
                     value = flashMillis / ReaderPreferences.MILLI_CONVERSION,
                     valueRange = 1..15,
                     title = stringResource(MR.strings.pref_flash_duration),
                     valueString = stringResource(MR.strings.pref_flash_duration_summary, flashMillis),
-                    enabled = flashPageState,
+                    enabled = flashAnyEnabled,
                     onValueChanged = { flashMillisPref.set(it * ReaderPreferences.MILLI_CONVERSION) },
                 ),
                 Preference.PreferenceItem.SliderPreference(
@@ -212,7 +222,7 @@ object SettingsReaderScreen : SearchableSettings {
                     valueRange = 0..10,
                     title = stringResource(MR.strings.pref_flash_delay),
                     valueString = stringResource(MR.strings.pref_flash_delay_summary, flashDelayMillis),
-                    enabled = flashPageState,
+                    enabled = flashAnyEnabled,
                     onValueChanged = { flashDelayPref.set(it * ReaderPreferences.MILLI_CONVERSION) },
                 ),
                 Preference.PreferenceItem.SliderPreference(
@@ -232,16 +242,17 @@ object SettingsReaderScreen : SearchableSettings {
                             to stringResource(MR.strings.pref_flash_style_white_black),
                     ),
                     title = stringResource(MR.strings.pref_flash_with),
-                    enabled = flashPageState,
-                ),
-                Preference.PreferenceItem.SwitchPreference(
-                    preference = readerPreferences.flashOnScroll(),
-                    title = stringResource(MR.strings.pref_flash_on_scroll),
+                    enabled = flashAnyEnabled,
                 ),
                 Preference.PreferenceItem.SwitchPreference(
                     preference = readerPreferences.eInkMode(),
                     title = "E-Ink mode",
-                    subtitle = "Disables reader movement animations and lowers swipe thresholds for e-ink displays",
+                    subtitle = if (globalEInk) {
+                        stringResource(KMR.strings.pref_eink_mode_enabled_globally)
+                    } else {
+                        "Disables reader movement animations and lowers swipe thresholds for e-ink displays"
+                    },
+                    enabled = !globalEInk,
                 ),
             ),
         )

@@ -55,13 +55,21 @@ internal fun rememberDictionaryRenderAppearance(eInkMode: Boolean): DictionaryRe
     val prefs = remember { Injekt.get<DictionaryPreferences>() }
     val themeMode by prefs.themeMode().collectAsState()
     val customColor by prefs.customColor().collectAsState()
-    val seed = environment?.seedColor ?: if (customColor != 0) customColor else Injekt.get<UiPreferences>().colorTheme().get()
+    val uiPrefs = remember { Injekt.get<UiPreferences>() }
+    val appThemeMode by uiPrefs.themeMode().collectAsState()
+    val seed = environment?.seedColor ?: if (customColor != 0) customColor else uiPrefs.colorTheme().get()
     val systemDark = isSystemInDarkTheme()
+    val appDark = when (appThemeMode) {
+        eu.kanade.domain.ui.model.ThemeMode.DARK -> true
+        eu.kanade.domain.ui.model.ThemeMode.LIGHT -> false
+        eu.kanade.domain.ui.model.ThemeMode.SYSTEM -> systemDark
+    }
     val amoled = environment?.amoled ?: (themeMode == "pure_black")
     val dark = environment?.dark ?: when (themeMode) {
+        "app" -> appDark
         "dark", "pure_black" -> true
         "light" -> false
-        else -> if (customColor != 0) Color(seed).luminance() < 0.5f else systemDark
+        else -> if (customColor != 0 && !eInkMode) Color(seed).luminance() < 0.5f else systemDark
     }
     return remember(dark, amoled, seed, eInkMode) {
         val colors = getDictionaryColorScheme(dark, amoled, seed)

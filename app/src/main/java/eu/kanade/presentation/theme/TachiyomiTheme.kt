@@ -1,14 +1,20 @@
 package eu.kanade.presentation.theme
 
 import android.content.Context
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material.ripple.RippleAlpha
 import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.material3.RippleConfiguration
 import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -37,6 +43,8 @@ import eu.kanade.presentation.theme.colorscheme.TealTurqoiseColorScheme
 import eu.kanade.presentation.theme.colorscheme.TidalWaveColorScheme
 import eu.kanade.presentation.theme.colorscheme.YinYangColorScheme
 import eu.kanade.presentation.theme.colorscheme.YotsubaColorScheme
+import tachiyomi.presentation.core.theme.LocalEInkMode
+import tachiyomi.presentation.core.util.collectAsState
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 
@@ -44,12 +52,17 @@ import uy.kohesive.injekt.api.get
 fun TachiyomiTheme(
     appTheme: AppTheme? = null,
     amoled: Boolean? = null,
+    eInkMode: Boolean? = null,
     content: @Composable () -> Unit,
 ) {
-    val uiPreferences = Injekt.get<UiPreferences>()
+    val uiPreferences = remember { Injekt.get<UiPreferences>() }
+    val resolvedEInkMode = eInkMode ?: uiPreferences.eInkMode().collectAsState().value
+    val resolvedAppTheme = appTheme ?: uiPreferences.appTheme().collectAsState().value
+    val resolvedAmoled = amoled ?: uiPreferences.themeDarkAmoled().collectAsState().value
     BaseTachiyomiTheme(
-        appTheme = appTheme ?: uiPreferences.appTheme().get(),
-        isAmoled = amoled ?: uiPreferences.themeDarkAmoled().get(),
+        appTheme = if (resolvedEInkMode) AppTheme.MONOCHROME else resolvedAppTheme,
+        isAmoled = resolvedAmoled,
+        eInkMode = resolvedEInkMode,
         content = content,
     )
 }
@@ -64,11 +77,13 @@ fun TachiyomiTheme(
     typography: Typography = MaterialTheme.typography,
     content: @Composable () -> Unit,
 ) {
-    if (seedColor == null) {
-        TachiyomiTheme(appTheme, amoled, content)
+    val uiPreferences = remember { Injekt.get<UiPreferences>() }
+    val isEInkMode by uiPreferences.eInkMode().collectAsState()
+    val resolvedAppTheme = appTheme ?: uiPreferences.appTheme().collectAsState().value
+    if (seedColor == null || isEInkMode || resolvedAppTheme == AppTheme.MONOCHROME) {
+        TachiyomiTheme(appTheme = resolvedAppTheme, amoled = amoled, eInkMode = isEInkMode, content = content)
     } else {
-        val uiPreferences = Injekt.get<UiPreferences>()
-        val isAmoled = amoled ?: uiPreferences.themeDarkAmoled().get()
+        val isAmoled = amoled ?: uiPreferences.themeDarkAmoled().collectAsState().value
         DynamicMaterialExpressiveTheme(
             seedColor = seedColor,
             isAmoled = isAmoled,
@@ -85,27 +100,40 @@ fun TachiyomiTheme(
 fun TachiyomiPreviewTheme(
     appTheme: AppTheme = AppTheme.DEFAULT,
     isAmoled: Boolean = false,
+    eInkMode: Boolean = false,
     content: @Composable () -> Unit,
-) = BaseTachiyomiTheme(appTheme, isAmoled, content)
+) = BaseTachiyomiTheme(appTheme, isAmoled, eInkMode, content)
 
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun BaseTachiyomiTheme(
     appTheme: AppTheme,
     isAmoled: Boolean,
+    eInkMode: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
     val isDark = isSystemInDarkTheme()
+    val effectiveTheme = if (eInkMode) AppTheme.MONOCHROME else appTheme
     MaterialExpressiveTheme(
-        colorScheme = remember(appTheme, isDark, isAmoled) {
+        colorScheme = remember(effectiveTheme, isDark, isAmoled) {
             getThemeColorScheme(
                 context = context,
-                appTheme = appTheme,
+                appTheme = effectiveTheme,
                 isDark = isDark,
                 isAmoled = isAmoled,
             )
         },
-        content = content,
+        content = {
+            val currentRipple = LocalRippleConfiguration.current
+            val currentOverscroll = LocalOverscrollFactory.current
+            CompositionLocalProvider(
+                LocalEInkMode provides eInkMode,
+                LocalRippleConfiguration provides if (eInkMode) null else currentRipple,
+                LocalOverscrollFactory provides if (eInkMode) null else currentOverscroll,
+                content = content,
+            )
+        },
     )
 }
 
@@ -151,7 +179,7 @@ internal fun getThemeColorScheme(
     return colorScheme.getColorScheme(
         isDark = isDark,
         isAmoled = isAmoled,
-        overrideDarkSurfaceContainers = appTheme != AppTheme.MONET,
+        overrideDarkSurfaceContainers = appTheme != AppTheme.MONET && appTheme != AppTheme.MONOCHROME,
     )
 }
 

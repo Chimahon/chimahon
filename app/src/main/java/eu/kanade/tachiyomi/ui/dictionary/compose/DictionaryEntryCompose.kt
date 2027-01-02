@@ -726,7 +726,7 @@ fun DictionaryEntryCompose(
                                 }
                             }
                             val target = (current + delta).coerceIn(0, info.totalItemsCount - 1)
-                            if (scrollBehavior == DictionaryPreferences.SCROLL_INSTANT) {
+                            if (instantScrollRef.value) {
                                 popupListState.scrollToItem(target)
                             } else {
                                 popupListState.animateScrollToItem(target)

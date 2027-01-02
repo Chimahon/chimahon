@@ -88,16 +88,17 @@ class NativeContinuousView(context: Context) : View(context) {
     private val eInkSelectionBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xFF000000.toInt()
         style = Paint.Style.STROKE
-        strokeWidth = resources.displayMetrics.density * 1.5f
+        strokeWidth = resources.displayMetrics.density * 1.25f
     }
     private var eInkSelectionMode: Boolean = false
+    private val defaultHandleColor: Int = runCatching {
+        val ta = context.obtainStyledAttributes(intArrayOf(androidx.appcompat.R.attr.colorPrimary))
+        val c = ta.getColor(0, 0xFF3F7DFF.toInt())
+        ta.recycle()
+        c
+    }.getOrDefault(0xFF3F7DFF.toInt())
     private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = runCatching {
-            val ta = context.obtainStyledAttributes(intArrayOf(androidx.appcompat.R.attr.colorPrimary))
-            val c = ta.getColor(0, 0xFF3F7DFF.toInt())
-            ta.recycle()
-            c
-        }.getOrDefault(0xFF3F7DFF.toInt())
+        color = defaultHandleColor
     }
     private val handleShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x40000000 }
 
@@ -212,7 +213,7 @@ class NativeContinuousView(context: Context) : View(context) {
             velocityX: Float,
             velocityY: Float,
         ): Boolean {
-            if (selecting || draggingHandle >= 0 || pageCount <= 0 || maxScroll <= 0f) return false
+            if (eInkSelectionMode || selecting || draggingHandle >= 0 || pageCount <= 0 || maxScroll <= 0f) return false
             val axisVel = when {
                 !verticalWriting -> -velocityY
                 verticalRtl -> velocityX
@@ -314,8 +315,9 @@ class NativeContinuousView(context: Context) : View(context) {
         stopScrollAnimation(notifySettled = false)
         val clamped = target.coerceIn(0f, maxScroll)
         val dy = (clamped - readOffset).toInt()
-        if (dy == 0) {
+        if (dy == 0 || eInkSelectionMode) {
             applyReadOffset(clamped, fromUser = false)
+            callbacks?.onScrollSettled()
             return
         }
         scroller.startScroll(0, readOffset.toInt(), 0, dy, durationMs)
@@ -367,7 +369,8 @@ class NativeContinuousView(context: Context) : View(context) {
         if (eInkSelectionMode == eInkMode && eInkSelectionBorderPaint.color == opaqueInk) return
         eInkSelectionMode = eInkMode
         eInkSelectionBorderPaint.color = opaqueInk
-        if (selectionRects.isNotEmpty()) invalidate()
+        handlePaint.color = if (eInkMode) opaqueInk else defaultHandleColor
+        if (selectionRects.isNotEmpty() || highlightRects.isNotEmpty() || handles != null) invalidate()
     }
 
     fun setSelection(rects: List<RectF>, handlePoints: Pair<PointF, PointF>?) {
@@ -490,8 +493,17 @@ class NativeContinuousView(context: Context) : View(context) {
             ) {
                 continue
             }
-            highlightPaint.color = hr.color
-            canvas.drawRect(r, highlightPaint)
+            if (eInkSelectionMode) {
+                val offset = density * 1.5f
+                if (verticalWriting) {
+                    canvas.drawLine(r.right + offset, r.top, r.right + offset, r.bottom, eInkSelectionBorderPaint)
+                } else {
+                    canvas.drawLine(r.left, r.bottom + offset, r.right, r.bottom + offset, eInkSelectionBorderPaint)
+                }
+            } else {
+                highlightPaint.color = hr.color
+                canvas.drawRect(r, highlightPaint)
+            }
         }
         for (r in selectionRects) {
             if (r.right < visStripLeft || r.left > visStripRight ||
@@ -539,7 +551,9 @@ class NativeContinuousView(context: Context) : View(context) {
                 close()
             }
         }
-        canvas.drawPath(teardrop(r * 0.12f, r * 0.18f), handleShadowPaint)
+        if (!eInkSelectionMode) {
+            canvas.drawPath(teardrop(r * 0.12f, r * 0.18f), handleShadowPaint)
+        }
         canvas.drawPath(teardrop(0f, 0f), handlePaint)
     }
 
@@ -606,7 +620,8 @@ class NativeContinuousView(context: Context) : View(context) {
                 lastTouchY = event.y
                 longPressGate.onMove(event)
                 if (draggingHandle >= 0 || selecting) {
-                    val moved = hypot((event.x - lastDragX).toDouble(), (event.y - lastDragY).toDouble()) >= dragSlop
+                    val activeSlop = if (eInkSelectionMode) density * 8f else dragSlop
+                    val moved = hypot((event.x - lastDragX).toDouble(), (event.y - lastDragY).toDouble()) >= activeSlop
                     if (!moved) return true
                     lastDragX = event.x
                     lastDragY = event.y
@@ -832,12 +847,14 @@ internal fun drawLookupSelectionRect(
     strokePaint: Paint,
 ) {
     if (eInkMode) {
-        val halfStroke = strokePaint.strokeWidth * 0.5f
-        val left = rect.left + halfStroke
-        val top = rect.top + halfStroke
-        val right = (rect.right - halfStroke).coerceAtLeast(left)
-        val bottom = (rect.bottom - halfStroke).coerceAtLeast(top)
-        canvas.drawRect(left, top, right, bottom, strokePaint)
+        val outset = strokePaint.strokeWidth * 0.5f + density * 1f
+        canvas.drawRect(
+            rect.left - outset,
+            rect.top - outset,
+            rect.right + outset,
+            rect.bottom + outset,
+            strokePaint,
+        )
     } else {
         val corner = (minOf(rect.width(), rect.height()) * 0.22f).coerceAtMost(density * 6f)
         canvas.drawRoundRect(rect, corner, corner, fillPaint)

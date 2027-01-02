@@ -13,6 +13,8 @@ import androidx.compose.ui.Modifier
 import dev.icerock.moko.resources.StringResource
 import tachiyomi.presentation.core.components.material.padding
 import tachiyomi.presentation.core.i18n.stringResource
+import tachiyomi.presentation.core.theme.eInkElevatedCardElevation
+import tachiyomi.presentation.core.theme.eInkOutline
 
 @Composable
 fun LazyItemScope.SectionCard(
@@ -27,14 +29,17 @@ fun LazyItemScope.SectionCard(
         )
     }
 
+    val shape = MaterialTheme.shapes.extraLarge
     ElevatedCard(
         modifier = Modifier
             .fillMaxWidth()
             .padding(
                 horizontal = MaterialTheme.padding.medium,
                 vertical = MaterialTheme.padding.small,
-            ),
-        shape = MaterialTheme.shapes.extraLarge,
+            )
+            .eInkOutline(shape),
+        shape = shape,
+        elevation = eInkElevatedCardElevation(),
     ) {
         Column(modifier = Modifier.padding(MaterialTheme.padding.medium)) {
             content()
