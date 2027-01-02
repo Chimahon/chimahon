@@ -205,7 +205,13 @@ private val jimakuTitleAfterLeadingEpisodeRegexes = listOf(
     Regex("""(?i)^\s*(?:\[[^\]]{1,80}]\s*)?(?:[#\uff03]\s*)?\d{1,4}(?:v\d+)?\s*[-._ ]+\s*(.+)$"""),
     Regex("""(?i)^\s*(?:\[[^\]]{1,80}]\s*)?(?:ep|episode|e)\.?\s*\d{1,4}(?:v\d+)?\s*[-._ ]+\s*(.+)$"""),
 )
-private val jimakuIgnoredNumbers = setOf(480, 720, 1080, 2160, 264, 265, 10)
+// A resolution followed by a codec can look like a season and episode (e.g. "720 x264").
+// Strip individual technical tags, keeping bracketed episode numbers and real 2x10 markers.
+private val jimakuResolutionRegex = Regex("""(?i)(?<!\d)\d{3,5}\s*[x×]\s*\d{3,5}(?!\d)""")
+private val jimakuVideoTagRegex = Regex(
+    """(?i)(?<![a-z0-9])(?:[xh][._-]?26[45]|(?:8|10|12)[ ._-]?bits?)(?![a-z0-9])""",
+)
+private val jimakuIgnoredNumbers = setOf(480, 720, 1080, 2160, 264, 265)
 
 fun guessJimakuMedia(value: String): JimakuMediaGuess? {
     val withoutExtension = value
@@ -214,10 +220,13 @@ fun guessJimakuMedia(value: String): JimakuMediaGuess? {
         .replace(jimakuOrdinalSeasonEpisode) { match ->
             " S${match.groupValues[1].toInt()}E${match.groupValues[2]}"
         }
+    val numberSource = withoutExtension
+        .replace(jimakuResolutionRegex, " ")
+        .replace(jimakuVideoTagRegex, " ")
     val season = jimakuSeasonRegexes.firstNotNullOfOrNull { regex ->
-        regex.find(withoutExtension)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        regex.find(numberSource)?.groupValues?.getOrNull(1)?.toIntOrNull()
     }
-    val episodeNumbers = withoutExtension.jimakuEpisodeNumbers()
+    val episodeNumbers = numberSource.jimakuEpisodeNumbers()
     val title = withoutExtension
         .preferredJimakuTitleSeed()
         .cleanJimakuTitleCandidate()

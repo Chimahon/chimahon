@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.ui.player.utils
 
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Test
 import java.io.IOException
@@ -83,6 +84,51 @@ class JimakuMatcherTest {
             listOf(file("a", "S01E01.ASS"), file("b", "S01E01.ASS"))
         }
         assertEquals(listOf("S01E01.ASS", "S01E01 (2).ASS"), files.map { it.name })
+    }
+
+    @Test
+    fun charlotteMatchesEachEpisodeWithAndWithoutTheApiFilter() = runBlocking {
+        val entry = JimakuEntry(1125, "Charlotte")
+        val tracks = (1..13).map { episode ->
+            val number = episode.toString().padStart(2, '0')
+            file("ep$episode", "[kamigami] Charlotte - $number [1280×720 x264 AAC][JPN].ass")
+        }
+        val archive = file("batch", "[kamigami] Charlotte [1280×720 x264 AAC][JPN, ENG].7z")
+        for ((index, expected) in tracks.withIndex()) {
+            val episode = index + 1
+            val target = JimakuMediaGuess("Charlotte", episode)
+            val parsed = requireNotNull(guessJimakuMedia(expected.name))
+            assertEquals(target, parsed)
+            val filtered = findMatchingJimakuFiles(listOf(entry), target) { _, requested ->
+                assertEquals(episode, requested)
+                listOf(expected)
+            }
+            assertEquals(listOf(expected), filtered)
+            val fallback = findMatchingJimakuFiles(listOf(entry), target) { _, requested ->
+                if (requested == null) tracks + archive else emptyList()
+            }
+            assertEquals(listOf(expected), fallback)
+        }
+    }
+
+    @Test
+    fun videoMetadataDoesNotOverrideEpisodeOrSeasonMarkers() {
+        for (tag in listOf("640x480 x264", "1280×720 x265", "1920 X 1080 H.264 10-bit", "720p 10bit")) {
+            val numbered = requireNotNull(guessJimakuMedia("Show - 10 [$tag].ass"))
+            assertEquals(10, numbered.episode)
+            assertEquals(setOf(10), numbered.episodeCandidates)
+            assertNull(numbered.season)
+            val unnumbered = requireNotNull(guessJimakuMedia("Show [$tag].ass"))
+            assertNull(unnumbered.episode)
+            assertNull(unnumbered.season)
+        }
+        for (marker in listOf("2x10", "S02E10")) {
+            val parsed = requireNotNull(guessJimakuMedia("Show $marker [1280×720 x264].srt"))
+            assertEquals(2, parsed.season)
+            assertEquals(10, parsed.episode)
+        }
+        assertEquals(2, guessJimakuMedia("Show [02] [1280×720 x264].ass")?.episode)
+        assertEquals(2, guessJimakuMedia("Show - 02 x264.ass")?.episode)
     }
 
     @Test
