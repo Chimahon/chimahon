@@ -6,6 +6,9 @@ import eu.kanade.tachiyomi.data.cache.CoverCache
 import eu.kanade.tachiyomi.data.coil.MangaCoverMetadata.setRatioAndColors
 import eu.kanade.tachiyomi.ui.manga.MangaScreenModel
 import okio.BufferedSource
+import okio.buffer
+import okio.source
+import tachiyomi.core.common.util.system.ImageUtil
 import tachiyomi.domain.library.service.LibraryPreferences
 import tachiyomi.domain.manga.model.MangaCover
 import uy.kohesive.injekt.injectLazy
@@ -88,47 +91,22 @@ object MangaCoverMetadata {
 
         if (mangaCover.isMangaFavorite && onlyDominantColor && mangaCover.dominantCoverColors != null) return
 
-        val options = BitmapFactory.Options()
-
         val updateColors =
             (mangaCover.isMangaFavorite && mangaCover.dominantCoverColors == null) ||
                 (!onlyDominantColor && mangaCover.vibrantCoverColor == null) ||
                 force
 
-        if (updateColors) {
-            /*
-             * + Manga is Favorite & doesn't have dominant color
-             *   For non-favorite, it doesn't care if dominant is there or not, if it has vibrant color then it will
-             *   already be returned from beginning.
-             * + [onlyDominantColor] = false
-             *   - Manga doesn't have vibrant color
-             */
-            options.inSampleSize = SUB_SAMPLE
+        if (!updateColors) return
+
+        val options = BitmapFactory.Options().apply { inSampleSize = SUB_SAMPLE }
+        val bitmap = if (bufferedSource != null) {
+            ImageUtil.decodeBitmap(bufferedSource, options)
         } else {
-            /*
-             * + [onlyDominantColor] = true
-             *   - Manga is Favorite & already have dominant color
-             * + [onlyDominantColor] = false
-             *   - Manga is Favorite & already have dominant color & vibrant color
-             *   - Manga is not Favorite & already have vibrant color (already skip at beginning)
-             */
-            // Just trying to update ratio without actual reading bitmap (bitmap will be null)
-            options.inJustDecodeBounds = true
-            // Don't even need to update ratio because we don't use it yet.
-            return
-        }
-
-        val file = ogFile
-            ?: coverCache.getCustomCoverFile(mangaCover.mangaId).takeIf { it.exists() }
-            ?: coverCache.getCoverFile(mangaCover.url)
-
-        val bitmap = when {
-            bufferedSource != null -> BitmapFactory.decodeStream(bufferedSource.inputStream(), null, options)
-            // if the file exists and the there was still an error then the file is corrupted
-            file?.exists() == true -> BitmapFactory.decodeFile(file.path, options)
-            else -> {
-                return
-            }
+            val file = ogFile
+                ?: coverCache.getCustomCoverFile(mangaCover.mangaId).takeIf { it.exists() }
+                ?: coverCache.getCoverFile(mangaCover.url)
+            if (file?.exists() != true) return
+            file.source().buffer().use { ImageUtil.decodeBitmap(it, options) }
         }
 
         if (bitmap != null) {
@@ -143,7 +121,7 @@ object MangaCoverMetadata {
                 mangaCover.vibrantCoverColor = color
             }
         }
-        if (mangaCover.isMangaFavorite && options.outWidth != -1 && options.outHeight != -1) {
+        if (mangaCover.isMangaFavorite && options.outWidth > 0 && options.outHeight > 0) {
             mangaCover.ratio = options.outWidth / options.outHeight.toFloat()
         }
     }
