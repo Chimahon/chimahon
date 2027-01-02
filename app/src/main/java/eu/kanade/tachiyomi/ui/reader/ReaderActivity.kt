@@ -193,6 +193,7 @@ import tachiyomi.domain.manga.model.asMangaCover
 import tachiyomi.domain.source.service.SourceManager
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.kmk.KMR
+import tachiyomi.presentation.core.theme.eInkOutline
 import tachiyomi.i18n.sy.SYMR
 import tachiyomi.presentation.core.util.collectAsState
 import uy.kohesive.injekt.Injekt
@@ -642,19 +643,27 @@ class ReaderActivity : BaseActivity() {
             val onDismissRequest = viewModel::closeDialog
             when (state.dialog) {
                 is ReaderViewModel.Dialog.Loading -> {
+                    val eInkMode = tachiyomi.presentation.core.theme.LocalEInkMode.current
+                    val dialogShape = androidx.compose.material3.AlertDialogDefaults.shape
                     AlertDialog(
                         onDismissRequest = {},
                         confirmButton = {},
+                        shape = dialogShape,
+                        tonalElevation = if (eInkMode) 0.dp else androidx.compose.material3.AlertDialogDefaults.TonalElevation,
+                        modifier = Modifier.eInkOutline(dialogShape),
                         text = {
+                            tachiyomi.presentation.core.theme.DisableEInkDialogDim()
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                CircularProgressIndicator(
-                                    // KMK -->
-                                    color = MaterialTheme.colorScheme.primary,
-                                    // KMK <--
-                                )
+                                if (!eInkMode) {
+                                    CircularProgressIndicator(
+                                        // KMK -->
+                                        color = MaterialTheme.colorScheme.primary,
+                                        // KMK <--
+                                    )
+                                }
                                 Text(stringResource(MR.strings.loading))
                             }
                         },
@@ -768,38 +777,68 @@ class ReaderActivity : BaseActivity() {
                     )
                 }
 
-                ReaderViewModel.Dialog.AutoScrollHelp -> AlertDialog(
-                    onDismissRequest = onDismissRequest,
-                    confirmButton = {
-                        TextButton(onClick = onDismissRequest) {
-                            Text(text = stringResource(MR.strings.action_ok))
-                        }
-                    },
-                    title = { Text(text = stringResource(SYMR.strings.eh_autoscroll_help)) },
-                    text = { Text(text = stringResource(SYMR.strings.eh_autoscroll_help_message)) },
-                )
+                ReaderViewModel.Dialog.AutoScrollHelp -> {
+                    val eInkMode = tachiyomi.presentation.core.theme.LocalEInkMode.current
+                    val dialogShape = androidx.compose.material3.AlertDialogDefaults.shape
+                    AlertDialog(
+                        onDismissRequest = onDismissRequest,
+                        shape = dialogShape,
+                        tonalElevation = if (eInkMode) 0.dp else androidx.compose.material3.AlertDialogDefaults.TonalElevation,
+                        modifier = Modifier.eInkOutline(dialogShape),
+                        confirmButton = {
+                            TextButton(onClick = onDismissRequest) {
+                                Text(text = stringResource(MR.strings.action_ok))
+                            }
+                        },
+                        title = {
+                            tachiyomi.presentation.core.theme.DisableEInkDialogDim()
+                            Text(text = stringResource(SYMR.strings.eh_autoscroll_help))
+                        },
+                        text = { Text(text = stringResource(SYMR.strings.eh_autoscroll_help_message)) },
+                    )
+                }
 
-                ReaderViewModel.Dialog.BoostPageHelp -> AlertDialog(
-                    onDismissRequest = onDismissRequest,
-                    confirmButton = {
-                        TextButton(onClick = onDismissRequest) {
-                            Text(text = stringResource(MR.strings.action_ok))
-                        }
-                    },
-                    title = { Text(text = stringResource(SYMR.strings.eh_boost_page_help)) },
-                    text = { Text(text = stringResource(SYMR.strings.eh_boost_page_help_message)) },
-                )
+                ReaderViewModel.Dialog.BoostPageHelp -> {
+                    val eInkMode = tachiyomi.presentation.core.theme.LocalEInkMode.current
+                    val dialogShape = androidx.compose.material3.AlertDialogDefaults.shape
+                    AlertDialog(
+                        onDismissRequest = onDismissRequest,
+                        shape = dialogShape,
+                        tonalElevation = if (eInkMode) 0.dp else androidx.compose.material3.AlertDialogDefaults.TonalElevation,
+                        modifier = Modifier.eInkOutline(dialogShape),
+                        confirmButton = {
+                            TextButton(onClick = onDismissRequest) {
+                                Text(text = stringResource(MR.strings.action_ok))
+                            }
+                        },
+                        title = {
+                            tachiyomi.presentation.core.theme.DisableEInkDialogDim()
+                            Text(text = stringResource(SYMR.strings.eh_boost_page_help))
+                        },
+                        text = { Text(text = stringResource(SYMR.strings.eh_boost_page_help_message)) },
+                    )
+                }
 
-                ReaderViewModel.Dialog.RetryAllHelp -> AlertDialog(
-                    onDismissRequest = onDismissRequest,
-                    confirmButton = {
-                        TextButton(onClick = onDismissRequest) {
-                            Text(text = stringResource(MR.strings.action_ok))
-                        }
-                    },
-                    title = { Text(text = stringResource(SYMR.strings.eh_retry_all_help)) },
-                    text = { Text(text = stringResource(SYMR.strings.eh_retry_all_help_message)) },
-                )
+                ReaderViewModel.Dialog.RetryAllHelp -> {
+                    val eInkMode = tachiyomi.presentation.core.theme.LocalEInkMode.current
+                    val dialogShape = androidx.compose.material3.AlertDialogDefaults.shape
+                    AlertDialog(
+                        onDismissRequest = onDismissRequest,
+                        shape = dialogShape,
+                        tonalElevation = if (eInkMode) 0.dp else androidx.compose.material3.AlertDialogDefaults.TonalElevation,
+                        modifier = Modifier.eInkOutline(dialogShape),
+                        confirmButton = {
+                            TextButton(onClick = onDismissRequest) {
+                                Text(text = stringResource(MR.strings.action_ok))
+                            }
+                        },
+                        title = {
+                            tachiyomi.presentation.core.theme.DisableEInkDialogDim()
+                            Text(text = stringResource(SYMR.strings.eh_retry_all_help))
+                        },
+                        text = { Text(text = stringResource(SYMR.strings.eh_retry_all_help_message)) },
+                    )
+                }
                 // SY <--
                 null -> {}
             }
@@ -1360,8 +1399,11 @@ class ReaderActivity : BaseActivity() {
         visible: Boolean,
         progress: ReaderViewModel.OcrScanProgress?,
     ) {
+        val eInkMode = tachiyomi.presentation.core.theme.LocalEInkMode.current
         AnimatedVisibility(
             visible = visible && progress != null,
+            enter = if (eInkMode) androidx.compose.animation.EnterTransition.None else androidx.compose.animation.fadeIn() + androidx.compose.animation.expandIn(),
+            exit = if (eInkMode) androidx.compose.animation.ExitTransition.None else androidx.compose.animation.shrinkOut() + androidx.compose.animation.fadeOut(),
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .statusBarsPadding()
@@ -1370,19 +1412,22 @@ class ReaderActivity : BaseActivity() {
             val safeProgress = progress ?: return@AnimatedVisibility
             Surface(
                 shape = MaterialTheme.shapes.small,
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                color = if (eInkMode) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
                 contentColor = MaterialTheme.colorScheme.onSurface,
+                border = if (eInkMode) androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline) else null,
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
+                    if (!eInkMode) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
                     Text(
                         text = "OCR ${safeProgress.completedPages}/${safeProgress.totalPages}",
                         style = MaterialTheme.typography.labelMedium,
@@ -1558,6 +1603,7 @@ class ReaderActivity : BaseActivity() {
                                         is PagerViewer -> v.moveToNext()
                                         is WebtoonViewer -> {
                                             val smoothAutoScroll = readerPreferences.smoothAutoScroll().get() &&
+                                                !Injekt.get<UiPreferences>().eInkMode().get() &&
                                                 !readerPreferences.eInkMode().get()
                                             if (smoothAutoScroll) {
                                                 v.linearScroll(interval)

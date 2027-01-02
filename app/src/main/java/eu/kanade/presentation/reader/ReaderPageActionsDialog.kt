@@ -12,6 +12,7 @@ import androidx.compose.material.icons.outlined.Photo
 import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AlertDialogDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -29,6 +30,9 @@ import tachiyomi.i18n.sy.SYMR
 import tachiyomi.presentation.core.components.ActionButton
 import tachiyomi.presentation.core.components.material.padding
 import tachiyomi.presentation.core.i18n.stringResource
+import tachiyomi.presentation.core.theme.DisableEInkDialogDim
+import tachiyomi.presentation.core.theme.LocalEInkMode
+import tachiyomi.presentation.core.theme.eInkOutline
 
 @Composable
 fun ReaderPageActionsDialog(
@@ -230,8 +234,14 @@ private fun SetCoverDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val eInkMode = LocalEInkMode.current
+    val dialogShape = AlertDialogDefaults.shape
     AlertDialog(
+        shape = dialogShape,
+        tonalElevation = if (eInkMode) 0.dp else AlertDialogDefaults.TonalElevation,
+        modifier = Modifier.eInkOutline(dialogShape),
         text = {
+            DisableEInkDialogDim()
             Text(stringResource(MR.strings.confirm_set_image_as_cover))
         },
         confirmButton = {

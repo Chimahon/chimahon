@@ -1,16 +1,22 @@
 package eu.kanade.tachiyomi.ui.reader.viewer
 
+import eu.kanade.domain.ui.UiPreferences
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import tachiyomi.core.common.preference.Preference
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.get
 
 /**
  * Common configuration for all viewers.
  */
 abstract class ViewerConfig(readerPreferences: ReaderPreferences, private val scope: CoroutineScope) {
+
+    private val uiPreferences: UiPreferences = Injekt.get()
 
     var imagePropertyChangedListener: (() -> Unit)? = null
 
@@ -21,7 +27,7 @@ abstract class ViewerConfig(readerPreferences: ReaderPreferences, private val sc
     var tappingInverted = ReaderPreferences.TappingInvertMode.NONE
     var longTapEnabled = true
     var doubleTapAnimDuration = 500
-    var eInkMode = readerPreferences.eInkMode().get()
+    var eInkMode = uiPreferences.eInkMode().get() || readerPreferences.eInkMode().get()
         private set
     var volumeKeysEnabled = false
     var volumeKeysInverted = false
@@ -55,14 +61,17 @@ abstract class ViewerConfig(readerPreferences: ReaderPreferences, private val sc
         readerPreferences.doubleTapAnimSpeed()
             .register({ doubleTapAnimDuration = it })
 
-        readerPreferences.eInkMode()
-            .register(
-                { eInkMode = it },
-                {
-                    eInkModeChangedListener?.invoke(it)
-                    imagePropertyChangedListener?.invoke()
-                },
-            )
+        combine(
+            uiPreferences.eInkMode().changes(),
+            readerPreferences.eInkMode().changes(),
+        ) { globalEInk, readerEInk -> globalEInk || readerEInk }
+            .distinctUntilChanged()
+            .onEach {
+                eInkMode = it
+                eInkModeChangedListener?.invoke(it)
+                imagePropertyChangedListener?.invoke()
+            }
+            .launchIn(scope)
 
         readerPreferences.readWithVolumeKeys()
             .register({ volumeKeysEnabled = it })

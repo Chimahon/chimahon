@@ -1,6 +1,10 @@
 package eu.kanade.presentation.reader.appbars
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Bookmark
 import androidx.compose.material.icons.outlined.BookmarkBorder
@@ -25,6 +29,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import eu.kanade.presentation.components.AppBar
 import eu.kanade.presentation.components.AppBarActions
 import eu.kanade.tachiyomi.BuildConfig
@@ -34,6 +39,7 @@ import tachiyomi.i18n.MR
 import tachiyomi.i18n.kmk.KMR
 import tachiyomi.presentation.core.components.material.TextButton
 import tachiyomi.presentation.core.i18n.stringResource
+import tachiyomi.presentation.core.theme.LocalEInkMode
 
 @Composable
 fun ReaderTopBar(
@@ -168,21 +174,48 @@ private fun OcrSourceAction(
         state = rememberTooltipState(),
         focusable = false,
     ) {
+        val eInkMode = LocalEInkMode.current
+        val monochromeToggle = eInkMode || MaterialTheme.colorScheme.primary == MaterialTheme.colorScheme.onSurface
         Box {
             TextButton(
                 onClick = onToggleOcr,
                 onLongClick = { sourceMenuExpanded = true },
                 enabled = enabled,
             ) {
-                Text(
-                    text = stringResource(MR.strings.action_ocr),
-                    color = if (ocrEnabled) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    },
-                    fontWeight = FontWeight.SemiBold,
-                )
+                if (monochromeToggle) {
+                    val pillShape = RoundedCornerShape(6.dp)
+                    Box(
+                        modifier = if (ocrEnabled) {
+                            Modifier
+                                .background(MaterialTheme.colorScheme.inverseSurface, pillShape)
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        } else {
+                            Modifier
+                                .border(1.dp, MaterialTheme.colorScheme.outline, pillShape)
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        },
+                    ) {
+                        Text(
+                            text = stringResource(MR.strings.action_ocr),
+                            color = if (ocrEnabled) {
+                                MaterialTheme.colorScheme.inverseOnSurface
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            fontWeight = if (ocrEnabled) FontWeight.Bold else FontWeight.Medium,
+                        )
+                    }
+                } else {
+                    Text(
+                        text = stringResource(MR.strings.action_ocr),
+                        color = if (ocrEnabled) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
             }
 
             DropdownMenu(

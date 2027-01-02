@@ -12,6 +12,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -29,11 +30,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.canopus.chimareader.data.MangaStatsStorage
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.i18n.stringResource
+import tachiyomi.presentation.core.theme.DisableEInkDialogDim
+import tachiyomi.presentation.core.theme.LocalEInkMode
+import tachiyomi.presentation.core.theme.eInkOutline
 import java.time.LocalDate
 import java.util.Locale
 import kotlin.math.max
@@ -89,12 +94,19 @@ fun MangaStatsSheet(
         )
     }
 
+    val eInkMode = LocalEInkMode.current
+    val sheetShape = BottomSheetDefaults.ExpandedShape
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        shape = sheetShape,
         containerColor = MaterialTheme.colorScheme.surface,
         contentColor = MaterialTheme.colorScheme.onSurface,
+        tonalElevation = if (eInkMode) 0.dp else BottomSheetDefaults.Elevation,
+        scrimColor = if (eInkMode) Color.Transparent else BottomSheetDefaults.ScrimColor,
+        modifier = Modifier.eInkOutline(sheetShape),
     ) {
+        DisableEInkDialogDim()
         Column(
             modifier = Modifier
                 .fillMaxWidth()

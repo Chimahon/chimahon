@@ -6,6 +6,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -21,7 +22,7 @@ import kotlin.time.Duration.Companion.milliseconds
 @Stable
 class DisplayRefreshHost {
 
-    internal var currentDisplayRefresh by mutableStateOf(false)
+    internal var triggerId by mutableIntStateOf(0)
     private val readerPreferences = Injekt.get<ReaderPreferences>()
 
     internal val flashMillis = readerPreferences.flashDurationMillis()
@@ -36,7 +37,7 @@ class DisplayRefreshHost {
 
     fun flash() {
         if (timesCalled % flashInterval == 0) {
-            currentDisplayRefresh = true
+            triggerId += 1
         }
         timesCalled += 1
     }
@@ -47,11 +48,11 @@ class DisplayRefreshHost {
      * the display rather than waiting for a page turn.
      */
     fun flashOnScroll() {
-        currentDisplayRefresh = true
+        triggerId += 1
     }
 
     fun setInterval(interval: Int) {
-        flashInterval = interval
+        flashInterval = interval.coerceAtLeast(1)
         timesCalled = 0
     }
 }
@@ -61,7 +62,7 @@ fun DisplayRefreshHost(
     hostState: DisplayRefreshHost,
     modifier: Modifier = Modifier,
 ) {
-    val currentDisplayRefresh = hostState.currentDisplayRefresh
+    val triggerId = hostState.triggerId
     val refreshDuration by hostState.flashMillis.collectAsState()
     val flashMode by hostState.flashMode.collectAsState()
     val flashInterval by hostState.flashIntervalPref.collectAsState()
@@ -69,13 +70,16 @@ fun DisplayRefreshHost(
 
     var currentColor by remember { mutableStateOf<Color?>(null) }
 
-    LaunchedEffect(currentDisplayRefresh) {
-        if (!currentDisplayRefresh) {
+    LaunchedEffect(triggerId) {
+        if (triggerId == 0) {
             currentColor = null
             return@LaunchedEffect
         }
 
-        delay(flashDelay.milliseconds)
+        currentColor = null
+        if (flashDelay > 0) {
+            delay(flashDelay.milliseconds)
+        }
 
         val refreshDurationHalf = refreshDuration.milliseconds / 2
         currentColor = if (flashMode == ReaderPreferences.FlashColor.BLACK) {
@@ -88,7 +92,7 @@ fun DisplayRefreshHost(
             currentColor = Color.Black
         }
         delay(refreshDurationHalf)
-        hostState.currentDisplayRefresh = false
+        currentColor = null
     }
 
     LaunchedEffect(flashInterval) {

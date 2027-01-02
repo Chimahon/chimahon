@@ -36,6 +36,8 @@ internal fun GeneralPage(screenModel: ReaderSettingsScreenModel) {
     val readerTheme by screenModel.preferences.readerTheme().collectAsState()
 
     val flashPageState by screenModel.preferences.flashOnPageChange().collectAsState()
+    val flashScrollState by screenModel.preferences.flashOnScroll().collectAsState()
+    val flashAnyEnabled = flashPageState || flashScrollState
 
     val flashMillisPref = screenModel.preferences.flashDurationMillis()
     val flashMillis by flashMillisPref.collectAsState()
@@ -133,7 +135,12 @@ internal fun GeneralPage(screenModel: ReaderSettingsScreenModel) {
         pref = screenModel.preferences.flashOnPageChange(),
     )
 
-    if (flashPageState) {
+    CheckboxItem(
+        label = stringResource(MR.strings.pref_flash_on_scroll),
+        pref = screenModel.preferences.flashOnScroll(),
+    )
+
+    if (flashAnyEnabled) {
         SliderItem(
             value = flashMillis / ReaderPreferences.MILLI_CONVERSION,
             valueRange = 1..15,
@@ -150,16 +157,18 @@ internal fun GeneralPage(screenModel: ReaderSettingsScreenModel) {
             onChange = { flashDelayPref.set(it * ReaderPreferences.MILLI_CONVERSION) },
             pillColor = MaterialTheme.colorScheme.surfaceContainerHighest,
         )
-        SliderItem(
-            value = flashInterval,
-            valueRange = 1..10,
-            label = stringResource(MR.strings.pref_flash_page_interval),
-            valueString = pluralStringResource(MR.plurals.pref_pages, flashInterval, flashInterval),
-            onChange = {
-                flashIntervalPref.set(it)
-            },
-            pillColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-        )
+        if (flashPageState) {
+            SliderItem(
+                value = flashInterval,
+                valueRange = 1..10,
+                label = stringResource(MR.strings.pref_flash_page_interval),
+                valueString = pluralStringResource(MR.plurals.pref_pages, flashInterval, flashInterval),
+                onChange = {
+                    flashIntervalPref.set(it)
+                },
+                pillColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+            )
+        }
         SettingsChipRow(MR.strings.pref_flash_with) {
             flashColors.map { (labelRes, value) ->
                 FilterChip(
@@ -170,11 +179,6 @@ internal fun GeneralPage(screenModel: ReaderSettingsScreenModel) {
             }
         }
     }
-
-    CheckboxItem(
-        label = stringResource(MR.strings.pref_flash_on_scroll),
-        pref = screenModel.preferences.flashOnScroll(),
-    )
 
     // SY -->
     CheckboxItem(
