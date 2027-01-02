@@ -180,11 +180,13 @@ fun NovelChapterTransitionOverlay(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = contentColor,
-                        )
+                        if (!tachiyomi.presentation.core.theme.LocalEInkMode.current) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = contentColor,
+                            )
+                        }
                         Text(
                             text = stringResource(MR.strings.loading),
                             style = MaterialTheme.typography.bodyMedium,

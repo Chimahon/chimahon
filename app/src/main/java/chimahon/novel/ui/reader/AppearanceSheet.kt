@@ -103,6 +103,7 @@ import tachiyomi.presentation.core.components.HeadingItem
 import tachiyomi.presentation.core.components.SelectItem
 import tachiyomi.presentation.core.components.SettingsChipRow
 import tachiyomi.presentation.core.components.SettingsItemsPaddings
+import tachiyomi.presentation.core.theme.eInkOutline
 import tachiyomi.presentation.core.components.Pill
 import tachiyomi.presentation.core.components.SliderItem
 import tachiyomi.presentation.core.components.material.Slider
@@ -196,9 +197,17 @@ fun AppearanceSheet(
             enableSwipeDismiss = !isPreviewing,
             chromeAlpha = chromeAlpha,
         ) { page ->
+            val eInkMode = tachiyomi.presentation.core.theme.LocalEInkMode.current
             val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
-            LaunchedEffect(isPreviewing) {
-                dialogWindow?.setDimAmount(if (isPreviewing) 0f else 0.5f)
+            LaunchedEffect(isPreviewing, eInkMode) {
+                if (isPreviewing || eInkMode) {
+                    dialogWindow?.setDimAmount(0f)
+                    if (eInkMode) {
+                        dialogWindow?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                    }
+                } else {
+                    dialogWindow?.setDimAmount(0.5f)
+                }
             }
 
             Column(
@@ -291,9 +300,17 @@ fun AppearanceSheet(
     }
 
     renameTarget?.let { target ->
+        val eInkMode = tachiyomi.presentation.core.theme.LocalEInkMode.current
+        val dialogShape = androidx.compose.material3.AlertDialogDefaults.shape
         AlertDialog(
             onDismissRequest = { renameTarget = null },
-            title = { Text(stringResource(KMR.strings.novel_theme_rename_title)) },
+            shape = dialogShape,
+            tonalElevation = if (eInkMode) 0.dp else androidx.compose.material3.AlertDialogDefaults.TonalElevation,
+            modifier = Modifier.eInkOutline(dialogShape),
+            title = {
+                tachiyomi.presentation.core.theme.DisableEInkDialogDim()
+                Text(stringResource(KMR.strings.novel_theme_rename_title))
+            },
             text = {
                 OutlinedTextField(
                     value = renameInput,
@@ -321,9 +338,17 @@ fun AppearanceSheet(
 
     deleteTarget?.let { target ->
         val displayName = target.name.ifBlank { stringResource(KMR.strings.novel_theme_custom) }
+        val eInkMode = tachiyomi.presentation.core.theme.LocalEInkMode.current
+        val dialogShape = androidx.compose.material3.AlertDialogDefaults.shape
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
-            title = { Text(stringResource(KMR.strings.novel_theme_delete_title)) },
+            shape = dialogShape,
+            tonalElevation = if (eInkMode) 0.dp else androidx.compose.material3.AlertDialogDefaults.TonalElevation,
+            modifier = Modifier.eInkOutline(dialogShape),
+            title = {
+                tachiyomi.presentation.core.theme.DisableEInkDialogDim()
+                Text(stringResource(KMR.strings.novel_theme_delete_title))
+            },
             text = { Text(stringResource(KMR.strings.novel_theme_delete_confirm, displayName)) },
             confirmButton = {
                 TextButton(
@@ -733,7 +758,7 @@ private fun GeneralTab(
             onClick = { viewModel.updateEinkRefreshOnScroll(!viewModel.einkRefreshOnScroll) },
         )
 
-        if (viewModel.einkRefreshOnPageTurn) {
+        if (viewModel.einkRefreshOnPageTurn || viewModel.einkRefreshOnScroll) {
             val durationSteps = (viewModel.einkRefreshDurationMillis / 100).coerceIn(1, 15)
             SliderItem(
                 value = durationSteps,
@@ -752,13 +777,15 @@ private fun GeneralTab(
                 onChange = { viewModel.updateEinkRefreshDelayMillis(it * 100) },
             )
 
-            SliderItem(
-                value = viewModel.einkRefreshPageInterval.coerceIn(1, 10),
-                valueRange = 1..10,
-                label = stringResource(KMR.strings.novel_eink_interval),
-                valueString = "${viewModel.einkRefreshPageInterval}",
-                onChange = { viewModel.updateEinkRefreshPageInterval(it) },
-            )
+            if (viewModel.einkRefreshOnPageTurn) {
+                SliderItem(
+                    value = viewModel.einkRefreshPageInterval.coerceIn(1, 10),
+                    valueRange = 1..10,
+                    label = stringResource(KMR.strings.novel_eink_interval),
+                    valueString = "${viewModel.einkRefreshPageInterval}",
+                    onChange = { viewModel.updateEinkRefreshPageInterval(it) },
+                )
+            }
 
             val einkColor = runCatching { EinkRefreshColor.valueOf(viewModel.einkRefreshColor) }
                 .getOrDefault(EinkRefreshColor.BLACK)
@@ -1177,9 +1204,17 @@ private fun CustomThemeDialog(
     val contrastGood = ratio >= 4.5
     val presets = if (editingTarget == 0) paperPresetColors else inkPresetColors
 
+    val eInkMode = tachiyomi.presentation.core.theme.LocalEInkMode.current
+    val dialogShape = androidx.compose.material3.AlertDialogDefaults.shape
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(KMR.strings.novel_theme_new_title)) },
+        shape = dialogShape,
+        tonalElevation = if (eInkMode) 0.dp else androidx.compose.material3.AlertDialogDefaults.TonalElevation,
+        modifier = Modifier.eInkOutline(dialogShape),
+        title = {
+            tachiyomi.presentation.core.theme.DisableEInkDialogDim()
+            Text(stringResource(KMR.strings.novel_theme_new_title))
+        },
         text = {
             Column(
                 modifier = Modifier

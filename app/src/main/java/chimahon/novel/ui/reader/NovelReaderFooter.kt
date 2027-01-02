@@ -1,6 +1,8 @@
 package chimahon.novel.ui.reader
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -52,7 +54,12 @@ fun NovelReaderFooter(
     bookTimeRemainingSeconds: Double,
     modifier: Modifier = Modifier,
 ) {
-    val contentColor = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.58f)
+    val eInkMode = tachiyomi.presentation.core.theme.LocalEInkMode.current
+    val contentColor = if (eInkMode) {
+        MaterialTheme.colorScheme.onBackground
+    } else {
+        MaterialTheme.colorScheme.onBackground.copy(alpha = 0.58f)
+    }
     val labelStyle = MaterialTheme.typography.bodySmall.copy(
         fontWeight = FontWeight.Medium,
         letterSpacing = 0.4.sp,
@@ -120,8 +127,8 @@ fun NovelReaderFooter(
 
     AnimatedVisibility(
         visible = visible && progressText.isNotEmpty(),
-        enter = fadeIn(tween(150)),
-        exit = fadeOut(tween(150)),
+        enter = if (eInkMode) EnterTransition.None else fadeIn(tween(150)),
+        exit = if (eInkMode) ExitTransition.None else fadeOut(tween(150)),
         modifier = modifier,
     ) {
         Box(

@@ -93,9 +93,16 @@ fun NativeReaderView(
     val dictionaryPreferences = remember {
         uy.kohesive.injekt.Injekt.get<eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences>()
     }
-    val eInkMode by remember(dictionaryPreferences) {
+    val uiPreferences = remember {
+        uy.kohesive.injekt.Injekt.get<eu.kanade.domain.ui.UiPreferences>()
+    }
+    val dictEInkMode by remember(dictionaryPreferences) {
         dictionaryPreferences.eInkMode().changes()
     }.collectAsState(dictionaryPreferences.eInkMode().get())
+    val appEInkMode by remember(uiPreferences) {
+        uiPreferences.eInkMode().changes()
+    }.collectAsState(uiPreferences.eInkMode().get())
+    val eInkMode = appEInkMode || dictEInkMode
 
     // (Re)open the book when the ViewModel/document changes. Opening is
     // native-side and quick; layouts happen per chapter on the views below.
@@ -194,6 +201,7 @@ fun NativeReaderView(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
                 NativeReaderContainer(ctx).apply {
+                    session.eInkMode = eInkMode
                     pagedView.setSelectionStyle(eInkMode, readerSettings.textColor)
                     continuousView.setSelectionStyle(eInkMode, readerSettings.textColor)
                     session.attach(this, viewModel, bridge, readerSettings,
@@ -205,6 +213,7 @@ fun NativeReaderView(
                 }
             },
             update = { view ->
+                session.eInkMode = eInkMode
                 view.pagedView.setSelectionStyle(eInkMode, readerSettings.textColor)
                 view.continuousView.setSelectionStyle(eInkMode, readerSettings.textColor)
                 session.updateSettings(viewModel, readerSettings, isPopupActive, hudVisible, swipeThresholdPx, scanWholeWord)
@@ -242,6 +251,7 @@ private class NativeReaderSession(private val appContext: Context) {
     private var loadedSpine = -1
     private var loadedUrl: String? = null
     private var continuous = false
+    @Volatile var eInkMode = false
 
     // Callbacks (set on attach)
     private var onNextChapter: () -> Boolean = { false }
@@ -390,6 +400,9 @@ private class NativeReaderSession(private val appContext: Context) {
                 if (pageCount > 0 && continuous && !scrollInstalling) onScrollVisible()
             }
             override fun onScrollSettled() {
+                if (continuous && !scrollInstalling) {
+                    onScrollMoved()
+                }
                 if (continuous && selBegin >= 0 && selEnd > selBegin && selectionShowHandles) {
                     selectionEndContinuous(fromLookup = false)
                 }
@@ -1092,7 +1105,6 @@ private class NativeReaderSession(private val appContext: Context) {
     }
 
     private fun onScrollVisible() {
-        onScrollMoved()
         if (!suppressPageTurned) {
             pinnedRestorePos = null
             if (popupActive) onDismissPopupRequested()
@@ -1610,8 +1622,7 @@ private class NativeReaderSession(private val appContext: Context) {
         }
         if (pageCount == 0) return
         if (pageIndex < pageCount - 1) {
-            showPage(pageIndex + 1, animate = true, forward = true)
-            onPageTurned()
+            showPage(pageIndex + 1, animate = !eInkMode, forward = true, notifyPageTurned = true)
             reportProgress()
         } else {
             if (continuous) {
@@ -1631,8 +1642,7 @@ private class NativeReaderSession(private val appContext: Context) {
         }
         if (pageCount == 0) return
         if (pageIndex > 0) {
-            showPage(pageIndex - 1, animate = true, forward = false)
-            onPageTurned()
+            showPage(pageIndex - 1, animate = !eInkMode, forward = false, notifyPageTurned = true)
             reportProgress()
         } else {
             if (continuous) {
@@ -1683,17 +1693,17 @@ private class NativeReaderSession(private val appContext: Context) {
     private var reusableOut: Bitmap? = null
     private var reusableContent: Bitmap? = null
 
-    private fun showPage(index: Int, animate: Boolean, forward: Boolean = true) {
+    private fun showPage(index: Int, animate: Boolean, forward: Boolean = true, notifyPageTurned: Boolean = false) {
         // Own the index here: every paged entry point (tap zones, fling via
         // paginate(), TOC jumps) funnels through showPage, but turnForward/
         // turnBackward only pass pageIndex +/- 1 without storing it. Without
         // this the next tap re-renders the same page forever (forward stuck
         // on page 1, e.g. the TOC page right after a cover illustration).
         val target = index.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
-        queuePagedRender(target, animate, forward, attempt = 0)
+        queuePagedRender(target, animate, forward, attempt = 0, notifyPageTurned = notifyPageTurned)
     }
 
-    private fun queuePagedRender(target: Int, animate: Boolean, forward: Boolean, attempt: Int) {
+    private fun queuePagedRender(target: Int, animate: Boolean, forward: Boolean, attempt: Int, notifyPageTurned: Boolean = false) {
         val view = page ?: return
         val doc = documentHandle
         if (doc == 0L) return
@@ -1727,7 +1737,7 @@ private class NativeReaderSession(private val appContext: Context) {
                 // instead of leaving a blank page.
                 if (attempt < 2 && token == pagedRenderToken) {
                     view.post {
-                        if (token == pagedRenderToken) queuePagedRender(page1, animate, forward, attempt + 1)
+                        if (token == pagedRenderToken) queuePagedRender(page1, animate, forward, attempt + 1, notifyPageTurned)
                     }
                 }
                 return@runOnWorker
@@ -1747,6 +1757,9 @@ private class NativeReaderSession(private val appContext: Context) {
                 // Re-pin selection/highlight rects for the new page.
                 refreshSelectionRects()
                 refreshHighlightVisuals()
+                if (notifyPageTurned) {
+                    onPageTurned()
+                }
             }
         }
     }
@@ -2666,17 +2679,18 @@ private class NativePageView(context: Context) : View(context) {
     private val eInkSelectionBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xFF000000.toInt()
         style = Paint.Style.STROKE
-        strokeWidth = resources.displayMetrics.density * 1.5f
+        strokeWidth = resources.displayMetrics.density * 1.25f
     }
     private var eInkSelectionMode: Boolean = false
     private val highlightPaint = Paint().apply { color = 0x66FFC107; style = Paint.Style.FILL }
+    private val defaultHandleColor: Int = runCatching {
+        val ta = context.obtainStyledAttributes(intArrayOf(androidx.appcompat.R.attr.colorPrimary))
+        val c = ta.getColor(0, 0xFF3F7DFF.toInt())
+        ta.recycle()
+        c
+    }.getOrDefault(0xFF3F7DFF.toInt())
     private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = runCatching {
-            val ta = context.obtainStyledAttributes(intArrayOf(androidx.appcompat.R.attr.colorPrimary))
-            val c = ta.getColor(0, 0xFF3F7DFF.toInt())
-            ta.recycle()
-            c
-        }.getOrDefault(0xFF3F7DFF.toInt())
+        color = defaultHandleColor
     }
     private val handleShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x40000000 }
     private val handleRadius = resources.displayMetrics.density * 10f
@@ -2716,7 +2730,8 @@ private class NativePageView(context: Context) : View(context) {
             // (vertical scroll) is handled by the scroll window's edge swipes.
             if (abs(dy) > abs(dx)) return false
             if (abs(dx) < flingThresholdPx.toFloat()) return false
-            if (abs(velocityX) < 400f) return false
+            val minVelocity = if (eInkSelectionMode) 150f else 400f
+            if (abs(velocityX) < minVelocity) return false
             longPressFired = false
             longPressGate.cancel()
             if (rtlPaging) {
@@ -2789,7 +2804,8 @@ private class NativePageView(context: Context) : View(context) {
         if (eInkSelectionMode == eInkMode && eInkSelectionBorderPaint.color == opaqueInk) return
         eInkSelectionMode = eInkMode
         eInkSelectionBorderPaint.color = opaqueInk
-        if (selectionRects.isNotEmpty()) invalidate()
+        handlePaint.color = if (eInkMode) opaqueInk else defaultHandleColor
+        if (selectionRects.isNotEmpty() || highlights.isNotEmpty() || handles != null) invalidate()
     }
 
     fun setSelection(rects: List<RectF>, handlePoints: Pair<PointF, PointF>?) {
@@ -2830,8 +2846,18 @@ private class NativePageView(context: Context) : View(context) {
             canvas.drawBitmap(bmp, offsetX, offsetY, bitmapPaint)
         }
         for (hr in highlights) {
-            highlightPaint.color = hr.color
-            canvas.drawRect(hr.rect, highlightPaint)
+            if (eInkSelectionMode) {
+                val r = hr.rect
+                val offset = resources.displayMetrics.density * 1.5f
+                if (verticalWriting) {
+                    canvas.drawLine(r.right + offset, r.top, r.right + offset, r.bottom, eInkSelectionBorderPaint)
+                } else {
+                    canvas.drawLine(r.left, r.bottom + offset, r.right, r.bottom + offset, eInkSelectionBorderPaint)
+                }
+            } else {
+                highlightPaint.color = hr.color
+                canvas.drawRect(hr.rect, highlightPaint)
+            }
         }
         for (rect in selectionRects) {
             drawLookupSelectionRect(
@@ -2876,7 +2902,9 @@ private class NativePageView(context: Context) : View(context) {
                 close()
             }
         }
-        canvas.drawPath(teardrop(r * 0.12f, r * 0.18f), handleShadowPaint)
+        if (!eInkSelectionMode) {
+            canvas.drawPath(teardrop(r * 0.12f, r * 0.18f), handleShadowPaint)
+        }
         canvas.drawPath(teardrop(0f, 0f), handlePaint)
     }
 
@@ -2952,7 +2980,8 @@ private class NativePageView(context: Context) : View(context) {
                 if (swallowingTap) return true
                 longPressGate.onMove(event)
                 if (draggingHandle >= 0) {
-                    if (Math.hypot((event.x - lastDragX).toDouble(), (event.y - lastDragY).toDouble()) < dragSlop) return true
+                    val activeSlop = if (eInkSelectionMode) resources.displayMetrics.density * 8f else dragSlop
+                    if (Math.hypot((event.x - lastDragX).toDouble(), (event.y - lastDragY).toDouble()) < activeSlop) return true
                     lastDragX = event.x; lastDragY = event.y
                     val newHandle = selectionListener?.onSelectionHandle(
                         draggingHandle, event.x + handleOffsetX, event.y + handleOffsetY,
@@ -2968,7 +2997,8 @@ private class NativePageView(context: Context) : View(context) {
                     return true
                 }
                 if (selecting) {
-                    if (Math.hypot((event.x - lastDragX).toDouble(), (event.y - lastDragY).toDouble()) < dragSlop) return true
+                    val activeSlop = if (eInkSelectionMode) resources.displayMetrics.density * 8f else dragSlop
+                    if (Math.hypot((event.x - lastDragX).toDouble(), (event.y - lastDragY).toDouble()) < activeSlop) return true
                     lastDragX = event.x; lastDragY = event.y
                     selectionListener?.onSelectionExtend(event.x, event.y)
                     return true

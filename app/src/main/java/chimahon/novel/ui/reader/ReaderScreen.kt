@@ -355,13 +355,27 @@ fun ReaderScreen(
                         }
                     }
 
-                    LaunchedEffect(isPopupActive) {
-                        if (!isPopupActive) {
-                            viewModel.bridge.send(ReaderCommand.ClearSelection)
+                    val einkRefreshHost = remember { EinkRefreshHost() }
+
+                    var prevChapterIndex by remember { mutableStateOf<Int?>(null) }
+                    LaunchedEffect(viewModel.index) {
+                        val prev = prevChapterIndex
+                        prevChapterIndex = viewModel.index
+                        if (prev != null && prev != viewModel.index && viewModel.einkRefreshOnPageTurn) {
+                            einkRefreshHost.trigger()
                         }
                     }
 
-                    val einkRefreshHost = remember { EinkRefreshHost() }
+                    var wasPopupActive by remember { mutableStateOf(false) }
+                    LaunchedEffect(isPopupActive) {
+                        if (!isPopupActive) {
+                            viewModel.bridge.send(ReaderCommand.ClearSelection)
+                            if (wasPopupActive && viewModel.einkRefreshOnPageTurn) {
+                                einkRefreshHost.trigger()
+                            }
+                        }
+                        wasPopupActive = isPopupActive
+                    }
 
                     // The novel reader is native-only: text chapters render
                     // through NativeReaderView (paginated or continuous);
@@ -660,15 +674,16 @@ fun ReaderScreen(
                     0f to 0f
                 }
 
-                val pillSurface = MaterialTheme.colorScheme.surfaceContainerHigh
+                val eInkMode = tachiyomi.presentation.core.theme.LocalEInkMode.current
+                val pillSurface = if (eInkMode) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surfaceContainerHigh
                 val pillText = MaterialTheme.colorScheme.onSurface
-                val pillDivider = MaterialTheme.colorScheme.outlineVariant
+                val pillDivider = if (eInkMode) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.outlineVariant
 
                 Surface(
                     shape = RoundedCornerShape(24.dp),
                     color = pillSurface,
                     contentColor = pillText,
-                    shadowElevation = 8.dp,
+                    shadowElevation = if (eInkMode) 0.dp else 8.dp,
                     border = BorderStroke(1.dp, pillDivider),
                     modifier = Modifier
                         .align(Alignment.TopStart)
@@ -816,7 +831,7 @@ private fun ReaderMessage(
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        if (loading) CircularProgressIndicator()
+        if (loading && !tachiyomi.presentation.core.theme.LocalEInkMode.current) CircularProgressIndicator()
         Spacer(modifier = Modifier.padding(8.dp))
         Text(text, style = MaterialTheme.typography.bodyLarge)
     }
@@ -840,31 +855,44 @@ private fun ReaderThemedArea(
     //   Material 3 scheme from the paper color via material-kolor.
     val uiPreferences = remember { Injekt.get<eu.kanade.domain.ui.UiPreferences>() }
     val appTheme by uiPreferences.appTheme().collectAsState()
-    val colorScheme = remember(appTheme, bgColor, textColor, isDark, isPureBlack) {
-        val hsv = FloatArray(3)
-        android.graphics.Color.colorToHSV(readerSettings.backgroundColor, hsv)
-        val isTinted = hsv[1] >= 0.08f
-        if (isTinted) {
-            com.materialkolor.dynamicColorScheme(
-                seedColor = bgColor,
+    val eInkMode by uiPreferences.eInkMode().collectAsState()
+    val colorScheme = remember(appTheme, eInkMode, bgColor, textColor, isDark, isPureBlack) {
+        if (eInkMode) {
+            eu.kanade.presentation.theme.getThemeColorScheme(
+                context = context,
+                appTheme = eu.kanade.domain.ui.model.AppTheme.MONOCHROME,
                 isDark = isDark,
-                isAmoled = isPureBlack,
-                style = com.materialkolor.PaletteStyle.TonalSpot,
-                specVersion = com.materialkolor.dynamiccolor.ColorSpec.SpecVersion.SPEC_2025,
+                isAmoled = isDark,
             ).copy(
                 background = bgColor,
                 onBackground = textColor,
             )
         } else {
-            eu.kanade.presentation.theme.getThemeColorScheme(
-                context = context,
-                appTheme = appTheme,
-                isDark = isDark,
-                isAmoled = isPureBlack,
-            ).copy(
-                background = bgColor,
-                onBackground = textColor,
-            )
+            val hsv = FloatArray(3)
+            android.graphics.Color.colorToHSV(readerSettings.backgroundColor, hsv)
+            val isTinted = hsv[1] >= 0.08f
+            if (isTinted) {
+                com.materialkolor.dynamicColorScheme(
+                    seedColor = bgColor,
+                    isDark = isDark,
+                    isAmoled = isPureBlack,
+                    style = com.materialkolor.PaletteStyle.TonalSpot,
+                    specVersion = com.materialkolor.dynamiccolor.ColorSpec.SpecVersion.SPEC_2025,
+                ).copy(
+                    background = bgColor,
+                    onBackground = textColor,
+                )
+            } else {
+                eu.kanade.presentation.theme.getThemeColorScheme(
+                    context = context,
+                    appTheme = appTheme,
+                    isDark = isDark,
+                    isAmoled = isPureBlack,
+                ).copy(
+                    background = bgColor,
+                    onBackground = textColor,
+                )
+            }
         }
     }
 
@@ -880,7 +908,11 @@ private fun ReaderTrackingIndicator(
         Icon(
             imageVector = Icons.Default.Timer,
             contentDescription = stringResource(KMR.strings.novel_tracking_active),
-            tint = Color(0xFF4CAF50),
+            tint = if (tachiyomi.presentation.core.theme.LocalEInkMode.current) {
+                MaterialTheme.colorScheme.onBackground
+            } else {
+                Color(0xFF4CAF50)
+            },
             modifier = modifier,
         )
     }

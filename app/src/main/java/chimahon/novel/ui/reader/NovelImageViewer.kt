@@ -67,6 +67,7 @@ import coil3.size.Size
 import com.davemorrissey.labs.subscaleview.ImageSource
 import com.davemorrissey.labs.subscaleview.SubsamplingScaleImageView
 import com.davemorrissey.labs.subscaleview.SubsamplingScaleImageView.SCALE_TYPE_CENTER_INSIDE
+import uy.kohesive.injekt.api.get
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -141,7 +142,8 @@ fun NovelImageViewer(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
-    val backdropColor = remember(readerBackgroundColor) { imageViewerBackground(readerBackgroundColor) }
+    val eInkMode = tachiyomi.presentation.core.theme.LocalEInkMode.current
+    val backdropColor = remember(readerBackgroundColor, eInkMode) { imageViewerBackground(readerBackgroundColor, eInkMode) }
     val scope = rememberCoroutineScope()
     var loadState by remember(imageUri) { mutableStateOf(ImageViewerLoadState.Loading) }
     var imageView by remember(imageUri) { mutableStateOf<NovelImageView?>(null) }
@@ -197,11 +199,21 @@ fun NovelImageViewer(
             },
         )
 
+        val eInkMode = tachiyomi.presentation.core.theme.LocalEInkMode.current
+        val onBackdrop = if (imageViewerBackground(readerBackgroundColor, eInkMode).luminance() >= 0.5f) {
+            Color.Black
+        } else {
+            Color.White
+        }
         when (loadState) {
-            ImageViewerLoadState.Loading -> CircularProgressIndicator(
-                color = Color.White,
-                strokeWidth = 2.dp,
-            )
+            ImageViewerLoadState.Loading -> if (eInkMode) {
+                Text(text = "…", color = onBackdrop)
+            } else {
+                CircularProgressIndicator(
+                    color = onBackdrop,
+                    strokeWidth = 2.dp,
+                )
+            }
             ImageViewerLoadState.Failed -> Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -210,15 +222,15 @@ fun NovelImageViewer(
             ) {
                 Text(
                     text = stringResource(MR.strings.decode_image_error),
-                    color = Color.White,
+                    color = onBackdrop,
                 )
             }
             ImageViewerLoadState.Ready -> { /* image is visible */ }
         }
 
-        if (ocrRunning) {
+        if (ocrRunning && !eInkMode) {
             CircularProgressIndicator(
-                color = Color.White,
+                color = onBackdrop,
                 strokeWidth = 2.dp,
             )
         }
@@ -337,7 +349,9 @@ private class NovelImageView(context: Context) : FrameLayout(context) {
     private val ssiv: NovelSubsamplingImageView = NovelSubsamplingImageView(context).apply {
         setMinimumScaleType(SCALE_TYPE_CENTER_INSIDE)
         setMinimumDpi(1)
-        setDoubleTapZoomDuration(300)
+        setDoubleTapZoomDuration(
+            if (uy.kohesive.injekt.Injekt.get<eu.kanade.domain.ui.UiPreferences>().eInkMode().get()) 1 else 300,
+        )
         setPanLimit(SubsamplingScaleImageView.PAN_LIMIT_INSIDE)
         setZoomEnabled(true)
         setOnImageEventListener(
@@ -645,8 +659,11 @@ private fun OcrResult.toNovelOcrBlock(): NovelOcrBlock? {
     )
 }
 
-private fun imageViewerBackground(readerBackgroundColor: Int): Color {
+private fun imageViewerBackground(readerBackgroundColor: Int, eInkMode: Boolean = false): Color {
     val base = Color(readerBackgroundColor)
+    if (eInkMode) {
+        return if (base.luminance() >= 0.5f) Color.White else Color.Black
+    }
     return if (base.luminance() >= 0.5f) {
         lerp(base, Color.Black, 0.28f)
     } else {

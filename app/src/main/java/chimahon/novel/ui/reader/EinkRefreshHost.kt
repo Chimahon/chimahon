@@ -6,6 +6,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -21,13 +22,13 @@ import kotlin.time.Duration.Companion.milliseconds
  */
 @Stable
 class EinkRefreshHost {
-    internal var refreshing by mutableStateOf(false)
+    internal var triggerId by mutableIntStateOf(0)
     private var interval = 1
     private var timesCalled = 0
 
     fun trigger() {
         if (timesCalled % interval == 0) {
-            refreshing = true
+            triggerId += 1
         }
         timesCalled += 1
     }
@@ -37,7 +38,7 @@ class EinkRefreshHost {
      * Used for movement/scroll so each gesture repaints the display.
      */
     fun triggerScroll() {
-        refreshing = true
+        triggerId += 1
     }
 
     fun setInterval(value: Int) {
@@ -45,6 +46,9 @@ class EinkRefreshHost {
         timesCalled = 0
     }
 }
+
+internal fun einkFlashFirstColor(color: EinkRefreshColor): Color =
+    if (color == EinkRefreshColor.BLACK) Color.Black else Color.White
 
 @Composable
 fun EinkRefreshOverlay(
@@ -55,32 +59,32 @@ fun EinkRefreshOverlay(
     interval: Int,
     modifier: Modifier = Modifier,
 ) {
-    val refreshing = hostState.refreshing
+    val triggerId = hostState.triggerId
     var currentColor by remember { mutableStateOf<Color?>(null) }
 
     LaunchedEffect(interval) {
         hostState.setInterval(interval)
     }
 
-    LaunchedEffect(refreshing) {
-        if (!refreshing) {
+    LaunchedEffect(triggerId) {
+        if (triggerId == 0) {
             currentColor = null
             return@LaunchedEffect
         }
 
-        delay(delayMillis.milliseconds)
+        currentColor = null
+        if (delayMillis > 0) {
+            delay(delayMillis.milliseconds)
+        }
 
         val half = durationMillis.milliseconds / 2
-        currentColor = when (color) {
-            EinkRefreshColor.WHITE -> Color.White
-            else -> Color.Black
-        }
+        currentColor = einkFlashFirstColor(color)
         delay(half)
         if (color == EinkRefreshColor.WHITE_BLACK) {
             currentColor = Color.Black
         }
         delay(half)
-        hostState.refreshing = false
+        currentColor = null
     }
 
     Canvas(modifier = modifier.fillMaxSize()) {
