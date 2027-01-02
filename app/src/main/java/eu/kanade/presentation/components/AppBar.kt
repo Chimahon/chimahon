@@ -190,6 +190,12 @@ fun AppBar(
             ),
             scrollBehavior = scrollBehavior,
         )
+        if (tachiyomi.presentation.core.theme.LocalEInkMode.current && backgroundColor != Color.Transparent) {
+            androidx.compose.material3.HorizontalDivider(
+                thickness = 1.dp,
+                color = MaterialTheme.colorScheme.outline,
+            )
+        }
     }
 }
 
@@ -199,6 +205,7 @@ fun AppBarTitle(
     modifier: Modifier = Modifier,
     subtitle: String? = null,
 ) {
+    val eInkMode = tachiyomi.presentation.core.theme.LocalEInkMode.current
     Column(modifier = modifier) {
         title?.let {
             Text(
@@ -213,9 +220,13 @@ fun AppBarTitle(
                 style = MaterialTheme.typography.bodyMedium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.basicMarquee(
-                    repeatDelayMillis = 2_000,
-                ),
+                modifier = if (eInkMode) {
+                    Modifier
+                } else {
+                    Modifier.basicMarquee(
+                        repeatDelayMillis = 2_000,
+                    )
+                },
             )
         }
     }

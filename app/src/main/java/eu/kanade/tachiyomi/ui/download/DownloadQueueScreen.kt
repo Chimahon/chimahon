@@ -328,6 +328,7 @@ object DownloadQueueScreen : Screen() {
                         }
                     },
                     expanded = fabExpanded,
+                    elevation = tachiyomi.presentation.core.theme.eInkFabElevation(),
                     modifier = Modifier.animateFloatingActionButton(
                         visible = downloadCount > 0,
                         alignment = Alignment.BottomEnd,

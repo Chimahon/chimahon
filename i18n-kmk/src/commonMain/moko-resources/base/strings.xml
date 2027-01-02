@@ -458,4 +458,7 @@
     <string name="novel_progress_percentage">Percentage</string>
     <string name="novel_progress_speed">Speed</string>
     <string name="novel_progress_time_left">Time left</string>
+    <string name="pref_eink_mode">E-Ink mode</string>
+    <string name="pref_eink_mode_summary">Optimizes the whole app, dictionary, and readers for E-Ink displays: pure black &amp; white palette, crisp borders, and no animations, ripples, or overscroll</string>
+    <string name="pref_eink_mode_enabled_globally">Enabled by global E-Ink mode (Appearance)</string>
 </resources>

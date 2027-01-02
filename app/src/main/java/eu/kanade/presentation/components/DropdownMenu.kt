@@ -43,6 +43,7 @@ fun DropdownMenu(
     properties: PopupProperties = PopupProperties(focusable = true),
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val eInkMode = tachiyomi.presentation.core.theme.LocalEInkMode.current
     ComposeDropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismissRequest,
@@ -50,6 +51,10 @@ fun DropdownMenu(
         offset = offset,
         scrollState = scrollState,
         properties = properties,
+        shape = androidx.compose.material3.MenuDefaults.shape,
+        tonalElevation = if (eInkMode) 0.dp else androidx.compose.material3.MenuDefaults.TonalElevation,
+        shadowElevation = if (eInkMode) 0.dp else androidx.compose.material3.MenuDefaults.ShadowElevation,
+        border = tachiyomi.presentation.core.theme.eInkBorder(),
         content = content,
     )
 }

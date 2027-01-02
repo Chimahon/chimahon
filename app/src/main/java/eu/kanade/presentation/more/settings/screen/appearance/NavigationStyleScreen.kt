@@ -19,7 +19,10 @@ import androidx.compose.material.icons.outlined.NewReleases
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.VideoLibrary
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
+import tachiyomi.presentation.core.theme.eInkElevatedCardElevation
+import tachiyomi.presentation.core.theme.eInkOutline
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -309,7 +312,9 @@ private fun sh.calvin.reorderable.ReorderableCollectionItemScope.DraggableNavTab
 ) {
     ElevatedCard(
         modifier = modifier
-            .padding(horizontal = MaterialTheme.padding.medium),
+            .padding(horizontal = MaterialTheme.padding.medium)
+            .eInkOutline(CardDefaults.elevatedShape),
+        elevation = eInkElevatedCardElevation(),
     ) {
         Row(
             modifier = Modifier

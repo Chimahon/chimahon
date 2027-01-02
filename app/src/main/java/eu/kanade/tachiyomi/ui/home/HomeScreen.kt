@@ -3,6 +3,8 @@ package eu.kanade.tachiyomi.ui.home
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
@@ -149,10 +151,11 @@ object HomeScreen : Screen() {
                             val bottomNavVisible by produceState(initialValue = true) {
                                 showBottomNavEvent.receiveAsFlow().collectLatest { value = it }
                             }
+                            val eInkMode = tachiyomi.presentation.core.theme.LocalEInkMode.current
                             AnimatedVisibility(
                                 visible = bottomNavVisible,
-                                enter = expandVertically(),
-                                exit = shrinkVertically(),
+                                enter = if (eInkMode) EnterTransition.None else expandVertically(),
+                                exit = if (eInkMode) ExitTransition.None else shrinkVertically(),
                             ) {
                                 NavigationBar {
                                     navbarTabs
@@ -169,6 +172,7 @@ object HomeScreen : Screen() {
                     },
                     contentWindowInsets = WindowInsets(0),
                 ) { contentPadding ->
+                    val eInkMode = tachiyomi.presentation.core.theme.LocalEInkMode.current
                     Box(
                         modifier = Modifier
                             .padding(contentPadding)
@@ -177,11 +181,15 @@ object HomeScreen : Screen() {
                         AnimatedContent(
                             targetState = tabNavigator.current,
                             transitionSpec = {
-                                materialFadeThroughIn(
-                                    initialScale = 1f,
-                                    durationMillis = TAB_FADE_DURATION,
-                                ) togetherWith
-                                    materialFadeThroughOut(durationMillis = TAB_FADE_DURATION)
+                                if (eInkMode) {
+                                    EnterTransition.None togetherWith ExitTransition.None
+                                } else {
+                                    materialFadeThroughIn(
+                                        initialScale = 1f,
+                                        durationMillis = TAB_FADE_DURATION,
+                                    ) togetherWith
+                                        materialFadeThroughOut(durationMillis = TAB_FADE_DURATION)
+                                }
                             },
                             label = "tabContent",
                             contentKey = { it.key },

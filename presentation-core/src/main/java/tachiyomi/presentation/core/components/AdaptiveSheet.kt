@@ -2,6 +2,7 @@ package tachiyomi.presentation.core.components
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.rememberSplineBasedDecay
 import androidx.compose.foundation.clickable
@@ -10,6 +11,7 @@ import androidx.compose.foundation.gestures.DraggableAnchors
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.anchoredDraggable
 import androidx.compose.foundation.gestures.animateTo
+import androidx.compose.foundation.gestures.snapTo
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -46,6 +48,8 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
+import tachiyomi.presentation.core.theme.LocalEInkMode
+import tachiyomi.presentation.core.theme.eInkBorder
 import kotlin.math.roundToInt
 
 private val sheetAnimationSpec = tween<Float>(durationMillis = 350)
@@ -61,11 +65,14 @@ fun AdaptiveSheet(
 ) {
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
+    val eInkMode = LocalEInkMode.current
+    val sheetBorder = eInkBorder()
+    val sheetShape = MaterialTheme.shapes.extraLarge
     if (isTabletUi) {
-        var targetAlpha by remember { mutableFloatStateOf(0f) }
+        var targetAlpha by remember { mutableFloatStateOf(if (eInkMode) 1f else 0f) }
         val alpha by animateFloatAsState(
             targetValue = targetAlpha,
-            animationSpec = sheetAnimationSpec,
+            animationSpec = if (eInkMode) snap() else sheetAnimationSpec,
             label = "alpha",
         )
         val internalOnDismissRequest: () -> Unit = {
@@ -82,7 +89,7 @@ fun AdaptiveSheet(
                     onClick = internalOnDismissRequest,
                 )
                 .fillMaxSize()
-                .alpha(alpha),
+                .alpha(if (eInkMode) 1f else alpha),
             contentAlignment = Alignment.Center,
         ) {
             Surface(
@@ -96,11 +103,13 @@ fun AdaptiveSheet(
                     .systemBarsPadding()
                     .padding(vertical = 16.dp)
                     .then(modifier),
-                shape = MaterialTheme.shapes.extraLarge,
+                shape = sheetShape,
                 color = containerColor,
                 contentColor = MaterialTheme.colorScheme.onSurface,
+                border = sheetBorder,
+                tonalElevation = 0.dp,
                 content = {
-                    BackHandler(enabled = alpha > 0f, onBack = internalOnDismissRequest)
+                    BackHandler(enabled = eInkMode || alpha > 0f, onBack = internalOnDismissRequest)
                     content()
                 },
             )
@@ -111,17 +120,19 @@ fun AdaptiveSheet(
         }
     } else {
         val decayAnimationSpec = rememberSplineBasedDecay<Float>()
-        val anchoredDraggableState = remember {
+        val anchoredDraggableState = remember(eInkMode) {
             AnchoredDraggableState(
-                initialValue = 1,
+                initialValue = if (eInkMode) 0 else 1,
                 positionalThreshold = { with(density) { 56.dp.toPx() } },
                 velocityThreshold = { with(density) { 125.dp.toPx() } },
-                snapAnimationSpec = sheetAnimationSpec,
+                snapAnimationSpec = if (eInkMode) snap() else sheetAnimationSpec,
                 decayAnimationSpec = decayAnimationSpec,
             )
         }
-        val internalOnDismissRequest = {
-            if (anchoredDraggableState.settledValue == 0) {
+        val internalOnDismissRequest: () -> Unit = {
+            if (eInkMode) {
+                onDismissRequest()
+            } else if (anchoredDraggableState.settledValue == 0) {
                 scope.launch { anchoredDraggableState.animateTo(1) }
             }
         }
@@ -180,20 +191,26 @@ fun AdaptiveSheet(
                     )
                     .navigationBarsPadding()
                     .statusBarsPadding(),
-                shape = MaterialTheme.shapes.extraLarge,
+                shape = sheetShape,
                 color = containerColor,
                 contentColor = MaterialTheme.colorScheme.onSurface,
+                border = sheetBorder,
+                tonalElevation = 0.dp,
                 content = {
                     BackHandler(
-                        enabled = anchoredDraggableState.targetValue == 0,
+                        enabled = eInkMode || anchoredDraggableState.targetValue == 0,
                         onBack = internalOnDismissRequest,
                     )
                     content()
                 },
             )
 
-            LaunchedEffect(anchoredDraggableState) {
-                scope.launch { anchoredDraggableState.animateTo(0) }
+            LaunchedEffect(anchoredDraggableState, eInkMode) {
+                if (eInkMode) {
+                    scope.launch { anchoredDraggableState.snapTo(0) }
+                } else {
+                    scope.launch { anchoredDraggableState.animateTo(0) }
+                }
                 snapshotFlow { anchoredDraggableState.settledValue }
                     .drop(1)
                     .filter { it == 1 }

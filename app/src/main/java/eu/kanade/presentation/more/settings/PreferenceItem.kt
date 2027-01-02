@@ -42,6 +42,15 @@ fun StatusWrapper(
 ) {
     val enabled = item.enabled
     val highlighted = item.title == highlightKey
+    if (tachiyomi.presentation.core.theme.LocalEInkMode.current) {
+        if (enabled) {
+            CompositionLocalProvider(
+                LocalPreferenceHighlighted provides highlighted,
+                content = content,
+            )
+        }
+        return
+    }
     AnimatedVisibility(
         visible = enabled,
         enter = expandVertically() + fadeIn(),

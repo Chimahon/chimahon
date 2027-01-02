@@ -51,17 +51,18 @@ fun TabbedDialog(
     chromeAlpha: Float = 1f,
     content: @Composable (Int) -> Unit,
 ) {
+    val eInkMode = tachiyomi.presentation.core.theme.LocalEInkMode.current
     val surfaceColor = MaterialTheme.colorScheme.surfaceContainerHigh
     AdaptiveSheet(
         modifier = modifier,
         enableSwipeDismiss = enableSwipeDismiss,
-        containerColor = surfaceColor.copy(alpha = surfaceColor.alpha * chromeAlpha),
+        containerColor = if (eInkMode) surfaceColor else surfaceColor.copy(alpha = surfaceColor.alpha * chromeAlpha),
         onDismissRequest = onDismissRequest,
     ) {
         val scope = rememberCoroutineScope()
 
         Column {
-            Row(modifier = Modifier.graphicsLayer { alpha = chromeAlpha }) {
+            Row(modifier = Modifier.graphicsLayer { alpha = if (eInkMode) 1f else chromeAlpha }) {
                 PrimaryTabRow(
                     modifier = Modifier.weight(1f),
                     selectedTabIndex = pagerState.currentPage,
@@ -71,7 +72,15 @@ fun TabbedDialog(
                     tabTitles.fastForEachIndexed { index, tab ->
                         Tab(
                             selected = pagerState.currentPage == index,
-                            onClick = { scope.launch { pagerState.animateScrollToPage(index) } },
+                            onClick = {
+                                scope.launch {
+                                    if (eInkMode) {
+                                        pagerState.scrollToPage(index)
+                                    } else {
+                                        pagerState.animateScrollToPage(index)
+                                    }
+                                }
+                            },
                             text = { TabText(text = tab) },
                             unselectedContentColor = MaterialTheme.colorScheme.onSurface,
                         )
@@ -80,10 +89,10 @@ fun TabbedDialog(
 
                 tabOverflowMenuContent?.let { MoreMenu(it) }
             }
-            HorizontalDivider(modifier = Modifier.graphicsLayer { alpha = chromeAlpha })
+            HorizontalDivider(modifier = Modifier.graphicsLayer { alpha = if (eInkMode) 1f else chromeAlpha })
 
             HorizontalPager(
-                modifier = Modifier.animateContentSize(),
+                modifier = if (eInkMode) Modifier else Modifier.animateContentSize(),
                 state = pagerState,
                 verticalAlignment = Alignment.Top,
                 pageContent = { page -> content(page) },

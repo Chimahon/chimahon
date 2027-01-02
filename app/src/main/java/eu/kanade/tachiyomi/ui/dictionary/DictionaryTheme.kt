@@ -89,10 +89,10 @@ fun resolveDictionaryTheme(
         else -> false
     }
     val isDark = when {
-        useAppTheme -> appIsDark
+        themeMode == "app" && !forceDefaultTheme -> appIsDark
         themeMode == "dark" || themeMode == "pure_black" -> true
         themeMode == "light" -> false
-        hasCustomColor -> Color(seedColor).luminance() < 0.5f
+        hasCustomColor && !eInkMode -> Color(seedColor).luminance() < 0.5f
         else -> systemIsDark
     }
     return DictionaryThemeResolved(

@@ -562,6 +562,7 @@ private fun AnimeScreenSmallImpl(
                     icon = { Icon(imageVector = Icons.Filled.PlayArrow, contentDescription = null) },
                     onClick = onContinueWatching,
                     expanded = itemListState.shouldExpandFAB(),
+                    elevation = tachiyomi.presentation.core.theme.eInkFabElevation(),
                     modifier = Modifier.animateFloatingActionButton(
                         visible = isFABVisible,
                         alignment = Alignment.BottomEnd,
@@ -1013,6 +1014,7 @@ fun AnimeScreenLargeImpl(
                     icon = { Icon(imageVector = Icons.Filled.PlayArrow, contentDescription = null) },
                     onClick = onContinueWatching,
                     expanded = itemListState.shouldExpandFAB(),
+                    elevation = tachiyomi.presentation.core.theme.eInkFabElevation(),
                     modifier = Modifier.animateFloatingActionButton(
                         visible = isFABVisible,
                         alignment = Alignment.BottomEnd,

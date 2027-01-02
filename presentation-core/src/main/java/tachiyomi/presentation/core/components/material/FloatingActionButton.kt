@@ -1,6 +1,8 @@
 package tachiyomi.presentation.core.components.material
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
@@ -15,7 +17,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.FloatingActionButtonElevation
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.contentColorFor
@@ -27,6 +28,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.dp
+import tachiyomi.presentation.core.theme.LocalEInkMode
+import tachiyomi.presentation.core.theme.eInkFabElevation
 
 @Composable
 fun ExtendedFloatingActionButton(
@@ -39,8 +42,9 @@ fun ExtendedFloatingActionButton(
     shape: Shape = MaterialTheme.shapes.large,
     containerColor: Color = MaterialTheme.colorScheme.primaryContainer,
     contentColor: Color = contentColorFor(containerColor),
-    elevation: FloatingActionButtonElevation = FloatingActionButtonDefaults.elevation(),
+    elevation: FloatingActionButtonElevation = eInkFabElevation(),
 ) {
+    val eInkMode = LocalEInkMode.current
     FloatingActionButton(
         modifier = modifier,
         onClick = onClick,
@@ -50,7 +54,7 @@ fun ExtendedFloatingActionButton(
         contentColor = contentColor,
         elevation = elevation,
     ) {
-        val minWidth by animateDpAsState(
+        val animatedMinWidth by animateDpAsState(
             targetValue = if (expanded) ExtendedFabMinimumWidth else FabContainerWidth,
             animationSpec = tween(
                 durationMillis = 500,
@@ -58,7 +62,7 @@ fun ExtendedFloatingActionButton(
             ),
             label = "minWidth",
         )
-        val startPadding by animateDpAsState(
+        val animatedStartPadding by animateDpAsState(
             targetValue = if (expanded) ExtendedFabIconSize / 2 else 0.dp,
             animationSpec = tween(
                 durationMillis = if (expanded) 300 else 900,
@@ -66,6 +70,16 @@ fun ExtendedFloatingActionButton(
             ),
             label = "startPadding",
         )
+        val minWidth = if (eInkMode) {
+            if (expanded) ExtendedFabMinimumWidth else FabContainerWidth
+        } else {
+            animatedMinWidth
+        }
+        val startPadding = if (eInkMode) {
+            if (expanded) ExtendedFabIconSize / 2 else 0.dp
+        } else {
+            animatedStartPadding
+        }
 
         Row(
             modifier = Modifier
@@ -77,8 +91,8 @@ fun ExtendedFloatingActionButton(
             icon()
             AnimatedVisibility(
                 visible = expanded,
-                enter = ExtendedFabExpandAnimation,
-                exit = ExtendedFabCollapseAnimation,
+                enter = if (eInkMode) EnterTransition.None else ExtendedFabExpandAnimation,
+                exit = if (eInkMode) ExitTransition.None else ExtendedFabCollapseAnimation,
             ) {
                 Box(modifier = Modifier.padding(start = ExtendedFabIconPadding, end = ExtendedFabTextPadding)) {
                     text()

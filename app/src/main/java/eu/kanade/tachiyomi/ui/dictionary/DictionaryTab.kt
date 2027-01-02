@@ -263,7 +263,9 @@ data object DictionaryTab : Tab {
         val compactGlossary by dictionaryPreferences.compactGlossary().collectAsState()
         val compactTags by dictionaryPreferences.compactTags().collectAsState()
         val recursiveNavMode by dictionaryPreferences.recursiveLookupMode().collectAsState()
-    val eInkMode by dictionaryPreferences.eInkMode().collectAsState()
+        val dictEInkMode by dictionaryPreferences.eInkMode().collectAsState()
+        val appEInkMode by remember { Injekt.get<eu.kanade.domain.ui.UiPreferences>().eInkMode() }.collectAsState()
+        val eInkMode = appEInkMode || dictEInkMode
         val popupFontSizePref by dictionaryPreferences.fontSize().collectAsState()
         val customCss by dictionaryPreferences.customCss().collectAsState()
         val wordAudioEnabled by dictionaryPreferences.wordAudioEnabled().collectAsState()

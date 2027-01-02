@@ -78,6 +78,9 @@ object SettingsAppearanceScreen : SearchableSettings {
         val amoledPref = uiPreferences.themeDarkAmoled()
         val amoled by amoledPref.collectAsState()
 
+        val eInkPref = uiPreferences.eInkMode()
+        val eInkMode by eInkPref.collectAsState()
+
         return Preference.PreferenceGroup(
             title = stringResource(MR.strings.pref_category_theme),
             preferenceItems = persistentListOf(
@@ -93,18 +96,20 @@ object SettingsAppearanceScreen : SearchableSettings {
                             },
                         )
 
-                        AppThemePreferenceWidget(
-                            value = appTheme,
-                            amoled = amoled,
-                            onItemClick = { appThemePref.set(it) },
-                        )
+                        if (!eInkMode) {
+                            AppThemePreferenceWidget(
+                                value = appTheme,
+                                amoled = amoled,
+                                onItemClick = { appThemePref.set(it) },
+                            )
+                        }
                     }
                 },
                 // KMK -->
                 Preference.PreferenceItem.TextPreference(
                     title = stringResource(KMR.strings.pref_custom_color),
                     subtitle = stringResource(KMR.strings.custom_color_description),
-                    enabled = appTheme == AppTheme.CUSTOM,
+                    enabled = !eInkMode && appTheme == AppTheme.CUSTOM,
                     onClick = { navigator.push(AppCustomThemeColorPickerScreen()) },
                 ),
                 Preference.PreferenceItem.ListPreference(
@@ -134,7 +139,7 @@ object SettingsAppearanceScreen : SearchableSettings {
                         }
                         .toImmutableMap(),
                     title = stringResource(KMR.strings.pref_custom_theme_style),
-                    enabled = appTheme == AppTheme.CUSTOM,
+                    enabled = !eInkMode && appTheme == AppTheme.CUSTOM,
                     onValueChanged = {
                         (context as? Activity)?.let { ActivityCompat.recreate(it) }
                         true
@@ -144,7 +149,16 @@ object SettingsAppearanceScreen : SearchableSettings {
                 Preference.PreferenceItem.SwitchPreference(
                     preference = amoledPref,
                     title = stringResource(MR.strings.pref_dark_theme_pure_black),
-                    enabled = themeMode != ThemeMode.LIGHT,
+                    enabled = !eInkMode && themeMode != ThemeMode.LIGHT,
+                    onValueChanged = {
+                        (context as? Activity)?.let { ActivityCompat.recreate(it) }
+                        true
+                    },
+                ),
+                Preference.PreferenceItem.SwitchPreference(
+                    preference = eInkPref,
+                    title = stringResource(KMR.strings.pref_eink_mode),
+                    subtitle = stringResource(KMR.strings.pref_eink_mode_summary),
                     onValueChanged = {
                         (context as? Activity)?.let { ActivityCompat.recreate(it) }
                         true
@@ -160,6 +174,7 @@ object SettingsAppearanceScreen : SearchableSettings {
         uiPreferences: UiPreferences,
     ): Preference.PreferenceGroup {
         val scope = rememberCoroutineScope()
+        val eInkMode by uiPreferences.eInkMode().collectAsState()
         val mangaInfoThemeCoverBased by remember {
             Injekt.get<UiPreferences>().themeCoverBased().asState(scope)
         }
@@ -169,6 +184,7 @@ object SettingsAppearanceScreen : SearchableSettings {
                 Preference.PreferenceItem.SwitchPreference(
                     preference = uiPreferences.themeCoverBased(),
                     title = stringResource(KMR.strings.pref_theme_cover_based),
+                    enabled = !eInkMode,
                 ),
                 Preference.PreferenceItem.ListPreference(
                     preference = uiPreferences.themeCoverBasedStyle(),
@@ -197,7 +213,7 @@ object SettingsAppearanceScreen : SearchableSettings {
                         }
                         .toImmutableMap(),
                     title = stringResource(KMR.strings.pref_theme_cover_based_style),
-                    enabled = mangaInfoThemeCoverBased,
+                    enabled = !eInkMode && mangaInfoThemeCoverBased,
                 ),
                 Preference.PreferenceItem.SwitchPreference(
                     preference = uiPreferences.usePanoramaCoverMangaInfo(),

@@ -170,18 +170,27 @@ fun VerticalFastScroller(
             }
 
             // Thumb alpha
+            val eInkMode = tachiyomi.presentation.core.theme.LocalEInkMode.current
             val alpha = remember { Animatable(0f) }
             val isThumbVisible = alpha.value > 0f
-            LaunchedEffect(scrolled, alpha) {
+            LaunchedEffect(scrolled, alpha, eInkMode) {
                 scrolled
                     .sample(100)
                     .collectLatest {
                         if (thumbAllowed()) {
                             alpha.snapTo(1f)
                             delay(ScrollBarVisibilityDurationMillis)
-                            alpha.animateTo(0f, animationSpec = ImmediateFadeOutAnimationSpec)
+                            if (eInkMode) {
+                                alpha.snapTo(0f)
+                            } else {
+                                alpha.animateTo(0f, animationSpec = ImmediateFadeOutAnimationSpec)
+                            }
                         } else {
-                            alpha.animateTo(0f, animationSpec = ImmediateFadeOutAnimationSpec)
+                            if (eInkMode) {
+                                alpha.snapTo(0f)
+                            } else {
+                                alpha.animateTo(0f, animationSpec = ImmediateFadeOutAnimationSpec)
+                            }
                         }
                     }
             }
@@ -360,18 +369,27 @@ fun VerticalGridFastScroller(
             }
 
             // Thumb alpha
+            val eInkMode = tachiyomi.presentation.core.theme.LocalEInkMode.current
             val alpha = remember { Animatable(0f) }
             val isThumbVisible = alpha.value > 0f
-            LaunchedEffect(scrolled, alpha) {
+            LaunchedEffect(scrolled, alpha, eInkMode) {
                 scrolled
                     .sample(100)
                     .collectLatest {
                         if (thumbAllowed()) {
                             alpha.snapTo(1f)
                             delay(ScrollBarVisibilityDurationMillis)
-                            alpha.animateTo(0f, animationSpec = ImmediateFadeOutAnimationSpec)
+                            if (eInkMode) {
+                                alpha.snapTo(0f)
+                            } else {
+                                alpha.animateTo(0f, animationSpec = ImmediateFadeOutAnimationSpec)
+                            }
                         } else {
-                            alpha.animateTo(0f, animationSpec = ImmediateFadeOutAnimationSpec)
+                            if (eInkMode) {
+                                alpha.snapTo(0f)
+                            } else {
+                                alpha.animateTo(0f, animationSpec = ImmediateFadeOutAnimationSpec)
+                            }
                         }
                     }
             }

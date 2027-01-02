@@ -463,13 +463,15 @@ data object LibraryTab : Tab {
             },
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
             floatingActionButton = {
+                val eInkMode = tachiyomi.presentation.core.theme.LocalEInkMode.current
                 AnimatedVisibility(
                     visible = !state.selectionMode && state.showFloatingAddButton,
-                    enter = fadeIn(),
-                    exit = fadeOut(),
+                    enter = if (eInkMode) androidx.compose.animation.EnterTransition.None else fadeIn(),
+                    exit = if (eInkMode) androidx.compose.animation.ExitTransition.None else fadeOut(),
                 ) {
                     FloatingActionButton(
                         onClick = { importState.showImportDialog = true },
+                        elevation = tachiyomi.presentation.core.theme.eInkFabElevation(),
                     ) {
                         Icon(
                             imageVector = Icons.Default.Add,

@@ -2,6 +2,7 @@ package eu.kanade.presentation.more.settings.widget
 
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AlertDialogDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -10,11 +11,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.toMutableStateList
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import eu.kanade.presentation.more.settings.Preference
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.components.LabeledCheckbox
 import tachiyomi.presentation.core.i18n.stringResource
+import tachiyomi.presentation.core.theme.DisableEInkDialogDim
+import tachiyomi.presentation.core.theme.LocalEInkMode
+import tachiyomi.presentation.core.theme.eInkOutline
 
 @Composable
 fun MultiSelectListPreferenceWidget(
@@ -37,9 +43,16 @@ fun MultiSelectListPreferenceWidget(
                 .filter { values.contains(it) }
                 .toMutableStateList()
         }
+        val eInkMode = LocalEInkMode.current
         AlertDialog(
             onDismissRequest = { isDialogShown = false },
-            title = { Text(text = preference.title) },
+            shape = AlertDialogDefaults.shape,
+            tonalElevation = if (eInkMode) 0.dp else AlertDialogDefaults.TonalElevation,
+            modifier = Modifier.eInkOutline(AlertDialogDefaults.shape),
+            title = {
+                DisableEInkDialogDim()
+                Text(text = preference.title)
+            },
             text = {
                 LazyColumn {
                     preference.entries.forEach { current ->

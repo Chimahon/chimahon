@@ -134,12 +134,13 @@ private fun Chip(
     shape: Shape,
     border: BorderStroke?,
 ) {
+    val eInkMode = tachiyomi.presentation.core.theme.LocalEInkMode.current
     Surface(
         modifier = modifier,
         shape = shape,
         color = containerColor,
-        tonalElevation = tonalElevation,
-        shadowElevation = shadowElevation,
+        tonalElevation = if (eInkMode) 0.dp else tonalElevation,
+        shadowElevation = if (eInkMode) 0.dp else shadowElevation,
         border = border,
     ) {
         ChipContent(
