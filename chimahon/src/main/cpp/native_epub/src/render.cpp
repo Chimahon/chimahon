@@ -75,7 +75,7 @@ void paint_box(std::vector<std::uint8_t>& rgba, unsigned width, unsigned height,
       rgba[at]     = std::uint8_t((r0 * a + rgba[at] * inv + 127u) / 255u);
       rgba[at + 1] = std::uint8_t((g0 * a + rgba[at + 1] * inv + 127u) / 255u);
       rgba[at + 2] = std::uint8_t((b0 * a + rgba[at + 2] * inv + 127u) / 255u);
-      rgba[at + 3] = 255;
+      rgba[at + 3] = std::uint8_t(a + (rgba[at + 3] * inv + 127u) / 255u);
     }
   };
 
@@ -207,7 +207,7 @@ void Canvas::draw_image(const Image& image,const Rect& rect) {
         dst[0]=std::uint8_t(((unsigned(r)*a+dst[0]*inv+128)*0x8081u)>>23);
         dst[1]=std::uint8_t(((unsigned(g)*a+dst[1]*inv+128)*0x8081u)>>23);
         dst[2]=std::uint8_t(((unsigned(b)*a+dst[2]*inv+128)*0x8081u)>>23);
-        dst[3]=255;
+        dst[3]=std::uint8_t(a + (dst[3]*inv+127u)/255u);
       }
     }
   }
@@ -232,7 +232,7 @@ void blend_mask(std::vector<std::uint8_t>& rgba,unsigned width,unsigned height,
     const std::uint8_t* src=b.pixels.data()+std::size_t(gy)*b.width+std::size_t(gx0);
     std::uint8_t* dst=rgba.data()+std::size_t(iy+gy)*dst_stride+std::size_t(ix+gx0)*4;
     for(int gx=gx0;gx<gx1;++gx,++src,dst+=4){
-      const unsigned alpha=*src;
+      const unsigned alpha=(*src*(color & 255u)+127u)/255u;
       if(!alpha)continue;
       if(alpha==255u){
         dst[0]=std::uint8_t(fg0);
@@ -244,7 +244,7 @@ void blend_mask(std::vector<std::uint8_t>& rgba,unsigned width,unsigned height,
         dst[0]=std::uint8_t(((fg0*alpha+dst[0]*inv+128u)*0x8081u)>>23);
         dst[1]=std::uint8_t(((fg1*alpha+dst[1]*inv+128u)*0x8081u)>>23);
         dst[2]=std::uint8_t(((fg2*alpha+dst[2]*inv+128u)*0x8081u)>>23);
-        dst[3]=255;
+        dst[3]=std::uint8_t(alpha + (dst[3]*inv+127u)/255u);
       }
     }
   }
