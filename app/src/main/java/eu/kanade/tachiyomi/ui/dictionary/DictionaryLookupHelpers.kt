@@ -26,17 +26,21 @@ internal fun orderLookupResultsForDisplay(
     val snapshot = createDictionaryTitleSnapshot(context)
     val priorityMap = dictionaryPriorityMap(profile, snapshot)
     if (priorityMap.isEmpty()) return results
-    if (results.size <= 1) return results.map { it.withOrderedDictionaries(priorityMap) }
+    return orderByPriority(results.map { it.withOrderedDictionaries(priorityMap) }) { dictionaryPriority(priorityMap, it) }
+}
 
-    return results
-        .map { it.withOrderedDictionaries(priorityMap) }
-        .withIndex()
-        .sortedWith(
-            compareByDescending<IndexedValue<LookupResult>> { it.value.matched.length }
-                .thenBy { dictionaryPriority(priorityMap, it.value.term.glossaries.firstOrNull()?.dictName) }
-                .thenBy { it.index },
-        )
-        .map { it.value }
+/**
+ * The longest match first, then by [priority] of the dictionary. An analyzer has already ranked its readings, a shorter
+ * one sometimes before a longer one (비 + 가 in 비가 오는): there [priority] only orders the entries of one word.
+ */
+internal fun orderByPriority(results: List<LookupResult>, priority: (dictName: String?) -> Int): List<LookupResult> {
+    val words = results.map { it.deinflected }.distinct()
+    val order = if (results.any { it.breakdown != null }) {
+        compareBy<LookupResult> { words.indexOf(it.deinflected) }
+    } else {
+        compareByDescending { it.matched.length }
+    }
+    return results.sortedWith(order.thenBy { priority(it.term.glossaries.firstOrNull()?.dictName) })
 }
 
 private val dictionaryTitleCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, String>>()

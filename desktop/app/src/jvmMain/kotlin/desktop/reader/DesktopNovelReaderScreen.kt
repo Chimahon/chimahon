@@ -382,7 +382,7 @@ fun DesktopNovelReaderScreen(
         val (activeProfile, warmPaths) = getOrRefreshLookupPaths()
         DictionaryNativeWarmup.warm(context)
         withContext(Dispatchers.Default) {
-            dictRepo.warmUp(warmPaths, activeProfile.id)
+            dictRepo.warmUp(warmPaths, activeProfile.id, activeProfile.languageCode)
         }
     }
 

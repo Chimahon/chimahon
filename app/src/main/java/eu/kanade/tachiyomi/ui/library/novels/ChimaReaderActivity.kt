@@ -186,7 +186,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
         onBackPressedDispatcher.addCallback(this, popupBackCallback)
 
         lifecycleScope.launch(Dispatchers.Default) {
-            Injekt.get<DictionaryRepository>().warmUp(warmPaths, activeProfile.id)
+            Injekt.get<DictionaryRepository>().warmUp(warmPaths, activeProfile.id, activeProfile.languageCode)
         }
 
         lifecycleScope.launch {

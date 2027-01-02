@@ -239,7 +239,7 @@ internal class ScreenLookupOverlayController(
     private fun warmUp(profile: chimahon.anki.AnkiProfile) {
         lookupWarmupJob?.cancel()
         lookupWarmupJob = lookupWarmupScope.launch {
-            Injekt.get<DictionaryRepository>().warmUp(getDictionaryPaths(context, profile), profile.id)
+            Injekt.get<DictionaryRepository>().warmUp(getDictionaryPaths(context, profile), profile.id, profile.languageCode)
         }
     }
 

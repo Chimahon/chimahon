@@ -69,7 +69,7 @@ internal fun PlayerSubtitleLookupPopup(
     LaunchedEffect(activeProfile) {
         eu.kanade.tachiyomi.ui.dictionary.DictionaryNativeWarmup.warm(context)
         withContext(Dispatchers.IO) {
-            repository.warmUp(getDictionaryPaths(context, activeProfile), activeProfile.id)
+            repository.warmUp(getDictionaryPaths(context, activeProfile), activeProfile.id, activeProfile.languageCode)
         }
     }
 

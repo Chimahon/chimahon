@@ -322,7 +322,7 @@ data object DictionaryTab : Tab {
                         return@launch
                     }
                     val jsonStrings = withContext(Dispatchers.IO) {
-                        repository.warmUp(paths, activeProfile.id)
+                        repository.warmUp(paths, activeProfile.id, activeProfile.languageCode)
                         val kanjiResult = repository.queryKanji(rawQuery)
                         kanjiResult?.entries?.map { e ->
                             buildKanjiEntryJson(kanjiResult.character, e).toString()
@@ -610,7 +610,7 @@ data object DictionaryTab : Tab {
             // Warm up the shared native session in the background
             launch(Dispatchers.IO) {
                 val paths = getDictionaryPaths(context, activeProfile)
-                repository.warmUp(paths, activeProfile.id)
+                repository.warmUp(paths, activeProfile.id, activeProfile.languageCode)
             }
         }
 

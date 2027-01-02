@@ -445,7 +445,7 @@ internal class NativeDictionaryListView(context: Context) : RecyclerView(context
                 boundModel = model
                 val persisted = activeCardStates?.get(model.index)
                 openGroups = persisted?.open ?: model.initiallyOpen
-                processDetails = persisted?.processDetails ?: false
+                processDetails = persisted?.processDetails ?: model.initialDetails
                 selectedDict = persisted?.selected
                 selectedText = null
                 detailsState = persisted?.detailsState ?: emptyMap()
@@ -754,7 +754,7 @@ internal class NativeDictionaryListView(context: Context) : RecyclerView(context
 
         private fun persistState(model: NativeTermCard) {
             val store = activeCardStates ?: return
-            if (openGroups == model.initiallyOpen && !processDetails && selectedDict == null && detailsState.isEmpty()) {
+            if (openGroups == model.initiallyOpen && processDetails == model.initialDetails && selectedDict == null && detailsState.isEmpty()) {
                 store.remove(model.index)
             } else {
                 store[model.index] = NativeCardUiState(openGroups, processDetails, selectedDict, detailsState)
@@ -816,7 +816,7 @@ internal class NativeDictionaryListView(context: Context) : RecyclerView(context
                         }
                         val missing = ArrayList<NativeCardPiece>()
                         for (part in model.pieces) {
-                            if (!model.visible(part, wantedOpen, wantedProcess) || preparedDocuments.containsKey(part.nodes)) {
+                            if (!part.visible(wantedOpen, wantedProcess) || preparedDocuments.containsKey(part.nodes)) {
                                 continue
                             }
                             val prebuilt = part.prebuilt

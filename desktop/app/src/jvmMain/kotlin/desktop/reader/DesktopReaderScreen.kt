@@ -231,7 +231,7 @@ fun DesktopReaderScreen(mangaId: Long, chapterId: Long, onBack: () -> Unit = {})
         DictionaryNativeWarmup.warm(context)
         scope.launch(Dispatchers.IO) {
             val (profile, dictPaths) = getOrRefreshLookupPaths()
-            dictionaryRepository.warmUp(dictPaths, profile.id)
+            dictionaryRepository.warmUp(dictPaths, profile.id, profile.languageCode)
         }
     }
 
