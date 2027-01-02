@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="opds_catalogs">目錄</string>
+    <string name="opds_add_catalog">新增目錄</string>
+    <string name="opds_catalog_name">目錄名稱</string>
+    <string name="opds_catalog_url">OPDS 摘要網址</string>
+    <string name="opds_username">使用者名稱（選填）</string>
+    <string name="opds_password">密碼（選填）</string>
+    <string name="opds_kavita_setup_help">若使用 Kavita，請從「設定 → 第三方用戶端（3rd Party Clients）」複製你的 OPDS 網址並貼上完整網址。該網址已包含驗證金鑰，帳號與密碼留空即可。其他目錄可能需要輸入帳號與密碼。</string>
+    <string name="opds_remove_catalog">移除目錄</string>
+    <string name="opds_remove_catalog_summary">已下載的書籍仍可繼續閱讀。</string>
+    <string name="opds_invalid_url">請輸入有效的 HTTP 或 HTTPS 摘要網址與目錄名稱。</string>
+    <string name="opds_empty">請在來源設定中新增 OPDS 目錄以瀏覽你的書籍。</string>
+    <string name="opds_search_unavailable">此目錄不支援搜尋功能。</string>
+    <string name="opds_settings">來源設定</string>
+    <string name="opds_load_more">載入更多</string>
+</resources>
