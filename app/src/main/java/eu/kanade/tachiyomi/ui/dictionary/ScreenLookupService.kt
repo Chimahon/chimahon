@@ -52,6 +52,7 @@ import chimahon.ocr.history.targetIndex
 import chimahon.ocr.history.toScreenOcrHistoryImage
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.data.notification.Notifications
+import eu.kanade.tachiyomi.data.ocr.OcrMedia
 import eu.kanade.tachiyomi.data.ocr.recognizePage
 import eu.kanade.tachiyomi.util.system.notificationBuilder
 import kotlinx.coroutines.CancellationException
@@ -454,7 +455,7 @@ class ScreenLookupService : Service() {
                 return
             }
             val blocks = withContext(Dispatchers.Default) {
-                recognizePage(bitmap, language).toScreenLookupBlocks(language.bcp47)
+                recognizePage(bitmap, language, media = OcrMedia.SCREEN).toScreenLookupBlocks(language.bcp47)
             }
             if (!historyEnabled || historyGeneration != generation) return
             historyStore.add(image, blocks)

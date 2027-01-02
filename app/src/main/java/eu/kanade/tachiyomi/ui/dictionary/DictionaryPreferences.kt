@@ -4,6 +4,9 @@ import chimahon.anki.AnkiAppSelection
 import chimahon.anki.AnkiProfile
 import chimahon.anki.AnkiProfileStore
 import chimahon.audio.WordAudioPreferences
+import eu.kanade.tachiyomi.data.ocr.OcrEngineType
+import eu.kanade.tachiyomi.data.ocr.OcrMedia
+import eu.kanade.tachiyomi.data.ocr.resolveOcrEngine
 import chimahon.dictionary.ko.KoreanParserMode
 import chimahon.ocr.history.SCREEN_OCR_HISTORY_DEFAULT_LIMIT
 import tachiyomi.core.common.preference.Preference
@@ -56,6 +59,11 @@ class DictionaryPreferences(
     fun ocrHistoryLimit() = preferenceStore.getInt("pref_ocr_history_limit", SCREEN_OCR_HISTORY_DEFAULT_LIMIT)
 
     /** "cloud" (default) or "local" */
+    fun ocrEngineOverride(media: OcrMedia) = preferenceStore.getString("pref_ocr_engine_${media.key}", "global")
+
+    fun resolvedOcrEngine(media: OcrMedia, explicit: OcrEngineType? = null) =
+        resolveOcrEngine(ocrEngine().get(), ocrEngineOverride(media).get(), explicit)
+
     fun ocrEngine() = preferenceStore.getString("pref_ocr_engine", "cloud")
 
     fun parallelOcrLimit() = preferenceStore.getInt("pref_parallel_ocr_limit", 1)

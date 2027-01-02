@@ -180,6 +180,29 @@ object SettingsOcrScreen : SearchableSettings {
                 ),
             ),
 
+            Preference.PreferenceGroup(
+                title = "OCR by media",
+                preferenceItems = eu.kanade.tachiyomi.data.ocr.OcrMedia.entries.map { media ->
+                    Preference.PreferenceItem.ListPreference(
+                        title = media.label,
+                        preference = dictionaryPreferences.ocrEngineOverride(media),
+                        entries = buildMap {
+                            put("global", "Use global engine")
+                            put("cloud", "Cloud (Google Lens)")
+                            if (eu.kanade.tachiyomi.BuildConfig.HAS_LOCAL_OCR) {
+                                put("local", "Chrome AI (On-Device)")
+                                put("paddle", "Paddle OCR (On-Device)")
+                            }
+                        }.toPersistentMap(),
+                        onValueChanged = { engine ->
+                            if (engine == "local") Injekt.get<ModelDownloader>().triggerDownload()
+                            if (engine == "paddle") Injekt.get<ModelDownloader>().triggerPaddleDownload()
+                            true
+                        },
+                    )
+                }.toPersistentList(),
+            ),
+
             getOcrModelsGroup(),
 
             // 2. OCR Boxes
