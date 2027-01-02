@@ -1,15 +1,18 @@
 package eu.kanade.tachiyomi.data.backup.models.metadata
 
 import exh.metadata.sql.models.SearchMetadata
+import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.protobuf.ProtoNumber
 
 @Serializable
 data class BackupSearchMetadata(
     @ProtoNumber(1) var uploader: String? = null,
-    @ProtoNumber(2) var extra: String,
+    @EncodeDefault
+    @ProtoNumber(2) var extra: String = "",
     @ProtoNumber(3) var indexedExtra: String? = null,
-    @ProtoNumber(4) var extraVersion: Int,
+    @EncodeDefault
+    @ProtoNumber(4) var extraVersion: Int = 0,
 ) {
     fun getSearchMetadata(mangaId: Long): SearchMetadata {
         return SearchMetadata(

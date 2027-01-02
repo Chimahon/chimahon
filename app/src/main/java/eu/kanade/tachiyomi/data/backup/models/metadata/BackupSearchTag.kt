@@ -1,14 +1,17 @@
 package eu.kanade.tachiyomi.data.backup.models.metadata
 
 import exh.metadata.sql.models.SearchTag
+import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.protobuf.ProtoNumber
 
 @Serializable
 data class BackupSearchTag(
     @ProtoNumber(1) var namespace: String? = null,
-    @ProtoNumber(2) var name: String,
-    @ProtoNumber(3) var type: Int,
+    @EncodeDefault
+    @ProtoNumber(2) var name: String = "",
+    @EncodeDefault
+    @ProtoNumber(3) var type: Int = 0,
 ) {
     fun getSearchTag(mangaId: Long): SearchTag {
         return SearchTag(
