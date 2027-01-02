@@ -8,7 +8,7 @@ import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ProvidableCompositionLocal
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import cafe.adriel.voyager.core.model.ScreenModel
@@ -94,7 +94,7 @@ fun ScreenTransition(
     modifier: Modifier = Modifier,
     content: ScreenTransitionContent = { it.Content() },
 ) {
-    val transitionKey = remember(navigator) { UUID.randomUUID().toString() }
+    val transitionKey = rememberSaveable { UUID.randomUUID().toString() }
     AnimatedContent(
         targetState = navigator.lastItem,
         transitionSpec = transition,

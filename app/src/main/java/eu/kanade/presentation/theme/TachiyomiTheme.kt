@@ -125,19 +125,14 @@ private fun BaseTachiyomiTheme(
             )
         },
         content = {
-            if (eInkMode) {
-                CompositionLocalProvider(
-                    LocalEInkMode provides true,
-                    LocalRippleConfiguration provides null,
-                    LocalOverscrollFactory provides null,
-                    content = content,
-                )
-            } else {
-                CompositionLocalProvider(
-                    LocalEInkMode provides false,
-                    content = content,
-                )
-            }
+            val currentRipple = LocalRippleConfiguration.current
+            val currentOverscroll = LocalOverscrollFactory.current
+            CompositionLocalProvider(
+                LocalEInkMode provides eInkMode,
+                LocalRippleConfiguration provides if (eInkMode) null else currentRipple,
+                LocalOverscrollFactory provides if (eInkMode) null else currentOverscroll,
+                content = content,
+            )
         },
     )
 }
