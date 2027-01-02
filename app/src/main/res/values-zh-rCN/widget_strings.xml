@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_description_recent_history">最近历史</string>
+    <string name="widget_description_novel_progress">小说进度</string>
+    <string name="widget_description_continue_reading">继续阅读</string>
+    <string name="widget_description_reading_stats">阅读统计</string>
+    <string name="widget_description_screen_lookup">全局查词</string>
+    <string name="widget_description_search">搜索</string>
+    <string name="widget_no_recent_history">暂无最近历史</string>
+    <string name="widget_no_recent_novels">暂无最近阅读的小说</string>
+    <string name="widget_current_novel">当前小说</string>
+    <string name="widget_unknown_title">未知标题</string>
+    <string name="widget_chapter_unknown">章节 -</string>
+    <string name="widget_search_dictionary_hint">搜索词典…</string>
+    <string name="widget_system_lookup">全局查词</string>
+    <string name="widget_stat_characters">已读字数</string>
+    <string name="widget_stat_reading_time">阅读时长</string>
+    <string name="widget_stat_speed">平均速度</string>
+    <string name="widget_stat_mined_cards">新增卡片</string>
+    <string name="widget_continue_reading_title">继续阅读</string>
+    <string name="widget_preview_chapter">第 12 章</string>
+    <string name="widget_preview_chapter_long">第 12 章</string>
+    <string name="widget_preview_stat_time">1 小时 23 分</string>
+    <string name="widget_preview_resume">继续</string>
+    <string name="widget_preview_updates">更新</string>
+    <string name="widget_preview_history">历史</string>
+</resources>

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="opds_catalogs">书目</string>
+    <string name="opds_add_catalog">添加书目</string>
+    <string name="opds_catalog_name">书目名称</string>
+    <string name="opds_catalog_url">OPDS 订阅源 URL</string>
+    <string name="opds_username">用户名（可选）</string>
+    <string name="opds_password">密码（可选）</string>
+    <string name="opds_kavita_setup_help">若使用 Kavita，请从“设置 → 第三方客户端”复制 OPDS URL 并粘贴完整地址到此处。其中已包含身份验证密钥，用户名和密码留空即可。其他书目可能需要填写用户名和密码。</string>
+    <string name="opds_remove_catalog">移除书目</string>
+    <string name="opds_remove_catalog_summary">已下载的书籍仍可正常阅读。</string>
+    <string name="opds_invalid_url">请输入有效的 HTTP 或 HTTPS 订阅源 URL 以及书目名称。</string>
+    <string name="opds_empty">请在源设置中添加 OPDS 书目以浏览您的书籍。</string>
+    <string name="opds_search_unavailable">此书目未声明支持搜索功能。</string>
+    <string name="opds_settings">源设置</string>
+    <string name="opds_load_more">加载更多</string>
+</resources>
