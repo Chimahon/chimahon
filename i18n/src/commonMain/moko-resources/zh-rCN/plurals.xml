@@ -69,4 +69,31 @@
     <plurals name="notification_update_error">
         <item quantity="other">%1$d 更新失败</item>
     </plurals>
+    <plurals name="anime_num_episodes">
+        <item quantity="other">%1$s 集</item>
+    </plurals>
+    <plurals name="anime_num_seasons">
+        <item quantity="other">%1$s 季</item>
+    </plurals>
+    <plurals name="download_amount_episodes">
+        <item quantity="other">下 %d 集</item>
+    </plurals>
+    <plurals name="missing_items">
+        <item quantity="other">缺少 %1$d 项</item>
+    </plurals>
+    <plurals name="notification_new_episodes_summary">
+        <item quantity="other">共 %d 部作品</item>
+    </plurals>
+    <plurals name="notification_episodes_generic">
+        <item quantity="other">%1$d 集新剧集</item>
+    </plurals>
+    <plurals name="notification_episodes_multiple_and_more">
+        <item quantity="other">第 %1$s 集及其他 %2$d 集</item>
+    </plurals>
+    <plurals name="hoster_video_count">
+        <item quantity="other">%d 个视频</item>
+    </plurals>
+    <plurals name="seconds">
+        <item quantity="other">%d 秒</item>
+    </plurals>
 </resources>
