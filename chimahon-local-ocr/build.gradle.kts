@@ -8,6 +8,7 @@ android {
     ndkVersion = "29.0.14206865"
 
     defaultConfig {
+        consumerProguardFiles("consumer-rules.pro")
         externalNativeBuild {
             cmake {
                 cppFlags("-std=c++17")
@@ -42,6 +43,7 @@ android {
 }
 
 dependencies {
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.23.2")
     implementation(project(":chimahon"))
     implementation(project(":presentation-core"))
     implementation(project(":domain"))

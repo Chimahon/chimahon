@@ -17,6 +17,7 @@ enum class OcrEngineType {
     CLOUD,
     LOCAL,
     PADDLE,
+    CHARSPOT,
     ;
 
     companion object {
@@ -24,6 +25,7 @@ enum class OcrEngineType {
             return when (value) {
                 "local" -> LOCAL
                 "paddle" -> PADDLE
+                "charspot" -> CHARSPOT
                 else -> CLOUD
             }
         }
@@ -69,9 +71,14 @@ suspend fun recognizePage(
         return result
     }
 
-    if (resolvedEngineType == OcrEngineType.PADDLE) {
+    if (resolvedEngineType == OcrEngineType.PADDLE || resolvedEngineType == OcrEngineType.CHARSPOT) {
         val paddleOcrBridge = Injekt.get<PaddleOcrBridge>()
         val modelDownloader = Injekt.get<ModelDownloader>()
+        val charspot = resolvedEngineType == OcrEngineType.CHARSPOT
+        if (charspot && (!modelDownloader.charspot.installed || !modelDownloader.isPaddleDownloaded)) {
+            modelDownloader.triggerCharspotDownload()
+            return emptyList()
+        }
         if (!modelDownloader.isPaddleDownloaded) {
             logcat("OcrEngineSelector", LogPriority.WARN) { "paddle selected but models not downloaded, triggering download" }
             modelDownloader.triggerPaddleDownload()
@@ -89,9 +96,16 @@ suspend fun recognizePage(
             val chunkBytes = withContext(Dispatchers.Default) {
                 chunk.bitmap.toJpegBytes(85)
             }
-            val lines = paddleOcrBridge.recognize(chunkBytes, language)
-            chunk.bitmap.recycle()
-            lines
+            try {
+                val lines = paddleOcrBridge.recognize(chunkBytes, language)
+                if (charspot && lines.isNotEmpty()) {
+                    modelDownloader.charspot.recognize(chunk.bitmap, lines, language)
+                } else {
+                    lines
+                }
+            } finally {
+                chunk.bitmap.recycle()
+            }
         }
         if (result.isEmpty()) {
             logcat("OcrEngineSelector", LogPriority.WARN) { "paddle engine returned no results" }
@@ -144,9 +158,14 @@ suspend fun recognizePage(
         return result
     }
 
-    if (resolvedEngineType == OcrEngineType.PADDLE) {
+    if (resolvedEngineType == OcrEngineType.PADDLE || resolvedEngineType == OcrEngineType.CHARSPOT) {
         val paddleOcrBridge = Injekt.get<PaddleOcrBridge>()
         val modelDownloader = Injekt.get<ModelDownloader>()
+        val charspot = resolvedEngineType == OcrEngineType.CHARSPOT
+        if (charspot && (!modelDownloader.charspot.installed || !modelDownloader.isPaddleDownloaded)) {
+            modelDownloader.triggerCharspotDownload()
+            return emptyList()
+        }
         if (!modelDownloader.isPaddleDownloaded) {
             logcat("OcrEngineSelector", LogPriority.WARN) { "paddle selected but models not downloaded, triggering download" }
             modelDownloader.triggerPaddleDownload()
@@ -164,9 +183,16 @@ suspend fun recognizePage(
             val chunkBytes = withContext(Dispatchers.Default) {
                 chunk.bitmap.toJpegBytes(85)
             }
-            val lines = paddleOcrBridge.recognize(chunkBytes, language)
-            if (chunk.bitmap !== bitmap) chunk.bitmap.recycle()
-            lines
+            try {
+                val lines = paddleOcrBridge.recognize(chunkBytes, language)
+                if (charspot && lines.isNotEmpty()) {
+                    modelDownloader.charspot.recognize(chunk.bitmap, lines, language)
+                } else {
+                    lines
+                }
+            } finally {
+                if (chunk.bitmap !== bitmap) chunk.bitmap.recycle()
+            }
         }
         if (result.isEmpty()) {
             logcat("OcrEngineSelector", LogPriority.WARN) { "paddle engine returned no results" }
