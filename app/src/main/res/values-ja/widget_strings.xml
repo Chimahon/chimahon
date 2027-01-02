@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_description_recent_history">最近の履歴</string>
+    <string name="widget_description_novel_progress">小説の読書進捗</string>
+    <string name="widget_description_continue_reading">続きを読む</string>
+    <string name="widget_description_reading_stats">読書統計</string>
+    <string name="widget_description_screen_lookup">画面辞書検索</string>
+    <string name="widget_description_search">検索</string>
+    <string name="widget_no_recent_history">最近の履歴はありません</string>
+    <string name="widget_no_recent_novels">最近の小説はありません</string>
+    <string name="widget_current_novel">現在の小説</string>
+    <string name="widget_unknown_title">不明なタイトル</string>
+    <string name="widget_chapter_unknown">第-章</string>
+    <string name="widget_search_dictionary_hint">辞書を検索…</string>
+    <string name="widget_system_lookup">画面辞書検索</string>
+    <string name="widget_stat_characters">読んだ文字数</string>
+    <string name="widget_stat_reading_time">読書時間</string>
+    <string name="widget_stat_speed">平均速度</string>
+    <string name="widget_stat_mined_cards">追加したカード</string>
+    <string name="widget_continue_reading_title">続きを読む</string>
+    <string name="widget_preview_chapter">第12話</string>
+    <string name="widget_preview_chapter_long">第12章</string>
+    <string name="widget_preview_stat_time">1時間23分</string>
+    <string name="widget_preview_resume">再開</string>
+    <string name="widget_preview_updates">新着</string>
+    <string name="widget_preview_history">履歴</string>
+</resources>

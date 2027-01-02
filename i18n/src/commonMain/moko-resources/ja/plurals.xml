@@ -66,4 +66,34 @@
     <plurals name="migrationListScreen.migrateDialog.skipText">
         <item quantity="other">%1$d 件のエントリがスキップされました</item>
     </plurals>
+    <plurals name="anime_num_episodes">
+        <item quantity="other">%1$s話</item>
+    </plurals>
+    <plurals name="anime_num_seasons">
+        <item quantity="other">%1$sシーズン</item>
+    </plurals>
+    <plurals name="download_amount_episodes">
+        <item quantity="other">次の%dエピソード</item>
+    </plurals>
+    <plurals name="missing_items">
+        <item quantity="other">%1$d件の項目がありません</item>
+    </plurals>
+    <plurals name="notification_new_episodes_summary">
+        <item quantity="other">%d作品</item>
+    </plurals>
+    <plurals name="notification_episodes_generic">
+        <item quantity="other">%1$d件の新しいエピソード</item>
+    </plurals>
+    <plurals name="notification_episodes_multiple_and_more">
+        <item quantity="other">エピソード %1$s と他 %2$d 件</item>
+    </plurals>
+    <plurals name="notification_update_error">
+        <item quantity="other">%1$d件の更新に失敗しました</item>
+    </plurals>
+    <plurals name="hoster_video_count">
+        <item quantity="other">%d件の動画</item>
+    </plurals>
+    <plurals name="seconds">
+        <item quantity="other">%d秒</item>
+    </plurals>
 </resources>
