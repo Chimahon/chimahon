@@ -294,7 +294,7 @@ internal class ScreenLookupOverlayController(
     }
 }
 
-private class OverlayLifecycleOwner :
+internal class OverlayLifecycleOwner :
     LifecycleOwner,
     SavedStateRegistryOwner,
     ViewModelStoreOwner {
