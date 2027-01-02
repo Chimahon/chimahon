@@ -145,6 +145,11 @@ object PlayerSettingsSubtitleScreen : SearchableSettings {
                 subtitle = "Required to search and download Jimaku subtitles",
             ),
             Preference.PreferenceItem.SwitchPreference(
+                preference = subtitlePreferences.autoSyncJimaku(),
+                title = stringResource(MR.strings.player_subtitle_sync_jimaku),
+                subtitle = stringResource(MR.strings.player_subtitle_sync_jimaku_summary),
+            ),
+            Preference.PreferenceItem.SwitchPreference(
                 preference = downloadedSubtitles,
                 title = stringResource(KMR.strings.player_pref_subtitle_downloaded_subs),
                 subtitle = stringResource(KMR.strings.player_pref_subtitle_downloaded_subs_summary),

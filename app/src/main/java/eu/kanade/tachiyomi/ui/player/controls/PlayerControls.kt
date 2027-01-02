@@ -136,6 +136,7 @@ fun PlayerControls(
     val activeSubtitleCueIndices by viewModel.activeSubtitleCueIndices.collectAsState()
     val activeSubtitleCueIndex by viewModel.activeSubtitleCueIndex.collectAsState()
     val nearestSubtitleCueIndex by viewModel.nearestSubtitleCueIndex.collectAsState()
+    val subtitleSyncRunning by viewModel.subtitleSync.running.collectAsState()
     val subtitleListTrack by viewModel.subtitleListTrack.collectAsState()
     val subtitleListEmptyReason by viewModel.subtitleListEmptyReason.collectAsState()
     val subtitleListTiming by viewModel.subtitleListTiming.collectAsState()
@@ -787,6 +788,8 @@ fun PlayerControls(
             onSelectSubtitleListTrack = viewModel::setSubtitleListTrack,
             onSelectSubtitleCue = viewModel::selectSubtitleCue,
             onSyncSubtitleCue = viewModel::syncSubtitleCue,
+            subtitleSyncRunning = subtitleSyncRunning,
+            onAutoSyncSubtitle = viewModel::autoSyncSubtitle,
             onLookupSubtitleCueWord = openSubtitleListLookup,
             onSubtitleRegexFiltersChanged = viewModel::refreshSubtitleRegexFilters,
             onDismissRequest = { viewModel.showPanel(Panels.None) },

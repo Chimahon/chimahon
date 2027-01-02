@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -44,6 +45,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -71,6 +73,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import eu.kanade.tachiyomi.ui.player.PlayerViewModel.SubtitleCue
 import eu.kanade.tachiyomi.ui.player.controls.SubtitleLookupRequest
@@ -101,6 +104,8 @@ fun SubtitleListPanel(
     hasSecondaryTrack: Boolean,
     emptyReason: SubtitleListEmptyReason,
     timing: SubtitleListTiming,
+    subtitleSyncRunning: Boolean,
+    onAutoSyncSubtitle: () -> Unit,
     onSelectTrack: (SubtitleListTrack) -> Unit,
     onSelectCue: (Int) -> Unit,
     onSyncCue: (Int) -> Unit,
@@ -144,6 +149,8 @@ fun SubtitleListPanel(
             hasSecondaryTrack = hasSecondaryTrack,
             emptyReason = emptyReason,
             timing = timing,
+            subtitleSyncRunning = subtitleSyncRunning,
+            onAutoSyncSubtitle = onAutoSyncSubtitle,
             onSelectTrack = onSelectTrack,
             onSelectCue = onSelectCue,
             onSyncCue = onSyncCue,
@@ -164,6 +171,8 @@ private fun SubtitleSideListCard(
     hasSecondaryTrack: Boolean,
     emptyReason: SubtitleListEmptyReason,
     timing: SubtitleListTiming,
+    subtitleSyncRunning: Boolean,
+    onAutoSyncSubtitle: () -> Unit,
     onSelectTrack: (SubtitleListTrack) -> Unit,
     onSelectCue: (Int) -> Unit,
     onSyncCue: (Int) -> Unit,
@@ -189,6 +198,8 @@ private fun SubtitleSideListCard(
                 hasSecondaryTrack = hasSecondaryTrack,
                 selectedTrack = selectedTrack,
                 searchExpanded = searchExpanded,
+                subtitleSyncRunning = subtitleSyncRunning,
+                onAutoSyncSubtitle = onAutoSyncSubtitle,
                 onSelectTrack = onSelectTrack,
                 onToggleSearch = {
                     if (searchExpanded) {
@@ -236,6 +247,8 @@ private fun SubtitleListHeader(
     hasSecondaryTrack: Boolean,
     selectedTrack: SubtitleListTrack,
     searchExpanded: Boolean,
+    subtitleSyncRunning: Boolean,
+    onAutoSyncSubtitle: () -> Unit,
     onSelectTrack: (SubtitleListTrack) -> Unit,
     onToggleSearch: () -> Unit,
     onClose: () -> Unit,
@@ -253,10 +266,22 @@ private fun SubtitleListHeader(
         ) {
             Text(
                 text = stringResource(MR.strings.player_subtitle_list_title),
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onAutoSyncSubtitle, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                    if (subtitleSyncRunning) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(MR.strings.action_cancel))
+                    } else {
+                        Text(stringResource(MR.strings.player_subtitle_auto_sync))
+                    }
+                }
                 IconButton(onClick = onToggleSearch) {
                     Icon(
                         imageVector = Icons.Default.Search,

@@ -543,6 +543,7 @@ class PlayerActivity : BaseActivity() {
     }
 
     override fun onDestroy() {
+        viewModel.subtitleSync.reset()
         player.isExiting = true
 
         audioFocusRequest?.let {
@@ -1460,6 +1461,7 @@ class PlayerActivity : BaseActivity() {
         if (player.isExiting) return
         if (video == null) return
 
+        viewModel.subtitleSync.reset()
         setHttpOptions(video)
 
         if (viewModel.isLoadingEpisode.value) {
